@@ -2516,6 +2516,7 @@ def status_document(
         "bundled": bundle_info() is not None if state in ("needs_install", "pull_failed", "no_ssd") else None,
         "port": AGENT_PORT,
         "gateway_port": AGENT_TLS_PORT,
+        "plugins_needs_review": read_plugin_needs_review(),
     }
 
 
@@ -3080,6 +3081,13 @@ A0_PLUGIN_ALLOW = Path(
 A0_BAKED_PLUGINS = Path(
     os.environ.get("STICKLLM_A0_BAKED_PLUGINS", "/usr/local/share/stickllm/agent-zero-plugins")
 )
+# Reviewed Plugin Hub catalog (Nink Inc.). Used when PLUGINS_UNLOCKED is false.
+A0_CATALOG_ALLOWLIST = Path(
+    os.environ.get(
+        "STICKLLM_A0_CATALOG_ALLOWLIST",
+        "/usr/local/share/stickllm/a0-plugin-allowlist.json",
+    )
+)
 OWN_PLUGINS = ("stickllm_apps",)
 # Built-in plugin names that hold settings only. Agent Zero writes their
 # config.json and .toggle-* under /a0/usr/plugins/<name>/.
@@ -3144,6 +3152,107 @@ def plugin_tree_hash(root: Path) -> str:
         digest = hashlib.sha256((root / rel).read_bytes()).hexdigest()
         lines.append(f"{digest}  {rel}\n".encode("utf-8"))
     return hashlib.sha256(b"".join(lines)).hexdigest()
+
+
+_CATALOG_HASH_SKIP = {".git", "__pycache__", ".cache", "node_modules"}
+
+
+def catalog_plugin_hash(root: Path) -> str:
+    """SHA-256 of the sorted file tree. Skips .git, caches, and .pyc.
+
+    One line per file is ``<file sha256>  <relative path>\\n``. A symlink
+    raises ValueError. This is the hash stored in a0-plugin-allowlist.json.
+    """
+    root = Path(root)
+    rels: list[str] = []
+    for path in root.rglob("*"):
+        rel = path.relative_to(root)
+        if not rel.parts or any(part in _CATALOG_HASH_SKIP for part in rel.parts):
+            continue
+        if path.name == ".pin" or path.suffix == ".pyc":
+            continue
+        if path.is_symlink():
+            raise ValueError(f"symlink in plugin: {rel.as_posix()}")
+        if path.is_file():
+            rels.append(rel.as_posix())
+    lines: list[bytes] = []
+    for rel in sorted(rels, key=lambda item: item.encode("utf-8")):
+        digest = hashlib.sha256((root / rel).read_bytes()).hexdigest()
+        lines.append(f"{digest}  {rel}\n".encode("utf-8"))
+    return hashlib.sha256(b"".join(lines)).hexdigest()
+
+
+def load_a0_catalog(path: Path | None = None) -> dict[str, dict]:
+    """id -> allowlist row. BLOCK rows are not returned."""
+    path = path or A0_CATALOG_ALLOWLIST
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, dict] = {}
+    for row in doc.get("plugins") or []:
+        if not isinstance(row, dict):
+            continue
+        plugin_id = str(row.get("id") or "")
+        digest = str(row.get("sha256") or "")
+        if not plugin_id or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            continue
+        if row.get("verdict") not in ("ALLOW", "ALLOW-WITH-NOTE"):
+            continue
+        out[plugin_id] = row
+    return out
+
+
+def plugin_review_path() -> Path:
+    return Path(os.environ.get("STICKLLM_A0_PLUGIN_REVIEW", "/run/stickllm/a0-plugin-needs-review.json"))
+
+
+def read_plugin_needs_review(path: Path | None = None) -> list[dict]:
+    path = path or plugin_review_path()
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = doc.get("plugins") if isinstance(doc, dict) else doc
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, dict) and row.get("id")]
+
+
+def record_plugin_needs_review(plugin_id: str, reason: str, path: Path | None = None) -> None:
+    path = path or plugin_review_path()
+    rows = [row for row in read_plugin_needs_review(path) if row.get("id") != plugin_id]
+    rows.append({"id": plugin_id, "reason": reason})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"plugins": rows}, indent=2) + "\n", encoding="utf-8")
+
+
+def plugin_catalog_decision(
+    plugin_id: str,
+    root: Path,
+    *,
+    unlocked: bool | None = None,
+    catalog: dict | None = None,
+) -> dict:
+    """Whether a plugin directory may be enabled.
+
+    PLUGINS_UNLOCKED (the Unlock all plugins switch) bypasses the pin.
+    """
+    if unlocked is None:
+        unlocked = PLUGINS_UNLOCKED
+    if unlocked:
+        return {"ok": True, "reason": "unlocked"}
+    catalog = catalog if catalog is not None else load_a0_catalog()
+    row = catalog.get(plugin_id)
+    if not row:
+        return {"ok": False, "reason": "not on the allowlist"}
+    try:
+        got = catalog_plugin_hash(root)
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "reason": str(exc)}
+    if got != row.get("sha256"):
+        return {"ok": False, "reason": "hash does not match the pin"}
+    return {"ok": True, "reason": str(row.get("verdict") or "ALLOW")}
 
 
 def _quarantine_log(line: str) -> None:
@@ -3318,6 +3427,12 @@ def _carry_user_plugins(stage: Path) -> list[str]:
         name = entry.name
         if name in OWN_PLUGINS or name == ".gitkeep" or name == "_model_config":
             continue
+        if not PLUGINS_UNLOCKED and not name.startswith("_"):
+            decision = plugin_catalog_decision(name, entry, unlocked=False)
+            if not decision["ok"]:
+                record_plugin_needs_review(name, decision["reason"])
+                _quarantine(entry, "plugins", time.strftime("%Y%m%d-%H%M%S"))
+                continue
         dest = stage / name
         if not dest.exists():
             shutil.move(str(entry), str(dest))

@@ -366,6 +366,13 @@ async function refreshAgentLink() {
     for (const msg of [$("#agentInstallMsg"), $("#agentCatalogMsg")]) {
       if (msg) msg.textContent = message;
     }
+    const review = $("#agentPluginReview");
+    if (review) {
+      const items = Array.isArray(s.plugins_needs_review) ? s.plugins_needs_review : [];
+      review.textContent = items.length
+        ? items.map((p) => String(p.id || "plugin") + (p.reason ? " — " + p.reason : "")).join("; ")
+        : "None.";
+    }
     const show = !!(s.needs_install || s.state === "installing" || s.state === "pull_failed");
     for (const btn of agentInstallButtons()) {
       btn.hidden = !show;
