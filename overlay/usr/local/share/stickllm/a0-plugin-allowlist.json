@@ -1,0 +1,1824 @@
+{
+  "generated": "2026-11-04T18:36:39Z",
+  "agent_zero": "v2.15",
+  "plugins": [
+    {
+      "id": "a0_agent_skills",
+      "name": "Agent Skills",
+      "source": "https://github.com/vanja-emichi/a0_agent_skills",
+      "commit": "239ffe10531eed627e66d4a789c287318aafb78c",
+      "sha256": "57bdd4939c8d640abdc69b3389811047690e2ed18561dcede1fe77e7994cd4b0",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "files at tests/test_enforcement_language.py:45"
+    },
+    {
+      "id": "a0_bots",
+      "name": "Bots",
+      "source": "https://github.com/3clyp50/a0_bots",
+      "commit": "7ed968dc7d5a0c73dfc9f973f586a974c3155060",
+      "sha256": "01730c70723764405ace931f933d321bc1718ecf059e4a8dc2993e452ab7deb1",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "a0_browser_use",
+      "name": "A0 Classic Browser",
+      "source": "https://github.com/3clyp50/a0_browser_use",
+      "commit": "f697001ac19247592fe86ff81684a1fb429287c1",
+      "sha256": "2bba6526cfb1d7db72c00a30c46e391ab760a30732bcf0289de64bb75a3ce1ee",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:5; net at tools/browser_agent.py:87"
+    },
+    {
+      "id": "a0_carbon_theme",
+      "name": "Carbon UI Themes",
+      "source": "https://github.com/mariojacob/a0_carbon_theme",
+      "commit": "4c47d014f64d773767dd7d54cf2d172bd552cad6",
+      "sha256": "32110b4b7c48d7e34379f0f495511a5fa169823089d3714e7a7e74e471edd60d",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at scripts/validate_plugin.py:4"
+    },
+    {
+      "id": "a0_cline_pass",
+      "name": "Cline Pass",
+      "source": "https://github.com/JordiPeris/a0_cline_pass",
+      "commit": "ea341d89d4e74dd457098af33a60f44e317092ee",
+      "sha256": "60a296cdacbb0c070848564e147c68b81682beb1d1382edbc6a6505f16109fb9",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at api/models.py:3; hosts api.cline.bot"
+    },
+    {
+      "id": "a0_cognee",
+      "name": "Cognee Knowledge Memory",
+      "source": "https://github.com/neurocis/a0_cognee",
+      "commit": "ab4deebca63b5ce9c9fbc5e0e8888f17c4ec748f",
+      "sha256": "2c17c2b4eef0055a82f6cc5d326bc1e563bcd4583ee0ba3abeb39757cecfdfd3",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at execute.py:1; secret at helpers/cognee_helper.py:124; net at execute.py:10; hosts www.cognee.ai, 192.168.1.100; Unpinned dependency `aiohttp>=3.9.0` in requirements.txt."
+    },
+    {
+      "id": "a0_fauxplexica",
+      "name": "A0_Fauxplexica",
+      "source": "https://github.com/neurocis/a0_fauxplexica",
+      "commit": "58c5ec86c4a3f33c98280400cc3fc4f5fc262141",
+      "sha256": "2c2b5d0e6323150376e65da5607ebda55e4bc73d31012d5b3278b540349a52db",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/api_embedder.py:72; net at helpers/api_embedder.py:13; hosts searx.test, b.test, foo.bar, a.com; Unpinned dependency `asteval` in requirements.txt."
+    },
+    {
+      "id": "a0_hyperagents",
+      "name": "HyperAgents",
+      "source": "https://github.com/neurocis/a0_hyperagents",
+      "commit": "4009de1b5f672a3e4982dd545d2019cc3c30fee4",
+      "sha256": "ef0a5e8cfb427ce4b7c38949f8f0d83cb0480f6f7aaac31c046446ffe83b7eac",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/common.py:6; secret at helpers/patch_service.py:13"
+    },
+    {
+      "id": "a0_layouts",
+      "name": "Layouts+",
+      "source": "https://github.com/3clyp50/a0_layouts",
+      "commit": "3639746221bcf6ea7d49e0dfd6e5fede287de0b6",
+      "sha256": "9b8d70a931b69e4c60c492df726ff354fbd4974468fbfa888b27fb5222fde2d7",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "a0_lemonade",
+      "name": "A0 Lemonade",
+      "source": "https://github.com/neurocis/A0_Lemonade",
+      "commit": "1eb20f045024f407d660ff13057c64dd4b4b27c1",
+      "sha256": "439baa890db586be40d00c21d842dd96e89b08031bf366864bce1658987e9975",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "a0_llm_api_visor",
+      "name": "LLM API Visor",
+      "source": "https://github.com/3clyp50/a0_llm_api_visor",
+      "commit": "8931e6539a785bd2c9d1637ae46ca0e7493f876a",
+      "sha256": "1812e8b50be545d99716280224088dedfc657a60ecfaef2282dce81b3f633b80",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at test_dashboard.py:19; net at test_dashboard.py:48; hosts api.agent-zero.ai, untrusted.invalid, tapi.agent-zero.ai, www.agent-zero.ai"
+    },
+    {
+      "id": "a0_localai",
+      "name": "A0 LocalAI",
+      "source": "https://github.com/neurocis/A0_LocalAI",
+      "commit": "9f0352624516ff070941de21ab0f616f4a4069d2",
+      "sha256": "e0b1cf1f8a71a45914f2529c5945679e37d8369a623f8a4bc94b4e2e3daa9857",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "a0_opencode_go",
+      "name": "OpenCode Go",
+      "source": "https://github.com/3clyp50/a0_opencode_go",
+      "commit": "aeb378e3668c56468be5986f7d9ee335d7949a08",
+      "sha256": "30518f5323caacc642b8495050f40e9b66840bc17af860da1e8d3782f7c2deef",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "a0_openrouter",
+      "name": "OpenRouter Gateway",
+      "source": "https://github.com/Jehu/a0-openrouter-gateway",
+      "commit": "fe8d50426c48d64a85ea3206b88514e497da729d",
+      "sha256": "2edffbe8e8ca02f3c1e8ae4c008bf4ac49783fa0005abfc87a4b07764616a91a",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at helpers/openrouter_client.py:4; hosts openrouter.ai, agent-zero.ai"
+    },
+    {
+      "id": "a0_parallel_watchdog",
+      "name": "Parallel Watchdog",
+      "source": "https://github.com/momo2002/a0_parallel_watchdog",
+      "commit": "15cc357712b7600b2a5073a76a4e792f1d26da3f",
+      "sha256": "3aaef153b96e5d7d6dc4de992d687a3a4f26b10964c555e160dae63130d8d337",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "a0_playwright_cli",
+      "name": "A0 Playwright CLI",
+      "source": "https://github.com/vanja-emichi/a0-playwright-cli",
+      "commit": "12fabe962446487e8c12a95db450986fae85c0b8",
+      "sha256": "37783cee37ab96c16c7deb7edaf8a1edc330bcc94a4aaa864d540381bc3aee5e",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at initialize.py:14; secret at helpers/playwright_cli_backend.py:207; net at webui/config.html:91"
+    },
+    {
+      "id": "a0_reasoning_effort",
+      "name": "Reasoning Effort",
+      "source": "https://github.com/3clyp50/a0_reasoning_effort",
+      "commit": "2c9d0aefe773d9885b5d7972b4d53b218867e5b1",
+      "sha256": "e5302660a40da54597bf422a92a8fbfe1f39e5a731ae2f7c7846bc43b6fe5954",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/reasoning_effort.py:181; net at helpers/reasoning_effort.py:6"
+    },
+    {
+      "id": "a0_reranker",
+      "name": "Reranker",
+      "source": "https://github.com/King0James0/a0-reranker",
+      "commit": "c81e13f76bc07ce83198ad550899bcf3682a8f75",
+      "sha256": "ff5051e8d6b285dd10405cf5141405f46328e0245079444f72553e323c897984",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at helpers/reranker.py:28"
+    },
+    {
+      "id": "a0_skill_creator",
+      "name": "A0 Skill Creator",
+      "source": "https://github.com/vanja-emichi/a0_skill_creator",
+      "commit": "d1cc7e6da0dc656611516121e24835441fa26caa",
+      "sha256": "17822c6deb709c4f49e994daef1d6961630cfa2619ee81477a1cae69a6281710",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "a0_superordinates",
+      "name": "A0 Superordinates",
+      "source": "https://github.com/neurocis/a0_superordinates",
+      "commit": "bd072edb177a5f462c9d78bbb3e66745286b291c",
+      "sha256": "a4d50b9fd071246f21dddaa10a63e37ef397ae7c9b5bfb3cdf677a28b737b0aa",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at extensions/webui/chat-input-bottom-actions-end/inheritance-button.html:20; files at api/all_chats.py:27; hosts www.w3.org, neurocis.ai"
+    },
+    {
+      "id": "a0_swarm",
+      "name": "A0 Swarm",
+      "source": "https://github.com/a0-community-plugins/a0_swarm",
+      "commit": "f7b278dd9d107b0663393f1aa48e500618dc54fe",
+      "sha256": "8dafd8b1a06993795d4240f9560f45e8e1366eb9bafa5470aa195459f0b250d4",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/workspace.py:35; secret at hooks.py:70; net at api/swarm_discover_docker.py:76; files at helpers/workspace.py:291"
+    },
+    {
+      "id": "a0_transcribbler",
+      "name": "a0_transcribbler",
+      "source": "https://github.com/neurocis/a0_transcribbler",
+      "commit": "94e0baf2cec57876cbde8c4a6e6f3e7fca525133",
+      "sha256": "b7caf24e71353f8ab2279bcf3bf986ac6f7296534ef65b409a1bc4873cfc0959",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:9; net at helpers/transcriber.py:14; files at helpers/transcriber.py:518"
+    },
+    {
+      "id": "a0_vision_fallback",
+      "name": "Vision Fallback",
+      "source": "https://github.com/lelabdev/a0-vision-fallback",
+      "commit": "3d820ac3f9c2b87df3192f19bc980ba950301489",
+      "sha256": "9a53f82a43e79ce3b8c4feea529927f53412d788b1e0bf9ad9020f64beb52fa8",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/vision_describe.py:38; net at helpers/vision_describe.py:133; hosts ollama.com, custom-endpoint.com"
+    },
+    {
+      "id": "a0_worktree",
+      "name": "A0 Worktree",
+      "source": "https://github.com/King0James0/a0-worktree-plugin",
+      "commit": "01a19b5d94f249dcdae70eac4e14d58805b07ef0",
+      "sha256": "7a99aae849422758b2118b980c307017cb3b836ea4f00e776a878f39a6a45859",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/worktree.py:20; secret at helpers/worktree.py:65; files at helpers/maintenance.py:234"
+    },
+    {
+      "id": "a0hindsight",
+      "name": "Hindsight Memory",
+      "source": "https://github.com/Jehu/a0-hindsight",
+      "commit": "a474268285569ee7d6b6bec41aa98390e19335ee",
+      "sha256": "0f308ef3f960503b42fefaf20a328ffacb29a298c93eec177d64ecb8159ef689",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at execute.py:68; net at execute.py:91; files at helpers/repo_tags.py:77"
+    },
+    {
+      "id": "a2a_async",
+      "name": "A2A Async",
+      "source": "https://github.com/momo2002/a0-a2a_async",
+      "commit": "c00ee958d6d3561deb1a9d3036edf984fdb2f5f5",
+      "sha256": "18f24d309a75f2b3f86a69c2516f6296680c52bf16c095e2db34a47127dda759",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at tests/e2e_local.py:9; secret at helpers/cancel.py:51; net at hooks.py:4"
+    },
+    {
+      "id": "a2t",
+      "name": "A2T - Telegram Connector",
+      "source": "https://github.com/fernandobayit/a2t",
+      "commit": "f53800dabb2cbcfaf1d7db9e4b5fea1b9df606ea",
+      "sha256": "e360081d59dabee5c97bb899cb51cbae824f8c0a8d4ae2cc9e3a67a123b05bb0",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:7; secret at api/test_connection.py:19; net at webui/config.html:68; files at helpers/handler.py:184; hosts t.me, yourdomain.com; Unpinned dependency `aiogram>=3.15.0` in requirements.txt."
+    },
+    {
+      "id": "a2ui_zero",
+      "name": "a2ui-zero",
+      "source": "https://github.com/3clyp50/a2ui-zero",
+      "commit": "8be706b417e44ed8f9529c58efd1d96b3963368a",
+      "sha256": "35451db40d6d898ef9e3c47e3e145dc87aa4857404afc609e7953724490674fa",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at tests/renderer.test.mjs:25; net at helpers/protocol.py:80; hosts a2ui.org, a2ui.invalid"
+    },
+    {
+      "id": "agent_browser",
+      "name": "A0 Agent Browser",
+      "source": "https://github.com/TurkerTunali/a0-agent-browser",
+      "commit": "d2d22e28e0a7243a93a719d3151be153ca8e6505",
+      "sha256": "35617c4a52e97cfaf0544d6ad8b2a905b6b020726fd94c5a9929d69db104bf65",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at execute.py:2; secret at tools/agent_browser_open.py:15; net at tools/agent_browser_open.py:11"
+    },
+    {
+      "id": "agent_guild_preflight",
+      "name": "Agent Guild Preflight",
+      "source": "https://github.com/AgentTanuki/a0-agent-guild-preflight",
+      "commit": "7d6e2c441f9f20eed7f94afa24cf8dd7a1b24168",
+      "sha256": "0c835520695d3ff98a9bbfc9d0d93cb19afd597b016505a6200696cd72c4d0c0",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at release-support/native-tests/tests/conftest.py:26; net at helpers/guard.py:15; hosts agent-guild-5d5r.onrender.com, 127.1, 10.0.0.5, localhost."
+    },
+    {
+      "id": "agent_harness",
+      "name": "Agent Harness",
+      "source": "https://github.com/a0-community-plugins/agent_harness",
+      "commit": "c4f2801fe97638b0496c0277ec25bd0bde8e72e5",
+      "sha256": "3b08b0dc0db2be0845f75dd982471baee6c43244e476ef2d9bec20e337ead2cb",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/test_guardrails.py:43; secret at tests/support.py:13"
+    },
+    {
+      "id": "agentmail",
+      "name": "AgentMail Integration",
+      "source": "https://github.com/Raleksand/agentmail",
+      "commit": "2c9500ad3c897da770e3451e7ebc467cac6af7cb",
+      "sha256": "7c84712eddd22623bcd933debe3db9aa9e1471f7c216c08dbe878476ebd2f4bf",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at execute.py:2; secret at helpers/agentmail_client.py:11; net at helpers/agentmail_client.py:10; files at api/process_email.py:107; hosts api.agentmail.to"
+    },
+    {
+      "id": "agentmemory",
+      "name": "AgentMemory",
+      "source": "https://github.com/3clyp50/agentmemory",
+      "commit": "23f4545ba707a30d79d91a8e1793a06450a139fd",
+      "sha256": "bf1e9e3ad8303865d3fa4242af2bed7eaedae7ea524584b51aacdacdfc38dd8f",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/server_manager.py:13; secret at api/passthrough.py:122; net at execute.py:23; hosts llm.agent-zero.ai"
+    },
+    {
+      "id": "agui_provider",
+      "name": "AG-UI Provider",
+      "source": "https://github.com/protolabs42/agui-provider",
+      "commit": "79fa0747a7b94fff457bce982a76263ba4b8f9ae",
+      "sha256": "a3c0535c52676e20f74ed40b1c10d270d8cbc9dffdfcbf9ecf6eaa2205f37f69",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at extensions/python/message_loop_start/_01_agui_deps.py:53; shell at extensions/python/message_loop_start/_01_agui_deps.py:2; secret at agui_helpers/agui_server.py:45; net at agui_helpers/agui_server.py:4"
+    },
+    {
+      "id": "anonrouter_provider",
+      "name": "AnonRouter Provider",
+      "source": "https://github.com/anonrouterai/agent-zero-anonrouter",
+      "commit": "fb84030f7a0971e35531957acfd1a1233cd17be1",
+      "sha256": "63cc67cdfc902aad06ababfee29a8f0ef1e2408734bfa173c9474d805de5229e",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at tests/test_plugin_contract.py:27; hosts api.anonrouter.ai"
+    },
+    {
+      "id": "api_rotation_by_kame",
+      "name": "KAME \u2014 API Key Rotation & Rate-Limit Recovery",
+      "source": "https://github.com/Kame696/kame-api-rotation-for-agent-zero",
+      "commit": "fb47394fc73cf74493c819cbb1f276685c83dc14",
+      "sha256": "e89ee821b6d225bb8235a3e6126b8e793659c8528b595dbb165f6ca4da41ac5f",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/run_all.py:14; eval at tests/test_v1_8_2_9_aux_budget.py:254; shell at tests/run_all.py:28; secret at kame_engine.py:1489; net at kame_engine.py:1044; files at tests/test_a0_compat.py:333; hosts github.com, generativelanguage.googleapis.com, api.openai.com, us-central1-aiplatform.googleapis.com; Unpinned dependency `langchain-core<0.4` in tests/requirements.txt."
+    },
+    {
+      "id": "apu_governor",
+      "name": "A.P.U Automatic Polling Utility",
+      "source": "https://github.com/MrTrenchTrucker/apu-governor",
+      "commit": "a46d8460419a5189248a4d1b4d8e21df1ebe0710",
+      "sha256": "a685dcc7db081157bf73d0256c1a7dcdb9f7e91d3ecf5e442e18174c794990aa",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at extensions/webui/chat-input-bottom-actions-end/apu-wake-button.html:56; hosts www.w3.org"
+    },
+    {
+      "id": "argus",
+      "name": "Argus PR Reviewer",
+      "source": "https://github.com/duketopceo/a0-plugin-argus",
+      "commit": "99fb1c18647f1bef9900fd7045871d4b614c13a4",
+      "sha256": "9d3b23dd35ff4e5b64707201088562dfddbdbf37b8a0d293dcee8b652333499b",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/argus.py:5; secret at helpers/argus.py:130; net at helpers/argus.py:25; hosts api.github.com, github.com"
+    },
+    {
+      "id": "ask_user_question",
+      "name": "Ask User Question",
+      "source": "https://github.com/Reaperrhs/a0-plugin-ask-user-question",
+      "commit": "facc6a1e10a79050dfab89de2eee2e49b404be63",
+      "sha256": "2595bb58f348568cefbaf26f842885120bae58a3fb3a7424acb5fe59dae24677",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "atlassian",
+      "name": "Atlassian Integration",
+      "source": "https://github.com/robulytics/agent-zero-atlassian-plugin",
+      "commit": "9f14ef52bd79d951744dda3cc111fc551388721d",
+      "sha256": "c14cae2a323b0af41fa10722553ef18132a17dbbd4cbf2b9b54978ae21f66483",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/api.py:16; net at helpers/api.py:17"
+    },
+    {
+      "id": "attachment_preview",
+      "name": "Attachment Preview",
+      "source": "https://github.com/keyboardstaff/attachment_preview",
+      "commit": "aae4c890a5fba3d84d0b49ff6f90493ed7b212f6",
+      "sha256": "af9ce3a936cc2597ddfa5b80f3fea9ed52845129ed6b9e959bd34cb0ce58cd0d",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "aura_plugin",
+      "name": "\ud83c\udf0c Aura: Immersive Backgrounds",
+      "source": "https://github.com/AATheBuilder/a0-aura-plugin",
+      "commit": "ab431484b29d79d059cfc48a1b034acf87acd07d",
+      "sha256": "767e609c1f5a5fc4dfc34ad69b670998395d36dad6c76a4bdd92fc31dfa19cdf",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "auto_save_memory",
+      "name": "Auto Save Memory",
+      "source": "https://github.com/agkonnect/agent-zero-auto-save-memory",
+      "commit": "c6e3b4850133cc9b64558acc9968db75ab064f99",
+      "sha256": "5bc5667a6bd345685f0deb991a37e4cc3bb58b7e65787e4b347c91905a85cd3c",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "autodream",
+      "name": "AutoDream",
+      "source": "https://github.com/3clyp50/autodream",
+      "commit": "e2c22dd9c78e100bc9797a2d76a4c8683fcea735",
+      "sha256": "56590bae862ba3c418f1581711699a44e687cd9e1030a5be7bb81c51a24384c1",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "autonomous_growth_engine",
+      "name": "Autonomous Growth Engine",
+      "source": "https://github.com/sendralt/autonomous_growth_engine",
+      "commit": "6e4dfe7d8b2634102a1b67d2ec503f9282c5c113",
+      "sha256": "b43e20613cf9a633afceeca554e0a44e22cf0e53f56ef6b920b50afdfe890131",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "files at helpers/growth_io.py:120"
+    },
+    {
+      "id": "autoresearch",
+      "name": "AutoResearch",
+      "source": "https://github.com/juanmackie/autoresearch-a0",
+      "commit": "36644b2d54cf4ec7c642d5a5d4a005a6248cb31c",
+      "sha256": "39d4828ccc35df269d1dd83cb3a61de24776b34c20e5192773acb7837dbe940a",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/state.py:4"
+    },
+    {
+      "id": "background_changer",
+      "name": "Background Changer",
+      "source": "https://github.com/agkonnect/agent-zero-background-changer",
+      "commit": "534305f1348d91ef8c81c4254327b9a8d594df01",
+      "sha256": "422220afce2a84b06000b52d3539748600c5a5e9408493d8e283bf39077b66a0",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at webui/bg-store.js:30; hosts www.w3.org"
+    },
+    {
+      "id": "bell_notification",
+      "name": "Bell Notification",
+      "source": "https://github.com/alogotron/bell_notification",
+      "commit": "697132730ab58329e25d95d453d7eacb4b500a6c",
+      "sha256": "605251fbd0cb61438e6e4d0b39b38a31edd3ff0933262126e61ded3daee82de3",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "benchmark_projects",
+      "name": "Benchmark Projects",
+      "source": "https://github.com/a0-community-plugins/benchmark_projects",
+      "commit": "aa49bb0c1f26488efcaa6f52a2bb5e244986df67",
+      "sha256": "02fad286a4da4894246abf3be2d30951a2de778bd43f63fadcd778544ffefdda",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at benchmarks/project_b/evaluators/git_project.py:3; files at benchmarks/project_b/initializers/git_project.py:22"
+    },
+    {
+      "id": "beta_testing_hub",
+      "name": "Beta Testing Hub",
+      "source": "https://github.com/Anunakie/a0-beta-testing-hub",
+      "commit": "394df861e14aa1ea49fddf0ff10789895e8d70b2",
+      "sha256": "75e157278ec01007dcb16bee7cc0b8613c18f0e78a217fcfa76af7ac400ca677",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at webui/beta-hub-store.js:8; hosts myapp.com"
+    },
+    {
+      "id": "bluesky",
+      "name": "Bluesky Integration",
+      "source": "https://github.com/spinnakergit/a0-bluesky",
+      "commit": "dc77c1a67693ba4f3595b7c4b7791c5ae627f9a3",
+      "sha256": "715b516cccb6900b342557e30fdd077926149628c8516f94630c30429641c470",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/automated_hv.sh:58; shell at hooks.py:7; secret at helpers/bluesky_auth.py:134; net at initialize.py:37; hosts bsky.social, public.api.bsky.app., not-an-at-uri.com, github.com"
+    },
+    {
+      "id": "browser_model_override",
+      "name": "Browser Model Override",
+      "source": "https://github.com/jedruch/a0-browser-model-override",
+      "commit": "c4e89a574d6bbd19bb51aad5f454078295762d7f",
+      "sha256": "4098c56820c915e784b4bf67270511229c6ac5f2f00568f53fd66d4e42774330",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "browser_session_sync",
+      "name": "Browser Session Sync",
+      "source": "https://github.com/Omni-NexusAI/browser_session_sync",
+      "commit": "cecc69b44aaed848ddf25e6103d2bc926c7a4ec1",
+      "sha256": "1360e6915c03f81bc4bb0d2921f3f5ab6bf06ed84df9daa11f1f77c173c492a8",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/session_sync.py:925; net at tests/test_native_persistence.py:43; hosts fixture.test, native.test, other.test, ctx.test"
+    },
+    {
+      "id": "camofox_browser",
+      "name": "CamoFox Browser",
+      "source": "https://github.com/a0-community-plugins/camofox-plugin",
+      "commit": "5228a4eccf12b694b3ec3c2937116df665f141fb",
+      "sha256": "cc7381f9e33e56c997db57bead8ff4b66e56fa9c4f506b9a1a5fc48c5e9eb216",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at execute.py:126; shell at execute.py:9; secret at execute.py:297; net at execute.py:190; hosts github.com, www.w3.org"
+    },
+    {
+      "id": "chat_archive",
+      "name": "Chat Archive",
+      "source": "https://github.com/mbradaschia/a0-chat-archive",
+      "commit": "b364221bb169451cd76dcc1b8e5f0c6e93434eb8",
+      "sha256": "5e35b4179fe084f5b5acb5cdb145a229e7d8b84453323f63c4c076a8f247a81c",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "chat_comments",
+      "name": "Chat Comments",
+      "source": "https://github.com/agent-zero-plugins/agent-zero-plugin-chat-comments",
+      "commit": "68102f0018155bad7bb0c8445ccfb73f1135275e",
+      "sha256": "3a6ea10e29f936657803f93c0229c17cd4f3a814f432b9b5d993153d803d13ca",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "chat_export",
+      "name": "Chat Export",
+      "source": "https://github.com/guyjames/a0-chat-export",
+      "commit": "279fabac74b4e55714cabadfa625c88113e5c3e3",
+      "sha256": "bdf7d40c11ffab9ada38be739eba737e667109adc6fbdb775f7b70233a638971",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at api/export_chat.py:7; net at extensions/webui/chat-input-bottom-actions-start/export-button.html:20; hosts www.w3.org"
+    },
+    {
+      "id": "chat_jumper",
+      "name": "Chat Jumper",
+      "source": "https://github.com/glatinone/chat-jumper",
+      "commit": "f1174d189291453c2fba2b74ba2574865c287242",
+      "sha256": "204d7e537533a5f0692d14d00378824206ef089d32438c9ac0857a72148dce0d",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "chat_rename",
+      "name": "Chat Rename",
+      "source": "https://github.com/3clyp50/a0_chat_rename",
+      "commit": "f861e4d9129d369b0d2b174afdeac73b7d0db1d1",
+      "sha256": "d0f1d8e56977ae76644d902916b70d3cbacf55dea465bd9f25a7edba0d156354",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "chat_search",
+      "name": "Chat Search",
+      "source": "https://github.com/bdunn77/a0-chat-search",
+      "commit": "d507a6e182ee3306dab7a2525810bdb2acfdb017",
+      "sha256": "4d6dec98faa1cb963ca31420073eaf02b451d762dd1272c54c01db61292f0ce7",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "files at helpers/search.py:145"
+    },
+    {
+      "id": "chat_sort_recent",
+      "name": "Chat Sort Recent",
+      "source": "https://github.com/branislav-remen/chat_sort_recent",
+      "commit": "3e1b0973d50cdc0780bec850ff2942c51acf186d",
+      "sha256": "2b9e7052a5405c1e51160c56020b7ce23cfd82a4fe571a5aad6c68cedda29928",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "chat_status_lights",
+      "name": "Chat Status Lights",
+      "source": "https://github.com/glatinone/chat-status-lights",
+      "commit": "ae15dbc5f99ebe11f3a8b0992df88aed23a592a6",
+      "sha256": "21f82f2ed8fca425b7e74c7302d04cd1cb7a5553ae594e0ef39150f9c8615172",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "chat_status_marklet",
+      "name": "Chat Status Marklet",
+      "source": "https://github.com/mbradaschia/a0-chat-status-marklet",
+      "commit": "7dce2643788b072ed7df1fe05b55e9e0e250e083",
+      "sha256": "dc25c3bbccd254e4e8b88593d1925f67a6be248ca9073c50239c45e60637daf0",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "ciq_audit_trail",
+      "name": "Audit Trail",
+      "source": "https://github.com/Animus-Systems/agent0-plugin-audit-trail",
+      "commit": "6d086bdcfa1d68463a52741a9aae3e4dd2908627",
+      "sha256": "ea203a383fb84d8698f7384357f561b79385f32b9283b021ff8bfbaafa26d264",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at webui/audit-store.js:127"
+    },
+    {
+      "id": "claude_tool_bridge",
+      "name": "Claude Tool Bridge",
+      "source": "https://github.com/spcdatapro/claude-tool-bridge",
+      "commit": "da0e939d7a154188bcd55a6047925e807557641b",
+      "sha256": "f3ac8593d7832dc8697098973c0787cd32f1dcc8be6f8b3dd623426aead2a87c",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at helpers/bridge.py:1"
+    },
+    {
+      "id": "clawprint",
+      "name": "Clawprint",
+      "source": "https://github.com/cairn-agent/agentzero-plugin-clawprint",
+      "commit": "188ee500f94e1f0953cb837a8bc35af1b9b24804",
+      "sha256": "85fb5af421c5629eceb0e4aaf7045d185f41e255383b7f08ed7ef42ff2f6804d",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/client.py:39; net at helpers/client.py:9; hosts clawprint.org"
+    },
+    {
+      "id": "clock_24h",
+      "name": "24H Clock",
+      "source": "https://github.com/jphermans/a0-plugin-clock-24h",
+      "commit": "44842bc2fc0edb1e5bc4b777357ab9a4b5734ab0",
+      "sha256": "a1c4e48c6990eae6cfd1fd79577053d22bb3ed4a9be4ae9edd2cd0dc09510a76",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "command_palette",
+      "name": "Command Palette",
+      "source": "https://github.com/TerminallyLazy/command-palette-agent-zero",
+      "commit": "601f0ece353db57b5907a69f77cf5e2992539bcb",
+      "sha256": "f4ce0a2e8f2ee084d657099ae7a7bd3ebc3becc79cde54eea3fa80018ad63799",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at webui/command-palette-store.js:179"
+    },
+    {
+      "id": "context_indicator",
+      "name": "Context Window Indicator",
+      "source": "https://github.com/nibaldox/context_indicator",
+      "commit": "0fd87ef4e15d35b271fd4d9eb49b540e4edcc8cf",
+      "sha256": "4b061ea8e228e0d2aadd3e495688239e2d30ca8fbb5e71f46814bb25e948bca3",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "custom_providers",
+      "name": "Custom Providers",
+      "source": "https://github.com/GreifMax/a0-custom-providers",
+      "commit": "19131ffc138b5ee5040af499f068ad24585342fe",
+      "sha256": "0432ce28b9e043a47ebbe147a3eb2762b708afb937b1a934e08441c5c71f3bb8",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at api/custom_providers.py:101; net at api/custom_providers.py:225; files at api/custom_providers.py:59; hosts nano-gpt.com"
+    },
+    {
+      "id": "custom_space_agent_url",
+      "name": "Custom Space Agent URL",
+      "source": "https://github.com/schmidt-silas/custom_space_agent_url",
+      "commit": "a8b99812dc5cb1e0c90812310230504a472f3911",
+      "sha256": "69663cf8820463390b5753cd038978f5b8c17401806b2f03b3c9ed1c979a3b63",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at hooks.py:46; net at hooks.py:7; files at hooks.py:24; hosts space-agent.ai"
+    },
+    {
+      "id": "deepseek_credit_monitor",
+      "name": "DeepSeek Credit Monitor",
+      "source": "https://github.com/jphermans/deepseek-credit-monitor",
+      "commit": "31a90a59d2b7f20c71e33793e9ab0dac8345be38",
+      "sha256": "6a62fbf16f4ee60ec5bd09ccb81205f3b70af23f7edb8d929854a9f3f4906b35",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/state.py:99; net at hooks.py:102; hosts api-docs.deepseek.com, api.deepseek.com, platform.deepseek.com"
+    },
+    {
+      "id": "diff_visualizer",
+      "name": "DiffVisualizer",
+      "source": "https://github.com/agent-zero-plugins/agent-zero-plugin-diff-visualizer",
+      "commit": "ad0d72dd7333804bc5abe6568bd5ceb645d7d911",
+      "sha256": "d146bcd244ccb6348de6bf1ba5810d4e3d76dece176e3b3039298274f8368b3f",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at tests/conftest.py:35; net at extensions/webui/sidebar-end/diff-renderer.html:11; hosts cdn.jsdelivr.net"
+    },
+    {
+      "id": "discord_a0",
+      "name": "Discord A0",
+      "source": "https://github.com/3clyp50/discord-a0",
+      "commit": "8a0ae4cdd412549331946241fb12ade6a92964eb",
+      "sha256": "afadfc11f5ae2a873bb3158e019478c6d715c271de83f35b7b4512badf9a5b0b",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/regression_test.sh:54; shell at hooks.py:8; secret at hooks.py:137; net at initialize.py:34; hosts discord.com, github.com"
+    },
+    {
+      "id": "docker_terminal",
+      "name": "Docker Terminal",
+      "source": "https://github.com/3clyp50/docker_terminal",
+      "commit": "05d37f3b549b3f80ae8d89a6f863ca220fcf9297",
+      "sha256": "11984f8b8c412661678e311e71f585f9af68aa8abc6d1efe029dc2106f059c8f",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/session_runtime.py:15; secret at helpers/session_runtime.py:91; net at helpers/session_runtime.py:624; hosts cdn.jsdelivr.net, www.w3.org"
+    },
+    {
+      "id": "doom_player",
+      "name": "Doom Player",
+      "source": "https://github.com/a0-community-plugins/doom_player",
+      "commit": "7d21f454a791baacc13dfb8e33c946e7288efd4e",
+      "sha256": "a78ab671c6fe9292aed3461a822c01114ff5276b7924a5650114f951e526070b",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at execute.py:15; net at execute.py:6; hosts cdn.dos.zone, v8.js-dos.com"
+    },
+    {
+      "id": "email_companion",
+      "name": "E-Mail Companion",
+      "source": "https://github.com/Jehu/email-companion",
+      "commit": "eb31c702424943fe7b6d1566e4fae33681986b88",
+      "sha256": "50dc73d06d3f491247c9f4dacdf512a7fff2beb261b1ded9a82de48e4eaf94c8",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:2; secret at scripts/himalaya_wrapper.py:29; net at tests/test_himalaya_wrapper.py:195"
+    },
+    {
+      "id": "evtc_voice_transcriber",
+      "name": "Easy Voice Transcription Caller (EVTC)",
+      "source": "https://github.com/pakgrou-porg/evtc-voice-transcriber",
+      "commit": "c56b6cae714b891c5cbd834cec97e9e4fb7a03e3",
+      "sha256": "25171d31525381f20241449aebad346a62c89798ec7813fce9c412f731134da5",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:5; secret at tests/test_api_client.py:132; net at helpers/api_client.py:130; hosts 10.116.2.56"
+    },
+    {
+      "id": "eye_comfort",
+      "name": "Eye Comfort",
+      "source": "https://github.com/bdunn77/eye_comfort",
+      "commit": "817abae777c476dd6e38498e05e9cea11a22c88b",
+      "sha256": "ac4e13073e0ccf003fbc4767ce3528726caafaef88bf8e118684099871d14b9b",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at webui/eye-comfort-store.js:90"
+    },
+    {
+      "id": "facebook",
+      "name": "Facebook Pages",
+      "source": "https://github.com/spinnakergit/a0-facebook",
+      "commit": "6e2f68968e12b7edd4a50a5fdd8af0cf99820ae0",
+      "sha256": "fdd82065b7694153e488f7a717e9b933f369fe9b9313ba285b799ee8057c6870",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/automated_hv.sh:59; shell at hooks.py:7; secret at helpers/facebook_auth.py:96; net at initialize.py:37; hosts graph.facebook.com, facebook.com, github.com, developers.facebook.com"
+    },
+    {
+      "id": "favorite_chats",
+      "name": "Favorite Chats",
+      "source": "https://github.com/nicolasleao/a0-favorite-chats-plugin",
+      "commit": "499a73d00b65391dab450f8090f5d08df3c865ba",
+      "sha256": "6dceb6051f00a7270901d25e8488f9dc7381f9b118df6db9d19b562422d1af02",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "file_browser_ftps",
+      "name": "File Browser FTPS access",
+      "source": "https://github.com/3clyp50/a0-file-browser-ftps",
+      "commit": "fadb9175b3195cf8d1455a8a88cf1e6824ba9a64",
+      "sha256": "52aafc2e59b2e6fefd9e72cb40dd311f4b7905377437a39cc3c46856c5e88893",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at test_transport.py:7; secret at test_transport.py:72"
+    },
+    {
+      "id": "file_browser_s3",
+      "name": "File Browser S3 access",
+      "source": "https://github.com/3clyp50/a0-file-browser-s3",
+      "commit": "a3351728c156e4457fb4721077d253d09afd9927",
+      "sha256": "7f2699566835a07505efa7c412e386710e7cede31d655a3cff9116611bd38bad",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:2; secret at backend.py:46; net at test_transport.py:56"
+    },
+    {
+      "id": "file_browser_smb",
+      "name": "File Browser SMB 3 for NAS",
+      "source": "https://github.com/3clyp50/a0-file-browser-smb",
+      "commit": "708415f4f75684eb346de24983c5e57db14a05c2",
+      "sha256": "f2657ba05f33839f992c74b971f2e248fd62016dd99238d9778c9248ca2b4a7f",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:2; secret at backend.py:42; files at backend.py:89"
+    },
+    {
+      "id": "file_browser_ssh",
+      "name": "File Browser SSH access",
+      "source": "https://github.com/3clyp50/a0-file-browser-ssh",
+      "commit": "bde587b59aedf749deca6b633b0e7750008c48eb",
+      "sha256": "82c0253a014f128cf77db1a9fdab2710966700e2344b75d0a1c99d694b5b916a",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at backend.py:9; secret at backend.py:97"
+    },
+    {
+      "id": "file_browser_webdav",
+      "name": "File Browser WebDAV access",
+      "source": "https://github.com/3clyp50/a0-file-browser-webdav",
+      "commit": "734166d8789a31f87ba3df7e168799b31d4a816b",
+      "sha256": "13645c61ffce7e9f358d839a9ee974572f6bbce0a65cb7705e8483a0b27c423a",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:2; secret at test_transport.py:76; net at backend.py:1"
+    },
+    {
+      "id": "file_finder",
+      "name": "File Finder",
+      "source": "https://github.com/jhillyerd/agent0-file-finder",
+      "commit": "0dd75f32b7148431350a63ae2deb474714ab5fcd",
+      "sha256": "a8c1fb4bae4ca4c2e388c181f57fb14efbb780b10a54e7346ce4093634976813",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "api/file_search.py:73 walks a directory and refuses paths outside /a0/."
+    },
+    {
+      "id": "fish_audio",
+      "name": "Fish Audio",
+      "source": "https://github.com/TerminallyLazy/a0-fish-audio",
+      "commit": "e981e0e9ec28ca9391e29afd3517f3c210d26808",
+      "sha256": "ecc34ad692d707c8ac874fa10cc23526ae6597e999bd490f015d126bb82d4590",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/client.py:92; net at helpers/client.py:10; hosts api.fish.audio, fish.audio"
+    },
+    {
+      "id": "front_back_burner",
+      "name": "Front & Back Burner",
+      "source": "https://github.com/mypbs/Agent-Zero-Front-Back-Burner-Simple-Todo-List",
+      "commit": "7cc586b7dad115cdfb33251129515b58eac2ca78",
+      "sha256": "0595984b49c25bb966cb54fd7e0a21ba8a82439efffbb5cef1dd05ac01608590",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at webui/burner_store.js:27"
+    },
+    {
+      "id": "fxmacrodata",
+      "name": "FXMacroData",
+      "source": "https://github.com/fxmacrodata/agent-zero-fxmacrodata",
+      "commit": "f2957943f1bc2acdfdbf1866df90fb84fcba94ce",
+      "sha256": "20437bbd35e77339b60c742038b250773cab05658b2ccc547e7f4fa2440da0cc",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at tests/test_native.py:152; secret at helpers/native.py:24; net at tests/test_native.py:28; hosts fxmacrodata.com, api.fxmacrodata.com, mcp.fxmacrodata.com, github.com"
+    },
+    {
+      "id": "ghost_judge",
+      "name": "Ghost Judge",
+      "source": "https://github.com/Kironkeys/ghost-judge",
+      "commit": "efecf058228b73f16459989b0e666a23267058b1",
+      "sha256": "66c8f448640a9987f32fd1c9686d52ff2b5bbf8d727bc864abe3c25cbf235582",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/judge_client.py:57; net at helpers/judge_client.py:9; hosts openrouter.ai, ghost.legacy-compass.net"
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "source": "https://github.com/King0James0/a0-github-plugin",
+      "commit": "74997c54e289089cd0f6b716573da1e46774a763",
+      "sha256": "fb6124ca553121165f90f8ff65791a7ccfd16718ad922a23b66e67b9f77f491e",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/gh_setup.py:30; secret at helpers/gh_setup.py:62; net at helpers/gh_setup.py:32; hosts github.com.helper, api.github.com, github.com, discord.com"
+    },
+    {
+      "id": "gitnexus",
+      "name": "GitNexus",
+      "source": "https://github.com/King0James0/a0-gitnexus-plugin",
+      "commit": "d03bd66b228ad096170d41e979ec54eaca46c10e",
+      "sha256": "8e8802848608e795712cba8840a92f6b2da234e630af4e39341b28de0bd5b7d8",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/reindex.py:26; secret at helpers/reindex.py:50; net at helpers/screencast.py:28"
+    },
+    {
+      "id": "gliner2",
+      "name": "GLiNER2",
+      "source": "https://github.com/a0-community-plugins/gliner2",
+      "commit": "ac5ebedb4fe0c6c903c601d4769cdae25f948d1d",
+      "sha256": "f1afb673a73401d307cfc0be49c1f5863cb846530dd829201ef292959a5a67e8",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:5; secret at helpers/gliner2_client.py:66; net at tests/test_client.py:54"
+    },
+    {
+      "id": "google",
+      "name": "Google Suite",
+      "source": "https://github.com/spinnakergit/a0-google",
+      "commit": "df1df4de7e47ad470fb9b37aadea8bad3baaac06",
+      "sha256": "d94fcbed54c32e8307bee494ae6f849e7ac17e6f4b589ffaf999bff07fe2352a",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/regression_test.sh:53; shell at hooks.py:7; secret at tests/regression_test.sh:49; net at helpers/google_auth.py:64; hosts www.googleapis.com, github.com"
+    },
+    {
+      "id": "graph_memory",
+      "name": "Mnemograph (Graph Memory)",
+      "source": "https://github.com/gdeyoung/mnemograph",
+      "commit": "6a840074ef808f066f95fffdf2c1fd8daa3232f1",
+      "sha256": "5dcc4c4d1a15fc1041f6e0e0422f589154b0f51e2b98add367de14b95ffe376e",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/entity_validator.py:120; net at tools/graph_backfill.py:86; files at helpers/graph_db.py:84; hosts 192.168.1.250"
+    },
+    {
+      "id": "guard_system",
+      "name": "Guard System",
+      "source": "https://github.com/PaoloC68/a0-guard-system",
+      "commit": "2ab4070ad664a0bc7e8a40d1424c24614c3111d9",
+      "sha256": "fb9012d226eb3f080066e0d72b6593b1076cdbeb1f110920cc11bdde77cb5790",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "headroom_compress",
+      "name": "Headroom Context Compression",
+      "source": "https://github.com/emasoudy/headroom-compress-a0",
+      "commit": "28146b83a05c04288aedb7ff92e293b8aa4b710b",
+      "sha256": "181146cc063f3e47a31489c5abe8bd794d43c2596e3b2f06d28054d6006859b7",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at extensions/python/_functions/agent/Agent/prepare_prompt/end/_10_compress.py:246; shell at execute.py:8; net at webui/headroom-store.js:24"
+    },
+    {
+      "id": "heartbeat",
+      "name": "Heartbeat",
+      "source": "https://github.com/a0-community-plugins/heartbeat",
+      "commit": "0e1234aa57889ccd58cacac16f02ee1293b03a5d",
+      "sha256": "74115f1d2ae6a0c4bfedc9da7a4d6e4cf82f61674c9747ee71efdb60eb5c746a",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/constants.py:5"
+    },
+    {
+      "id": "honcho",
+      "name": "Honcho Conversational Memory",
+      "source": "https://github.com/alogotron/a0-plugin-honcho",
+      "commit": "c0103b3adbb9c8d662ff771f6c58c11651afed16",
+      "sha256": "386ef13cfdab95a790eda5585d7e929be898e4180f335fadc62d89c8194dbc3a",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:7; secret at helpers/honcho_helper.py:290; net at api/honcho_status.py:8; hosts api.honcho.dev, mcp.honcho.dev, honcho.local, honcho.internal; Unpinned dependency `honcho-ai>=2.4.0,<3` in requirements.txt."
+    },
+    {
+      "id": "human_approval_gate",
+      "name": "Human Approval Gate",
+      "source": "https://github.com/glatinone/human-approval-gate",
+      "commit": "34d92f4d64352214f35115c9f2944dd65ac47d2c",
+      "sha256": "e42056a3bd4b5c6e3deb4d7437b70ec521db7e1c21cdfb19fd0173e74fa08d56",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at helpers/detector.py:129"
+    },
+    {
+      "id": "human_in_the_loop",
+      "name": "Human in the Loop",
+      "source": "https://github.com/alexveli1/human_in_the_loop",
+      "commit": "5b4111d05f50992c84b637e3b9cd3801a3cf8153",
+      "sha256": "cc526f42a954f82bca912311940db9db5be045a5cc237432fdc41fde417be855",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at webui/hitl_store.js:46"
+    },
+    {
+      "id": "inception_provider",
+      "name": "Inception Labs Provider",
+      "source": "https://github.com/Raleksand/inception_provider",
+      "commit": "2ec7ad1c1efc8af6a6044994034d1a5e02bed581",
+      "sha256": "376dea3d7a4a3b689b3c0a8d0811f174cecde7c10aed41acbbca2e3eed0c48e0",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "instagram",
+      "name": "Instagram Integration",
+      "source": "https://github.com/spinnakergit/a0-instagram",
+      "commit": "b2463f392284974daa53e2490eed5cf9ff12a65b",
+      "sha256": "2e6a833e9b3fada621d721755b858916f02a8ab9ee460d21376c9bd7f154d5a8",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/automated_hv.sh:59; shell at hooks.py:7; secret at api/instagram_config_api.py:57; net at initialize.py:37; files at tests/regression_test.sh:516; hosts graph.facebook.com, graph.instagram.com, instagram.com, www.instagram.com"
+    },
+    {
+      "id": "jev_router",
+      "name": "Jev Router",
+      "source": "https://github.com/twilso24/jev_router",
+      "commit": "3861899fc1255e0d7babd1d80099f078e7630080",
+      "sha256": "3ab1df4c9c50a722ee4fb466a9146ae4ae0d8ee0a12db48bb502a48278549398",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:9; secret at helpers/jev.py:12; net at tests/test_reasoning_effort_wiring.py:60; hosts console.typesafe.ai"
+    },
+    {
+      "id": "karpathy_guidelines",
+      "name": "Karpathy Guidelines",
+      "source": "https://github.com/sendralt/karpathy-guidelines",
+      "commit": "e63e3389979f1df2d8665c56990a95bea7bd4cad",
+      "sha256": "641fb79190b678711e23dd50c82af70103fa4c0c8faae12ff7004f7158f948df",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "kilo_code_gateway",
+      "name": "Kilo Code Gateway",
+      "source": "https://github.com/cstreil/a0-plugin-kilo-code-gateway",
+      "commit": "f7711d7596e5e835713e5daecf5b81254698bfb1",
+      "sha256": "1bcdae9cc14d2d68159d35a7d3a8d915237bde386026e12d8ddc41fc2157269d",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "kimi_code",
+      "name": "Kimi Code",
+      "source": "https://github.com/cstreil/a0-plugin-kimi-code",
+      "commit": "20cf22c8f35839702ff4283d920c333e5bed7543",
+      "sha256": "fcd95421d9c141ba704e92d0b338c3ac7b8b6a7abfa6fd51222dfd3095f52c9e",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "knowledge_upload",
+      "name": "Knowledge Upload",
+      "source": "https://github.com/mbradaschia/a0-knowledge-upload",
+      "commit": "ed44cd0bf4279c63f27b8503f6cd65dad2d6bec2",
+      "sha256": "24eba1ee23c07bc76b6b370e0e98ac33f4f5f6e07f45254d76773d90498603c1",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at extensions/webui/chat-input-bottom-actions-end/knowledge-button.html:10; hosts www.w3.org"
+    },
+    {
+      "id": "kokoro_onnx_tts",
+      "name": "Kokoro ONNX TTS",
+      "source": "https://github.com/Jehu/a0-kokoro-onnx-tts",
+      "commit": "c5e6ae8c5e766ab68d8127da8278a0d04a3a617c",
+      "sha256": "369aa3375446f1455fcf8720fb8832210b7420d0ca34f12c9f8e9db51716c294",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at execute.py:5; net at helpers/runtime.py:12; hosts huggingface.co; Unpinned dependency `kokoro-onnx>=0.5.0` in requirements.txt."
+    },
+    {
+      "id": "kurultai_people",
+      "name": "Kurultai Memory",
+      "source": "https://github.com/duketopceo/kurultai_people",
+      "commit": "01ecf2f8cc9c7915c0c33a0c5195e64d10b9db94",
+      "sha256": "141c7aa1a372ec35230b9e6a2aba0232da39d7094dd285908a3df8fd4804527e",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/client.py:31; net at helpers/http_util.py:8"
+    },
+    {
+      "id": "ladybug_memory",
+      "name": "Ladybug Memory",
+      "source": "https://github.com/3clyp50/ladybug_memory",
+      "commit": "0984686fed06e024175bf954160c6cced624d5cc",
+      "sha256": "6008cb7dd69eacaabb5e8b6f49943fea2f9a9291c03cbd92a775c8e40d67b131",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at helpers/ladybug_memory.py:86; shell at hooks.py:6; net at webui/ladybug-memory-dashboard-store.js:13; hosts esm.sh"
+    },
+    {
+      "id": "langfuse_observability",
+      "name": "Observability",
+      "source": "https://github.com/a0-community-plugins/langfuse-observability",
+      "commit": "9005070f8133a521d7589ae21a4f8bf63cee83a4",
+      "sha256": "c685ed0f359584b240ea5bd3888c231e7466fea6d73abacf97ecee7a75cc3da5",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at langfuse_helpers/langfuse_helper.py:5; secret at langfuse_helpers/langfuse_helper.py:83; net at api/langfuse_test.py:21; hosts us.cloud.langfuse.com, cdn.jsdelivr.net; Unpinned dependency `langfuse` in requirements.txt."
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "source": "https://github.com/a0-community-plugins/linear.git",
+      "commit": "345baf1a5c0c186fdae87392c69da5bee5aea4cd",
+      "sha256": "c40b6b798dad0af35d13472fb1f46747c53f1735c0c3c6b08dab88492a3bed82",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/linear_client.py:20; net at helpers/linear_client.py:1; hosts api.linear.app, linear.app"
+    },
+    {
+      "id": "linkedin",
+      "name": "LinkedIn",
+      "source": "https://github.com/gshock/a0-linkedin",
+      "commit": "1e093cf008f7ae169d14de89f89d333116520029",
+      "sha256": "5686df8a121936bc637f09b922100f01d5afe9ca7c669d1839f34cecc5939559",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/image_convert.py:5; secret at helpers/linkedin_auth.py:57; net at helpers/config.py:18; hosts api.linkedin.com"
+    },
+    {
+      "id": "llm_cost_tracker",
+      "name": "LLM Cost Tracker",
+      "source": "https://github.com/Jehu/a0-llm-cost-tracker",
+      "commit": "55b7d2cfacf58291692bd61806dbf5d1a1c7b34e",
+      "sha256": "f9b7b897adb6cfae44c8ea0ed408a40c3f83e1b52afd9ec8da0010ee0b624232",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at tests/test_core.py:93; hosts openrouter.ai, api.z.ai, api.openai.com"
+    },
+    {
+      "id": "markdown_memory",
+      "name": "Markdown Memory",
+      "source": "https://github.com/jphermans/markdown-memory",
+      "commit": "a70f58b78ed6e43444d0b99e89e7fa17a6d39d46",
+      "sha256": "824fec5d723ca28f394b1d477b62846dcfeeee7724a1ad5e2b0c75d78ac16ec0",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/search.py:27; net at helpers/search.py:13; hosts ollama.ollama.svc.cluster.local"
+    },
+    {
+      "id": "matrix_chat",
+      "name": "Matrix Chat Integration",
+      "source": "https://github.com/filhote98-bit/a0-matrix-chat",
+      "commit": "b7b1335a3510d2f2018cb9f1c20796f241e6badb",
+      "sha256": "8edbf36681b77d80b26b04586f0fe430977bfceef647a4749919b7a2ed378ed9",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:8; secret at api/matrix_bridge_api.py:56; net at initialize.py:37; hosts matrix.org; Unpinned dependency `matrix-nio>=0.24.0` in requirements.txt."
+    },
+    {
+      "id": "mattpocock_skills",
+      "name": "Matt Pocock Skills",
+      "source": "https://github.com/MarkoSchuetz/a0-mattpocock-skills",
+      "commit": "545f789fdce5fced518f6dc19eef16a9a64107f2",
+      "sha256": "091fc2cbcc6cb90210dcea2a33b5076c43acab8522dd6d1210e1519b90537012",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/upstream.py:15; secret at helpers/upstream.py:71; net at helpers/upstream.py:27; hosts github.com"
+    },
+    {
+      "id": "mcp_agent_access",
+      "name": "MCP Agent Access Control",
+      "source": "https://github.com/mirecekd/a0-mcp_agent_access",
+      "commit": "0dd87e83f21d78e2e766ea86071c246c2feff0e0",
+      "sha256": "fb8e5619a8f2e80e3249e0ba1e778ec64e35f312df60a884ae115bf3fda0826b",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "mech_calendar",
+      "name": "Mech.Calendar",
+      "source": "https://github.com/twilso24/mech_calendar",
+      "commit": "4c6678c2f25cfd94d39228c3c57d03fd5151a6b0",
+      "sha256": "226889334ea50714215191c1d8ac89cfc0f65e5f066cc63dc1befc68b98c72f8",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at webui/calendar.html:1339; net at webui/calendar.html:8; hosts fonts.googleapis.com"
+    },
+    {
+      "id": "memex",
+      "name": "Memex",
+      "source": "https://github.com/keyboardstaff/memex",
+      "commit": "d424b9b5f422f1d4cad32d5d94229d3169e61dde",
+      "sha256": "fef4f1e9cbfa29003ad9eda299f70bcaca9679e84635ac544bce0121a005c705",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "memory_hardening",
+      "name": "Memory Hardening",
+      "source": "https://github.com/Olszalsik/a0-memory-hardening",
+      "commit": "5bde1c3cde7792c3004c5c578f9976d49fd42123",
+      "sha256": "e56498331326d7acbeb3cec8fc069e26db07bad08fd0e2e06d5dee755d2daec1",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at helpers/coroutine_guard.py:20; files at helpers/faiss_health.py:18"
+    },
+    {
+      "id": "misformat_guard",
+      "name": "Misformat Guard",
+      "source": "https://github.com/Olszalsik/a0-misformat-guard",
+      "commit": "d9263985c135c29de9a09b2762523b3c77a59b30",
+      "sha256": "f0ee4bf0aa3412a45dcc956a4c07634053529556b89c8d3de38ed2f2968548f4",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at tests/test_cascade_utility_repair.py:34"
+    },
+    {
+      "id": "mixroute_gateway",
+      "name": "MixRoute Gateway",
+      "source": "https://github.com/revworxai/mixroute_gateway",
+      "commit": "2a2eeadd69f6b693f7f3ea23bee6a2f19a0d343d",
+      "sha256": "d9bdc21274a394f7f2bb406035672f1af1f4c120590db7711bfa8966650d56dc",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at api/credits.py:137; net at helpers/console_client.py:29; hosts api.mixroute.ai"
+    },
+    {
+      "id": "mobile_apps",
+      "name": "Mobile Apps",
+      "source": "https://github.com/TerminallyLazy/a0-mobile-apps",
+      "commit": "30e099611bf1f994d600a86ec9269484cb85063f",
+      "sha256": "939e30fda8114113b3efa777e6778452e01f49afeab2e443e07a817e8525cafc",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at tests/connection.test.mjs:14; net at tests/connection.test.mjs:6; hosts testflight.apple.com, terminallylazy.github.io, github.com"
+    },
+    {
+      "id": "multi_preset_manager",
+      "name": "Multi-Preset Manager",
+      "source": "https://github.com/spcdatapro/multi-preset-manager",
+      "commit": "203f435898d4f810c71f377b9f59ac070ce1abbe",
+      "sha256": "0e87c6906e9b10a9340c04a1f6f9444c068afb78cc924091b24df37cf2ddf4ae",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/presets.py:62; net at tests/mpr_samples.py:33; files at helpers/backups.py:119"
+    },
+    {
+      "id": "multi_project_manager",
+      "name": "Multi-Project Manager",
+      "source": "https://github.com/spcdatapro/multi-project-manager",
+      "commit": "f8571c08f4a6de3935ac1adbef19aa4114d11f0f",
+      "sha256": "0b5a36bb894ac173b04509751d74d47e37fe428be4a72b9a3f4c11d4eff93cb3",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at tests/test_api.py:84; net at tests/test_duplicate.py:21; files at helpers/backups.py:117"
+    },
+    {
+      "id": "music_generation",
+      "name": "Music Generation",
+      "source": "https://github.com/Mustard5/music_generation",
+      "commit": "8d226846b81b8a4af57692aaf654b04489ede711",
+      "sha256": "dbe652147f21070a2a123625e7fb9edae3533d7c0d2eefb357e9b360b370ee66",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at skills/music-generation/scripts/lyria-gen.py:213; net at skills/music-generation/scripts/lyria-gen.py:110; hosts openrouter.ai"
+    },
+    {
+      "id": "notebooklm",
+      "name": "NotebookLM",
+      "source": "https://github.com/mbradaschia/notebooklm",
+      "commit": "faf1cb05e624bf5fea2c20c24f960d2c7e43ea4b",
+      "sha256": "b147b40d2cd3de42518bc24cca1b91f1ce01b27e996bc852104ffd08f950a0a4",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at webui/notebooklm-modal.html:38; shell at execute.py:14; secret at helpers/cli.py:195; net at execute.py:249; files at helpers/cli.py:140; hosts github.com, notebooklm.google.com, www.w3.org"
+    },
+    {
+      "id": "notification_logs",
+      "name": "Notification Logs",
+      "source": "https://github.com/3clyp50/a0-notification-logs",
+      "commit": "52234089d5162bb4546931ad3e3e4d7d7f2bbd59",
+      "sha256": "4a650f47eb4839e351df1e714687776dfc265594c5da4978aedd9d77e2b8738e",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at tests/test_logs.py:12; net at tests/test_logs.py:71; hosts logs.test, unexpected.test"
+    },
+    {
+      "id": "obsidian",
+      "name": "Obsidian",
+      "source": "https://github.com/King0James0/a0-obsidian-plugin",
+      "commit": "8fb42eec6ac24e6d5dabf01b9c1ef4c5b9d64f6e",
+      "sha256": "626b6ec3dfdcdb01fda87767588f901a1d63fb3998f48ed9057c32bcdc679e50",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "eval at tests/test_setup_security.py:66; shell at helpers/screencast.py:25; secret at helpers/setup.py:59; net at helpers/screencast.py:27; hosts api.github.com, github.com"
+    },
+    {
+      "id": "omaseal",
+      "name": "OmaSeal Secrets",
+      "source": "https://github.com/duketopceo/a0-plugin-omaseal",
+      "commit": "931bde143554346159b8ca0442e4017e5d4833c6",
+      "sha256": "0b87b3ec784ad5b8d8f4d8cc2d2ece69a2373d1f67bc4d5e9c87ff5a8ad59455",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/test_review_fixes.py:158; shell at hooks.py:5; secret at helpers/resolve.py:176"
+    },
+    {
+      "id": "omniroute",
+      "name": "OmniRoute AI Gateway",
+      "source": "https://github.com/Olszalsik/a0-omniroute",
+      "commit": "e95f7efa9977c3c686899360ad86f1913c1bdb83",
+      "sha256": "a4035befd3c77250fcd4c34defc0a45ea5d94774507d472f3cea8fe1f16758ec",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at hooks.py:98; shell at tests/smoke.py:42; secret at api/combos.py:79; net at execute.py:90; files at tests/smoke.py:336; hosts raw.githubusercontent.com, 192.168.1.7, localtest.me, www.docker.com"
+    },
+    {
+      "id": "open_brain",
+      "name": "Open Brain",
+      "source": "https://github.com/spinnakergit/a0-open-brain",
+      "commit": "974ecabbe5978ae238f93d605e343afce61db5b2",
+      "sha256": "f1eef4bc7d0e170b4b160fbc127e7c03323d0c56afb2597639d97d334044d857",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/regression_test.sh:51; shell at hooks.py:8; secret at tests/regression_test.sh:47; net at hooks.py:68; hosts github.com, openrouter.ai, supabase.com, yourproject.supabase.co"
+    },
+    {
+      "id": "open_notebook",
+      "name": "Open Notebook",
+      "source": "https://github.com/twilso24/open_notebook_agent_zero",
+      "commit": "3025820f3e01b99e080ff1a1b84dd6df0a184dff",
+      "sha256": "914cb6739e03864d9cf558379c0448a24065b3f13504aeef2096439bc4763dee",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at hooks.py:69; shell at hooks.py:10; secret at config.py:27; net at client.py:4; Unpinned dependency `httpx>=0.24.0` in requirements.txt."
+    },
+    {
+      "id": "openrouter_credit_monitor",
+      "name": "OpenRouter Credit Monitor",
+      "source": "https://github.com/jphermans/openrouter-credit-monitor",
+      "commit": "6ed67b274318cc0b5df7edd5efcaf4e17f27abc2",
+      "sha256": "0f490057a2a7d712c62711546b861a14dac59fc121490c6015481c9ea9b4b1da",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/state.py:95; net at hooks.py:98; hosts openrouter.ai"
+    },
+    {
+      "id": "openrouter_usage",
+      "name": "OpenRouter Usage",
+      "source": "https://github.com/duketopceo/openrouter_usage",
+      "commit": "cbece71840a8ed902c68117d673b09619df9b214",
+      "sha256": "c59d8ea1c34fc7b13978fe0d67bce9f2cdf16fc79d11fb84c7fc0b7523aa6bb0",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at engine/api.py:19; hosts openrouter.ai"
+    },
+    {
+      "id": "oscar_aim",
+      "name": "OSCAR Gateway",
+      "source": "https://github.com/TerminallyLazy/oscar_aim",
+      "commit": "965bac78be3098ee9ed8eb9884b1be92b4e30ec0",
+      "sha256": "e3e0c237fec18673a3b4045e435036ece5994d98b4fcf274f99b81573a12bbd5",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "eval at tests/test_webui_contract.py:344; shell at tests/test_capture_redaction.py:6; secret at api/accounts.py:138; net at helpers/storage.py:266"
+    },
+    {
+      "id": "paperclip_zero",
+      "name": "Paperclip Zero",
+      "source": "https://github.com/a0-community-plugins/paperclip_zero",
+      "commit": "f8c81ab171bcca1d6ab7f058abb654aafc3719c0",
+      "sha256": "5c7b0ba303bb318f868b34983b9a6ca8e8ccd23cab6689121c5d8ef3ad7b71a6",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/runtime.py:386; net at webui/dashboard.html:11; hosts cdn.jsdelivr.net"
+    },
+    {
+      "id": "parallel_swarm",
+      "name": "Parallel Swarm",
+      "source": "https://github.com/up2itnow0822/a0-parallel-swarm-plugin",
+      "commit": "dbbe1bafe40449fe6da04331e20331571c123ad5",
+      "sha256": "aa31613a19d285e2795a169bc70878938c2fbbbc7f60b4b180f590cd99ce6289",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "Unpinned dependency `pytest>=8.0` in requirements-dev.txt."
+    },
+    {
+      "id": "parley",
+      "name": "Parley Chat Integration",
+      "source": "https://github.com/clarkehackworth/a0-agent-parley",
+      "commit": "b03a1bf05db3ed1d2eff507c3329a4e5914bce41",
+      "sha256": "81c66fec19738bb45d450be65575481a5bcaa3575969e9f82dfd55849fd42583",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at execute.py:6; secret at api/status.py:30; net at execute.py:21; hosts slack.com, stoat.lan, discord.com, www.w3.org"
+    },
+    {
+      "id": "phantom_bridge",
+      "name": "Phantom Bridge",
+      "source": "https://github.com/notabotchef/phantom-bridge",
+      "commit": "64711ff7d1c66f50783f9683137747b6d783239d",
+      "sha256": "06055fa484de42d89177b9dcf04a93f8bee391c0c19e178a2b60db0930d28f6f",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at execute.py:100; shell at bridge.py:19; secret at bridge.py:170; net at bridge.py:22; hosts raw.githubusercontent.com, github.com, docs.docker.com, x.com; Unpinned dependency `websockets>=13.1,<17.0` in requirements.txt."
+    },
+    {
+      "id": "plugin_nester",
+      "name": "Plugin Nester",
+      "source": "https://github.com/TerminallyLazy/agent-zero-plugin-nester",
+      "commit": "268613bba0cdfa32a42d6a7b7219646e5fa345ba",
+      "sha256": "db9d883dcedf78d959ac35222b49c8bc2f519c7d2d2bc9272c095a1650dcb3ac",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/nesting.py:26; secret at helpers/nesting.py:921; net at helpers/nesting.py:32; files at helpers/nesting.py:1108; hosts github.com"
+    },
+    {
+      "id": "project_chat_view",
+      "name": "Project Chat View",
+      "source": "https://github.com/a0-community-plugins/project_chat_view",
+      "commit": "d28e9f5debd5344b80d9fed7f4e8febcebd634fe",
+      "sha256": "6eeb106c9c5e82219a2e9e2b6bef8f1703c3b881c2bb584b1255b443c73afd5f",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "project_manager",
+      "name": "Project Manager",
+      "source": "https://github.com/3clyp50/project_manager",
+      "commit": "27328847ac25a8a6c7429a9b64414d9320cefdf7",
+      "sha256": "87be4f9caa991be63eefc2e5b4c3014cf7863d23a4057f583fde0d998242b078",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "pwa_fullscreen",
+      "name": "PWA Fullscreen",
+      "source": "https://github.com/Snoxer/a0-pwa-fullscreen",
+      "commit": "1289a433a0088204b9aea81ec31ff35532907fa7",
+      "sha256": "33a6e62f1927efc3cf9520a792b539a53f29469eda8fca66dfeec548a3e8ab03",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "qmd_memory",
+      "name": "QMD Memory System",
+      "source": "https://github.com/aivismayzaveri/qmd_memory",
+      "commit": "a457eeecdc5a98eeb89a1cf16aa27afe47c7427b",
+      "sha256": "eab9e0bb7f7d1c832db1451f329fe30307e58f79c1a0e75b315060ab4996abcf",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at execute.py:20; secret at execute.py:89; files at execute.py:70"
+    },
+    {
+      "id": "qmd_search",
+      "name": "QMD Search",
+      "source": "https://github.com/a0-community-plugins/qmd_search",
+      "commit": "30093b7605e74c4ec5d23e57d393a80f466f5ff5",
+      "sha256": "b8898aa4b3b03d3c2b8b77c1b6e4cf611932e3f7828de669b1cca84f1d32785e",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at initialize.py:9; secret at helpers/qmd_client.py:46; net at initialize.py:29; hosts nodejs.org"
+    },
+    {
+      "id": "readytrader_forex",
+      "name": "ReadyTrader FOREX",
+      "source": "https://github.com/up2itnow0822/a0-readytrader-forex-plugin",
+      "commit": "48220baf382542ae033b41a91e8c76cc879bd14d",
+      "sha256": "9bc836ce58e64c21d0fb4608c1d86077ab529b5734d07743d15d30558464abd7",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "eval at tests/fake_server.py:52; shell at hooks.py:37; secret at hooks.py:178; net at hooks.py:59; hosts github.com, 169.254.169.254, metadata.google.internal, metadata.azure.com; Unpinned dependency `pytest>=8.0` in requirements-dev.txt."
+    },
+    {
+      "id": "readytrader_stocks",
+      "name": "ReadyTrader Stocks",
+      "source": "https://github.com/up2itnow0822/a0-readytrader-stocks-plugin",
+      "commit": "bdc9f81b0420c9a0aa6ff01d15bbb1fb7fe74ebf",
+      "sha256": "c2e5d8511eddc5de265183b24248ecc2bf6d42f5793c5e8bb5e8f218df61d0d3",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "eval at tests/fake_server.py:52; shell at hooks.py:37; secret at hooks.py:176; net at hooks.py:59; hosts github.com, 169.254.169.254, metadata.google.internal, metadata.azure.com; Unpinned dependency `pytest>=8.0` in requirements-dev.txt."
+    },
+    {
+      "id": "realtime_voice",
+      "name": "Realtime Voice",
+      "source": "https://github.com/NoHara42/a0-realtime-voice",
+      "commit": "4c8b9466c70bed8b1164fea31eb0c1dd3de759da",
+      "sha256": "46a1c1c59e39705da9a4c47859564aa22bbf936d115a7d6efbfd07cffb173af7",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at dev/prepare_live.py:5; secret at api/session.py:39; net at api/session.py:1; hosts api.openai.com"
+    },
+    {
+      "id": "requests_per_day",
+      "name": "Requests per Day",
+      "source": "https://github.com/alxfu/a0-requests-per-day",
+      "commit": "03f9ce2359d27e74828958f4d0625ef1b7b9d706",
+      "sha256": "612eb17fc134bddc7318957c02d2af035d2e6d2ebf627383fb2abdaaec6f4cea",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at extensions/python/banners/requests_banner.py:8"
+    },
+    {
+      "id": "requesty",
+      "name": "A0 Privacy Suite - Model Gateway",
+      "source": "https://github.com/mgr-de/a0-requesty-privacy-guard",
+      "commit": "c9f82754e48a902153c81a3883a9ddc675d402f3",
+      "sha256": "c8ac6e3d0efbf5d780b2207d0e97083fffb89b5d5a16a311940b30ffacf609e2",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/preset_status.py:11; net at helpers/catalog.py:18; hosts router.requesty.ai, router.eu.requesty.ai, router.us.requesty.ai, router.ap.requesty.ai"
+    },
+    {
+      "id": "requesty_privacy_agent",
+      "name": "A0 Privacy Suite - Manager",
+      "source": "https://github.com/mgr-de/a0-requesty-privacy-agent",
+      "commit": "3df6318a4125ac27150d5a3d0f0ffe929c6faa34",
+      "sha256": "a95b38f0f327bd54fe9c3518f875831f1a6c836969098c533b77e11531a1499e",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "eval at tests/test_activation_recovery.py:77; secret at helpers/exception_lifecycle.py:54; net at helpers/dependencies.py:6; hosts github.com, router.eu.requesty.ai, other.test, docs.requesty.ai"
+    },
+    {
+      "id": "resizable_sidebar",
+      "name": "Resizable Sidebar",
+      "source": "https://github.com/nicolasleao/a0-resizable-sidebar-plugin",
+      "commit": "6a25b6769ec1089f03bbfe1ac58046418aa31875",
+      "sha256": "a0f11e994169f67042022ae6000d51a25bb3ca57b432adcb9fe9a0e254d72fe6",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "reviewme",
+      "name": "ReviewMe",
+      "source": "https://github.com/3clyp50/reviewme",
+      "commit": "4665b701ae48315ea9c22d5c2d542fa765106426",
+      "sha256": "394c69179f9359207fd446dec65d2b87da8e4641768975144b9adbe6ba77ec53",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at checker.py:136; net at checker.py:50"
+    },
+    {
+      "id": "rg",
+      "name": "Ripgrep Search",
+      "source": "https://github.com/linkliti/a0-plugin-rg",
+      "commit": "66e6d6ddf6ef115985ac60a2c1f79bb56c36b010",
+      "sha256": "1f03c6ffae66c81b9e205713392b47b7a47aa56c8b56b02dad5563da8e371889",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at tools/rg.py:4; net at webui/config.html:102"
+    },
+    {
+      "id": "rlm",
+      "name": "RLM",
+      "source": "https://github.com/a0-community-plugins/rlm",
+      "commit": "acc9b9325905a13aa22cb5e15500438685a5f2c9",
+      "sha256": "a9f0ade31780effc2cc3a5bcb4b11ca2d4410b0869a6eb9bba48a472e248099a",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/bootstrap.py:8; secret at helpers/bootstrap.py:82; net at helpers/bootstrap.py:16; hosts github.com"
+    },
+    {
+      "id": "rrsi",
+      "name": "RRSI",
+      "source": "https://github.com/TerminallyLazy/agent-zero-rrsi",
+      "commit": "22e275e9b842d3fc80609255b152584d26ba8419",
+      "sha256": "9f7df9db3b378e2393b16628501d7ae54aa6cd25e14b7f5986850c36c00b5082",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at api/images.py:7; secret at helpers/broker.py:213; net at helpers/broker.py:321"
+    },
+    {
+      "id": "rule_enforcer",
+      "name": "Rule Enforcer",
+      "source": "https://github.com/wgnr-ai/a0-plugin-rule-enforcer",
+      "commit": "13f2370efe23bff3b5bf30aaa2a0197a1fecc8ae",
+      "sha256": "7d2eeef600f27417adb79252b777729b3d938c345e06baa9594281e674cf13f1",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "runtime_cache",
+      "name": "Runtime Cache",
+      "source": "https://github.com/linkliti/a0-plugin-runtime_cache",
+      "commit": "3614546aee129e0b0d4cce7cbd2e48049efd31ca",
+      "sha256": "be5d894f8fd741e66df7c5d4414fbe7944dbfc07648d2c16cc6941f187d9e96b",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at helpers/files_memo.py:99; files at helpers/store.py:55"
+    },
+    {
+      "id": "sam_mesh",
+      "name": "SAM Mesh",
+      "source": "https://github.com/TerminallyLazy/a0-sam-mesh",
+      "commit": "5674cbb7414d3bcc59be029058253e4d25533ab3",
+      "sha256": "8d36c4ff0769f2c9cf32e53e3ae7951c5a5b41b028d0a3a1beeff372204e9b7d",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/managed_node.py:14; secret at helpers/config.py:305; net at helpers/config.py:691; files at helpers/sovereign.py:223; hosts mesh.sam.alt, embassy.invalid, github.com, caller.invalid; Unpinned dependency `httpx>=0.28.1,<0.29` in requirements.txt."
+    },
+    {
+      "id": "selectable_theme",
+      "name": "Selectable Theme",
+      "source": "https://github.com/3clyp50/selectable_theme",
+      "commit": "f8fe897bf6a44c706004b7d833b2c9c8de3a7238",
+      "sha256": "cd42219e96d576785ab6d4de0391d72fb2a7f6c1f17302a7ce3f58ccc93b9a1d",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "sentrysearch",
+      "name": "SentrySearch",
+      "source": "https://github.com/3clyp50/a0_sentrysearch",
+      "commit": "21ca126d04349c158397de150ace3b4f9a5dc232",
+      "sha256": "32566c74ef8a7c5368b729b13aa3785bb63c54726fc0a2a8af88e30d7ad8aecb",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:7; secret at sentrysearch/cli.py:327; net at sentrysearch/cli.py:333; files at sentrysearch/chunker.py:272; hosts aistudio.google.com, github.com, help.aliyun.com"
+    },
+    {
+      "id": "seq_logs",
+      "name": "Seq Logs",
+      "source": "https://github.com/wendallmartin/AgentZero_Seq_Plugin",
+      "commit": "edf1625bf6407f50c8b034c2ddc827ee117b5666",
+      "sha256": "5a83cdb2410498cf5d138cbdd5e0c7bf991b0a65afc94e2f33394b44ae7c9803",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at tools/fetch_seq_logs.py:61; net at helpers/seq_client.py:27; hosts seq.local"
+    },
+    {
+      "id": "share_chat",
+      "name": "Share Chat",
+      "source": "https://github.com/agent-zero-plugins/agent-zero-plugin-share-chat",
+      "commit": "9992473855b76ee0153db4fe11f058a02c12378c",
+      "sha256": "15963b36c62a864507479baa4c6994a83b685cf21a432e267f1c0232b5311e7e",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "signal",
+      "name": "Signal Integration",
+      "source": "https://github.com/spinnakergit/a0-signal",
+      "commit": "1992a1abe930e6b74175af77d4830362ba7e9f76",
+      "sha256": "3d43160a2634d10e6710d715297957718bb53bb06e4a0edb79877b86d1193769",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/regression_test.sh:53; shell at hooks.py:7; secret at run_signal_bridge.py:49; net at initialize.py:41; hosts github.com"
+    },
+    {
+      "id": "skill_slash_commands",
+      "name": "Skill Slash Commands",
+      "source": "https://github.com/Jehu/a0-skills-slash-command",
+      "commit": "5d72c6a553178df95872b48b4445066f3300b944",
+      "sha256": "92ca65f49d3d76440dab18517a04d6dbf87a52b091534f71f7b576c5c40236b1",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "skill_synthesizer",
+      "name": "Skill Synthesizer",
+      "source": "https://github.com/a0-community-plugins/skill_synthesizer",
+      "commit": "1a269999b6e70ecdafc622e30f8e953587442749",
+      "sha256": "3f851afffa641bb469db51d059087c514c8319c9ecb6a1db4c92153b8846fcee",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "skillopt_native",
+      "name": "SkillOpt Native",
+      "source": "https://github.com/TerminallyLazy/a0-skillopt-native",
+      "commit": "969fedea7f83b69377d8102d4b471d8457acccb7",
+      "sha256": "202f1f6f63b6c777a70bd025a843f0f8b17b9595363f421f6c0f2d2143f4a5ae",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at helpers/core/utils/json_utils.py:234; shell at helpers/sleep/backend.py:28; secret at helpers/runs.py:52; net at tests/test_parameter_repairs.py:23; files at tests/upstream/test_sleep_adopt_skill_subset.py:390; hosts acct.blob.core.windows.net"
+    },
+    {
+      "id": "skills_finder",
+      "name": "Skills Finder",
+      "source": "https://github.com/a0-community-plugins/skills-finder",
+      "commit": "3e18de38bac976134dd3010a281aee14639252b1",
+      "sha256": "e5cf73913aaa1f07360e1725ac696cc1f9daffb7b60017463896662bb1f87d3b",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at api/skills_api.py:73; net at api/skills_api.py:71; hosts skills.sh, raw.githubusercontent.com, api.github.com, github.com"
+    },
+    {
+      "id": "slack",
+      "name": "Slack Integration",
+      "source": "https://github.com/spinnakergit/a0-slack",
+      "commit": "672e77373cdeff7c46cdb0b1d0f26b2191bf07ca",
+      "sha256": "0ecb65aa813beed71131d44e934170a7fae587613c990775ac0ef1c7888dd4fc",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/regression_test.sh:53; shell at hooks.py:7; secret at api/slack_bridge_api.py:48; net at initialize.py:37; files at tests/regression_test.sh:537; hosts github.com"
+    },
+    {
+      "id": "slash_shortcuts",
+      "name": "Shortcuts",
+      "source": "https://github.com/walodayeet/Shortcuts",
+      "commit": "c152bc279a683cc7a6e552b3b12dccb583deed9d",
+      "sha256": "ba06d03dd74914e361bea5988f6afbcd79f0557524528da4ae1c17eed255916f",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:5; secret at webui/slash-shortcuts-store.js:576; net at webui/slash-shortcuts-store.js:34"
+    },
+    {
+      "id": "social_manager",
+      "name": "Social Media Manager",
+      "source": "https://github.com/spinnakergit/a0-social-manager",
+      "commit": "0027e1b3aff5887d582e39632c103fc31d766d41",
+      "sha256": "320b25595ebfe08891f630280d0e8b6527caaba18ead07fe1e9d0bc3acb1b12c",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/automated_hv.sh:59; shell at hooks.py:8; secret at tests/automated_hv.sh:55; net at tests/automated_hv.sh:12; hosts github.com"
+    },
+    {
+      "id": "stop_process",
+      "name": "Stop Process",
+      "source": "https://github.com/mbradaschia/a0-stop-process",
+      "commit": "111c246fc6dd0f49ed304725d8b901ac26cef399",
+      "sha256": "8ba114aef7e96b84d31a0bda32457453fc8377f14291b8c374ba8ee0d18bad2d",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at extensions/webui/chat-input-bottom-actions-end/stop-button.html:54; files at api/stop_process.py:93; hosts www.w3.org"
+    },
+    {
+      "id": "superpowers",
+      "name": "Superpowers",
+      "source": "https://github.com/TerminallyLazy/agent-zero-superpowers",
+      "commit": "ac6a9ac8971f3e9b4d17ee292fc5fcf56c4efab1",
+      "sha256": "167db2d7e6d1d906c2eed0ef4847f1034adbb20015496e96c23f3a564e98520e",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:4; secret at skills/brainstorming/scripts/server.cjs:149; net at runtime/provenance.py:13; hosts github.com, primeradiant.com"
+    },
+    {
+      "id": "surplus_intelligence",
+      "name": "Surplus Intelligence",
+      "source": "https://github.com/3clyp50/surplus-intelligence",
+      "commit": "86f51318a5f7a5e77f1e1798848bfca681df828f",
+      "sha256": "c81aafdd622268d7bc6ddde220712601a826700b6b1d008c0f9efc1ae6b45556",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at tests/test_framework.py:79; net at helpers/routing.py:7; hosts api.surplusintelligence.ai, api.anthropic.com, api.openai.com, api.surplusintelligence.ai.evil.test"
+    },
+    {
+      "id": "technocore_signed",
+      "name": "Technocore Signed",
+      "source": "https://github.com/bdunn77/agent-zero-technocore-signed",
+      "commit": "02e8d935d4fdf8b5df75d82cbecf94e53398e9c7",
+      "sha256": "fc543b69ee31d9f22f3998c71bd0cc3cf0f603cafb073db7c21c33d4701a25ee",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at helpers/runtime.py:14; hosts technocore.chat"
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram Integration",
+      "source": "https://github.com/spinnakergit/a0-telegram",
+      "commit": "13abc11a4148efb6d1f91fb9ea5bbabea6a4ef4b",
+      "sha256": "04f4f49481fa6622db0e0dcba51d7ebaf8f391f3bf0b35525c4ac7cf5ca0238d",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/regression_test.sh:53; shell at hooks.py:8; secret at api/telegram_bridge_api.py:53; net at initialize.py:37; hosts api.telegram.org"
+    },
+    {
+      "id": "theme_plugin",
+      "name": "\ud83c\udfa8 Persona: Immersive UI Themes",
+      "source": "https://github.com/AATheBuilder/a0-theme-plugin",
+      "commit": "eb4f4ac32348b66ef0c294e08769f090c3620a53",
+      "sha256": "2912947e0cb69861c91305edb76b0c91bec3313024f4689e07ffbe18609c3dec",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "thread_plus",
+      "name": "Thread+",
+      "source": "https://github.com/3clyp50/a0-thread-plus",
+      "commit": "13f39d94192bfadb82e2890add7850a2d8b1e24c",
+      "sha256": "9a7c29b8e03c7391802cfad45172c082e0876341934ca22410d94c4d1b1b2b69",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "tika_parser",
+      "name": "Tika Document Parser",
+      "source": "https://github.com/amitjaju82/tika_parser",
+      "commit": "a3b2fcc3e30da180299189053610f02f4b9f4b16",
+      "sha256": "e545b5f6e563087612fd3d2a02ab62a8bf28eed0a6a7c43aaf2c1f8906f2e090",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:7; secret at helpers/tika_client.py:63; net at hooks.py:11; hosts ..., 192.168.0.167"
+    },
+    {
+      "id": "todo_list",
+      "name": "Todo List",
+      "source": "https://github.com/Reaperrhs/agent-zero-todo-list",
+      "commit": "888b8c36327972c41a86e9a68a685f6f7c525ded",
+      "sha256": "ef82ec884b05de6b6cba810851cb27ead9ce0d2e5ec7d05356045a7c9063e87a",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at webui/todo-modal.html:413; hosts www.w3.org"
+    },
+    {
+      "id": "total_commander_plugin",
+      "name": "Total Commander",
+      "source": "https://github.com/Watcher23-cool/TC-like-AZ-plugin.git",
+      "commit": "f94eb4bb826ccc1c5e4cda1f618dd35df055e83b",
+      "sha256": "7c324482c11f5fb1f17f5d9ce38386f9333503ec2ac244d12b118247dc1a30f0",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "files at helpers/fs_ops.py:82"
+    },
+    {
+      "id": "tree_ring_memory",
+      "name": "Tree Ring Memory",
+      "source": "https://github.com/TerminallyLazy/tree-ring-memory-agent-zero",
+      "commit": "ae4c8c8cab6f30172eb2fb26c27722f38249b615",
+      "sha256": "1ae8783ef99b8acef99a8db5075d938f5a94da7d8dc3809cbd2e16f95d42875c",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at helpers/cli.py:8; secret at helpers/cli.py:912; net at scripts/stage-v01512-bundled-binaries.sh:22; hosts github.com"
+    },
+    {
+      "id": "tree_sitter",
+      "name": "Tree-sitter Code Intelligence",
+      "source": "https://github.com/a0-community-plugins/tree_sitter",
+      "commit": "278864a9ae24f9429c9ad619a2a37c9e933386f6",
+      "sha256": "44d0097e6f2617229ea6fd9546c9379c83a33146d42fec2d26aea8b9005f4b1f",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:10; secret at tests/test_real_runtime_parsers.py:20; files at helpers/plugin_service.py:358"
+    },
+    {
+      "id": "trustedrouter_provider",
+      "name": "TrustedRouter Provider",
+      "source": "https://github.com/Lore-Hex/agent-zero-trustedrouter",
+      "commit": "7a651b6d300e2cbc0103597f2d3d30f86ed7d189",
+      "sha256": "486cfa874084469ab9d0ed6d8dbd21e3dbaedf851664aa9328abf93a890822a4",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "twitterapiio",
+      "name": "TwitterAPI.io",
+      "source": "https://github.com/protolabs42/twitterapiio",
+      "commit": "a05bc4ecc91ed1de8dc2a0411e63c4943d1a57c5",
+      "sha256": "0f42c012013f761f516ef2aabc9c832f074261260de42fe333ca5227f0bd7ef7",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at extensions/python/message_loop_start/_10_twitterapiio_config.py:17"
+    },
+    {
+      "id": "typesafe_ai",
+      "name": "TypeSafe AI \u00b7 Jev",
+      "source": "https://github.com/3clyp50/a0-typesafe-ai",
+      "commit": "4a9b2b07080282d9bd311f65cad979e2ebb3f812",
+      "sha256": "34660cebb40410e554171c220b53107ad8b147b3656ae32f99ac39993e7001ef",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:6; secret at tests/check_jev.py:81; net at tests/check_jev.py:16; hosts api.typesafe.ai, console.typesafe.ai; Unpinned dependency `pydantic>=2.12.0,<2.14` in requirements.txt."
+    },
+    {
+      "id": "vision_sidecar",
+      "name": "Vision Sidecar",
+      "source": "https://github.com/GreifMax/a0-vision-sidecar",
+      "commit": "d8ceb1009763dc4f943b7720da3258769a90e5d9",
+      "sha256": "5464b2eb0501da510c402b50100eb2e43e5b2e9d27ee6225b870960deff63479",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at scripts/enable_vision_slot.py:20; net at hooks.py:47; hosts github.com"
+    },
+    {
+      "id": "welcome_chats",
+      "name": "Welcome Chats",
+      "source": "https://github.com/3clyp50/welcome_chats",
+      "commit": "cbf413d212cd536c886b1ee496b28a255fb6bdd7",
+      "sha256": "c5890e112c0fd1f6aea3a00aeec231866b7903b61a6b79d5e71fe10e03c8afcb",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "welcome_files",
+      "name": "Welcome Files",
+      "source": "https://github.com/3clyp50/welcome_files",
+      "commit": "bf35e0d692779a127c5065a32c649d0abf5f876a",
+      "sha256": "ab0f02c974d5a8a1ba5bc8ccd548c52b7b313d7d64414f97a881d125a4e09683",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "net at tests/files.test.mjs:12"
+    },
+    {
+      "id": "welcome_notes",
+      "name": "Welcome Notes",
+      "source": "https://github.com/3clyp50/welcome_notes",
+      "commit": "f4df6265f14f6a2bcf116d5061b616e74bbdf759",
+      "sha256": "7e6f7c77909ee71903cf267420b4e9ad3c6438ede2219ccb1beeb6a6bbc30d76",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at webui/notes-store.js:9; net at tests/ui.test.mjs:36"
+    },
+    {
+      "id": "whatsapp_automation",
+      "name": "WhatsApp Automation",
+      "source": "https://github.com/pachuki87/whatsapp-automation",
+      "commit": "23fb915e6f4ace7e15bdf18187b6cf27eb2da0e1",
+      "sha256": "6a295ceeeef2fb732fd8d5bbc767a00d548228e8730ae5ac2488de39cd14c3a5",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "plugin.yaml tells the agent to start Chrome with --no-sandbox against https://web.whatsapp.com."
+    },
+    {
+      "id": "x",
+      "name": "X.com Integration",
+      "source": "https://github.com/spinnakergit/a0-x",
+      "commit": "d766c41ef78b95c5c0be795d0afe72d8532cd8ea",
+      "sha256": "8c8d694bb7b1a0c3c62a16a3655c081b57c88d16fc4784356730fcd0c592f4a8",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/regression_test.sh:53; shell at hooks.py:7; secret at api/x_config_api.py:207; net at initialize.py:37; hosts twitter.com, api.twitter.com, developer.x.com, upload.twitter.com"
+    },
+    {
+      "id": "xiaomi_mimo_token_plan",
+      "name": "Xiaomi MiMo Token Plan",
+      "source": "https://github.com/cstreil/a0-plugin-xiaomi-mimo-token-plan",
+      "commit": "70113e7f60b0bbbdf89bc5df744109f039854b15",
+      "sha256": "85bbe1282446f3c76a3f443324a398f6c6f6b3e30e9607b5fba707ed374961f7",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    },
+    {
+      "id": "yatca",
+      "name": "YATCA - Telegram Connector for Agent Zero",
+      "source": "https://github.com/mirecekd/yatca",
+      "commit": "458e91c3e423d08d6e050600a0d85ace63eb089e",
+      "sha256": "2782b76b4e8d34f8ac3bc526387b8fa2a5d24b1f43b52696a3bb91a742aafdc4",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "shell at hooks.py:7; secret at api/test_connection.py:17; net at tools/telegram_send.py:24; files at helpers/handler.py:180; hosts t.me, yourdomain.com; Unpinned dependency `aiogram>=3.15.0` in requirements.txt."
+    },
+    {
+      "id": "youcom_search",
+      "name": "You.com Search",
+      "source": "https://github.com/brainsparker/a0-youcom-search",
+      "commit": "2f543aaf28d6db8a7fce29e3e63b2d6a916c5f40",
+      "sha256": "701c6d5095a40b6fcdc8d8a6ae8415c4253fb9f8f375567a39b9d7c31e683cef",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "secret at tools/youcom_search.py:22; net at helpers/youcom_client.py:3; hosts api.you.com, ydc-index.io; Unpinned dependency `aiohttp` in dev/requirements-dev.txt."
+    },
+    {
+      "id": "youtube",
+      "name": "YouTube Manager",
+      "source": "https://github.com/spinnakergit/a0-youtube",
+      "commit": "a7c6d579a9e46a26c0fab1e455a7b15face795ad",
+      "sha256": "7de2b4229021060378b82da9684625f3488f3e29431454e5d79d257c5f924bb3",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/automated_hv.sh:54; shell at hooks.py:9; secret at api/youtube_config_api.py:63; net at helpers/sanitize.py:198; hosts www.youtube.com, www.googleapis.com, youtu.be, github.com"
+    },
+    {
+      "id": "youtube_transcribe",
+      "name": "YouTube Transcriber",
+      "source": "https://github.com/spinnakergit/a0-youtube-transcribe",
+      "commit": "9b9210ef76b36b4c908c95a427887bccc7745568",
+      "sha256": "a7483f0692067e25a61f05a2c8f2b4079500cf958679b7ad1b2f5e342362984b",
+      "verdict": "ALLOW-WITH-NOTE",
+      "note": "dl at tests/regression_test.sh:53; shell at hooks.py:7; secret at tests/regression_test.sh:49; net at helpers/youtube_client.py:144; files at tests/regression_test.sh:442; hosts www.youtube.com, youtu.be, youtube.com"
+    },
+    {
+      "id": "zen_mode_plugin",
+      "name": "\ud83e\uddd8\u200d\u2642\ufe0f Zen Mode: Deep Work Interface",
+      "source": "https://github.com/AATheBuilder/a0-zen-mode-plugin",
+      "commit": "38de536f6ed20914e376ba7e08081008a8c3fb4f",
+      "sha256": "64c65b3cf39bea146bf59dd5c99825ff9b62d25fb68c098eaa0964c431fe9429",
+      "verdict": "ALLOW",
+      "note": "No network call, shell, eval, download, or credential read in the executable code."
+    }
+  ]
+}
