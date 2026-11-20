@@ -15,6 +15,7 @@
 | | |
 |---|---|
 | ISO | `out/v0.7.5/StickLLM-v0.7.5.iso` |
+| SHA-256 | `f166caa465b708c9d681a52bec99cd318248db390d532cdf9ad08ff79b96848e` |
 | Checksum | `checksums/v0.7.5.sha256` |
 | Drive upload | same Google Drive StickLLM-releases folder; **new filename only** |
 

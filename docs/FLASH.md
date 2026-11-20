@@ -7,7 +7,7 @@ node / disk number before writing.
 
 | Image | Where | Checksum |
 |---|---|---|
-| **Current image v0.7.5** | [Google Drive folder](https://drive.google.com/drive/folders/1sTgvoyQi3aU-sauolWd35bKTLGynNEd-?usp=sharing) — file `StickLLM-v0.7.5.iso` | [`checksums/v0.7.5.sha256`](../checksums/v0.7.5.sha256) |
+| **Current image v0.7.5** | [Google Drive folder](https://drive.google.com/drive/folders/1sTgvoyQi3aU-sauolWd35bKTLGynNEd-?usp=sharing) — file `StickLLM-v0.7.5.iso` | [`checksums/v0.7.5.sha256`](../checksums/v0.7.5.sha256) → `f166caa4…` |
 
 **Hash of record is in this repo** (`checksums/v0.7.5.sha256`). Verify the Drive download against that digest — do not treat a hash only on Drive as authoritative. Previous published ships (`StickLLM-v0.4.2.iso`, `StickLLM-v0.3.9.iso`, `StickLLM-v0.3.8.iso`, …) stay available under their own names — never overwrite those files with different contents.
 
@@ -17,13 +17,13 @@ N-1 restore examples: `StickLLM-v0.7.0.iso` / older Drive ships — see [RESTORE
 
 ```powershell
 (Get-FileHash .\StickLLM-v0.7.5.iso -Algorithm SHA256).Hash
+# expect F166CAA465B708C9D681A52BEC99CD318248DB390D532CDF9AD08FF79B96848E
 ```
 
 ```bash
 sha256sum StickLLM-v0.7.5.iso
+# expect f166caa465b708c9d681a52bec99cd318248db390d532cdf9ad08ff79b96848e
 ```
-
-Compare to [`checksums/v0.7.5.sha256`](../checksums/v0.7.5.sha256).
 
 ## Windows
 
