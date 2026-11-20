@@ -87,6 +87,11 @@ mkdir -p config/includes.chroot/opt/stickllm/ui
 rsync -a /stickllm/ui/ config/includes.chroot/opt/stickllm/ui/
 # Third-party licence index (WinBox.js, bundled apps); each licence file ships in ui/.
 install -m 644 /stickllm/THIRD_PARTY_NOTICES.md config/includes.chroot/opt/stickllm/ui/THIRD_PARTY_NOTICES.md
+# ui/ has no stickllm.json — restore version stamp from overlay after the rsync.
+if [[ -f /stickllm/overlay/opt/stickllm/ui/stickllm.json ]]; then
+  install -m 644 /stickllm/overlay/opt/stickllm/ui/stickllm.json \
+    config/includes.chroot/opt/stickllm/ui/stickllm.json
+fi
 
 mkdir -p config/includes.chroot/opt/stickllm/models
 # 0.6.7: Qwen2.5-7B Instruct Q4_K_M is the baked base model (4B is download-only limp).

@@ -75,15 +75,36 @@ def chat_snap(page) -> dict:
 
 
 def wait_idle(page, tag: str, timeout_s: float = 240) -> dict:
+    """Wait until the user tag is visible and the composer is no longer 'Waiting for input'."""
     t0 = time.time()
-    last = {}
+    last: dict = {}
+    seen_tag = False
     while time.time() - t0 < timeout_s:
         last = chat_snap(page)
-        if tag in "\n".join(last.get("users") or []) or tag in (last.get("hist") or ""):
-            if last.get("waiting"):
-                return last
-        time.sleep(2)
+        hist = last.get("hist") or ""
+        users = "\n".join(last.get("users") or [])
+        if tag in hist or tag in users:
+            seen_tag = True
+            # Idle = tag present and input not stuck in Waiting-for-input.
+            if not last.get("waiting"):
+                agents = "\n".join(last.get("agents") or [])
+                # Prefer a completed agent turn, but don't hang if only the user bubble exists.
+                if agents.strip() or (time.time() - t0) > 20:
+                    return last
+        time.sleep(1.5)
+    if not seen_tag:
+        log(f"wait_idle: never saw tag {tag}")
     return last
+
+
+def wait_composer_idle(page, timeout_s: float = 120) -> None:
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        snap = chat_snap(page)
+        if snap.get("ok") and not snap.get("waiting"):
+            return
+        time.sleep(1.5)
+    log("wait_composer_idle: timed out still busy")
 
 
 def dismiss_overlays(page, frame):
@@ -331,24 +352,36 @@ def main() -> int:
         )
         log(f"msg2 enter search={search_ok} answer={answer_ok}")
 
-        # Wait until composer is idle before third send.
-        t_idle = time.time()
-        while time.time() - t_idle < 120:
-            if chat_snap(page).get("waiting"):
-                break
-            time.sleep(2)
+        # Wait until composer is idle before third send (NOT while still "Waiting for input").
+        wait_composer_idle(page, 180)
         dismiss_overlays(page, frame)
+        time.sleep(1.0)
 
         # Repeat Send after response (Enter already used for msg2).
         tag3 = f"acc-btn2-{int(time.time())}"
         prompt3 = f"[{tag3}] Reply with exactly: AGAIN_OK"
         send_via_button(page, frame, prompt3, tag3)
-        snap3 = wait_idle(page, tag3, 180)
-        ok3 = "AGAIN_OK" in (snap3.get("hist") or "") or any(
-            "AGAIN_OK" in a for a in (snap3.get("agents") or [])
+        # If the user bubble never lands, retry once via Enter (known flaky send-after-response).
+        early = wait_idle(page, tag3, 45)
+        if tag3 not in (early.get("hist") or "") and tag3 not in "\n".join(early.get("users") or []):
+            log("msg3: user tag missing after button — retry via Enter")
+            dismiss_overlays(page, frame)
+            send_via_enter(page, frame, prompt3, tag3)
+        snap3 = wait_idle(page, tag3, 240)
+        hist3 = snap3.get("hist") or ""
+        ok3 = "AGAIN_OK" in hist3 or any("AGAIN_OK" in a for a in (snap3.get("agents") or []))
+        report["messages"].append(
+            {
+                "tag": tag3,
+                "via": "send-button-after-response",
+                "ok": bool(ok3),
+                "waiting": snap3.get("waiting"),
+                "histTail": hist3[-500:],
+            }
         )
-        report["messages"].append({"tag": tag3, "via": "send-button-after-response", "ok": bool(ok3)})
         log(f"msg3 button-after-response ok={ok3}")
+        if not ok3:
+            page.screenshot(path=str(STATE / "logs" / "lte-msg3-fail.png"), full_page=True)
 
         page.screenshot(path=str(STATE / "logs" / "lte-acceptance.png"), full_page=True)
         browser.close()

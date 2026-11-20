@@ -19,7 +19,10 @@ export const L = {
   LOOKUP_BLOCK_MS: 60 * 60_000,
   PAIR_PER_10MIN: 5,
   PAIR_PER_DAY: 20,
-  PAIR_LOCK_MS: 60 * 60_000,
+  PAIR_LOCK_MS: 10 * 60_000,
+  // QR *display/scan* window (pair.open clamps to this). Keep short so a kiosk
+  // QR does not sit valid on screen; Refresh mints a new one. Live mjoin
+  // sockets survive mailbox expiry (home.ts alarm) — session ≠ QR TTL.
   MBX_EXP_S: 60,
   MBX_CONNS: 4,
   RID_RELEASE_HOLD_MS: 10 * 60_000,
@@ -47,6 +50,8 @@ export interface Env {
   LIMITER: DurableObjectNamespace<import("./limiter").LimiterDO>;
   FEED: DurableObjectNamespace<import("./feed").FeedDO>;
   DB: D1Database;
+  /** Static join assets (/browser/*, /node_modules/@noble/*). Never A0. */
+  ASSETS: Fetcher;
   // secrets
   IP_PEPPER: string;
   SIGNING_KEY: string; // Ed25519 32 B seed base64url

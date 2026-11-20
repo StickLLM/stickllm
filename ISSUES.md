@@ -12,6 +12,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-035 — v0.7.2 TEST ISO missing stickllm-sticklink-lab-grant (A0 never loads after Method C pair)
+| | |
+|---|---|
+| **ID** | ISS-035 |
+| **Date** | 2026-11-08 |
+| **Mode** | StickLink Method C / lab-assisted |
+| **Severity** | HIGH (pair can succeed; Agent Zero UI stays blank) |
+| **Status** | Closed in **v0.7.5** bake (helper in overlay) |
+| **Summary** | Gateway documents `/api/pair/sticklink-lab` + sudoers allow `stickllm-sticklink-lab-grant`, but the grant helper was absent from `overlay/usr/local/bin` on the v0.7.2 TEST ISO. Lab peer then dies after Noise when minting the A0 Bearer. |
+| **Notes** | Script shipped under `overlay/usr/local/bin/stickllm-sticklink-lab-grant` in v0.7.5. Explains operator “paired but Agent Zero did not load” on earlier TEST ISOs. |
+
 ### ISS-034 — Method C lab automation: repeated Send after response timed out
 | | |
 |---|---|
@@ -30,9 +41,9 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Date** | 2026-11-08 |
 | **Mode** | Local / LAN / Agent Zero |
 | **Severity** | HIGH (desktop Agent Zero via original pairing) |
-| **Status** | Open — **broken and deferred**; not fixed in v0.7.2 |
-| **Summary** | After StickLink phone-join lab + pairing UI for StickLink QR, desktop Agent Zero through the original LAN pairing path no longer works. Phone StickLink Method C (lab-assisted) works. |
-| **Notes** | Architect agreed: defer LAN/desktop restore. Do not chase in the Method C TEST ISO cycle. |
+| **Status** | Open — **re-verify**; was broken in earlier lab, operator reports **legacy LAN pair PASS** on v0.7.2 TEST ISO (AMD, 2026-11-08) |
+| **Summary** | After StickLink phone-join lab + pairing UI for StickLink QR, desktop Agent Zero through the original LAN pairing path was reported broken. Phone StickLink Method C (lab-assisted) works. |
+| **Notes** | Architect: defer dedicated fix work in Method C cycle. 2026-11-08 AMD TEST flash: operator says legacy method paired — do not close until desktop Agent Zero use after pair is confirmed; do not assume still broken either. |
 
 ### ISS-032 — StickLink on stick: sticklinkd missing host Python deps
 | | |

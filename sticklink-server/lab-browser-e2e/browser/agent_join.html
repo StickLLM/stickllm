@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Permissions-Policy" content="microphone=*, camera=*, autoplay=*">
   <title>StickLink → Agent Zero</title>
   <script type="importmap">
   {
@@ -41,8 +42,12 @@
       max-height: 42vh; overflow: auto; background: rgba(10,14,12,.92); color: #d7e6da;
       border: 1px solid #2a3a30; border-radius: 10px; padding: .55rem .7rem;
       font: 11px/1.35 ui-monospace, Consolas, monospace; backdrop-filter: blur(6px);
+      /* Never steal taps from the A0 mic/composer underneath. */
+      pointer-events: none;
     }
-    body.a0-live #perfHud { display: block; }
+    #perfHud button { pointer-events: auto; }
+    /* Opt-in only (?perf=1) — default HUD was covering the mic on phones. */
+    body.a0-live.sticklink-perf #perfHud { display: block; }
     #perfHud .row { display: flex; justify-content: space-between; gap: .5rem; }
     #perfHud .muted { color: #8aa090; }
     #perfHud button {
@@ -59,7 +64,9 @@
     <p class="warn" id="warn">Pairing…</p>
     <pre id="log">boot…</pre>
   </div>
-  <iframe id="a0frame" title="Agent Zero" allow="clipboard-read; clipboard-write; microphone; camera"></iframe>
+  <iframe id="a0frame" title="Agent Zero"
+    allow="clipboard-read; clipboard-write; microphone *; camera *; autoplay"
+    allowfullscreen></iframe>
   <div id="perfHud" aria-live="polite">
     <div class="row"><strong>StickLink perf</strong><span><button type="button" id="perfWarm">Warm reload</button><button type="button" id="perfHide">Hide</button></span></div>
     <div id="perfBody" class="muted">waiting for Agent Zero…</div>
@@ -70,10 +77,12 @@
     const logEl = document.getElementById("log");
     const warn = document.getElementById("warn");
     const log = (m) => { logEl.textContent += "\n" + m; logEl.scrollTop = logEl.scrollHeight; };
-    const BUILD = "methodc-lte-accept-20261108.1";
+    const BUILD = "methodc-keepalive-20261119.2";
     const params = new URLSearchParams(location.search);
     const wsUrl = params.get("ws") || "wss://link.stickllm.com/v1/ws";
     const qr = params.get("qr");
+    const wantPerf = params.get("perf") === "1";
+    if (wantPerf) document.body.classList.add("sticklink-perf");
     document.getElementById("buildId").textContent = "build: " + BUILD;
     window.__sticklinkBuild = BUILD;
     if (!qr) { log("missing qr="); throw new Error("qr"); }
@@ -111,7 +120,7 @@
       document.getElementById("perfHud").style.display = "none";
     });
     document.getElementById("perfWarm")?.addEventListener("click", async () => {
-      const f = document.getElementById("a0frame");
+      const f = mountA0Frame();
       if (!f) return;
       window.__sticklinkPerf?.resetBase?.();
       window.__sticklinkPerf?.mark?.("warm_start");
@@ -131,6 +140,18 @@
       }
       renderPerfHud("warm reload done");
     });
+
+    /** Fresh iframe after SW claim — Safari often skips SW when a pre-existing about:blank frame is pointed at A0. */
+    function mountA0Frame() {
+      const old = document.getElementById("a0frame");
+      const frame = document.createElement("iframe");
+      frame.id = "a0frame";
+      frame.title = "Agent Zero";
+      frame.allow = "clipboard-read; clipboard-write; microphone *; camera *; autoplay";
+      if (old) old.replaceWith(frame);
+      else document.body.appendChild(frame);
+      return frame;
+    }
 
     async function loadIceServers() {
       try {
@@ -187,6 +208,32 @@
       });
     }
 
+    /** Boot frame asks parent for DC-fetched A0 HTML (keeps controlled URL on Safari). */
+    function installBootHtmlRelay(html) {
+      if (window.__sticklinkBootHtmlRelay) return;
+      window.__sticklinkBootHtmlRelay = true;
+      window.__sticklinkA0Html = html;
+      window.addEventListener("message", (event) => {
+        if (event.origin !== location.origin) return;
+        if (!event.data || event.data.type !== "sticklink-a0-html-req") return;
+        const target = event.source;
+        if (!target || typeof target.postMessage !== "function") return;
+        try {
+          target.postMessage(
+            { type: "sticklink-a0-html", html: window.__sticklinkA0Html || "" },
+            location.origin,
+          );
+        } catch (e) {
+          try {
+            target.postMessage(
+              { type: "sticklink-a0-html", error: String(e && e.message ? e.message : e) },
+              location.origin,
+            );
+          } catch (_) {}
+        }
+      });
+    }
+
     function startDcSampler(session) {
       const dc = session && session.dc;
       if (!dc || !window.__sticklinkPerf) return;
@@ -199,12 +246,13 @@
       window.__sticklinkDcSample = setInterval(tick, 250);
     }
 
-    async function ensureAssetSw(log) {
+    async function ensureAssetSw(log, { allowReload = true } = {}) {
       if (!("serviceWorker" in navigator)) {
         throw new Error("Service Worker required for A0 module/script loads over StickLink");
       }
       installSwMuxRelay();
-      const reg = await navigator.serviceWorker.register("/sticklink-asset-sw.js?v=lte1", {
+      // v=lte5: controlled boot-frame path for Safari/iOS iframe SW bypass.
+      const reg = await navigator.serviceWorker.register("/sticklink-asset-sw.js?v=lte5", {
         scope: "/",
         updateViaCache: "none",
       });
@@ -212,13 +260,22 @@
       if (reg.active) {
         try { reg.active.postMessage({ type: "sticklink-claim" }); } catch (_) {}
       }
+      try {
+        await reg.update();
+      } catch (_) {}
       // Wait until this page is controlled (needed before iframe /agent-zero hits SW).
       const t0 = Date.now();
-      while (!navigator.serviceWorker.controller && Date.now() - t0 < 15000) {
+      while (!navigator.serviceWorker.controller && Date.now() - t0 < 12000) {
         await new Promise((r) => setTimeout(r, 100));
       }
       if (!navigator.serviceWorker.controller) {
-        throw new Error("SW controller timeout — reload join page once");
+        if (allowReload && !sessionStorage.getItem("sticklink_sw_reload")) {
+          sessionStorage.setItem("sticklink_sw_reload", "1");
+          log("SW not controlling yet — reloading join page once (keep this QR)…");
+          location.reload();
+          await new Promise(() => {});
+        }
+        throw new Error("SW controller timeout — close tab, scan a fresh QR");
       }
       log("asset SW ready (HTTP→DC); WS via constructor patch");
     }
@@ -235,7 +292,7 @@
       startDcSampler(session);
 
       warn.textContent = "Loading Agent Zero over StickLink…";
-      await ensureAssetSw(log);
+      await ensureAssetSw(log, { allowReload: false });
 
       // Reset perf clock at A0 HTML fetch (exclude Method C pair time).
       try { window.__sticklinkPerf?.resetBase?.(); } catch (_) {}
@@ -258,15 +315,79 @@
       }
       log("A0 ui/index " + shell.body.length + " B via DC (probe ok)");
 
-      const frame = document.getElementById("a0frame");
-      const navT0 = performance.now();
-      frame.addEventListener("load", () => {
+      function injectHtmlFixes(html) {
+        if (!/<base\b/i.test(html)) {
+          const base = '<base href="/agent-zero/" data-sticklink-base="1">';
+          if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, (m) => m + base);
+          else html = base + html;
+        }
+        if (!html.includes("data-sticklink-ws-bridge")) {
+          const bridge =
+            '<script data-sticklink-ws-bridge="1" src="/browser/a0_ws_bridge.js"><\/script>';
+          if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, (m) => m + bridge);
+          else html = bridge + html;
+        }
+        return html;
+      }
+
+      function frameSnapshot(frame) {
         try {
-          window.__sticklinkPerf.state.render.iframeNavMs = performance.now() - navT0;
-          window.__sticklinkPerf.mark("iframe_load");
-        } catch (_) {}
-      }, { once: true });
+          const doc = frame.contentDocument;
+          const href = frame.contentWindow && frame.contentWindow.location.href;
+          const bodyText = (doc && doc.body && (doc.body.innerText || "")) || "";
+          return {
+            href: href || "",
+            hasChat: !!(doc && doc.getElementById("chat-input")),
+            leak: /a0_via_sticklink_dc_only|not served over bootstrap/i.test(bodyText),
+            bootFail: /FAIL: service worker not controlling/i.test(bodyText),
+            bodyText: bodyText.slice(0, 180),
+          };
+        } catch (e) {
+          return { href: "", hasChat: false, leak: false, bootFail: false, bodyText: String(e) };
+        }
+      }
+
+      async function waitChatOrFail(frame, ms, label) {
+        const deadline = Date.now() + ms;
+        while (Date.now() < deadline) {
+          const snap = frameSnapshot(frame);
+          if (snap.hasChat) return snap;
+          if (snap.leak || snap.bootFail) return snap;
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        const snap = frameSnapshot(frame);
+        log(label + " timeout snap=" + JSON.stringify(snap));
+        return snap;
+      }
+
+      // Fresh iframe + direct A0 URL (SW tunnels). If Safari bypasses SW and we
+      // see the bootstrap 404 body, remount via controlled boot-frame navigation.
+      // Do NOT remount while A0 is still loading — that aborts a good boot.
+      const html = injectHtmlFixes(shell.text);
+      installBootHtmlRelay(html);
+      const navT0 = performance.now();
+      let frame = mountA0Frame();
       frame.src = "/agent-zero/ui/index";
+      log("A0 iframe → /agent-zero/ui/index (SW tunnels HTTP over Noise DC)");
+      let snap = await waitChatOrFail(frame, 90000, "direct");
+      if (snap.leak || snap.bootFail) {
+        log("bootstrap leak / SW miss — remount via controlled boot-frame nav");
+        frame = mountA0Frame();
+        frame.src = "/browser/a0_frame_boot.html?mode=nav&t=" + Date.now();
+        snap = await waitChatOrFail(frame, 90000, "boot-nav");
+      }
+      if (!snap.hasChat) {
+        throw new Error(
+          "A0 UI failed to become interactive: " + JSON.stringify(snap).slice(0, 240),
+        );
+      }
+      try {
+        window.__sticklinkPerf.state.render.iframeNavMs = performance.now() - navT0;
+        window.__sticklinkPerf.mark("iframe_load");
+        window.__sticklinkPerf.state.render.chatInputVisibleMs =
+          window.__sticklinkPerf.state.render.iframeNavMs;
+        window.__sticklinkPerf.mark("chat_input_visible");
+      } catch (_) {}
       document.body.classList.add("a0-live");
       warn.textContent = "Agent Zero on StickLink DC";
       window.__sticklinkA0 = {
@@ -278,31 +399,17 @@
         perf: () => window.__sticklinkPerf?.summary?.() || null,
         perfDump: () => window.__sticklinkPerf?.dumpJson?.() || null,
       };
-      log("A0 iframe → /agent-zero/ui/index (SW tunnels HTTP over Noise DC)");
-      // Poll until chat interactive, then paint HUD.
-      (async () => {
-        const t0 = performance.now();
-        const deadline = Date.now() + 180000;
-        while (Date.now() < deadline) {
-          try {
-            const doc = frame.contentDocument;
-            if (doc && doc.getElementById("chat-input")) {
-              const ms = performance.now() - (window.__sticklinkPerf?.state?.t0 || t0);
-              if (window.__sticklinkPerf) {
-                window.__sticklinkPerf.state.render.chatInputVisibleMs = ms;
-                window.__sticklinkPerf.mark("chat_input_visible");
-              }
-              break;
-            }
-          } catch (_) {}
-          await new Promise((r) => setTimeout(r, 250));
-        }
+      log("A0 interactive href=" + (snap.href || "").slice(0, 96));
+      if (wantPerf) {
         renderPerfHud();
         setInterval(() => renderPerfHud(), 2000);
-      })();
+      }
     }
 
     try {
+      // Prime SW *before* pair so iOS already has a controller when iframe.src loads A0.
+      warn.textContent = "Preparing StickLink tunnel…";
+      await ensureAssetSw(log, { allowReload: true });
       const iceServers = await loadIceServers();
       warn.textContent = "Method C: joining…";
       const session = await runPairCAgent({

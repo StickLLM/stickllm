@@ -233,7 +233,7 @@ S→stick {"t":"pair.ok","id":3,"mbx":"<8B>","exp":60}                  (+ "rid"
   none is free the reply is `err{busy,retry:10}`. **The server only ever sees `RRRR`.** A
   `pair.join` whose `rid` isn't exactly 4 digits matching the URL (for example a pasted
   `RRRR-SSSSSS`) is refused and not stored.
-* **Rate limits:** per home, 5 `pair.open`/10 min and 20/day, then a 1 h lock (`err{rate,retry}`).
+* **Rate limits:** per home, 5 `pair.open`/10 min and 20/day, then a 10 min lock (`err{rate,retry}`).
   Per IP: 10 mailbox connections/min, and 100 failed lookups/h then a 1 h block (404).
 * Joiner side:
   ```

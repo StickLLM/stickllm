@@ -166,7 +166,7 @@ describe("code mailbox (FEATURE_SPAKE2_CODE=1)", () => {
     expect((await b.req({ t: "pair.join", id: 2, rid: ok.rid })).t).toBe("pair.joined");
   });
 
-  it("per-home pairing rate: 5 per 10 min across stick sessions, then a 1 h lock", async () => {
+  it("per-home pairing rate: 5 per 10 min across stick sessions, then a 10 min lock", async () => {
     const f = await seedHome();
     for (let i = 0; i < 5; i++) {
       const s = await connectStick(f); // new session every time
@@ -177,7 +177,7 @@ describe("code mailbox (FEATURE_SPAKE2_CODE=1)", () => {
     const s = await connectStick(f);
     const r = await s.req({ t: "pair.open", id: 50, m: "qr", jk: b64u(randomBytes(32)) });
     expect(r.code).toBe("rate");
-    expect(r.retry).toBe(3600);
+    expect(r.retry).toBe(600);
     const r2 = await s.req({ t: "pair.open", id: 51, m: "qr", jk: b64u(randomBytes(32)) });
     expect(r2.code).toBe("rate");
   });

@@ -95,3 +95,20 @@ tor
 python3-cryptography
 python3-nacl
 python3-websockets
+# Method C peer venv (Milestone A): create venv + native libs for aiortc/av.
+# Python packages themselves are NOT apt — they come from vendored wheelhouse.
+python3-venv
+python3-pip
+libavformat59
+libavcodec59
+libavdevice59
+libavutil57
+libavfilter8
+libswscale6
+libswresample4
+libopus0
+libsrtp2-1
+libvpx7
+libffi8
+libssl3
+

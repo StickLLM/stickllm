@@ -93,7 +93,11 @@ def main() -> int:
             raise SystemExit("FAIL: join page not SW-controlled")
         if info.get("splashFail"):
             raise SystemExit("FAIL: splash still shows Unable to load Agent Zero")
-        if not info.get("frameHref") or "agent-zero" not in str(info.get("frameHref")):
+        href = str(info.get("frameHref") or "")
+        # Controlled boot-frame write keeps href on /browser/a0_frame_boot.html (Safari-safe).
+        if not href or not (
+            "agent-zero" in href or "a0_frame_boot" in href or href.endswith("about:srcdoc")
+        ):
             raise SystemExit(f"FAIL: bad frame href {info.get('frameHref')}")
         asset = info.get("asset") or {}
         if asset.get("status") != 200 or not asset.get("n"):

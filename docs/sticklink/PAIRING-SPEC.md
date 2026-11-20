@@ -889,7 +889,7 @@ After a failure, the stick shows "A wrong code was tried" (or "Pairing failed"),
 
 **Rate limits**, so an attacker can't request thousands of new attempts:
 - Codes can only be started by the owner on the stick (the kiosk starts them, the overlay shows them), and KVM windows only by the KVM trigger. An outsider can't request a code.
-- Per home: at most 5 pairing sessions per 10 minutes and 20 per day. Once that's hit, a 1-hour lockout shows on the stick.
+- Per home: at most 5 pairing sessions per 10 minutes and 20 per day. Once that's hit, a 10-minute lockout shows on the stick.
 - At the rendezvous server: at most 10 mailbox connections per IP per minute, and at most 100 failed routing-ID lookups per IP per hour, after which that IP is blocked for an hour. Unknown routing IDs are refused without saying whether they exist.
 - So the odds of guessing a code are 1 in a million per live code, with at most 20 tries a day per home, and only while the owner is actively pairing.
 

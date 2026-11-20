@@ -326,6 +326,33 @@ export async function runPairCAgent({ wsUrl, qr, log, iceServers, stopAfterJoine
     }
   };
 
+  // Product rule: once paired, stay paired until Refresh/remint or stick reboot.
+  // Signalling WSS is only needed for offer/answer; drop it so mailbox expiry
+  // cannot touch the live session. Keepalive owns ICE/NAT from here.
+  try { ws.close(); } catch (_) {}
+  mux.startKeepalive({ intervalSec: 5 });
+  const onDcGone = (why) => {
+    L("session transport lost: " + why);
+    try { mux.stopKeepalive(); } catch (_) {}
+    if (typeof window !== "undefined") {
+      window.__sticklinkSessionDead = why;
+      try {
+        const w = document.getElementById("warn");
+        if (w) w.textContent = "StickLink session lost (" + why + "). Tap Refresh on the stick QR, then scan again.";
+      } catch (_) {}
+    }
+  };
+  dc.onclose = () => onDcGone("datachannel closed");
+  dc.onerror = () => onDcGone("datachannel error");
+  pc.onconnectionstatechange = () => {
+    const st = pc.connectionState;
+    L("webrtc connectionState=" + st);
+    if (st === "failed" || st === "closed") onDcGone("webrtc " + st);
+  };
+  pc.oniceconnectionstatechange = () => {
+    L("webrtc iceConnectionState=" + pc.iceConnectionState);
+  };
+
   return {
     mux,
     http: (method, path, headers, body) => mux.http(method, path, headers, body),

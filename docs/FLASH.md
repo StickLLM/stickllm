@@ -7,23 +7,23 @@ node / disk number before writing.
 
 | Image | Where | Checksum |
 |---|---|---|
-| **Current image v0.4.2** | [Google Drive folder](https://drive.google.com/drive/folders/1sTgvoyQi3aU-sauolWd35bKTLGynNEd-?usp=sharing) — file `StickLLM-v0.4.2.iso` | [`checksums/v0.4.2.sha256`](../checksums/v0.4.2.sha256) → `3a50eb56…` |
+| **Current image v0.7.5** | [Google Drive folder](https://drive.google.com/drive/folders/1sTgvoyQi3aU-sauolWd35bKTLGynNEd-?usp=sharing) — file `StickLLM-v0.7.5.iso` | [`checksums/v0.7.5.sha256`](../checksums/v0.7.5.sha256) |
 
-**Hash of record is in this repo** (`checksums/v0.4.2.sha256`). Verify the Drive download against that digest — do not treat a hash only on Drive as authoritative. Do not publish the older file of the same name (`f31b5353…`). Previous published ship: `StickLLM-v0.3.9.iso` (`32a37a66…`). `StickLLM-v0.3.8.iso` (`88f78154…`) stays available.
+**Hash of record is in this repo** (`checksums/v0.7.5.sha256`). Verify the Drive download against that digest — do not treat a hash only on Drive as authoritative. Previous published ships (`StickLLM-v0.4.2.iso`, `StickLLM-v0.3.9.iso`, `StickLLM-v0.3.8.iso`, …) stay available under their own names — never overwrite those files with different contents.
 
-N-1 restore: `stickllm-amd-rtx3090-v0.3.6.hybrid.iso` + [`checksums/v0.3.6.sha256`](../checksums/v0.3.6.sha256) — see [RESTORE.md](RESTORE.md).
+N-1 restore examples: `StickLLM-v0.7.0.iso` / older Drive ships — see [RESTORE.md](RESTORE.md).
 
 ## Verify SHA-256
 
 ```powershell
-(Get-FileHash .\StickLLM-v0.4.2.iso -Algorithm SHA256).Hash
-# expect 3A50EB56A7D2FC4E6A55AABFCCC0971E38DDE2B5560BE3B6892FA6AA38572EF7
+(Get-FileHash .\StickLLM-v0.7.5.iso -Algorithm SHA256).Hash
 ```
 
 ```bash
-sha256sum StickLLM-v0.4.2.iso
-# expect 3a50eb56a7d2fc4e6a55aabfccc0971e38dde2b5560be3b6892fa6aa38572ef7
+sha256sum StickLLM-v0.7.5.iso
 ```
+
+Compare to [`checksums/v0.7.5.sha256`](../checksums/v0.7.5.sha256).
 
 ## Windows
 
@@ -43,7 +43,7 @@ Avoid naive PowerShell `FileStream` raw write (Access Denied even when elevated)
 lsblk -d -o NAME,SIZE,MODEL,TRAN
 # REPLACE sdX with your USB device
 sudo wipefs -a /dev/sdX
-sudo dd if=StickLLM-v0.4.2.iso \
+sudo dd if=StickLLM-v0.7.5.iso \
   of=/dev/sdX bs=4M status=progress oflag=sync
 sudo eject /dev/sdX
 ```
@@ -51,14 +51,14 @@ sudo eject /dev/sdX
 Optional helper (same `dd` path):
 
 ```bash
-ISO=StickLLM-v0.4.2.iso ./scripts/flash-linux.sh /dev/sdX
+ISO=StickLLM-v0.7.5.iso ./scripts/flash-linux.sh /dev/sdX
 ```
 
 ## macOS
 
 ```bash
 diskutil list
-ISO=StickLLM-v0.4.2.iso ./scripts/flash-macos.sh /dev/diskN
+ISO=StickLLM-v0.7.5.iso ./scripts/flash-macos.sh /dev/diskN
 ```
 
 ## After flash

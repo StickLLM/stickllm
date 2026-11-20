@@ -52,10 +52,31 @@ rsync -a \
   "$STICKLLM/overlay/usr/local/bin/stickllm-kiosk" \
   "$STICKLLM/overlay/usr/local/bin/stickllm-llama-start" \
   "$work/sq/usr/local/bin/"
+# Method C / StickLink helpers (QR remint + keepalive peer + hotfix installer).
+for _mc_bin in \
+  stickllm-hotfix \
+  stickllm-methodc-peer \
+  stickllm-pair-sticklink \
+  stickllm-sticklink-join-publish \
+  stickllm-sticklink-lab-grant \
+  sticklinkd
+do
+  if [[ -f "$STICKLLM/overlay/usr/local/bin/${_mc_bin}" ]]; then
+    rsync -a "$STICKLLM/overlay/usr/local/bin/${_mc_bin}" "$work/sq/usr/local/bin/${_mc_bin}"
+  fi
+done
 mkdir -p "$work/sq/usr/local/lib"
 rsync -a "$STICKLLM/overlay/usr/local/lib/stickllm_usb_settings.py" \
   "$work/sq/usr/local/lib/stickllm_usb_settings.py"
 sed -i 's/\r$//' "$work/sq/usr/local/lib/stickllm_usb_settings.py" 2>/dev/null || true
+# StickLink Python package (methodc_peer remint/keepalive + libs).
+if [[ -d "$STICKLLM/overlay/usr/local/lib/sticklink" ]]; then
+  mkdir -p "$work/sq/usr/local/lib/sticklink"
+  rsync -a --exclude '__pycache__' --exclude '*.pyc' \
+    "$STICKLLM/overlay/usr/local/lib/sticklink/" \
+    "$work/sq/usr/local/lib/sticklink/"
+  find "$work/sq/usr/local/lib/sticklink" -type f -name '*.py' -exec sed -i 's/\r$//' {} +
+fi
 rsync -a \
   "$STICKLLM/overlay/etc/systemd/system/stickllm-bootstatus.service" \
   "$STICKLLM/overlay/etc/systemd/system/stickllm-local.service" \
@@ -68,6 +89,10 @@ rsync -a \
   "$STICKLLM/overlay/etc/systemd/system/stickllm-usb.service" \
   "$STICKLLM/overlay/etc/systemd/system/stickllm-control.service" \
   "$work/sq/etc/systemd/system/"
+if [[ -f "$STICKLLM/overlay/etc/systemd/system/stickllm-methodc-peer.service" ]]; then
+  rsync -a "$STICKLLM/overlay/etc/systemd/system/stickllm-methodc-peer.service" \
+    "$work/sq/etc/systemd/system/stickllm-methodc-peer.service"
+fi
 mkdir -p "$work/sq/etc/ssh/sshd_config.d" "$work/sq/opt/stickllm/ui" \
   "$work/sq/etc/modprobe.d" "$work/sq/etc/modules-load.d" "$work/sq/etc/sudoers.d" \
   "$work/sq/etc/stickllm/models" "$work/sq/var/lib/stickllm" "$work/sq/run/stickllm"
@@ -87,6 +112,20 @@ mkdir -p "$work/sq/etc/stickllm"
 if [[ -f "$STICKLLM/overlay/etc/stickllm/default-model.env" ]]; then
   rsync -a "$STICKLLM/overlay/etc/stickllm/default-model.env" "$work/sq/etc/stickllm/default-model.env"
 fi
+# Method C peer env (SL_JOIN_PUBLIC_BASE) + lab build stamp (no secrets).
+if [[ -f "$STICKLLM/overlay/etc/stickllm/methodc-peer.env" ]]; then
+  rsync -a "$STICKLLM/overlay/etc/stickllm/methodc-peer.env" \
+    "$work/sq/etc/stickllm/methodc-peer.env"
+fi
+if [[ -f "$STICKLLM/overlay/etc/stickllm/methodc-build.env" ]]; then
+  rsync -a "$STICKLLM/overlay/etc/stickllm/methodc-build.env" \
+    "$work/sq/etc/stickllm/methodc-build.env"
+else
+  printf '%s\n' \
+    'METHODC_BUILD_STAMP=v0.7.5-methodc-keepalive' \
+    'METHODC_DC_KEEPALIVE_SEC=15' \
+    >"$work/sq/etc/stickllm/methodc-build.env"
+fi
 rsync -a "$STICKLLM/ui/" "$work/sq/opt/stickllm/ui/"
 # Third-party licence index (WinBox.js, bundled apps); each licence file ships in ui/.
 install -m 644 "$STICKLLM/THIRD_PARTY_NOTICES.md" "$work/sq/opt/stickllm/ui/THIRD_PARTY_NOTICES.md"
@@ -99,6 +138,7 @@ fi
 
 # Strip CRLF from every StickLLM helper (Windows checkout -> exec 127 on shebang).
 find "$work/sq/usr/local/bin" -maxdepth 1 -type f -name 'stickllm-*' -exec sed -i 's/\r$//' {} +
+[[ -f "$work/sq/usr/local/bin/sticklinkd" ]] && sed -i 's/\r$//' "$work/sq/usr/local/bin/sticklinkd" || true
 sed -i 's/\r$//' \
   "$work/sq/etc/systemd/system/"stickllm-*.service \
   "$work/sq/etc/ssh/sshd_config.d/stickllm.conf" \
@@ -107,11 +147,13 @@ sed -i 's/\r$//' \
   "$work/sq/etc/sudoers.d/stickllm" \
   "$work/sq/etc/stickllm/models/catalog.toml" \
   "$work/sq/etc/stickllm/default-model.env" \
+  "$work/sq/etc/stickllm/methodc-peer.env" \
+  "$work/sq/etc/stickllm/methodc-build.env" \
   "$work/sq/opt/stickllm/ui/"*.js \
   "$work/sq/opt/stickllm/ui/"*.html \
   "$work/sq/opt/stickllm/ui/"*.css \
   "$work/sq/opt/stickllm/ui/stickllm.json" 2>/dev/null || true
-find "$work/sq/usr/local/bin" -maxdepth 1 -type f -name 'stickllm-*' -exec chmod 755 {} +
+find "$work/sq/usr/local/bin" -maxdepth 1 -type f \( -name 'stickllm-*' -o -name 'sticklinkd' \) -exec chmod 755 {} +
 chmod 644 "$work/sq/etc/systemd/system/"stickllm-*.service
 chmod 644 "$work/sq/etc/ssh/sshd_config.d/stickllm.conf"
 chmod 644 "$work/sq/etc/modprobe.d/stickllm-nvidia-alias.conf"
@@ -119,12 +161,16 @@ chmod 644 "$work/sq/etc/modprobe.d/nvidia-drm.conf" 2>/dev/null || true
 chmod 644 "$work/sq/etc/modprobe.d/stickllm-nvidia-drm.conf" 2>/dev/null || true
 chmod 644 "$work/sq/etc/modules-load.d/stickllm-nvidia.conf"
 chmod 644 "$work/sq/etc/stickllm/models/catalog.toml"
+chmod 644 "$work/sq/etc/stickllm/methodc-peer.env" 2>/dev/null || true
+chmod 644 "$work/sq/etc/stickllm/methodc-build.env" 2>/dev/null || true
 chmod 440 "$work/sq/etc/sudoers.d/stickllm"
 
 mkdir -p "$work/sq/etc/systemd/system/multi-user.target.wants"
-for u in stickllm-console-setup stickllm-usb stickllm-control stickllm-nvidia stickllm-bootstatus stickllm-local stickllm-ssh stickllm-ui stickllm-llama; do
-  ln -sfn "/etc/systemd/system/${u}.service" \
-    "$work/sq/etc/systemd/system/multi-user.target.wants/${u}.service"
+for u in stickllm-console-setup stickllm-usb stickllm-control stickllm-nvidia stickllm-bootstatus stickllm-local stickllm-ssh stickllm-ui stickllm-llama stickllm-methodc-peer; do
+  if [[ -f "$work/sq/etc/systemd/system/${u}.service" ]]; then
+    ln -sfn "/etc/systemd/system/${u}.service" \
+      "$work/sq/etc/systemd/system/multi-user.target.wants/${u}.service"
+  fi
 done
 
 echo "[stickllm] ensuring openssh-server in squashfs..."

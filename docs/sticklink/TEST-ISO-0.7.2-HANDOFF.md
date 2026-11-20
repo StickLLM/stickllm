@@ -19,8 +19,14 @@
 4. Lab join publisher + phone LTE Method C chat.
 5. Report PASS/FAIL — only then cut shipping tag.
 
-## UNTESTED on this ISO (by design — operator)
+## Hardware notes (operator)
 
-- Real hardware boot to kiosk
-- QR generation + post-60s refresh on this flash
+- NVIDIA AI server (no monitor): **blocked** — “no monitor connected”; not a Method C fail
+- AMD test machine + display: **boot to kiosk PASS** (2026-11-08)
+- **Legacy (LAN) pairing: PASS** on this AMD flash (operator, 2026-11-08) — conflicts with earlier ISS-033 “broken” lab note; treat ISS-033 as needs re-verify, not assumed fixed forever
+
+## Still UNTESTED on this flash (operator)
+
+- StickLink QR generation + post-60s refresh/remint on Devices & Pairing
+- Phone LTE Method C on this stick
 - Phone ICE type over LTE

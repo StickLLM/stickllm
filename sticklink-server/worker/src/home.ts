@@ -624,7 +624,7 @@ export class HomeDO extends DurableObject<Env> {
     exp = Math.min(exp as number, L.MBX_EXP_S); // never longer than 60 s
     const now = Date.now();
 
-    // Per-home pairing rate: 5 / 10 min, 20 / day, then a 1 h lockout.
+    // Per-home pairing rate: 5 / 10 min, 20 / day, then a 10 min lockout.
     const lock = this.kvGet<number>("plock") ?? 0;
     if (lock > now) return this.send(ws, err("rate", m.id, (lock - now) / 1000));
     this.sql.exec("DELETE FROM pair_log WHERE ts<=?", now - 86_400_000);
@@ -744,8 +744,19 @@ export class HomeDO extends DurableObject<Env> {
     }
     const grace = Number(this.env.MBX_GRACE_S ?? 0) * 1000;
     for (const r of this.sql.exec<{ mbx: string }>("SELECT mbx FROM mbx WHERE exp+?<=?", grace, now).toArray()) {
-      await this.closeMbx(r.mbx, "exp");
-      this.send(this.stick(), { t: "pair.closed", mbx: r.mbx, why: "exp" });
+      // Method C product rule: after a phone has pair.joined (k=mjoin), do NOT
+      // tear down its signalling socket when the QR mailbox TTL hits. That was
+      // killing live WebRTC/Agent Zero sessions ~60s after scan ("token timed out").
+      // Still retire the mailbox so new scans cannot reuse it; stick UI marks QR expired.
+      const live = this.sockets((x) => x.mbx === r.mbx && x.k === "mjoin");
+      if (live.length) {
+        this.sql.exec("DELETE FROM mbx WHERE mbx=?", r.mbx);
+        await this.env.ROUTER.get(this.env.ROUTER.idFromName("global")).release(this.home, r.mbx);
+        this.send(this.stick(), { t: "pair.closed", mbx: r.mbx, why: "exp" });
+      } else {
+        await this.closeMbx(r.mbx, "exp");
+        this.send(this.stick(), { t: "pair.closed", mbx: r.mbx, why: "exp" });
+      }
     }
     for (const r of this.sql.exec<{ slot: string }>("SELECT slot FROM slots WHERE st='pend' AND exp<=?", now).toArray()) await this.revokeSlot(r.slot, "exp");
     await this.arm();

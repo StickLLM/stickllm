@@ -1912,10 +1912,39 @@ def _sticklink_remint_status() -> dict:
     return {"status": "idle"}
 
 
+def _sticklink_rate_retry_left(remint: dict) -> int:
+    """Seconds left on a peer-published rate_limited remint blob."""
+    try:
+        retry = int(remint.get("retry") or 0)
+    except (TypeError, ValueError):
+        retry = 0
+    if retry <= 0:
+        return 0
+    try:
+        at = float(remint.get("at") or 0)
+    except (TypeError, ValueError):
+        at = 0.0
+    if at <= 0:
+        return retry
+    left = int(retry - (time.time() - at) + 0.999)
+    return max(0, left)
+
+
 def request_sticklink_join_remint() -> dict:
     """Ask the StickLink lab (or on-stick publisher) to mint a new join URL."""
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
+    # Peer may already be sleeping on rate_limited while remint.req is kept —
+    # do not overwrite that status or the kiosk loses the countdown.
+    cur = _sticklink_remint_status()
+    if str(cur.get("status") or "") == "rate_limited":
+        if not STICKLINK_JOIN_REMINT_REQ.is_file():
+            STICKLINK_JOIN_REMINT_REQ.write_text(f"{now}\n", encoding="utf-8")
+        out = dict(cur)
+        left = _sticklink_rate_retry_left(cur)
+        if left:
+            out["retry"] = left
+        return out
     STICKLINK_JOIN_REMINT_REQ.write_text(f"{now}\n", encoding="utf-8")
     status = {"status": "requested", "at": now}
     STICKLINK_JOIN_REMINT_STATUS.write_text(json.dumps(status) + "\n", encoding="utf-8")
@@ -5718,6 +5747,91 @@ class Handler(SimpleHTTPRequestHandler):
                                 break
                     except Exception:
                         pass
+            remint = _sticklink_remint_status()
+            remint_st = str((remint or {}).get("status") or "")
+            # Rate limit before minting: peer keeps remint.req while sleeping,
+            # so a remint.req check alone would look like silent "Still minting".
+            if remint_st == "rate_limited":
+                left = _sticklink_rate_retry_left(remint or {})
+                msg = str(
+                    (remint or {}).get("message")
+                    or (
+                        f"Too many new codes — try again in {max(left, 1)}s."
+                        if left
+                        else "Too many new codes — try again shortly."
+                    )
+                )
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "rate_limited": True,
+                        "connected": False,
+                        "minting": False,
+                        "url": "",
+                        "via": str((doc or {}).get("via") or "sticklink"),
+                        "at": (doc or {}).get("at"),
+                        "retry": left or int((remint or {}).get("retry") or 0) or None,
+                        "message": msg,
+                        "remint": remint,
+                    },
+                )
+                return
+            # Explicit Generate in flight — do not keep reporting "connected".
+            if STICKLINK_JOIN_REMINT_REQ.is_file() or remint_st == "requested":
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "minting": True,
+                        "connected": False,
+                        "url": "",
+                        "via": str((doc or {}).get("via") or "sticklink"),
+                        "at": (doc or {}).get("at"),
+                        "message": "Creating a new StickLink QR…",
+                        "remint": remint if remint_st else {"status": "requested"},
+                    },
+                )
+                return
+            # Phone already joined this QR — do not keep serving a scannable URL.
+            if bool((doc or {}).get("connected")) or remint_st in (
+                "connected",
+                "session_busy",
+            ):
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "connected": True,
+                        "url": "",
+                        "via": str((doc or {}).get("via") or "sticklink"),
+                        "at": (doc or {}).get("at"),
+                        "message": str(
+                            (remint or {}).get("message")
+                            or "Phone connected — QR hidden."
+                        ),
+                        "remint": remint,
+                    },
+                )
+                return
+            if remint_st == "idle" or bool((doc or {}).get("awaiting_remint")):
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "idle": True,
+                        "connected": False,
+                        "url": "",
+                        "via": str((doc or {}).get("via") or "sticklink"),
+                        "at": (doc or {}).get("at"),
+                        "message": str(
+                            (remint or {}).get("message")
+                            or "Tap Generate for a new StickLink QR."
+                        ),
+                        "remint": remint,
+                    },
+                )
+                return
             url = str((doc or {}).get("url") or (doc or {}).get("join") or "").strip()
             if not url:
                 self._json(
@@ -5749,7 +5863,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "exp": exp or None,
                     "at": (doc or {}).get("at"),
                     "until": (doc or {}).get("until"),
-                    "remint": _sticklink_remint_status(),
+                    "remint": remint,
                 },
             )
             return
@@ -6470,6 +6584,26 @@ class Handler(SimpleHTTPRequestHandler):
                 status = request_sticklink_join_remint()
             except Exception as e:
                 self._json(500, {"ok": False, "error": "remint_request_failed", "message": str(e)})
+                return
+            if str((status or {}).get("status") or "") == "rate_limited":
+                left = _sticklink_rate_retry_left(status or {})
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "rate_limited": True,
+                        "retry": left or int((status or {}).get("retry") or 0) or None,
+                        "remint": status,
+                        "message": str(
+                            (status or {}).get("message")
+                            or (
+                                f"Too many new codes — try again in {max(left, 1)}s."
+                                if left
+                                else "Too many new codes — try again shortly."
+                            )
+                        ),
+                    },
+                )
                 return
             self._json(
                 200,

@@ -330,20 +330,36 @@ pick_display_drm() {
   return 0
 }
 
-# Cage/Weston need KMS connectors. hdmi-recovery boots modeset=0 so text console
-# survives; when the monitor is on a 3090, reload nvidia-drm with modeset=1 so
-# the connected HDMI/DP connector appears before we pick/launch.
+nvidia_connector_connected() {
+  local card conn
+  for card in /sys/class/drm/card[0-9]; do
+    [[ -d "$card" ]] || continue
+    is_nvidia_path "/dev/dri/$(basename "$card")" || continue
+    for conn in "$card"-*/status; do
+      [[ -f "$conn" ]] || continue
+      [[ "$(tr -d '[:space:]' <"$conn" 2>/dev/null || true)" == "connected" ]] && return 0
+    done
+  done
+  return 1
+}
+
+# Cage/Weston need KMS connectors. Boot keeps nvidia-drm modeset=0 so text
+# console survives; when the monitor is on a 3090, reload with modeset=1 so
+# HDMI/DP connectors appear. The "No monitor connected" tty text is often
+# painted *on* that same monitor via efifb while KMS still sees nothing.
 ensure_nvidia_kms() {
-  local modeset="" has_conn=0
-  has_nvidia_drm || return 0
-  # 0.5.6: once per boot. A headless box (no monitor) used to reload
-  # nvidia_drm — stopping the model — on every kiosk restart.
-  [[ -e "$RUN/kiosk-kms-tried" ]] && return 0
-  touch "$RUN/kiosk-kms-tried" 2>/dev/null || true
-  # 0.6.0 (B2): only a real KMS card (amdgpu/i915/virtio, not simpledrm or
-  # efifb) with a monitor counts. simpledrm's virtual connector always reads
-  # "connected", so with the monitor on the NVIDIA card (and an RX 570 as
-  # boot VGA) 0.5.9 never enabled NVIDIA KMS and had nothing to show.
+  local modeset="" has_conn=0 force="${1:-}"
+  # PCI NVIDIA present even when modeset=0 left no usable DRM connectors.
+  if ! grep -qsi '^0x10de$' /sys/bus/pci/devices/*/vendor 2>/dev/null; then
+    return 0
+  fi
+  # Already have a real NVIDIA connector — nothing to do.
+  if nvidia_connector_connected; then
+    touch "$RUN/kiosk-kms-ok" 2>/dev/null || true
+    return 0
+  fi
+  # 0.6.0 (B2): a non-NVIDIA KMS card with a real monitor means display is elsewhere.
+  # Ignore simpledrm/efifb (always "connected") and NVIDIA itself.
   local _kc
   for _kc in /dev/dri/card[0-9]; do
     [[ -e "$_kc" ]] || continue
@@ -352,38 +368,68 @@ ensure_nvidia_kms() {
     card_connected "$_kc" && { has_conn=1; break; }
   done
   [[ "$has_conn" -eq 1 ]] && return 0
+
+  # Success once per boot is enough; failures must retry (old code touched
+  # kiosk-kms-tried before the attempt and then never retried).
+  if [[ -e "$RUN/kiosk-kms-ok" && -z "$force" ]]; then
+    return 0
+  fi
   modeset="$(tr -d '[:space:]' </sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
   if [[ "$modeset" == "Y" || "$modeset" == "1" ]]; then
+    # Module claims modeset but connectors not up yet — wait briefly.
+    local _w
+    for _w in 1 2 3 4 5 6 7 8 9 10; do
+      nvidia_connector_connected && { touch "$RUN/kiosk-kms-ok" 2>/dev/null || true; return 0; }
+      sleep 1
+    done
     fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_ON_BUT_NO_CONN"
-    return 0
+    # Fall through and try a full reload once.
   fi
   fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_RELOAD"
   serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_RELOAD"
   paint "  Enabling NVIDIA KMS for display…"
-  # llama holds the driver; briefly stop so nvidia_drm can reload.
-  # Leave it stopped when it was already stopped.
-  local llama_was_active=0
+  local llama_was_active=0 pers_was_active=0
   if systemctl is-active --quiet stickllm-llama.service; then
     llama_was_active=1
     systemctl stop stickllm-llama.service 2>/dev/null || true
-    sleep 1
   fi
-  rmmod nvidia_drm 2>/dev/null || true
-  if modprobe nvidia_drm modeset=1 2>>"$FAIL_LOG"; then
-    sleep 2
-    fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_OK now=$(cat /sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
-    serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_OK"
-    if [[ "$llama_was_active" -eq 1 ]]; then
-      systemctl start --no-block stickllm-llama.service 2>/dev/null || true
-    fi
-    return 0
+  if systemctl is-active --quiet nvidia-persistenced.service 2>/dev/null; then
+    pers_was_active=1
+    systemctl stop nvidia-persistenced.service 2>/dev/null || true
   fi
-  fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_FAIL"
-  serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_FAIL"
-  modprobe nvidia_drm 2>/dev/null || true
-  if [[ "$llama_was_active" -eq 1 ]]; then
-    systemctl start --no-block stickllm-llama.service 2>/dev/null || true
+  sleep 1
+  # drm must unload before modeset; ignore failures and keep going.
+  rmmod nvidia_drm 2>>"$FAIL_LOG" || rmmod nvidia-current-drm 2>>"$FAIL_LOG" || true
+  sleep 0.5
+  # Conf file defaults modeset=0 — pass modeset=1 on the command line (wins).
+  local loaded=0
+  if modprobe nvidia_drm modeset=1 fbdev=0 2>>"$FAIL_LOG"; then
+    loaded=1
+  elif modprobe nvidia-current-drm modeset=1 fbdev=0 2>>"$FAIL_LOG"; then
+    loaded=1
   fi
+  if [[ "$loaded" -eq 1 ]]; then
+    local _w
+    for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+      modeset="$(tr -d '[:space:]' </sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
+      if nvidia_connector_connected; then
+        fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_OK now=$modeset wait=${_w}s"
+        serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_OK"
+        touch "$RUN/kiosk-kms-ok" 2>/dev/null || true
+        [[ "$pers_was_active" -eq 1 ]] && systemctl start --no-block nvidia-persistenced.service 2>/dev/null || true
+        [[ "$llama_was_active" -eq 1 ]] && systemctl start --no-block stickllm-llama.service 2>/dev/null || true
+        return 0
+      fi
+      sleep 1
+    done
+    fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_LOADED_NO_CONN now=$(cat /sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
+  else
+    fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_FAIL"
+    serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_FAIL"
+    modprobe nvidia_drm 2>/dev/null || modprobe nvidia-current-drm 2>/dev/null || true
+  fi
+  [[ "$pers_was_active" -eq 1 ]] && systemctl start --no-block nvidia-persistenced.service 2>/dev/null || true
+  [[ "$llama_was_active" -eq 1 ]] && systemctl start --no-block stickllm-llama.service 2>/dev/null || true
   return 1
 }
 
@@ -1214,7 +1260,14 @@ any_display_connected() {
 }
 if ! any_display_connected; then
   _w=0
-  while ! any_display_connected && [[ "$_w" -lt 12 ]]; do sleep 1; _w=$((_w + 1)); done
+  while ! any_display_connected && [[ "$_w" -lt 12 ]]; do
+    # Retry NVIDIA KMS while waiting — first attempt often races llama/udev.
+    if (( _w == 3 || _w == 8 )); then
+      ensure_nvidia_kms force || true
+    fi
+    sleep 1
+    _w=$((_w + 1))
+  done
 fi
 if ! any_display_connected; then
   fail_note "STICKLLM_KIOSK_NO_DISPLAY waiting"
@@ -1222,7 +1275,16 @@ if ! any_display_connected; then
   restore_display_console "no-display"
   paint "  No monitor connected. The browser UI works from a phone or PC on the LAN."
   paint "  This screen starts when a monitor is plugged in."
-  while ! any_display_connected; do sleep 15; done
+  # Keep retrying NVIDIA KMS: efifb can paint this message on the same HDMI
+  # cable that KMS still has not claimed (modeset=0).
+  _w=0
+  while ! any_display_connected; do
+    if (( _w % 2 == 0 )); then
+      ensure_nvidia_kms force || true
+    fi
+    sleep 8
+    _w=$((_w + 1))
+  done
   fail_note "STICKLLM_KIOSK_DISPLAY_APPEARED"
   sleep 2
 fi

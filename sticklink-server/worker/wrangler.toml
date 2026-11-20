@@ -49,3 +49,12 @@ FEATURE_SPAKE2_CODE = "0"   # §8b(a): code pairing off until the SPAKE2 audit p
 MBX_GRACE_S = "0"
 SIGNING_KID = "prod-1"
 # Secrets (local: .dev.vars, prod: `wrangler secret put`): IP_PEPPER, SIGNING_KEY, RELAY_TOKENS
+
+# Milestone A: static Method C join page only (agent_join.html + @noble).
+# Must never proxy Agent Zero — A0 rides WebRTC/Noise DC to the stick.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+# Do not run the Worker for every asset miss under /browser — only explicit routes below.
+html_handling = "none"
+not_found_handling = "none"

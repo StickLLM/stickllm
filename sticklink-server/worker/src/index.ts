@@ -17,6 +17,17 @@ export { FeedDO } from "./feed";
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 const notFound = () => new Response("not found", { status: 404 });
 
+/** Agent Zero HTTP paths must never be served or proxied by Cloudflare (join-only). */
+function pathnameLooksLikeAgentZero(pathname: string): boolean {
+  return (
+    pathname.startsWith("/agent-zero") ||
+    pathname.startsWith("/socket.io") ||
+    pathname.startsWith("/api/agent") ||
+    pathname === "/api/csrf" ||
+    pathname === "/api/csrf_token" ||
+    pathname.startsWith("/a0/")
+  );
+}
 function clientIp(req: Request): string {
   return req.headers.get("cf-connecting-ip") ?? "local";
 }
@@ -104,9 +115,47 @@ async function handleWs(req: Request, env: Env): Promise<Response> {
   return stub.fetch(new Request(req.url, { headers: fwd }));
 }
 
+/** STUN-only ICE for the public join page. Not TURN credentials; never Agent Zero. */
+function joinIceServers(): Response {
+  return json({
+    iceServers: [
+      { urls: ["stun:stun.l.google.com:19302"] },
+      { urls: ["stun:stun.cloudflare.com:3478"] },
+      { urls: ["stun:relay-tor1.stickllm.com:3478"] },
+    ],
+  });
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    if (req.method !== "GET" && req.method !== "HEAD") return new Response("method", { status: 405 });
+
+    // Milestone A join host: static assets + STUN JSON only. Refuse anything that looks like A0.
+    if (
+      pathnameLooksLikeAgentZero(url.pathname)
+    ) {
+      return new Response("a0_via_sticklink_dc_only", { status: 404 });
+    }
+    if (url.pathname === "/lab/ice") return joinIceServers();
+    // Frozen join HTML registers SW at /sticklink-asset-sw.js (lab proxy alias).
+    // Keep that URL; do not edit agent_join.html. Map to /browser/sticklink_asset_sw.js.
+    if (url.pathname === "/sticklink-asset-sw.js") {
+      const swUrl = new URL("/browser/sticklink_asset_sw.js", url.origin);
+      const swReq = new Request(swUrl.toString(), req);
+      const swRes = await env.ASSETS.fetch(swReq);
+      if (!swRes.ok) return swRes;
+      const headers = new Headers(swRes.headers);
+      headers.set("content-type", "application/javascript; charset=utf-8");
+      headers.set("service-worker-allowed", "/");
+      headers.set("cache-control", "no-cache");
+      return new Response(swRes.body, { status: swRes.status, headers });
+    }
+    if (url.pathname.startsWith("/browser/") || url.pathname.startsWith("/node_modules/") || url.pathname === "/JOIN_ASSETS_STAMP.txt") {
+      // Serve from ASSETS binding; never rewrite to an A0 origin.
+      return env.ASSETS.fetch(req);
+    }
+
     if (req.method !== "GET") return new Response("method", { status: 405 });
     switch (url.pathname) {
       case "/healthz":

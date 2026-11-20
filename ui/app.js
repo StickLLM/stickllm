@@ -5619,6 +5619,80 @@ function paintSticklinkQrExpired(message) {
   }
   setPairQrButton("generate");
 }
+function paintSticklinkQrConnected(message) {
+  const hint = $("#pairQrHint");
+  showPairQrPlaceholder(
+    "expired",
+    "Phone connected",
+    "QR hidden — session active",
+  );
+  if (hint) {
+    hint.textContent = message
+      || "Phone connected over StickLink. Generate a new QR after it disconnects.";
+  }
+  setPairQrButton("generate");
+}
+function sticklinkJoinIsConnected(j) {
+  if (!j || typeof j !== "object") return false;
+  if (j.minting) return false;
+  if (j.connected) return true;
+  const st = (j.remint && j.remint.status) || "";
+  return st === "connected";
+}
+function paintSticklinkQrIdle(message) {
+  const hint = $("#pairQrHint");
+  showPairQrPlaceholder(
+    "expired",
+    "No active QR",
+    "Generate a new code to pair",
+  );
+  if (hint) {
+    hint.textContent = message
+      || "Tap Generate for a new StickLink QR.";
+  }
+  setPairQrButton("generate");
+}
+function formatSticklinkRetryHuman(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  const parts = [];
+  if (m > 0) parts.push(m + (m === 1 ? " Minute" : " Minutes"));
+  if (r > 0 || m === 0) parts.push(r + (r === 1 ? " second" : " seconds"));
+  return parts.join(" ");
+}
+function sticklinkRetryLeft(j) {
+  if (!j || typeof j !== "object") return 0;
+  if (typeof j.retry === "number" && j.retry >= 0) return Math.floor(j.retry);
+  const rem = j.remint || {};
+  const retry = Number(rem.retry || 0);
+  const at = Number(rem.at || 0);
+  if (retry > 0 && at > 0) {
+    return Math.max(0, Math.ceil(retry - (Date.now() / 1000 - at)));
+  }
+  return Math.max(0, Math.floor(retry));
+}
+function sticklinkJoinIsRateLimited(j) {
+  if (!j || typeof j !== "object") return false;
+  if (j.rate_limited) return true;
+  const st = (j.remint && j.remint.status) || "";
+  return st === "rate_limited";
+}
+function paintSticklinkQrRateLimited(j) {
+  const hint = $("#pairQrHint");
+  const left = sticklinkRetryLeft(j);
+  const wait = formatSticklinkRetryHuman(left || 1);
+  showPairQrPlaceholder(
+    "expired",
+    "Too many new codes",
+    "Try again in<br>" + wait,
+  );
+  if (hint) {
+    // Prefer live countdown — peer message freezes retry at publish time.
+    hint.textContent = "Too many new codes — try again in " + wait + ". Do not spam Refresh.";
+  }
+  setPairQrButton("generate");
+}
 async function refreshSticklinkQr(force) {
   const hint = $("#pairQrHint");
   try {
@@ -5645,27 +5719,36 @@ async function refreshSticklinkQr(force) {
           );
           return;
         }
+        if (sticklinkJoinIsRateLimited(reqJ)) {
+          paintSticklinkQrRateLimited(reqJ);
+          return;
+        }
+        // Always wait for a new URL — peer ends a live session on Generate.
         const deadline = Date.now() + 90000;
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 1500));
           const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
           const j = await r.json().catch(() => ({}));
+          if (sticklinkJoinIsRateLimited(j)) {
+            paintSticklinkQrRateLimited(j);
+            return;
+          }
           const url = (j && (j.url || j.join)) || "";
           if (r.ok && url && url !== prev) {
             paintSticklinkQr(url, j);
             if (hint) hint.textContent = "New StickLink join ready — scan with phone (Wi‑Fi off).";
             return;
           }
-          if (r.status === 410) {
+          if (r.status === 410 || (j && j.minting)) {
             showPairQrPlaceholder("busy", "Creating new key…", "Still minting…");
           }
           if (hint) {
-            const st = (j && j.remint && j.remint.status) || "requested";
+            const st = (j && j.remint && j.remint.status) || (j && j.minting ? "minting" : "requested");
             hint.textContent = "Creating new key (" + st + ")… do not scan yet.";
           }
         }
         paintSticklinkQrExpired(
-          "Timed out creating a new key — is the StickLink phone-join lab running on the lab PC?",
+          "Timed out creating a new key — is StickLink Method C peer running?",
         );
       } finally {
         pairQrMinting = false;
@@ -5675,6 +5758,23 @@ async function refreshSticklinkQr(force) {
     if (pairQrMinting) return;
     const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
+    if (sticklinkJoinIsRateLimited(j)) {
+      paintSticklinkQrRateLimited(j);
+      return;
+    }
+    if (j && j.minting) {
+      showPairQrPlaceholder("busy", "Creating new key…", "Still minting…");
+      setPairQrButton("busy");
+      return;
+    }
+    if (sticklinkJoinIsConnected(j)) {
+      paintSticklinkQrConnected((j && j.message) || (j.remint && j.remint.message) || "");
+      return;
+    }
+    if (j && (j.idle || (j.remint && j.remint.status === "idle"))) {
+      paintSticklinkQrIdle((j && j.message) || (j.remint && j.remint.message) || "");
+      return;
+    }
     if (r.status === 410 || (j && j.error === "join_expired")) {
       paintSticklinkQrExpired((j && j.message) || "");
       return;
@@ -5688,7 +5788,12 @@ async function refreshSticklinkQr(force) {
       setPairQrButton("generate");
       return;
     }
-    paintSticklinkQr(j.url || j.join || "", j);
+    const url = (j && (j.url || j.join)) || "";
+    if (!url) {
+      paintSticklinkQrIdle((j && j.message) || "");
+      return;
+    }
+    paintSticklinkQr(url, j);
   } catch (e) {
     paintSticklinkQr("");
     if (hint) hint.textContent = "StickLink join unreachable — " + ((e && e.message) || "error");

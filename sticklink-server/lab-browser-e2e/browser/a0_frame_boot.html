@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StickLink A0 boot</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0e1210; color: #9aa89c;
+      font: 14px/1.4 ui-sans-serif, system-ui, sans-serif; }
+    p { padding: 1rem; }
+  </style>
+</head>
+<body>
+  <p id="msg">Waiting for StickLink service worker…</p>
+  <script>
+    (async () => {
+      const msg = document.getElementById("msg");
+      const params = new URLSearchParams(location.search);
+      const mode = params.get("mode") || "nav";
+      const t0 = Date.now();
+      // This document is same-origin under SW scope "/". Once controlled,
+      // navigating to /agent-zero/* is attributed to this client (Safari/iOS
+      // often skips SW when the *parent* sets iframe.src to A0 directly).
+      while (!(navigator.serviceWorker && navigator.serviceWorker.controller) && Date.now() - t0 < 20000) {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration("/");
+          if (reg && reg.active) {
+            try { reg.active.postMessage({ type: "sticklink-claim" }); } catch (_) {}
+          }
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (!(navigator.serviceWorker && navigator.serviceWorker.controller)) {
+        msg.textContent = "FAIL: service worker not controlling boot frame";
+        return;
+      }
+      msg.textContent = "Loading Agent Zero over StickLink…";
+      if (mode === "write") {
+        // Last-resort: keep this controlled URL and write DC HTML from parent.
+        // Prefer mode=nav — import maps resolve against the document URL.
+        const html = await new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error("parent HTML timeout")), 30000);
+          function onMsg(ev) {
+            if (!ev.data || ev.data.type !== "sticklink-a0-html") return;
+            window.removeEventListener("message", onMsg);
+            clearTimeout(t);
+            if (ev.data.error) reject(new Error(ev.data.error));
+            else resolve(String(ev.data.html || ""));
+          }
+          window.addEventListener("message", onMsg);
+          try {
+            window.parent.postMessage({ type: "sticklink-a0-html-req" }, location.origin);
+          } catch (e) {
+            clearTimeout(t);
+            reject(e);
+          }
+        });
+        if (!html || html.length < 100) {
+          msg.textContent = "FAIL: empty A0 HTML from parent";
+          return;
+        }
+        document.open();
+        document.write(html);
+        document.close();
+        return;
+      }
+      location.replace("/agent-zero/ui/index");
+    })().catch((e) => {
+      const msg = document.getElementById("msg");
+      if (msg) msg.textContent = "FAIL: " + e;
+    });
+  </script>
+</body>
+</html>

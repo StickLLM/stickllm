@@ -22,7 +22,7 @@ test -f overlay/etc/systemd/system/stickllm-local.service
 
 # Never overwrite a published shipping ISO path by accident.
 case "$OUT" in
-  out/v0.3.6/*|out/v0.3.5/*|out/v0.3.4/*|out/v0.3.3/*|out/v0.3.2/*|out/v0.3.1/*|out/v0.3.0/*|out/stickllm-amd-rtx3090.hybrid.iso|out/stickllm-amd-rtx3090-v0.2.hybrid.iso|out/stickllm-amd-rtx3090-v0.3.6.hybrid.iso)
+  out/v0.3.6/*|out/v0.3.5/*|out/v0.3.4/*|out/v0.3.3/*|out/v0.3.2/*|out/v0.3.1/*|out/v0.3.0/*|out/stickllm-amd-rtx3090.hybrid.iso|out/stickllm-amd-rtx3090-v0.2.hybrid.iso|out/stickllm-amd-rtx3090-v0.3.6.hybrid.iso|out/v0.7.1/*|out/v0.7.2/*|out/v0.7.3-methodc-a/*|out/v0.7.4-nvidia-kms/*|out/StickLLM-v0.7.1.iso|out/StickLLM-v0.7.2.iso|out/StickLLM-v0.7.3-methodc-a.iso|out/StickLLM-v0.7.4-nvidia-kms.iso)
     echo "REFUSE: OUT=$OUT would overwrite a shipping artifact" >&2
     exit 1
     ;;

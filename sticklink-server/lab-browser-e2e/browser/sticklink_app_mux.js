@@ -170,12 +170,69 @@ export function createAppMux({ sendPt, recvLoop, log }) {
       wsSockets.delete(msg.id);
       return;
     }
-    if (t === "pong" || t === "ping") return;
+    if (t === "ping") {
+      // Stick keepalive — answer so ICE/NAT stay warm without mux traffic.
+      try {
+        sendPt({ t: "pong", id: msg.id, ts: msg.ts });
+      } catch (_) {}
+      return;
+    }
+    if (t === "pong") {
+      mux._lastPongAt = Date.now();
+      return;
+    }
   }
 
   // recvLoop is owned by caller: they call mux.dispatch(msg) for app types
+  let keepTimer = null;
+  let visHandler = null;
   const mux = {
     dispatch: onMuxMessage,
+    _lastPongAt: Date.now(),
+    _lastPingAt: 0,
+
+    /** Keep DataChannel + NAT/ICE consent alive until Refresh or stick reboot. */
+    startKeepalive(opts = {}) {
+      // 5s beats typical ICE consent freshness (~15–30s) even with a missed tick.
+      const sec = Number(opts.intervalSec) > 0 ? Number(opts.intervalSec) : 5;
+      const L2 = (m) => log?.(m);
+      const ping = (why) => {
+        try {
+          sendPt({ t: "ping", ts: Date.now(), why: why || "timer" });
+          mux._lastPingAt = Date.now();
+        } catch (e) {
+          L2("keepalive ping failed " + e);
+        }
+      };
+      mux.stopKeepalive();
+      keepTimer = setInterval(() => ping("timer"), sec * 1000);
+      ping("start");
+      if (typeof document !== "undefined") {
+        visHandler = () => {
+          // Always try — even when hidden — so a brief background does not
+          // starve ICE. iOS may still suspend timers; stick-side pings cover that.
+          L2("visibility " + document.visibilityState + " — keepalive ping");
+          ping("visibility");
+        };
+        document.addEventListener("visibilitychange", visHandler);
+        window.addEventListener("pageshow", visHandler);
+        window.addEventListener("focus", visHandler);
+      }
+      return () => mux.stopKeepalive();
+    },
+
+    stopKeepalive() {
+      if (keepTimer) {
+        clearInterval(keepTimer);
+        keepTimer = null;
+      }
+      if (visHandler && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", visHandler);
+        window.removeEventListener("pageshow", visHandler);
+        window.removeEventListener("focus", visHandler);
+        visHandler = null;
+      }
+    },
 
     async http(method, path, headers = {}, body = null) {
       return withHttpSlot(async (slot) => {

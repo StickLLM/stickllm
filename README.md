@@ -9,8 +9,8 @@ to the USB or internal disks unless you explicitly approve a write.
 | | |
 |---|---|
 | Repo | [github.com/StickLLM/stickllm](https://github.com/StickLLM/stickllm) |
-| Current image | **v0.4.2** — `StickLLM-v0.4.2.iso`, hash in [`checksums/v0.4.2.sha256`](checksums/v0.4.2.sha256) |
-| Last GitHub Release | **[v0.3.9](https://github.com/StickLLM/stickllm/releases/tag/v0.3.9)** |
+| Current image | **v0.7.5** — `StickLLM-v0.7.5.iso`, hash in [`checksums/v0.7.5.sha256`](checksums/v0.7.5.sha256) |
+| Last GitHub Release | **[v0.3.9](https://github.com/StickLLM/stickllm/releases/tag/v0.3.9)** (older public line; StickLink ships on Drive) |
 | Minimum hardware | **16 GB** system RAM · **8 GB** GPU |
 | GPU backends | **AMD:** ROCm and Vulkan · **NVIDIA:** CUDA · **Intel GPU:** Vulkan |
 | Tested hardware | NVIDIA: single / dual RTX 3090 · AMD: single RX 570 / RX 580 — [HARDWARE.md](docs/HARDWARE.md) |
@@ -20,7 +20,7 @@ to the USB or internal disks unless you explicitly approve a write.
 
 ---
 
-## Get StickLLM (v0.4.2)
+## Get StickLLM (v0.7.5)
 
 ### 1. Download
 
@@ -28,26 +28,24 @@ ISO is on **Google Drive** (GitHub’s 2 GB asset limit). Same folder as the old
 
 https://drive.google.com/drive/folders/1sTgvoyQi3aU-sauolWd35bKTLGynNEd-?usp=sharing
 
-File: `StickLLM-v0.4.2.iso`
+File: `StickLLM-v0.7.5.iso`
 
-The hash of record is in this repo. Check the file you download against it. An older local build of this same name used hash `f31b5353280a2fd67734818cea2d76ecaf5e5281f27295ffa79a54bbca270875` — do not publish that file.
+The hash of record is in this repo. Check the file you download against it.
 
-Previous published ship stays `StickLLM-v0.3.9.iso` (hash `32a37a66…`). `StickLLM-v0.3.8.iso` (hash `88f78154…`) stays available too.
+Previous published ships stay available (`StickLLM-v0.3.9.iso`, `StickLLM-v0.4.2.iso`, StickLink `v0.7.0`–`v0.7.4` lab ISOs). Do not overwrite those names.
 
 ### 2. Verify checksum
 
 **Hash of record is in this repo** — verify the Drive download against it (do not rely on a hash stored only on Drive):
 
-[`checksums/v0.4.2.sha256`](checksums/v0.4.2.sha256)
+[`checksums/v0.7.5.sha256`](checksums/v0.7.5.sha256)
 
 ```powershell
-(Get-FileHash .\StickLLM-v0.4.2.iso -Algorithm SHA256).Hash
-# expect 3A50EB56A7D2FC4E6A55AABFCCC0971E38DDE2B5560BE3B6892FA6AA38572EF7
+(Get-FileHash .\StickLLM-v0.7.5.iso -Algorithm SHA256).Hash
 ```
 
 ```bash
-sha256sum StickLLM-v0.4.2.iso
-# expect 3a50eb56a7d2fc4e6a55aabfccc0971e38dde2b5560be3b6892fa6aa38572ef7
+sha256sum StickLLM-v0.7.5.iso
 ```
 
 ### 3. Flash to USB
@@ -59,7 +57,7 @@ Flashing **erases** the stick. Pick the correct disk.
 **Linux:**
 
 ```bash
-sudo dd if=StickLLM-v0.4.2.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sudo dd if=StickLLM-v0.7.5.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 
 After flash, Windows often shows **no drive letter** — that is normal for this
@@ -69,16 +67,21 @@ Full flash notes: [docs/FLASH.md](docs/FLASH.md). Then boot: [docs/BOOT.md](docs
 
 ---
 
-## What’s in v0.4.2
+## What’s in v0.7.5
 
-About and `stickllm.json` say **v0.4.2**. This image keeps the v0.3.9 chat stick (3B baked, 7B download-only, pair code, ephemeral session, SSD vault file) and adds:
+About and `stickllm.json` say **v0.7.5**. StickLink Method C phone join plus kiosk rate-limit UX:
 
-- **Voice** on/off. Whisper (tiny.en) and KittenTTS (mini 0.8, Bella) stay resident. Replies stream, and a stop button cuts speech off. While Voice is on, the reply is capped at 80 tokens, a short spoken-style instruction is added without showing it in the thread, and thinking text is skipped. After real speech, one second of silence sends the line.
-- **Vault chat delete** removes that saved chat.
-- **USB settings partition.** First boot reserves about 256 MB raw on the stick, beside the live image, and does not shrink an existing `STICKLLM-DATA`. The partition is formatted when the vault is unlocked, with the same passcode. Opening a vault that is already on the SSD is unchanged: [Opening an existing vault](docs/VAULT.md#opening-an-existing-vault).
-- **Load.** The status poll does not paint Loading until the browser is paired. The load meter starts at 1% and does not jump to a fake 30%.
+- **PAIR_LOCK_MS = 10 minutes** on the Cloudflare Worker (was 1 hour). Docs: [PAIRING-SPEC](docs/sticklink/PAIRING-SPEC.md), [API](sticklink-server/API.md).
+- **Kiosk rate-limit UI:** “Too many new codes” / “Try again in” with human minutes+seconds countdown when remint is locked.
+- **Method C peer:** remint / keepalive / QR state machine, lab grant helper, vendored wheelhouse for first-boot-free peer deps.
+- **NVIDIA KMS kiosk retry** so HDMI on a 3090 recovers when modeset raced llama.
+- Baked default model remains **Qwen2.5-7B Instruct Q4_K_M**; Agent Zero + StickLink overlay as in the 0.7 line.
 
-Speech weights and `whisper-server` are baked at image build. They are not downloaded on the stick and they are not stored in the vault.
+Release notes: [docs/sticklink/RELEASE-0.7.5.md](docs/sticklink/RELEASE-0.7.5.md).
+
+## What’s in v0.4.2 (older)
+
+Voice chat, USB settings partition, and load-meter fixes. ISO `StickLLM-v0.4.2.iso` + [`checksums/v0.4.2.sha256`](checksums/v0.4.2.sha256) (`3a50eb56…`) stays published — do not overwrite.
 
 ## What’s in v0.3.9
 
@@ -147,7 +150,7 @@ cd stickllm
 ./scripts/download-model.sh
 ./scripts/build-llama-server.sh
 ./scripts/build.sh
-# → out/v0.4.2/StickLLM-v0.4.2.iso  (+ SHA256SUMS; integrity-checked in-build)
+# → out/v0.7.5/StickLLM-v0.7.5.iso  (+ SHA256SUMS; integrity-checked in-build)
 ```
 
 Windows (Git Bash):
@@ -165,7 +168,8 @@ Troubleshooting (e.g. Agent Zero apps open in a panel, not a new tab): [docs/TRO
 
 | Artifact | Public? |
 |---|---|
-| **v0.4.2** `StickLLM-v0.4.2.iso` + [`checksums/v0.4.2.sha256`](checksums/v0.4.2.sha256) | Hash is in git. The ISO is not (GitHub’s 2 GB limit). Put that file on the Drive folder and check it against the digest |
+| **v0.7.5** `StickLLM-v0.7.5.iso` + [`checksums/v0.7.5.sha256`](checksums/v0.7.5.sha256) | Hash is in git. The ISO is not (GitHub’s 2 GB limit). Put that file on the Drive folder and check it against the digest |
+| **v0.4.2** `StickLLM-v0.4.2.iso` + [`checksums/v0.4.2.sha256`](checksums/v0.4.2.sha256) | Older published ship — leave name/hash alone |
 | **v0.3.9** ISO on Google Drive + [`checksums/v0.3.9.sha256`](checksums/v0.3.9.sha256) | Yes — previous published ship |
 | **v0.3.8** ISO on Google Drive + [`checksums/v0.3.8.sha256`](checksums/v0.3.8.sha256) | Yes — older published ship |
 | Git tags `v0.3.9`, `v0.3.8`, `v0.3.6`, `v0.2.0` + checksum files in git | Yes |
