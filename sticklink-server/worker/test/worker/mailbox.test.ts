@@ -182,14 +182,6 @@ describe("code mailbox (FEATURE_SPAKE2_CODE=1)", () => {
     expect(r2.code).toBe("rate");
   });
 
-  it("per-home pairing rate: 20 per day", async () => {
-    const f = await seedHome();
-    const s = await connectStick(f);
-    await runInDurableObject(homeStub(f), (_i, st) => {
-      for (let i = 0; i < 20; i++) st.storage.sql.exec("INSERT INTO pair_log(ts) VALUES(?)", Date.now() - 3 * 3600_000 - i);
-    });
-    expect((await s.req({ t: "pair.open", id: 52, m: "code" })).code).toBe("rate");
-  });
 });
 
 describe("per-IP limits on mailbox lookups", () => {

@@ -624,13 +624,12 @@ export class HomeDO extends DurableObject<Env> {
     exp = Math.min(exp as number, L.MBX_EXP_S); // never longer than 60 s
     const now = Date.now();
 
-    // Per-home pairing rate: 5 / 10 min, 20 / day, then a 10 min lockout.
+    // Per-home pairing rate: 5 / 10 min, then a 10 min lockout (no daily cap).
     const lock = this.kvGet<number>("plock") ?? 0;
     if (lock > now) return this.send(ws, err("rate", m.id, (lock - now) / 1000));
-    this.sql.exec("DELETE FROM pair_log WHERE ts<=?", now - 86_400_000);
+    this.sql.exec("DELETE FROM pair_log WHERE ts<=?", now - 600_000);
     const n10 = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pair_log WHERE ts>?", now - 600_000).one().n;
-    const nDay = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pair_log").one().n;
-    if (n10 >= L.PAIR_PER_10MIN || nDay >= L.PAIR_PER_DAY) {
+    if (n10 >= L.PAIR_PER_10MIN) {
       this.kvSet("plock", now + L.PAIR_LOCK_MS);
       return this.send(ws, err("rate", m.id, L.PAIR_LOCK_MS / 1000));
     }

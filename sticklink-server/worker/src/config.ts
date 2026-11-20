@@ -18,7 +18,6 @@ export const L = {
   LOOKUP_FAIL_PER_H: 100,
   LOOKUP_BLOCK_MS: 60 * 60_000,
   PAIR_PER_10MIN: 5,
-  PAIR_PER_DAY: 20,
   PAIR_LOCK_MS: 10 * 60_000,
   // QR *display/scan* window (pair.open clamps to this). Keep short so a kiosk
   // QR does not sit valid on screen; Refresh mints a new one. Live mjoin
