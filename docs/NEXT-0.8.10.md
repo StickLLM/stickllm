@@ -16,7 +16,7 @@ Post–**v0.8.9 lab flash** punch list. Shipping tag/ISO must be a **new** name
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
-| **VD1** | Delete corrupt / present-locked vault (ISS-096) | In tree → bake v0.8.10 | find-vault lists non-LUKS; destroy/erase-setup + Settings/Setup UI can wipe damaged `stickllm-vault.img` without passcode; LUKS still requires pass. |
+| **VD1** | Delete corrupt / present-locked vault (ISS-096) | In tree + lab stick → bake v0.8.10 | find-vault lists non-LUKS; destroy/erase-setup + Settings/Setup UI can wipe damaged `stickllm-vault.img` without passcode; LUKS still requires pass. Lab Lexar @ 10.0.0.165 hotfixed 2026-12-01 (synthetic corrupt blob delete kept sibling `models/`). |
 
 ## Product rules
 

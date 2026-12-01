@@ -23,12 +23,12 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-01 |
 | **Mode** | Setup / Settings → Storage & Vault |
 | **Severity** | HIGH (setup stuck when vault header corrupt or path only via present-locked) |
-| **Status** | Open — In tree → bake v0.8.10 |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 |
 | **Summary** | User cannot delete a vault that “won’t open” (corrupt LUKS header / truncated `stickllm-vault.img`) or when health is `absent` + `usb_settings: present-locked` after reflash. Setup **Delete vault and start fresh** and Settings **Delete vault** look broken or missing the blob. |
 | **Cause** | (1) `stickllm-vault find-vault` `cand()` **dropped** any file that failed `cryptsetup isLuks` → Delete picker “No vault file found”, setup erase often had **empty path**. (2) Settings `destroy` **refused** non-LUKS with `not a LUKS vault blob` and required passcode (impossible on dead header). (3) Setup `erase-setup` can wipe non-LUKS, but only if a path was passed — present-locked without DATA pointer/meta left “no vault configured”. |
 | **Fix** | (1) find-vault lists non-LUKS `stickllm-vault.img` with `luks: false` + lower score. (2) `destroy` wipes non-LUKS after `DELETE_VAULT` without passphrase test; LUKS still needs passcode. (3) `erase-setup` auto-`find-vault` when path omitted; UI erase resolves path via find; Settings picker labels “(damaged header)” and skips passcode for those rows. |
 | **Not** | Dual-USB DU1 `settings_missing` (ISS-074) — different symptom after successful unlock. |
-| **Notes** | Lab-reproduced shape: v0.8.9 @ 10.0.0.165 health `present-locked`. Live corrupt confirm still needs F9/F10. Sibling `models/` beside blob stay. |
+| **Notes** | Lab @ 10.0.0.165 (v0.8.9 Lexar): on attach, vault blob was already **absent** (empty Host SSD `…/vault/` + sibling `models/`); `usb_settings: present-locked`; setup passcode + DATA `vault.key` both **wrong passphrase** for `sdb4` (not “not LUKS”). Hotfixed ISS-096 CLI/UI onto stick 2026-12-01; planted truncated non-LUKS `stickllm-vault.img` → find listed `luks:false` → `destroy` / `erase-setup` wiped blob only; sibling `models/` kept. Bake still required for ISO. |
 
 ### ISS-095 — StickApp secure file downloads via StickLink (`/api/files`)
 | | |
