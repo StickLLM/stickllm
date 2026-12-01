@@ -23,11 +23,11 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-01 |
 | **Mode** | Setup / Settings → Create vault |
 | **Severity** | MED (false failure UI; vault often finishes OK; risk of operator/agent “cleanup” wiping a good blob) |
-| **Status** | Open — In tree → bake v0.8.10 |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 |
 | **Summary** | Creating a large Host-SSD vault (`stickllm-vault.img` ~16 GiB+) shows **Control error timed out** while `stickllm-vault setup` + LUKS format + `mkfs.ext4` are still running; create then completes unlocked/mounted (recovery phrase may never reach UI). |
 | **Cause** | Gateway `/api/control` only extended timeout for download/activate/lock/delete; **`vault_setup` / `vault_create_file` / `vault_unlock` fell through to default `timeout = 180`** while control allows **600s**. Real create on SSD can take many minutes (lab ~5 min / 16 GiB ~337s). Gateway closes early → control **BrokenPipeError** writing success JSON. Free space was a red herring. |
 | **Fix** | Gateway: `vault_setup` / `vault_create_file` / `vault_grow` / `vault_unlock` / `vault_attach` / `vault_use` → **1800s** (≥ control 600s). Control: setup + grow subprocess timeouts → **1800s**. Do **not** treat client timeout alone as license to destroy/recreate. |
-| **Notes** | Lab Lexar @ 10.0.0.165 (v0.8.9): create finished unlocked/mounted; blob intact — **do not delete**. |
+| **Notes** | Lab Lexar @ 10.0.0.165 (v0.8.9): create finished unlocked/mounted; blob intact — **do not delete**. Hotfixed gateway+control 2026-12-01 (`gw_ok`/`ctl_setup_1800`; vault still unlocked+mounted). |
 
 ### ISS-097 — Vault create size shrink + A0 Move-to-SSD free-space refuse
 | | |
