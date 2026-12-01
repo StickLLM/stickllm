@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-097 — Vault create size shrink + A0 Move-to-SSD free-space refuse
+| | |
+|---|---|
+| **ID** | ISS-097 |
+| **Date** | 2026-12-01 |
+| **Mode** | Setup / Settings → Storage & Vault / Agent Zero |
+| **Severity** | HIGH (create can “succeed” sparse over a shortage; Move to SSD can fill disk) |
+| **Status** | Open — In tree → bake v0.8.10 |
+| **Summary** | Wizard/Settings default vault create is **32 GiB** and UI/control auto-`SPACE-OK` past free-space shortage (weak preflight). Move Agent Zero to SSD must not start a full seed copy without enough free space. |
+| **Fix** | (1) **VS1:** If free on target &lt; requested/default 32 GiB, **shrink** create size to fit free − reserve; hard refuse only when free is too small for a usable vault (min size + reserve). Do **not** auto SPACE-OK past a real shortage. (2) **AZS1:** Before Move Agent Zero to SSD, measure free vs seed need (+ headroom); refuse with a clear UI error when short. |
+| **Notes** | Product rules agreed 2026-12-01 for **v0.8.10**. In tree: `stickllm-vault` setup shrink; control no auto SPACE-OK; UI suggest size + omit SPACE-OK; `move_ssd_space_check` gates Move to SSD + drive_status. Lab hotfix optional. |
+
 ### ISS-096 — Cannot delete corrupt / present-locked SSD vault (find hides non-LUKS; Settings destroy refuses)
 | | |
 |---|---|

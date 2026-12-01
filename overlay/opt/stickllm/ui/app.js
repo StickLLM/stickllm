@@ -5421,6 +5421,8 @@ async function refreshStorage() {
   }
 }
 let vaultStickData = false;  // 0.6.1: user confirmed "store vault on this drive"
+/** Free GiB on the folder/drive last chosen for vault create (ISS-097). */
+let vaultTargetFreeGb = null;
 async function refreshDrivesLive() {
   try {
     const res = await control("vault_devices");
@@ -5434,6 +5436,7 @@ async function refreshDrivesLive() {
     const box = $("#drives");
     // 0.6.3: STICKLLM-DATA is first-class — one card only (no confirm gate / duplicate).
     const sd = res.stick_data;
+    if (sd && sd.free_gb != null && !vaultTargetFreeGb) vaultTargetFreeGb = Number(sd.free_gb);
     const sdHtml = "";
     const stickPaths = new Set();
     if (sd && sd.path) stickPaths.add(String(sd.path).replace(/\/+$/, ""));
@@ -5458,7 +5461,8 @@ async function refreshDrivesLive() {
           : `${d.free_gb} GiB free`)
         : (d.avail ? `${d.avail} free` : "");
       const warn = d.warn ? `<small class="muted">${esc(d.warn)}</small>` : "";
-      html += `<button class="drive" data-path="${esc(path)}" type="button">
+      const freeAttr = d.free_gb != null ? ` data-free-gb="${esc(d.free_gb)}"` : "";
+      html += `<button class="drive" data-path="${esc(path)}"${freeAttr} type="button">
         <div class="dh"><b>${esc(label)}</b></div>
         <small class="mono">${esc(path)}</small>
         <small>${esc(free)} · ${esc(isStick ? "STICKLLM-DATA" : (d.kind || d.fstype || d.fs || ""))}</small>
@@ -5492,6 +5496,10 @@ async function refreshDrivesLive() {
       vaultPickerMount = el.dataset.path;
       vaultBrowsePath = el.dataset.path;
       $("#vaultPath").value = el.dataset.path;
+      if (el.dataset.freeGb != null && el.dataset.freeGb !== "") {
+        vaultTargetFreeGb = Number(el.dataset.freeGb);
+        applySuggestedVaultSize(vaultTargetFreeGb, VAULT_DEFAULT_GIB);
+      }
       pickerPurpose = "vault";
       if ($("#fpTitle")) $("#fpTitle").textContent = "Choose folder / vault";
       openLivePicker(el.dataset.path);
@@ -6007,34 +6015,71 @@ $("#unlockForm").onsubmit = async (e) => {
   }
 };
 
+/** ISS-097 / VS1: wizard default 32 GiB; shrink to free − 1 GiB reserve. 0 = too small. */
+const VAULT_DEFAULT_GIB = 32;
+const VAULT_RESERVE_GIB = 1;
+const VAULT_MIN_GIB = 1;
+function suggestVaultSizeGiB(freeGb, want = VAULT_DEFAULT_GIB) {
+  const free = Number(freeGb);
+  const wantN = Math.max(VAULT_MIN_GIB, Math.floor(Number(want) || VAULT_DEFAULT_GIB));
+  if (!(free > 0)) return wantN;
+  const max = Math.floor(free - VAULT_RESERVE_GIB);
+  if (max < VAULT_MIN_GIB) return 0;
+  return Math.min(wantN, max);
+}
+function applySuggestedVaultSize(freeGb, want) {
+  const el = $("#vaultSize");
+  const n = suggestVaultSizeGiB(freeGb, want != null ? want : (el && el.value) || VAULT_DEFAULT_GIB);
+  if (el && n > 0) el.value = String(n);
+  return n;
+}
+
 $("#createVault").onclick = () => {
   let path = ($("#vaultPath").value || "").trim().replace(/\/+$/, "");
   if (path === "/mnt/stickllm-data") { path = "/mnt/stickllm-data/vault"; $("#vaultPath").value = path; }
   // 0.6.2 hotfix: DATA is first-class — no extra "Store vault on this drive" step.
   if (path === "/mnt/stickllm-data" || path.startsWith("/mnt/stickllm-data/")) vaultStickData = true;
-  const size = String($("#vaultSize").value || "32");
+  // Prefer live free space when known (Settings picker); backend also shrinks.
+  let want = Number($("#vaultSize").value || VAULT_DEFAULT_GIB) || VAULT_DEFAULT_GIB;
+  const freeHint = Number(vaultTargetFreeGb);
+  const sizeN = suggestVaultSizeGiB(Number.isFinite(freeHint) ? freeHint : NaN, want);
+  if (sizeN === 0) {
+    return toast("Not enough free space for a usable vault (need at least ~2 GiB free). Free space or pick another drive.");
+  }
+  if (Number.isFinite(freeHint) && sizeN < want) {
+    applySuggestedVaultSize(freeHint, want);
+  }
+  const size = String(sizeN);
   const p1 = $("#np1").value, p2 = $("#np2").value;
   if (!path) return toast("Choose a folder first");
   if (p1.length < 8) return toast("Passcode must be at least 8 characters");
   if (p1 !== p2) return toast("Passcodes don't match");
+  const shrinkNote = sizeN < VAULT_DEFAULT_GIB
+    ? ` Uses ${size} GiB to leave free-space reserve.`
+    : "";
   confirmBox({
     title: "Create vault?",
-    text: `Creates a ${size} GiB encrypted file in ${path}. Never formats your drive.`,
+    text: `Creates a ${size} GiB encrypted file in ${path}. Never formats your drive.${shrinkNote}`,
     ok: "Create vault", check: "I understand this creates an encrypted vault file (never formats the drive).",
     cb: async () => {
       try {
         showVaultCreating(true, "create");
         const onStickData = path === "/mnt/stickllm-data" || path.startsWith("/mnt/stickllm-data/");
+        // ISS-097: do not send space_confirm SPACE-OK — backend shrinks or refuses.
         const res = await control("vault_setup", {
           path, size_gb: size, confirm: "CREATE-VAULT",
-          recovery_confirm: "SHOW-ONCE", passcode: p1, passcode2: p2, space_confirm: "SPACE-OK",
+          recovery_confirm: "SHOW-ONCE", passcode: p1, passcode2: p2,
           ...(onStickData ? { stick_data_confirm: "STICK-DATA" } : {}),
         });
         $("#np1").value = $("#np2").value = "";
         showVaultCreating(false);
         if (!res.ok) { const er = new Error(res.error || res.stderr || "setup failed"); er.title = "Could not create vault"; throw er; }
         // 0.6.7: enter vault mode immediately (backend already unlocked), then recovery.
-        toast("Vault created");
+        if (res.size_shrunk && res.size_gb) {
+          toast(`Vault created (${res.size_gb} GiB after free-space shrink)`);
+        } else {
+          toast("Vault created");
+        }
         await enterVaultModeNow();
         await refreshStorage();
         await showRecoveryPhraseOnce(res.recovery_phrase || "");
@@ -7900,10 +7945,12 @@ function renderA0Drive(s) {
   const move = d.move || {};
   const busy = move.state === "running";
   const loc = d.location || "";
+  const spaceErr = String(d.ssd_space_error || "").trim();
   const msg = $("#a0DriveMsg") || $("#agentCatalogMsg") || $("#agentInstallMsg");
   if (msg) {
     if (busy) msg.textContent = move.message || "Copying Agent Zero…";
     else if (loc === "ssd") msg.textContent = "Agent Zero is on the host SSD (faster).";
+    else if (spaceErr && d.ssd_available) msg.textContent = spaceErr;
     else msg.textContent = "Agent Zero runs from the stick (preinstalled). Optionally move it to an SSD for speed.";
   }
   const bar = $("#a0MoveBar") || $("#agentMoveBar");
@@ -7917,6 +7964,7 @@ function renderA0Drive(s) {
   if (moveBtn) {
     moveBtn.disabled = busy || !d.can_move_to_ssd || loc === "ssd";
     moveBtn.hidden = loc === "ssd" && !busy;
+    moveBtn.title = (!d.can_move_to_ssd && spaceErr) ? spaceErr : "";
     moveBtn.textContent = busy && move.target === "ssd"
       ? ("Moving… " + (move.progress || 0) + "%")
       : "Move Agent Zero to SSD (faster)";
@@ -7944,7 +7992,12 @@ async function moveAgentDrive(target) {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) {
-      toast(j.message || "Could not move Agent Zero");
+      const errMsg = j.message || j.error || "Could not move Agent Zero";
+      const title = /free space|insufficient_ssd_space|no_free_space/i.test(String(errMsg) + String(j.error || ""))
+        ? "Not enough SSD space"
+        : "Could not move Agent Zero";
+      showError(errMsg, title);
+      toast(errMsg);
       for (const b of a0MoveButtons()) b.disabled = false;
       return;
     }
@@ -7960,7 +8013,7 @@ async function moveAgentDrive(target) {
         if (!mv || mv.state !== "running") {
           clearInterval(a0MovePoll); a0MovePoll = null;
           if (mv && mv.state === "done") toast(mv.message || "Done");
-          if (mv && mv.state === "error") toast(mv.message || "Copy failed");
+          if (mv && mv.state === "error") showError(mv.message || "Copy failed", "Could not move Agent Zero");
         }
       } catch (_) {}
     }, 1500);
@@ -8739,10 +8792,16 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
       fetch("/api/agent/status", { headers: token ? { Authorization: "Bearer " + token } : {} })
         .then((r) => r.json()).then((st) => {
           const d = st.drive || {};
-          if (wizMove) { wizMove.disabled = !d.can_move_to_ssd; wizMove.hidden = d.location === "ssd"; }
+          if (wizMove) {
+            wizMove.disabled = !d.can_move_to_ssd;
+            wizMove.hidden = d.location === "ssd";
+            wizMove.title = (!d.can_move_to_ssd && d.ssd_space_error) ? d.ssd_space_error : "";
+          }
           if (wizStick) wizStick.hidden = d.location !== "ssd";
           const box = $("#wizA0Drive");
           if (box) box.hidden = !d.ssd_available && d.location !== "ssd";
+          const note = box && box.querySelector("p.muted");
+          if (note && d.ssd_space_error && d.location !== "ssd") note.textContent = d.ssd_space_error;
         }).catch(() => {});
       body.querySelectorAll(".drive-pick[data-id]").forEach((b) => {
         b.onclick = () => {
@@ -9120,10 +9179,20 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
                 }
                 return null;
               })();
+              // ISS-097 / VS1: shrink default 32 GiB to free − reserve when short.
+              const freeGb = wiz.drive && wiz.drive.free_gb != null ? Number(wiz.drive.free_gb) : NaN;
+              const sizeN = suggestVaultSizeGiB(freeGb, VAULT_DEFAULT_GIB);
+              if (sizeN === 0) {
+                showVaultCreating(false);
+                wiz.createInFlight = false;
+                vaultStepBusy = false;
+                $("#setupNext").disabled = false;
+                showErr("Not enough free space for a usable vault on this drive (need at least ~2 GiB free). Free space or pick another drive.");
+                return;
+              }
               const setupP = control("vault_setup", {
-                path, size_gb: "32", confirm: "CREATE-VAULT",
+                path, size_gb: String(sizeN), confirm: "CREATE-VAULT",
                 recovery_confirm: "SHOW-ONCE", passcode: wiz.pass1, passcode2: wiz.pass2,
-                space_confirm: "SPACE-OK",
                 ...(onStick ? { stick_data_confirm: "STICK-DATA" } : {}),
               }).then((r) => ({ kind: "setup", r }));
               const raced = await Promise.race([

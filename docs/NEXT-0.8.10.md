@@ -17,6 +17,8 @@ Post–**v0.8.9 lab flash** punch list. Shipping tag/ISO must be a **new** name
 | # | Item | Status | Notes |
 |---|------|--------|-------|
 | **VD1** | Delete corrupt / present-locked vault (ISS-096) | In tree + lab stick → bake v0.8.10 | find-vault lists non-LUKS; destroy/erase-setup + Settings/Setup UI can wipe damaged `stickllm-vault.img` without passcode; LUKS still requires pass. Lab Lexar @ 10.0.0.165 hotfixed 2026-12-01 (synthetic corrupt blob delete kept sibling `models/`). |
+| **VS1** | Vault create shrink to free space (ISS-097) | In tree → bake v0.8.10 | Default 32 GiB; if free &lt; requested, shrink to free − reserve; hard refuse only when too small for usable vault. No auto SPACE-OK past shortage. |
+| **AZS1** | Move A0 to SSD free-space precheck (ISS-097) | In tree → bake v0.8.10 | Refuse move before copy when SSD free &lt; seed need + headroom; clear UI error. |
 
 ## Product rules
 

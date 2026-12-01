@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.10)
 
+- **Vault create shrink + A0 SSD free-space (ISS-097 / VS1, AZS1).** Create size shrinks to free − reserve when under the 32 GiB default (hard refuse only when too small for a usable vault); no auto SPACE-OK past shortage. Move Agent Zero to SSD refuses up front when free space is insufficient.
 - **Delete corrupt / present-locked vault (ISS-096).** `find-vault` lists non-LUKS `stickllm-vault.img`; Settings destroy + Setup erase can wipe damaged headers without passcode; healthy LUKS still requires pass + `DELETE_VAULT` / `ERASE_VAULT`. Bake in **v0.8.10** (v0.8.9 lab ISO already cut — not in that flash without rebuild).
 
 ## Unreleased (→ v0.8.9)

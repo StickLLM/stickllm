@@ -2687,23 +2687,33 @@ cmd_setup() {
     echo "Keeping existing models folder: $models (no files moved/deleted)"
   fi
 
-  # Free space check — never fill disk; reserve RESERVE_MIB
-  local parent free need reserve
+  # Free space check — never fill disk; reserve RESERVE_MIB.
+  # ISS-097 / VS1: if requested size (wizard default 32 GiB) does not fit,
+  # shrink to free − reserve. Hard refuse only when free is too small for a
+  # usable vault (MIN_SIZE_GB + reserve). Do not SPACE-OK past a real shortage.
+  local parent free need reserve gib max_gb requested_gb
   parent="$root"
   # If root does not exist yet on parent, measure parent
   [[ -d "$parent" ]] || parent="$(dirname "$root")"
   free="$(free_bytes_for_path "$parent")"
   [[ -n "$free" && "$free" =~ ^[0-9]+$ ]] || die "could not determine free space — refuse (fail-closed)"
-  need=$((size_gb * 1024 * 1024 * 1024))
-  # Sparse files may use little initially, but warn on logical size vs free
+  gib=$((1024 * 1024 * 1024))
   reserve=$((RESERVE_MIB * 1024 * 1024))
-  if (( free < reserve + 64 * 1024 * 1024 )); then
-    die "not enough free space on filesystem (have $free bytes, need reserve ${RESERVE_MIB} MiB) — refuse"
+  requested_gb="$size_gb"
+  if (( free < reserve + MIN_SIZE_GB * gib )); then
+    die "not enough free space for a usable vault (have $free bytes; need at least ${MIN_SIZE_GB} GiB + ${RESERVE_MIB} MiB reserve) — refuse"
   fi
-  if (( need + reserve > free )); then
-    echo "WARNING: logical blob size ${size_gb} GiB + reserve may exceed free space ($free bytes)."
-    confirm_phrase "SPACE-OK" "Type SPACE-OK if you understand sparse growth still needs free space later: "
+  max_gb=$(( (free - reserve) / gib ))
+  (( max_gb >= MIN_SIZE_GB )) || die "not enough free space for a usable vault (max ${max_gb} GiB after reserve) — refuse"
+  if (( size_gb > max_gb )); then
+    echo "Shrinking vault create size from ${requested_gb} GiB to ${max_gb} GiB (free $free bytes, reserve ${RESERVE_MIB} MiB)."
+    echo "SIZE_GB_REQUESTED: ${requested_gb}"
+    echo "SIZE_GB: ${max_gb}"
+    size_gb="$max_gb"
   fi
+  need=$((size_gb * gib))
+  # After shrink, logical size + reserve must fit — never SPACE-OK a shortage.
+  (( need + reserve <= free )) || die "not enough free space for ${size_gb} GiB vault + reserve (have $free bytes) — refuse"
 
   local wipe_after="${STICKLLM_VAULT_WIPE_AFTER:-$DEFAULT_WIPE_AFTER}"
   if [[ "$wipe_after" =~ ^[0-9]+$ ]] && (( wipe_after > 0 )); then

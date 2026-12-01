@@ -10310,12 +10310,15 @@ def vault_action(cmd: str, params: dict) -> dict:
         return merge_vault_run(r)
     if cmd == "setup":
         path = str(params.get("path") or params.get("dir") or "").strip()
-        size_gb = str(params.get("size_gb") or "8").strip()
+        # Wizard / Settings default is 32 GiB (ISS-097). stickllm-vault shrinks
+        # when free < requested; do not invent a smaller API default here.
+        size_gb = str(params.get("size_gb") or "32").strip()
+        size_gb_requested = size_gb
         confirm = str(params.get("confirm") or "")
         saved = str(params.get("saved_confirm") or params.get("recovery_confirm") or "")
         passcode = str(params.get("passcode") or "")
         passcode2 = str(params.get("passcode2") or passcode)
-        space_ok = str(params.get("space_confirm") or "")
+        space_ok = str(params.get("space_confirm") or "").strip()
         if _looks_like_block_device(path):
             return {
                 "ok": False,
@@ -10356,10 +10359,13 @@ def vault_action(cmd: str, params: dict) -> dict:
             env.pop("STICKLLM_VAULT_ALLOW_STICK_DATA", None)
         env["STICKLLM_VAULT_PASS"] = passcode
         env["STICKLLM_VAULT_PASS2"] = passcode2
-        # Sparse logical size may exceed free; UI CREATE-VAULT implies SPACE-OK awareness.
-        env["STICKLLM_VAULT_CONFIRM_SPACE"] = (
-            "SPACE-OK" if space_ok in ("", "SPACE-OK") else space_ok
-        )
+        # ISS-097: never auto-inject SPACE-OK. Vault setup shrinks or refuses;
+        # only pass through an explicit SPACE-OK if a caller still sends one
+        # (legacy / unused after shrink path).
+        if space_ok:
+            env["STICKLLM_VAULT_CONFIRM_SPACE"] = space_ok
+        else:
+            env.pop("STICKLLM_VAULT_CONFIRM_SPACE", None)
         # Wipe stays off unless explicitly requested at setup.
         env.setdefault("STICKLLM_VAULT_WIPE_AFTER", "0")
         try:
@@ -10373,9 +10379,15 @@ def vault_action(cmd: str, params: dict) -> dict:
             )
             out = (p.stdout or "")
             recovery = ""
+            size_actual = size_gb
+            size_req = size_gb_requested
             for line in out.splitlines():
                 if line.startswith("RECOVERY_PHRASE:"):
                     recovery = line.split(":", 1)[1].strip()
+                elif line.startswith("SIZE_GB:"):
+                    size_actual = line.split(":", 1)[1].strip() or size_actual
+                elif line.startswith("SIZE_GB_REQUESTED:"):
+                    size_req = line.split(":", 1)[1].strip() or size_req
             r = {
                 "ok": p.returncode == 0,
                 "code": p.returncode,
@@ -10383,7 +10395,14 @@ def vault_action(cmd: str, params: dict) -> dict:
                 "stderr": (p.stderr or "")[-3000:],
                 "recovery_phrase": recovery if p.returncode == 0 else "",
                 "path": path,
-                "size_gb": size_gb,
+                "size_gb": size_actual if p.returncode == 0 else size_gb,
+                "size_gb_requested": size_req,
+                "size_shrunk": (
+                    p.returncode == 0
+                    and str(size_actual).isdigit()
+                    and str(size_req).isdigit()
+                    and int(size_actual) < int(size_req)
+                ),
             }
         except Exception as e:
             r = {"ok": False, "error": str(e)}

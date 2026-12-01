@@ -116,6 +116,10 @@ def test_move_ssd_uses_materialize(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "write_move_status", lambda doc: None)
     monkeypatch.setattr(mod, "set_docker_drive_pref", lambda v: None)
     monkeypatch.setattr(mod, "read_move_status", lambda: {})
+    monkeypatch.setattr(
+        mod, "move_ssd_space_check",
+        lambda root: {"ok": True, "free_bytes": 50 * 1024**3, "need_bytes": 8 * 1024**3},
+    )
     res = mod.move_agent_root("ssd")
     assert res["ok"] is True
     assert calls and calls[0].name == "stickllm-docker"

@@ -110,6 +110,10 @@ def test_move_to_ssd_updates_pref(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "ensure_seeded", lambda root=None: {
         "ok": True, "copied": False, "mounted": True, "root": str(root or usb),
     })
+    monkeypatch.setattr(
+        a, "move_ssd_space_check",
+        lambda root: {"ok": True, "free_bytes": 50 * 1024**3, "need_bytes": 8 * 1024**3},
+    )
     res = a.move_agent_root("ssd")
     assert res["ok"] and res["pref"] == "ssd"
     assert a.docker_drive_pref() == "ssd"

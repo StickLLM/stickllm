@@ -1241,6 +1241,55 @@ def materialize_seed(root: Path) -> dict:
     return out
 
 
+def move_ssd_need_bytes() -> int:
+    """Bytes required to materialize the A0 docker seed (+ headroom). ISS-097 / AZS1."""
+    total = 0
+    try:
+        proc = subprocess.run(
+            ["du", "-sb", str(SEED_DIR)],
+            capture_output=True, text=True, check=False, timeout=120,
+        )
+        if proc.returncode == 0 and (proc.stdout or "").strip():
+            total = int((proc.stdout or "").split()[0])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        total = 0
+    if total <= 0:
+        return int(MIN_FREE_BYTES)
+    # 10% copy headroom + 1 GiB reserve; never below docker_root_or_explain's 8 GiB floor.
+    return max(int(total * 1.1) + 1024**3, 8 * 1024**3)
+
+
+def move_ssd_space_check(ssd: Path) -> dict:
+    """Preflight free space before Move Agent Zero to SSD. Fail closed when unknown."""
+    parent = ssd.parent if ssd.name == DOCKER_DIR_NAME else ssd
+    probe = parent if parent.exists() else ssd
+    free = free_bytes(probe)
+    need = move_ssd_need_bytes()
+    out: dict = {
+        "ok": False,
+        "free_bytes": free,
+        "need_bytes": need,
+        "error": "",
+        "message": "",
+    }
+    if free is None:
+        out["error"] = "no_free_space_info"
+        out["message"] = (
+            "Could not measure free space on the SSD — refusing Move Agent Zero to SSD."
+        )
+        return out
+    if free < need:
+        gb_free = round(free / (1024**3), 1)
+        gb_need = round(need / (1024**3), 1)
+        out["error"] = "insufficient_ssd_space"
+        out["message"] = (
+            f"Not enough free space to move Agent Zero to the SSD "
+            f"({gb_free} GiB free; need about {gb_need} GiB). "
+            f"Free space on the SSD or keep Agent Zero on the stick."
+        )
+        return out
+    out["ok"] = True
+    return out
 
 
 def move_agent_root(target: str) -> dict:
@@ -1261,6 +1310,16 @@ def move_agent_root(target: str) -> dict:
     if target == "ssd":
         if ssd is None:
             return {"ok": False, "error": "no_ssd", "message": "Mount a host SSD first."}
+        # ISS-097 / AZS1: refuse before copy when SSD free is insufficient.
+        space = move_ssd_space_check(ssd)
+        if not space.get("ok"):
+            return {
+                "ok": False,
+                "error": space.get("error") or "insufficient_ssd_space",
+                "message": space.get("message") or "Not enough free space on the SSD.",
+                "free_bytes": space.get("free_bytes"),
+                "need_bytes": space.get("need_bytes"),
+            }
         write_move_status({
             "state": "running", "target": "ssd", "progress": 0,
             "message": "Move Agent Zero to SSD...", "dst": str(ssd),
@@ -1343,6 +1402,16 @@ def drive_status() -> dict:
             location = "ssd"
         else:
             location = "other"
+    seed_or_graph = bool(
+        seed_ready()
+        or (usb and (usb / "image").is_dir())
+        or (ssd and (ssd / "image").is_dir())
+    )
+    space = move_ssd_space_check(ssd) if ssd is not None else {
+        "ok": False, "message": "Mount a host SSD first.", "error": "no_ssd",
+        "free_bytes": None, "need_bytes": None,
+    }
+    can_move = bool(ssd is not None and seed_or_graph and space.get("ok"))
     return {
         "pref": pref,
         "location": location,
@@ -1357,9 +1426,11 @@ def drive_status() -> dict:
             "progress": int(move.get("progress") or 0) if isinstance(move.get("progress"), (int, float)) else 0,
             "message": str(move.get("message") or ""),
         },
-        "can_move_to_ssd": bool(
-            ssd is not None and (seed_ready() or (usb and (usb / "image").is_dir()) or (ssd and (ssd / "image").is_dir()))
-        ),
+        "can_move_to_ssd": can_move,
+        "ssd_space_ok": bool(space.get("ok")),
+        "ssd_space_error": "" if space.get("ok") else str(space.get("message") or ""),
+        "ssd_free_bytes": space.get("free_bytes"),
+        "ssd_need_bytes": space.get("need_bytes"),
         "can_run_from_stick": bool(usb is not None),
     }
 
