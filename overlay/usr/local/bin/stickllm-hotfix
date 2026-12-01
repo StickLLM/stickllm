@@ -21,6 +21,12 @@ if [[ -d "$SRC/usr/local/bin" ]]; then
     [[ -f "$f" ]] || continue
     # Normalize CRLF from Windows scp.
     sed -i 's/\r$//' "$f" 2>/dev/null || true
+    # ISS-099: UTF-8 BOM breaks Linux #! shebang (kernel needs '#' as byte 0).
+    # systemd ExecCondition on stickllm-agent then fails with Result=exec-condition.
+    if [[ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')" == "efbbbf" ]]; then
+      tail -c +4 "$f" >"${f}.nobom" && mv "${f}.nobom" "$f"
+      echo "stripped UTF-8 BOM from $(basename "$f")"
+    fi
     install -m 755 "$f" "/usr/local/bin/$(basename "$f")"
     echo "installed /usr/local/bin/$(basename "$f")"
     installed=1

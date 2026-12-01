@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 # Start Agent Zero when STICKLLM-DATA / host SSD can hold the docker graph.
 # ISS-076: vault lock is ephemeral-only — do not hard-gate A0 on LUKS mount.
 # 0.6.3: Agent Zero is an OS-installed docker graph at /opt/stickllm/docker
