@@ -18,3 +18,11 @@ def test_stickllm_hotfix_strips_bin_bom():
     assert "ISS-099" in text
     assert "efbbbf" in text
     assert "stripped UTF-8 BOM" in text
+
+
+def test_health_subshell_does_not_use_local():
+    text = AGENT.read_text(encoding="utf-8")
+    # The background health poller is a `(...)` subshell, not a function.
+    assert "ready=0" in text
+    assert "local ready=0" not in text
+    assert "Do not use `local` in this subshell" in text
