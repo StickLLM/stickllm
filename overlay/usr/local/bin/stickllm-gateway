@@ -7155,6 +7155,15 @@ class Handler(SimpleHTTPRequestHandler):
                     # the old 180s cap cleared the Loading UI while copy continued.
                     timeout = 7200
                 elif action in (
+                    "vault_setup",
+                    "vault_create_file",
+                    "vault_grow",
+                ):
+                    # ISS-098: LUKS+ext4 vault create on slow host SSD often exceeds
+                    # the default 180s (lab: 16 GiB ~337s). Keep UI waiting so the
+                    # recovery phrase response is not dropped while setup finishes.
+                    timeout = 1800
+                elif action in (
                     "vault_lock",
                     "vault_delete",
                     "vault_destroy",

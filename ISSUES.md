@@ -16,6 +16,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-098 — Vault create UI times out while setup still succeeds
+| | |
+|---|---|
+| **ID** | ISS-098 |
+| **Date** | 2026-12-01 |
+| **Mode** | Setup / Settings → Create vault |
+| **Severity** | MED (false failure UI; vault often finishes OK; risk of operator/agent “cleanup” wiping a good blob) |
+| **Status** | Open — In tree → bake v0.8.10 |
+| **Summary** | Creating a large Host-SSD vault (`stickllm-vault.img` ~16 GiB+) shows **timed out** in the UI while `stickllm-vault setup` + LUKS format + `mkfs.ext4` are still running; create then completes unlocked/mounted. |
+| **Cause** | Gateway `/api/control` only extended timeout for download/activate/lock/delete; **`vault_setup` fell through to default `timeout = 180`**. Control `setup`/`grow` subprocess cap was **600s**. Real create on SSD can take many minutes (lab 16 GiB ~337s). |
+| **Fix** | Gateway: `vault_setup` / `vault_create_file` / `vault_grow` → **1800s**. Control: setup + grow subprocess timeouts → **1800s**. Keep UI “Creating vault…” until the long call returns or a real error. Do **not** treat client timeout alone as license to destroy/recreate. |
+| **Notes** | Lab Lexar @ 10.0.0.165 (v0.8.9): 16 GiB create finished ~02:00 local; health `unlocked`/`mounted=true`; blob intact. Protect: do not clean “partials” after a false timeout. |
+
 ### ISS-097 — Vault create size shrink + A0 Move-to-SSD free-space refuse
 | | |
 |---|---|

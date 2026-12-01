@@ -10373,7 +10373,9 @@ def vault_action(cmd: str, params: dict) -> dict:
                 [script, "setup", path, size_gb],
                 capture_output=True,
                 text=True,
-                timeout=600,
+                # ISS-098: align with gateway vault_setup budget (1800s). Lab 16 GiB
+                # create on host SSD took ~337s; 32 GiB + argon2id can exceed 600s.
+                timeout=1800,
                 check=False,
                 env=env,
             )
@@ -10421,7 +10423,7 @@ def vault_action(cmd: str, params: dict) -> dict:
                 [script, "grow", add_gb],
                 capture_output=True,
                 text=True,
-                timeout=600,
+                timeout=1800,  # ISS-098: match gateway vault_grow budget
                 check=False,
                 env=env,
             )
