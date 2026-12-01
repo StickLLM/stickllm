@@ -1232,10 +1232,53 @@ def save_program_to_vault(title: str, raw: bytes) -> dict:
         return {"saved": False, "reason": "write_failed"}
 
 
+def vault_program_files_href(vault: dict | None) -> str | None:
+    """StickLink /api/files/read href for an exact vault/Programs save (ISS-100 / BP1).
+
+    Uses the saved basename only — never invents a title or second copy.
+    """
+    if not isinstance(vault, dict) or not vault.get("saved"):
+        return None
+    path = str(vault.get("path") or "").replace("\\", "/").strip()
+    prefix = "vault/Programs/"
+    if not path.startswith(prefix):
+        return None
+    rel = path[len(prefix) :]
+    if not rel or "/" in rel or rel in (".", "..") or ".." in rel:
+        return None
+    if not rel.lower().endswith((".html", ".htm")):
+        return None
+    return "/api/files/read?root=vault&path=" + urllib.parse.quote(
+        "Programs/" + rel, safe="/"
+    )
+
+
+def browser_page_stickapp_message(vault: dict | None, *, kiosk_ok: bool = True) -> str:
+    """User/tool text: exact Open browser page link, or vault locked / save failed."""
+    vault = vault if isinstance(vault, dict) else {}
+    href = vault_program_files_href(vault)
+    if href:
+        lead = "Shown on the StickLLM screen. " if kiosk_ok else ""
+        return f"{lead}[Open browser page]({href})"
+    reason = str(vault.get("reason") or "")
+    if reason == "vault_locked":
+        return (
+            "Shown on the StickLLM kiosk. Vault is locked, so the page was not saved "
+            "for StickApp — unlock the vault and ask again."
+        )
+    if reason:
+        return (
+            "Shown on the StickLLM kiosk. The page could not be saved to vault/Programs "
+            f"({reason}); StickApp cannot open it until a save succeeds."
+        )
+    return "Shown on the user's screen." if kiosk_ok else "Opened."
+
+
 def save_browser_page(title: str, html: str) -> dict:
     """Store one HTML document and return the loopback URL Chromium should open.
 
-    The same bytes are copied into the vault when it is unlocked.
+    The same bytes are copied into the vault when it is unlocked. When that copy
+    lands, ``files_href`` carries the exact Programs path for StickApp (ISS-100).
     """
     title = re.sub(r"[\x00-\x1f\x7f]", "", str(title or "")).strip()[:80] or "Page"
     if not isinstance(html, str) or not html.strip():
@@ -1254,12 +1297,17 @@ def save_browser_page(title: str, html: str) -> dict:
     while len(kids) > BROWSER_PAGE_KEEP:
         shutil.rmtree(kids.pop(0), ignore_errors=True)
     vault = save_program_to_vault(title, raw)
-    return {
+    out = {
         "ok": True,
         "title": title,
         "url": f"http://127.0.0.1:{PORT}/browser-pages/{token}/",
         "vault": vault,
+        "message": browser_page_stickapp_message(vault),
     }
+    href = vault_program_files_href(vault)
+    if href:
+        out["files_href"] = href
+    return out
 
 
 def load_browser_page(token: str) -> bytes | None:
@@ -6572,12 +6620,15 @@ class Handler(SimpleHTTPRequestHandler):
             if not self._open_app_control_ok():
                 return
             title = re.sub(r"[\x00-\x1f\x7f]", "", str(req.get("title") or ""))[:80]
+            saved = None
             if isinstance(req.get("html"), str):
                 saved = save_browser_page(title or "Agent Zero page", req["html"])
                 if not saved.get("ok"):
                     self._json(400, saved)
                     return
                 url = saved["url"]
+                if not title:
+                    title = str(saved.get("title") or title)
             else:
                 url = req.get("url")
                 if not agent_lib().open_url_ok(url):
@@ -6588,14 +6639,33 @@ class Handler(SimpleHTTPRequestHandler):
             if target != "kiosk" and conn is None:
                 reason = "no_ui_tab"
             UI_OPEN.publish("browser", target=target, conn=conn, reason=reason, kind="open_url", url=url, title=title)
-            self._json(200, {
+            # ISS-100 / BP1: carry the exact vault/Programs file ref for StickApp.
+            # Do not invent a path; only echo what save_browser_page wrote.
+            body = {
                 "ok": True,
                 "url": url,
                 "screen": "kiosk" if target == "kiosk" else "browser",
                 "reason": reason,
-                "message": "Shown on the user's screen." if reason != "no_ui_tab"
-                else "The user has no StickLLM tab open; ask them to open StickLLM, then try once more.",
-            })
+            }
+            if isinstance(saved, dict):
+                vault = saved.get("vault") if isinstance(saved.get("vault"), dict) else {}
+                body["vault"] = vault
+                if saved.get("title"):
+                    body["title"] = saved["title"]
+                if saved.get("files_href"):
+                    body["files_href"] = saved["files_href"]
+                if reason == "no_ui_tab" and not vault.get("saved"):
+                    body["message"] = (
+                        "The user has no StickLLM tab open; ask them to open StickLLM, then try once more."
+                    )
+                else:
+                    body["message"] = saved.get("message") or browser_page_stickapp_message(vault)
+            else:
+                body["message"] = (
+                    "Shown on the user's screen." if reason != "no_ui_tab"
+                    else "The user has no StickLLM tab open; ask them to open StickLLM, then try once more."
+                )
+            self._json(200, body)
             return
 
         if path == "/api/ui/install-request":

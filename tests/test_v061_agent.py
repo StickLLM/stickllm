@@ -69,11 +69,16 @@ def test_open_tools_compile_and_are_registered():
     for src in (AG.open_url_tool_source(), AG.open_file_tool_source()):
         compile(src, "<tool>", "exec")
     assert "/open-url" in AG.open_url_tool_source()
-    assert "### open_file" in AG.open_url_tool_prompt()
+    of = AG.open_file_tool_source()
+    assert "_stickapp_message" in of and "files_href" in of and "[Open browser page](" in of
+    prompt = AG.open_url_tool_prompt()
+    assert "### open_file" in prompt
+    assert "Never invent, rename, or guess the Programs filename" in prompt
     plug = (LIB / "stickllm_agent.py").read_text(encoding="utf-8")
     assert 'root / "tools" / "open_file.py"' in plug
     gw = (BIN / "stickllm-gateway").read_text(encoding="utf-8")
     assert '"/api/ui/open-url"' in gw and 'kind == "open_url"' in gw
+    assert "vault_program_files_href" in gw and "files_href" in gw
 
 
 def test_plugins_setting_default_and_roundtrip(tmp_path):

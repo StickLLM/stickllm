@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.10)
 
+- **StickApp Open browser page (ISS-100 / BP1).** `save_browser_page` / `open_file` carry the exact `vault/Programs` file (including duplicate-title suffixes) as `/api/files/read?root=vault&path=Programs/…` so StickApp can open a sandboxed preview; kiosk `/browser-pages/` URL unchanged; vault locked or save failed → clear message, no invented path.
 - **A0 shebang BOM + health poller (ISS-099 / AZ4).** Strip UTF-8 BOM from `stickllm-agent` (and hotfix bin installs) so systemd `ExecCondition=… image-ready` can exec; also drop invalid `local` in the step-6 health subshell so status can flip to `running` when `:5099` answers.
 - **Vault create gateway timeout (ISS-098 / VT1).** Gateway `/api/control` budgets for `vault_setup` / `vault_create_file` / `vault_grow` / `vault_unlock` / `vault_attach` / `vault_use` raised to **1800s** (was default 180s); control setup/grow **1800s** (was 600s). Stops false UI “control error timed out” / BrokenPipe after a healthy LUKS create.
 - **Vault create shrink + A0 SSD free-space (ISS-097 / VS1, AZS1).** Create size shrinks to free − reserve when under the 32 GiB default (hard refuse only when too small for a usable vault); no auto SPACE-OK past shortage. Move Agent Zero to SSD refuses up front when free space is insufficient.

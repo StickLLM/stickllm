@@ -143,6 +143,12 @@ def test_gateway_saves_browser_page(tmp_path, monkeypatch):
     assert one["vault"] == {"saved": True, "path": "vault/Programs/HelloWorld.html"}
     assert (vault / "Programs" / "HelloWorld.html").read_text(encoding="utf-8") == "<h1>Hello</h1>"
     assert two["vault"]["path"] == "vault/Programs/HelloWorld 2.html"
+    # ISS-100 / BP1: exact Programs path → StickApp /api/files/read href (incl. duplicate suffix).
+    assert one["files_href"] == "/api/files/read?root=vault&path=Programs/HelloWorld.html"
+    assert two["files_href"] == "/api/files/read?root=vault&path=Programs/HelloWorld%202.html"
+    assert "[Open browser page](" + one["files_href"] + ")" in one["message"]
+    assert gw.vault_program_files_href({"saved": False, "reason": "vault_locked"}) is None
+    assert "Vault is locked" in gw.browser_page_stickapp_message({"saved": False, "reason": "vault_locked"})
     name = gw.program_filename("../../etc/passwd")
     assert name.endswith(".html") and "/" not in name and "\\" not in name and ".." not in name
 

@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-100 — StickApp Open browser page from vault/Programs (open_file)
+| | |
+|---|---|
+| **ID** | ISS-100 |
+| **Date** | 2026-12-01 |
+| **Mode** | StickApp / Agent Zero open_file / vault Programs |
+| **Severity** | MEDIUM (kiosk URL works; phone chat cannot open the generated page) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 (StickLLM) + StickApp client build |
+| **Summary** | “Write Hello World and display it in a browser” returns a kiosk-only `http://127.0.0.1/browser-pages/<token>/` URL. StickLLM already saves the same HTML under `vault/Programs` when unlocked, and StickApp can fetch files over StickLink `/api/files`, but chat never carries the **exact** saved path (including ` 2` duplicate suffixes) into an Open browser page control. |
+| **Fix** | (1) `save_browser_page` / `/api/ui/open-url` expose `files_href` + message from the real vault save. (2) `open_file` tool echoes that exact `[Open browser page](/api/files/read?root=vault&path=Programs/…)` link (never invent a name). (3) StickApp renders HTML Programs links as **Open browser page** and loads bytes via mux into a sandboxed preview. Vault locked / save failed → clear text, no button. Kiosk URL unchanged. |
+| **Notes** | StickApp lives in `C:\Users\peter\stickapp`. Relates to ISS-095 `/api/files` mux allowlist (bake v0.8.9+). Short id **BP1**. Lab Lexar @ 10.0.0.165 hotfixed gateway + `stickllm_agent.py` 2026-12-01 (restarted `stickllm-ui`); StickApp **stickapp-20261126.23** deployed to https://stickllm.com/app/ (Pages `e8724201…`). User acceptance on paired iPhone still required. |
+
 ### ISS-099 — UTF-8 BOM on stickllm-agent breaks systemd ExecCondition → A0 never starts
 | | |
 |---|---|

@@ -3110,7 +3110,11 @@ def open_url_tool_source() -> str:
 
 def open_file_tool_source() -> str:
     """open_file reads a page the agent made (in its own container) and sends
-    the HTML to the user's screen. Text files are shown in a <pre>."""
+    the HTML to the user's screen. Text files are shown in a <pre>.
+
+    ISS-100 / BP1: echo the gateway's exact vault Programs ``files_href`` so
+    StickApp can render Open browser page — never invent a filename.
+    """
     return '''from __future__ import annotations
 
 import html as _html
@@ -3126,6 +3130,30 @@ _URL = "http://172.30.0.1:8082/open-url"
 _EXTS = %r
 _MAX = 64 * 1024
 _ROOTS = (Path("/a0/usr"), Path("/a0/tmp"), Path("/tmp"), Path("/root"))
+
+
+def _stickapp_message(raw: str) -> str:
+    """Prefer gateway message / files_href; never invent a Programs path."""
+    text = (raw or "").strip()
+    if not text:
+        return "opened"
+    try:
+        doc = json.loads(text)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return text
+    if not isinstance(doc, dict):
+        return text
+    if not doc.get("ok"):
+        err = doc.get("message") or doc.get("error") or text
+        return "open_file failed: " + str(err)
+    msg = str(doc.get("message") or "").strip()
+    href = str(doc.get("files_href") or "").strip()
+    if href.startswith("/api/files/read?") and "[Open browser page](" not in msg:
+        lead = msg or "Shown on the StickLLM screen."
+        return lead.rstrip() + "\\n\\n[Open browser page](" + href + ")"
+    if msg:
+        return msg
+    return text
 
 
 class OpenFile(Tool):
@@ -3171,9 +3199,10 @@ class OpenFile(Tool):
                 out = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             out = "open_file failed: " + exc.read().decode("utf-8", "replace")[:400] + " (do not retry; tell the user)"
+            return Response(message=out, break_loop=False)
         except Exception as exc:
-            out = "open_file failed: " + str(exc)
-        return Response(message=out.strip() or "opened", break_loop=False)
+            return Response(message="open_file failed: " + str(exc), break_loop=False)
+        return Response(message=_stickapp_message(out), break_loop=False)
 ''' % (OPEN_FILE_EXTS,)
 
 
@@ -3188,6 +3217,10 @@ def open_url_tool_prompt() -> str:
         "Show a file you made (html, htm, svg, txt, md, csv, json; up to 64 KB) in the user's "
         "browser. Use it after you write a page, e.g. a hello-world HTML, instead of telling "
         "the user to open it. Relative paths are under /a0/usr/workdir.\n"
+        "When the tool result includes an [Open browser page](/api/files/read?…) markdown link, "
+        "copy that exact link into your reply so StickApp can open the saved vault/Programs file. "
+        "Never invent, rename, or guess the Programs filename. If the result says the vault is "
+        "locked or the save failed, tell the user that clearly — do not invent a link.\n"
         'Example: {"tool_name":"open_file","tool_args":{"path":"hello.html"}}\n'
         + NO_GUI_RULE + "\n"
     )
