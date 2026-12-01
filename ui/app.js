@@ -6076,7 +6076,7 @@ $("#wipeBtn").onclick = () => {
 };
 
 /** Label a vault blob path for the Delete vault picker (SSD / USB DATA / …). */
-function vaultDeleteLabel(blob, root, source) {
+function vaultDeleteLabel(blob, root, source, luks) {
   const p = String(blob || root || "");
   let kind = "Vault";
   if (/\/mnt\/stickllm-data(\/|$)/.test(p) || source === "usb_data_pointer") kind = "USB DATA";
@@ -6084,7 +6084,16 @@ function vaultDeleteLabel(blob, root, source) {
   else if (/\/mnt\/stickllm-settings(\/|$)/.test(p) || source === "usb_settings") kind = "USB settings hint";
   else if (source) kind = String(source).replace(/_/g, " ");
   const short = p.length > 64 ? "…" + p.slice(-60) : p;
-  return kind + " — " + (short || "(unknown path)");
+  const damaged = (luks === false) ? " (damaged header)" : "";
+  return kind + " — " + (short || "(unknown path)") + damaged;
+}
+
+function deleteVaultSelectedLuks() {
+  const sel = $("#deleteVaultSelect");
+  if (!sel || !sel.selectedOptions || !sel.selectedOptions[0]) return true;
+  const v = sel.selectedOptions[0].dataset?.luks;
+  if (v === "0" || v === "false") return false;
+  return true;
 }
 
 function syncDeleteVaultBtn() {
@@ -6093,7 +6102,9 @@ function syncDeleteVaultBtn() {
   const sel = $("#deleteVaultSelect");
   const conf = ($("#deleteVaultConfirm")?.value || "").trim();
   const pass = ($("#deleteVaultPass")?.value || "");
-  btn.disabled = !(sel && sel.value && pass.length >= 1 && conf === "DELETE_VAULT");
+  // ISS-096: damaged/non-LUKS blob → DELETE_VAULT alone (no passcode).
+  const needPass = deleteVaultSelectedLuks();
+  btn.disabled = !(sel && sel.value && conf === "DELETE_VAULT" && (!needPass || pass.length >= 1));
 }
 
 async function refreshDeleteVaultList() {
@@ -6104,24 +6115,36 @@ async function refreshDeleteVaultList() {
   syncDeleteVaultBtn();
   const opts = [];
   const seen = new Set();
-  const add = (blob, root, source) => {
+  const add = (blob, root, source, luks) => {
     const b = String(blob || "").trim();
     if (!b || seen.has(b)) return;
     seen.add(b);
-    opts.push({ blob: b, root: root || "", source: source || "" });
+    opts.push({
+      blob: b,
+      root: root || "",
+      source: source || "",
+      luks: luks !== false,
+    });
   };
   try {
     const st = await control("vault_status");
-    if (st && st.blob) add(st.blob, st.root || "", "active");
+    if (st && st.blob) add(st.blob, st.root || "", "active", true);
   } catch (_) {}
   try {
     const res = await control("vault_find");
     const list = Array.isArray(res.candidates) ? res.candidates
       : (Array.isArray(res.hits) ? res.hits : []);
     for (const c of list) {
-      add(c.blob || c.path, c.root || "", c.source || c.note || "");
+      add(c.blob || c.path, c.root || "", c.source || c.note || "", c.luks !== false);
     }
-    if (res.best) add(res.best.blob || res.best.path, res.best.root || "", res.best.source || "best");
+    if (res.best) {
+      add(
+        res.best.blob || res.best.path,
+        res.best.root || "",
+        res.best.source || "best",
+        res.best.luks !== false,
+      );
+    }
   } catch (_) {}
   if (!opts.length) {
     sel.innerHTML = '<option value="">No vault file found</option>';
@@ -6129,7 +6152,7 @@ async function refreshDeleteVaultList() {
     return;
   }
   sel.innerHTML = opts.map((o) =>
-    `<option value="${esc(o.blob)}">${esc(vaultDeleteLabel(o.blob, o.root, o.source))}</option>`
+    `<option value="${esc(o.blob)}" data-luks="${o.luks ? "1" : "0"}">${esc(vaultDeleteLabel(o.blob, o.root, o.source, o.luks))}</option>`
   ).join("");
   if (prev && seen.has(prev)) sel.value = prev;
   syncDeleteVaultBtn();
@@ -6143,7 +6166,8 @@ async function deleteVaultAction() {
   if (msg) { msg.hidden = true; msg.textContent = ""; }
   if (!blob) { toast("Select a vault location"); return; }
   if (conf !== "DELETE_VAULT") { toast("Type DELETE_VAULT to confirm"); return; }
-  if (!pass) { toast("Vault passcode required"); return; }
+  const needPass = deleteVaultSelectedLuks();
+  if (needPass && !pass) { toast("Vault passcode required"); return; }
   const btn = $("#deleteVaultBtn");
   if (btn) btn.disabled = true;
   // Reuse lock teardown: blank A0 embeds before control stops the agent + LUKS.
@@ -8064,7 +8088,20 @@ async function skipVaultSetupForNow(opts) {
 /** ISS-037: erase vault blob without passcode (setup recovery). */
 async function eraseVaultFromSetup(opts) {
   const reason = (opts && opts.reason) || "forgotten";
-  const path = (opts && (opts.path || opts.blob || opts.vaultPath)) || "";
+  let path = (opts && (opts.path || opts.blob || opts.vaultPath)) || "";
+  // ISS-096: present-locked / corrupt — resolve blob via find (includes non-LUKS).
+  const pathLooksEmpty = !path || path === "/" || path === "/stickllm-vault.img"
+    || path.endsWith("/") || path === "stickllm-vault.img";
+  if (pathLooksEmpty) {
+    try {
+      const found = await control("vault_find");
+      const best = found && (found.best || (found.candidates && found.candidates[0]));
+      if (best && (best.blob || best.path)) path = String(best.blob || best.path);
+    } catch (_) {}
+  }
+  if (path && !String(path).endsWith("stickllm-vault.img") && !String(path).endsWith(".img")) {
+    path = String(path).replace(/\/+$/, "") + "/stickllm-vault.img";
+  }
   showVaultCreating(true, "open");
   try {
     const t = $("#vaultBusyTitle");

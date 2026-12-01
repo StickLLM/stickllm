@@ -19,7 +19,9 @@ Switching to Vault opens Settings unlock/setup if the vault is locked or absent.
 
 ## Delete vault (Settings → Storage & Vault)
 
-**Delete vault** permanently removes one StickLLM-owned vault blob. Control action: `vault_delete` → `stickllm-vault destroy`. Exact typed confirm: **`DELETE_VAULT`** (plus the vault passcode). UI picks among locations StickLLM already knows (active meta, USB DATA pointer, host scan — labeled USB DATA / Host SSD / …).
+**Delete vault** permanently removes one StickLLM-owned vault blob. Control action: `vault_delete` → `stickllm-vault destroy`. Exact typed confirm: **`DELETE_VAULT`** (plus the vault passcode for a healthy LUKS blob). UI picks among locations StickLLM already knows (active meta, USB DATA pointer, host scan — labeled USB DATA / Host SSD / …). Damaged headers (`cryptsetup isLuks` fails) show as **(damaged header)** and need **`DELETE_VAULT` only** — no passcode (ISS-096).
+
+**Setup → Delete vault and start fresh** uses `vault_erase_setup` → `erase-setup` (`ERASE_VAULT`, no passcode) and will auto-find a blob (including non-LUKS) when the path is unknown after reflash / `present-locked`.
 
 Before destroy, StickLLM reuses the same clean lock teardown as **Lock vault** (stop Agent Zero / vault add-ons, umount LUKS) when that blob is open.
 
@@ -29,7 +31,7 @@ Before destroy, StickLLM reuses the same clean lock teardown as **Lock vault** (
 | `vault-meta` for that blob; `stickllm-vault-location.json` / `stickllm-setup.json` when they pointed here (wizard/create can run again) | STICKLLM-DATA models; USB settings LUKS (`/mnt/stickllm-settings` — pairing hints, portable secrets, per-computer path hints); `vault.key` on DATA |
 | — | Host disks / partitions — **never** formatted; refuse `/dev/sd*` and other block devices |
 
-Wrong passcode or missing `DELETE_VAULT` → no disk changes. Never prints the passcode.
+Wrong passcode (healthy LUKS) or missing `DELETE_VAULT` → no disk changes. Never prints the passcode.
 
 ## Lock while using the computer
 

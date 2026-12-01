@@ -10099,8 +10099,9 @@ def vault_action(cmd: str, params: dict) -> dict:
                     "ok": False,
                     "error": "typed confirm must be DELETE_VAULT",
                 }
-            if not passcode:
-                return {"ok": False, "error": "passcode required"}
+            # ISS-096: passcode required for healthy LUKS blobs; corrupt/non-LUKS
+            # blobs are wiped by stickllm-vault destroy without a passphrase test.
+            # Empty passcode is allowed here — CLI refuses LUKS without it.
         if path and _looks_like_block_device(path):
             return {
                 "ok": False,

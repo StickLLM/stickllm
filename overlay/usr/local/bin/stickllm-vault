@@ -2434,21 +2434,29 @@ def is_luks(path: Path) -> bool:
     return p.returncode == 0
 
 def cand(path: Path, source: str, score: int, note: str = "") -> dict | None:
+    # ISS-096: include non-LUKS stickllm-vault.img (corrupt/truncated header).
+    # Old code dropped them → Delete picker empty + setup erase had no path.
     try:
         if not path.is_file() or path.is_symlink():
             return None
         if path.name != blob_name and not path.name.endswith(".img"):
             return None
-        if not is_luks(path):
-            return None
+        luks = is_luks(path)
         root = path.parent
+        out_score = int(score)
+        out_note = note or source
+        if not luks:
+            # Still list it, but below healthy LUKS hits.
+            out_score = min(out_score, 40)
+            out_note = (out_note + "; " if out_note else "") + "header not LUKS (corrupt or truncated)"
         return {
             "blob": str(path.resolve()),
             "root": str(root.resolve()),
             "source": source,
-            "score": score,
+            "score": out_score,
             "size": path.stat().st_size,
-            "note": note or source,
+            "note": out_note,
+            "luks": bool(luks),
         }
     except Exception:
         return None
@@ -3124,6 +3132,28 @@ cmd_erase_setup() {
     corrupt|wrong_password|forgotten) ;;
     *) reason="forgotten" ;;
   esac
+  # No path + no meta (present-locked / reflash): discover blob including non-LUKS.
+  if [[ -z "${1:-}" ]]; then
+    local _auto=""
+    _auto="$(cmd_find_vault 2>/dev/null | python3 -c '
+import json,sys
+try:
+  d=json.load(sys.stdin)
+except Exception:
+  raise SystemExit(0)
+best=d.get("best") or {}
+blob=str(best.get("blob") or "")
+if blob:
+  print(blob); raise SystemExit(0)
+for c in (d.get("candidates") or []):
+  b=str((c or {}).get("blob") or "")
+  if b:
+    print(b); raise SystemExit(0)
+' 2>/dev/null || true)"
+    if [[ -n "$_auto" ]]; then
+      set -- "$_auto"
+    fi
+  fi
   _resolve_destroy_target "${1:-}"
   local tgt="$_DESTROY_TGT"
   [[ -e "$tgt" || -f "$tgt" ]] || die "vault blob missing: $tgt"
@@ -3162,21 +3192,27 @@ cmd_destroy() {
   _resolve_destroy_target "${1:-}"
   local tgt="$_DESTROY_TGT"
   [[ -f "$tgt" ]] || die "vault blob missing: $tgt"
-  cryptsetup isLuks "$tgt" >/dev/null 2>&1 || die "not a LUKS vault blob: $tgt"
 
-  local pass="${STICKLLM_VAULT_PASS:-}"
-  if [[ -z "$pass" ]]; then
-    if [[ -t 0 ]]; then
-      read -r -s -p "Vault passcode: " pass; echo
-    else
-      die "passcode required (STICKLLM_VAULT_PASS)"
+  # ISS-096: corrupt/truncated headers fail isLuks — still allow DELETE_VAULT wipe
+  # (no passcode test possible). Healthy LUKS still requires the vault passcode.
+  if cryptsetup isLuks "$tgt" >/dev/null 2>&1; then
+    local pass="${STICKLLM_VAULT_PASS:-}"
+    if [[ -z "$pass" ]]; then
+      if [[ -t 0 ]]; then
+        read -r -s -p "Vault passcode: " pass; echo
+      else
+        die "passcode required (STICKLLM_VAULT_PASS)"
+      fi
     fi
-  fi
-  if ! luks_pass "$pass" open --test-passphrase --type luks2 "$tgt" 2>/dev/null; then
+    if ! luks_pass "$pass" open --test-passphrase --type luks2 "$tgt" 2>/dev/null; then
+      unset pass
+      die "wrong passcode — vault not deleted"
+    fi
     unset pass
-    die "wrong passcode — vault not deleted"
+  else
+    echo "stickllm-vault: blob is not LUKS (corrupt/truncated) — deleting without passcode check: $tgt" >&2
+    logger -t stickllm-vault "destroy non-luks blob time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>/dev/null || true
   fi
-  unset pass
 
   _lock_if_active_blob "$tgt"
 

@@ -1,3 +1,7 @@
+## Unreleased (→ v0.8.10)
+
+- **Delete corrupt / present-locked vault (ISS-096).** `find-vault` lists non-LUKS `stickllm-vault.img`; Settings destroy + Setup erase can wipe damaged headers without passcode; healthy LUKS still requires pass + `DELETE_VAULT` / `ERASE_VAULT`. Bake in **v0.8.10** (v0.8.9 lab ISO already cut — not in that flash without rebuild).
+
 ## Unreleased (→ v0.8.9)
 
 Must-bake checklist: [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).
