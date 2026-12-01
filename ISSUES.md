@@ -24,10 +24,10 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Mode** | Setup / Settings → Create vault |
 | **Severity** | MED (false failure UI; vault often finishes OK; risk of operator/agent “cleanup” wiping a good blob) |
 | **Status** | Open — In tree → bake v0.8.10 |
-| **Summary** | Creating a large Host-SSD vault (`stickllm-vault.img` ~16 GiB+) shows **timed out** in the UI while `stickllm-vault setup` + LUKS format + `mkfs.ext4` are still running; create then completes unlocked/mounted. |
-| **Cause** | Gateway `/api/control` only extended timeout for download/activate/lock/delete; **`vault_setup` fell through to default `timeout = 180`**. Control `setup`/`grow` subprocess cap was **600s**. Real create on SSD can take many minutes (lab 16 GiB ~337s). |
-| **Fix** | Gateway: `vault_setup` / `vault_create_file` / `vault_grow` → **1800s**. Control: setup + grow subprocess timeouts → **1800s**. Keep UI “Creating vault…” until the long call returns or a real error. Do **not** treat client timeout alone as license to destroy/recreate. |
-| **Notes** | Lab Lexar @ 10.0.0.165 (v0.8.9): 16 GiB create finished ~02:00 local; health `unlocked`/`mounted=true`; blob intact. Protect: do not clean “partials” after a false timeout. |
+| **Summary** | Creating a large Host-SSD vault (`stickllm-vault.img` ~16 GiB+) shows **Control error timed out** while `stickllm-vault setup` + LUKS format + `mkfs.ext4` are still running; create then completes unlocked/mounted (recovery phrase may never reach UI). |
+| **Cause** | Gateway `/api/control` only extended timeout for download/activate/lock/delete; **`vault_setup` / `vault_create_file` / `vault_unlock` fell through to default `timeout = 180`** while control allows **600s**. Real create on SSD can take many minutes (lab ~5 min / 16 GiB ~337s). Gateway closes early → control **BrokenPipeError** writing success JSON. Free space was a red herring. |
+| **Fix** | Gateway: `vault_setup` / `vault_create_file` / `vault_grow` / `vault_unlock` / `vault_attach` / `vault_use` → **1800s** (≥ control 600s). Control: setup + grow subprocess timeouts → **1800s**. Do **not** treat client timeout alone as license to destroy/recreate. |
+| **Notes** | Lab Lexar @ 10.0.0.165 (v0.8.9): create finished unlocked/mounted; blob intact — **do not delete**. |
 
 ### ISS-097 — Vault create size shrink + A0 Move-to-SSD free-space refuse
 | | |
@@ -36,10 +36,10 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-01 |
 | **Mode** | Setup / Settings → Storage & Vault / Agent Zero |
 | **Severity** | HIGH (create can “succeed” sparse over a shortage; Move to SSD can fill disk) |
-| **Status** | Open — In tree → bake v0.8.10 |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 |
 | **Summary** | Wizard/Settings default vault create is **32 GiB** and UI/control auto-`SPACE-OK` past free-space shortage (weak preflight). Move Agent Zero to SSD must not start a full seed copy without enough free space. |
 | **Fix** | (1) **VS1:** If free on target &lt; requested/default 32 GiB, **shrink** create size to fit free − reserve; hard refuse only when free is too small for a usable vault (min size + reserve). Do **not** auto SPACE-OK past a real shortage. (2) **AZS1:** Before Move Agent Zero to SSD, measure free vs seed need (+ headroom); refuse with a clear UI error when short. |
-| **Notes** | Product rules agreed 2026-12-01 for **v0.8.10**. In tree: `stickllm-vault` setup shrink; control no auto SPACE-OK; UI suggest size + omit SPACE-OK; `move_ssd_space_check` gates Move to SSD + drive_status. Lab hotfix optional. |
+| **Notes** | Product rules agreed 2026-12-01 for **v0.8.10**. In tree: `stickllm-vault` setup shrink; control no auto SPACE-OK; UI suggest size + omit SPACE-OK; `move_ssd_space_check` gates Move to SSD + drive_status. Lab hotfixed Lexar @ 10.0.0.165 2026-12-01 (with ISS-098). |
 
 ### ISS-096 — Cannot delete corrupt / present-locked SSD vault (find hides non-LUKS; Settings destroy refuses)
 | | |

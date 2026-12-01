@@ -37,6 +37,18 @@ def test_control_does_not_auto_inject_space_ok():
     assert 'params.get("size_gb") or "32"' in setup
 
 
+def test_vault_setup_control_timeout_iss098():
+    """ISS-098 / VT1: gateway + control must wait long enough for LUKS create."""
+    gw = (ROOT / "overlay/usr/local/bin/stickllm-gateway").read_text(encoding="utf-8")
+    ctl = CTL.read_text(encoding="utf-8")
+    assert '"vault_setup"' in gw
+    assert "timeout = 1800" in gw.split('if path == "/api/control":', 1)[1].split(
+        'if path == "/v1/chat/completions":', 1
+    )[0]
+    setup = ctl.split('if cmd == "setup":', 1)[1].split('if cmd == "grow":', 1)[0]
+    assert "timeout=1800" in setup.replace(" ", "")
+
+
 def test_ui_suggests_shrink_and_omits_space_ok():
     app = APP.read_text(encoding="utf-8")
     assert "function suggestVaultSizeGiB" in app

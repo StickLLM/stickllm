@@ -7158,10 +7158,14 @@ class Handler(SimpleHTTPRequestHandler):
                     "vault_setup",
                     "vault_create_file",
                     "vault_grow",
+                    "vault_unlock",
+                    "vault_attach",
+                    "vault_use",
                 ):
                     # ISS-098: LUKS+ext4 vault create on slow host SSD often exceeds
                     # the default 180s (lab: 16 GiB ~337s). Keep UI waiting so the
                     # recovery phrase response is not dropped while setup finishes.
+                    # Unlock/attach/use share the long budget (argon2id + mount).
                     timeout = 1800
                 elif action in (
                     "vault_lock",
