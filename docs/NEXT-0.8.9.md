@@ -8,8 +8,9 @@ Post-**v0.8.8** punch list. Shipping tag/ISO must be a **new** name
 
 | Where | Notes |
 |-------|-------|
-| **`StickLLM-v0.8.8.iso`** | Contains ISS-065 … ISS-073 |
-| **Git tree (Unreleased → v0.8.9)** | New work only |
+| **`StickLLM-v0.8.8.iso`** | Contains ISS-065 … ISS-073 · checksum `c5aa2305…` (unchanged) |
+| **Local bake `StickLLM-v0.8.9.iso`** | `out/v0.8.9/StickLLM-v0.8.9.iso` · `47d2d510055af7a5ffa3e6e068a2d0b5e2bbdab82c3854703e164fae4ac77e2a` (`checksums/v0.8.9.sha256`) · **not SHIPPED** until HW gate + tag + Drive (see RELEASE.md) |
+| **Git tree (Unreleased → v0.8.9)** | Must-bake rows below are in the bake tree; ISS remain Open until full cut |
 
 ## Must bake
 
