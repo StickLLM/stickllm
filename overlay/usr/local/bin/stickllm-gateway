@@ -1185,13 +1185,28 @@ def program_filename(title: str) -> str:
     """A vault file name taken from the page title. Never a path."""
     name = re.sub(r"[\x00-\x1f\x7f/\\:*?\"<>|]", "", str(title or ""))
     name = re.sub(r"\s+", " ", name).strip(" .")[:60]
+    # open_file often passes path.name already ending in .html — do not double it.
+    if name.lower().endswith((".html", ".htm")):
+        return name or "Page.html"
     return (name or "Page") + ".html"
+
+
+def _chown_stickllm(path: Path) -> None:
+    """Programs must be readable by stickllm-files (User=stickllm), not only root."""
+    try:
+        import pwd
+
+        ent = pwd.getpwnam("stickllm")
+        os.chown(path, ent.pw_uid, ent.pw_gid)
+    except (ImportError, KeyError, OSError, PermissionError, AttributeError):
+        return
 
 
 def save_program_to_vault(title: str, raw: bytes) -> dict:
     """Copy one HTML program into vault/Programs when the vault is mounted.
 
     A locked vault writes nothing. An existing file is never overwritten.
+    Ownership is stickllm so StickLink /api/files can read the exact file (ISS-100).
     """
     if not vault_unlocked():
         return {"saved": False, "reason": "vault_locked"}
@@ -1206,11 +1221,16 @@ def save_program_to_vault(title: str, raw: bytes) -> dict:
         if folder.is_symlink():
             return {"saved": False, "reason": "symlink"}
         folder.mkdir(mode=0o750, exist_ok=True)
+        _chown_stickllm(folder)
+        try:
+            os.chmod(folder, 0o750)
+        except OSError:
+            pass
         real_dir = folder.resolve()
         if real_root not in real_dir.parents:
             return {"saved": False, "reason": "outside"}
         base = program_filename(title)
-        stem = base[:-5]
+        stem = base[:-5] if base.lower().endswith(".html") else base
         candidate = folder / base
         n = 2
         while candidate.exists() or candidate.is_symlink():
@@ -1227,6 +1247,11 @@ def save_program_to_vault(title: str, raw: bytes) -> dict:
             os.fsync(fd)
         finally:
             os.close(fd)
+        _chown_stickllm(candidate)
+        try:
+            os.chmod(candidate, 0o640)
+        except OSError:
+            pass
         return {"saved": True, "path": f"vault/Programs/{candidate.name}"}
     except OSError:
         return {"saved": False, "reason": "write_failed"}
@@ -1253,25 +1278,41 @@ def vault_program_files_href(vault: dict | None) -> str | None:
     )
 
 
-def browser_page_stickapp_message(vault: dict | None, *, kiosk_ok: bool = True) -> str:
-    """User/tool text: exact Open browser page link, or vault locked / save failed."""
+def browser_page_stickapp_message(
+    vault: dict | None, *, kiosk_url: str | None = None
+) -> str:
+    """Dual-path tool text (ISS-100 / BP1).
+
+    Kiosk keeps the loopback ``/browser-pages/<token>/`` URL. StickApp gets the
+    exact vault/Programs ``files_href`` markdown — never invent a second path.
+    """
     vault = vault if isinstance(vault, dict) else {}
     href = vault_program_files_href(vault)
+    parts: list[str] = []
+    if kiosk_url and str(kiosk_url).startswith("http://127.0.0.1:") and "/browser-pages/" in str(
+        kiosk_url
+    ):
+        parts.append(f"Opened on the StickLLM kiosk at {kiosk_url}")
+    else:
+        parts.append("Opened on the StickLLM kiosk browser.")
     if href:
-        lead = "Shown on the StickLLM screen. " if kiosk_ok else ""
-        return f"{lead}[Open browser page]({href})"
+        parts.append(f"[Open browser page]({href})")
+        parts.append(
+            "StickApp: use that exact Open browser page link (vault/Programs via StickLink). "
+            "Do not invent, rename, or open the kiosk localhost URL from the phone."
+        )
+        return "\n\n".join(parts)
     reason = str(vault.get("reason") or "")
     if reason == "vault_locked":
-        return (
-            "Shown on the StickLLM kiosk. Vault is locked, so the page was not saved "
-            "for StickApp — unlock the vault and ask again."
+        parts.append(
+            "Vault is locked, so the page was not saved for StickApp — unlock the vault and ask again."
         )
-    if reason:
-        return (
-            "Shown on the StickLLM kiosk. The page could not be saved to vault/Programs "
-            f"({reason}); StickApp cannot open it until a save succeeds."
+    elif reason:
+        parts.append(
+            f"The page could not be saved to vault/Programs ({reason}); "
+            "StickApp cannot open it until a save succeeds."
         )
-    return "Shown on the user's screen." if kiosk_ok else "Opened."
+    return "\n\n".join(parts)
 
 
 def save_browser_page(title: str, html: str) -> dict:
@@ -1279,6 +1320,7 @@ def save_browser_page(title: str, html: str) -> dict:
 
     The same bytes are copied into the vault when it is unlocked. When that copy
     lands, ``files_href`` carries the exact Programs path for StickApp (ISS-100).
+    Kiosk always uses ``url`` (``/browser-pages/<token>/``) — never the files href.
     """
     title = re.sub(r"[\x00-\x1f\x7f]", "", str(title or "")).strip()[:80] or "Page"
     if not isinstance(html, str) or not html.strip():
@@ -1297,12 +1339,14 @@ def save_browser_page(title: str, html: str) -> dict:
     while len(kids) > BROWSER_PAGE_KEEP:
         shutil.rmtree(kids.pop(0), ignore_errors=True)
     vault = save_program_to_vault(title, raw)
+    # Kiosk path is always the tokenized loopback URL (ISS-100).
+    url = f"http://127.0.0.1:{PORT}/browser-pages/{token}/"
     out = {
         "ok": True,
         "title": title,
-        "url": f"http://127.0.0.1:{PORT}/browser-pages/{token}/",
+        "url": url,
         "vault": vault,
-        "message": browser_page_stickapp_message(vault),
+        "message": browser_page_stickapp_message(vault, kiosk_url=url),
     }
     href = vault_program_files_href(vault)
     if href:
@@ -6638,9 +6682,9 @@ class Handler(SimpleHTTPRequestHandler):
             conn = UI_OPEN.ui_conn_for(target)
             if target != "kiosk" and conn is None:
                 reason = "no_ui_tab"
+            # Kiosk / desk Chromium always opens ``url`` (browser-pages for HTML).
+            # StickApp uses ``files_href`` only — never proxy the kiosk localhost URL.
             UI_OPEN.publish("browser", target=target, conn=conn, reason=reason, kind="open_url", url=url, title=title)
-            # ISS-100 / BP1: carry the exact vault/Programs file ref for StickApp.
-            # Do not invent a path; only echo what save_browser_page wrote.
             body = {
                 "ok": True,
                 "url": url,
@@ -6659,7 +6703,9 @@ class Handler(SimpleHTTPRequestHandler):
                         "The user has no StickLLM tab open; ask them to open StickLLM, then try once more."
                     )
                 else:
-                    body["message"] = saved.get("message") or browser_page_stickapp_message(vault)
+                    body["message"] = saved.get("message") or browser_page_stickapp_message(
+                        vault, kiosk_url=url
+                    )
             else:
                 body["message"] = (
                     "Shown on the user's screen." if reason != "no_ui_tab"

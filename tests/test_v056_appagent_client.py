@@ -146,11 +146,24 @@ def test_gateway_saves_browser_page(tmp_path, monkeypatch):
     # ISS-100 / BP1: exact Programs path → StickApp /api/files/read href (incl. duplicate suffix).
     assert one["files_href"] == "/api/files/read?root=vault&path=Programs/HelloWorld.html"
     assert two["files_href"] == "/api/files/read?root=vault&path=Programs/HelloWorld%202.html"
+    assert one["url"].startswith("http://127.0.0.1:") and "/browser-pages/" in one["url"]
     assert "[Open browser page](" + one["files_href"] + ")" in one["message"]
+    assert one["url"] in one["message"]
+    assert "kiosk localhost URL" in one["message"]
     assert gw.vault_program_files_href({"saved": False, "reason": "vault_locked"}) is None
-    assert "Vault is locked" in gw.browser_page_stickapp_message({"saved": False, "reason": "vault_locked"})
+    locked = gw.browser_page_stickapp_message(
+        {"saved": False, "reason": "vault_locked"},
+        kiosk_url="http://127.0.0.1:80/browser-pages/deadbeefdeadbeefdeadbeefdeadbeef/",
+    )
+    assert "Vault is locked" in locked
+    assert "/browser-pages/" in locked
     name = gw.program_filename("../../etc/passwd")
     assert name.endswith(".html") and "/" not in name and "\\" not in name and ".." not in name
+    assert gw.program_filename("hello.html") == "hello.html"
+    assert gw.program_filename("Hello World") == "Hello World.html"
+    # Existing root-owned Programs must still chown so stickllm-files can read (ISS-100).
+    if hasattr(gw, "_chown_stickllm"):
+        gw._chown_stickllm(vault / "Programs")
 
 
 def test_browser_pages_single_csp_allows_inline_js(tmp_path):

@@ -3217,10 +3217,13 @@ def open_url_tool_prompt() -> str:
         "Show a file you made (html, htm, svg, txt, md, csv, json; up to 64 KB) in the user's "
         "browser. Use it after you write a page, e.g. a hello-world HTML, instead of telling "
         "the user to open it. Relative paths are under /a0/usr/workdir.\n"
-        "When the tool result includes an [Open browser page](/api/files/read?…) markdown link, "
-        "copy that exact link into your reply so StickApp can open the saved vault/Programs file. "
-        "Never invent, rename, or guess the Programs filename. If the result says the vault is "
-        "locked or the save failed, tell the user that clearly — do not invent a link.\n"
+        "The stick opens the page on the kiosk at http://127.0.0.1/browser-pages/<token>/ "
+        "(do not rewrite that URL). When the tool result includes an "
+        "[Open browser page](/api/files/read?…) markdown link, copy that exact link into your "
+        "reply so StickApp can open the saved vault/Programs file over StickLink. "
+        "Never invent, rename, or guess the Programs filename, and never tell StickApp to open "
+        "the kiosk localhost URL. If the result says the vault is locked or the save failed, "
+        "tell the user that clearly — do not invent a link.\n"
         'Example: {"tool_name":"open_file","tool_args":{"path":"hello.html"}}\n'
         + NO_GUI_RULE + "\n"
     )

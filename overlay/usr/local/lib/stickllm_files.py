@@ -471,7 +471,7 @@ def grant_vault_to_user(user: str = "stickllm") -> dict:
     except OSError:
         children = []
     for child in children:
-        if child.is_symlink() or not child.is_dir():
+        if child.is_symlink():
             continue
         try:
             landed = child.resolve()
@@ -479,7 +479,33 @@ def grant_vault_to_user(user: str = "stickllm") -> dict:
             continue
         if landed != real and real not in landed.parents:
             continue
-        os.chown(child, ent.pw_uid, ent.pw_gid)
-        os.chmod(child, 0o750)
-        changed.append(str(child))
+        if child.is_dir():
+            os.chown(child, ent.pw_uid, ent.pw_gid)
+            os.chmod(child, 0o750)
+            changed.append(str(child))
+            # ISS-100: Programs HTML saved by root gateway must stay readable by
+            # stickllm-files (User=stickllm). Chown immediate files in Programs.
+            if child.name == "Programs":
+                try:
+                    for page in child.iterdir():
+                        if page.is_symlink() or not page.is_file():
+                            continue
+                        if not page.name.lower().endswith((".html", ".htm")):
+                            continue
+                        try:
+                            os.chown(page, ent.pw_uid, ent.pw_gid)
+                            os.chmod(page, 0o640)
+                            changed.append(str(page))
+                        except OSError:
+                            continue
+                except OSError:
+                    pass
+        else:
+            # Rare: a file directly under the vault mount.
+            try:
+                os.chown(child, ent.pw_uid, ent.pw_gid)
+                os.chmod(child, 0o640)
+                changed.append(str(child))
+            except OSError:
+                continue
     return {"ok": True, "changed": True, "paths": changed}
