@@ -465,9 +465,10 @@ async function refreshAgentLink() {
     syncAgentDesktop(installed, href);
     const note = $("#agentLinkState");
     let detail = "Opens in a new tab";
-    if (!s.vault_unlocked) detail = "Unlock vault on this page";
-    else if (!s.settings_mounted) detail = "Unlock settings on this page";
-    else if (s.state === "no_ssd") detail = "Needs a host drive";
+    if (s.state === "settings_missing" || (s.vault_unlocked && !s.settings_mounted)) {
+      detail = "USB settings still locked — unlock vault again (DATA stick)";
+    } else if (s.state === "no_ssd") detail = "Needs a host drive";
+    else if (s.ephemeral && !s.vault_unlocked) detail = "Ephemeral (vault locked)";
     else if (s.needs_install || s.state === "needs_install") detail = "Not installed";
     else if (s.state === "installing") detail = agentProgressLine(s) || "Installing";
     else if (s.state === "pull_failed") detail = "Install failed";
@@ -1187,10 +1188,11 @@ $("#themeBtn").onclick = () => setTheme(state.theme === "dark" ? "light" : "dark
 $$("#themeSeg button").forEach((b) => (b.onclick = () => setTheme(b.dataset.theme)));
 
 function heroModeLine(m) {
-  return m === "vault"
-    ? "Everything runs on this stick. Chats are saved encrypted in your vault."
-    : "Everything runs on this stick. Ephemeral — lost at reboot.";
+  if (m === "vault") return "Everything runs on this stick. Chats are saved encrypted in your vault.";
+  if (m === "public") return "Public mode — messages may go to a cloud provider you configured.";
+  return "Everything runs on this stick. Ephemeral — lost at reboot.";
 }
+let publicCloudDisclosed = false;
 function applyModeUi(m) {
   state.mode = m; sessionMode = m;
   $$("[data-mode]").forEach((b) => {
@@ -1198,13 +1200,17 @@ function applyModeUi(m) {
     b.classList.toggle("on", on); b.setAttribute("aria-checked", on);
   });
   $("#modeHint").textContent = m === "vault"
-    ? "Chats are saved in your encrypted vault."
-    : "Nothing is written to disk. Chats are lost at reboot.";
+    ? "Chats are saved in your encrypted vault. Local models only."
+    : m === "public"
+      ? "Public: BYO cloud keys allowed. Local models still work."
+      : "Nothing is written to disk. Local models only. Chats are lost at reboot.";
   $("#chatWhere").textContent = m === "vault"
     ? (state.chatStore === "usb"  // 0.6.0 B9: from /api/chat-store
       ? "Vault: saved encrypted on this USB stick."
       : "Vault: saved encrypted on the host SSD.")
-    : "Ephemeral: in memory only, gone at reboot.";
+    : m === "public"
+      ? "Public: fresh chat; cloud provider may see messages you send."
+      : "Ephemeral: in memory only, gone at reboot.";
   const note = $("#composerNote");
   if (micState === "idle" && note) {
     const cur = String(note.textContent || "");
@@ -1270,7 +1276,7 @@ if ($("#chatSync")) $("#chatSync").onchange = (e) => {
 };
 
 async function setSessionMode(m, opts) {
-  const next = m === "vault" ? "vault" : "ephemeral";
+  const next = (m === "vault" || m === "public") ? m : "ephemeral";
   const prev = sessionMode;
   const quiet = !!(opts && opts.quiet);
   if (sessionModeBusy) return;
@@ -1315,17 +1321,20 @@ async function setSessionMode(m, opts) {
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) throw new Error(j.error || j.message || `HTTP ${r.status}`);
     applyModeUi(next);
-    if (next === "ephemeral") {
-      // 0.6.0 (B3): Ephemeral only changes where chats go. The vault stays
-      // unlocked, the model and add-ons keep running. A saved chat that is on
-      // screen is left alone in the vault; new chats stay in memory.
-      if (state.current && !state.ephemeral.includes(state.current)) newChat();
+    // ISS-091: Public starts a fresh chat; leaving Public also clears the screen
+    // so private history is not carried into / out of cloud mode silently.
+    if (next === "public" || prev === "public" || next === "ephemeral") {
+      publicCloudDisclosed = next !== "public";
+      try { newChat(); } catch (_) {}
     }
     if (!quiet) {
-      // Mode switch must not restart apps/model (gateway no longer ensure-addons).
-      toast(next === "vault"
-        ? "Vault mode · chats save encrypted"
-        : "Ephemeral mode · new chats stay in memory");
+      if (next === "public") {
+        toast("Public mode · fresh chat — cloud providers may receive messages you send");
+      } else if (next === "vault") {
+        toast("Vault mode · chats save encrypted · local models only");
+      } else {
+        toast("Ephemeral mode · new chats stay in memory · local models only");
+      }
     }
     renderConvs();
     if (next === "vault") loadVaultChats().catch(() => {});
@@ -2714,6 +2723,18 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   a0OpenFull();
 });
+async function ensurePublicCloudDisclosure() {
+  // ISS-091: before first send in Public, warn that messages go to a public cloud provider.
+  if (sessionMode !== "public" || publicCloudDisclosed) return true;
+  const ok = window.confirm(
+    "Public mode: your next message may be sent to a public cloud provider "
+    + "(BYO API key). Vault and Ephemeral stay local-only.\n\n"
+    + "OK = continue and send.\nCancel = stay here (nothing sent)."
+  );
+  if (!ok) return false;
+  publicCloudDisclosed = true;
+  return true;
+}
 async function send() {
   {
     const raw = $("#input").value;
@@ -2723,6 +2744,7 @@ async function send() {
       toast("Opened " + openFastPathId(raw));
       return;
     }
+    if (!(await ensurePublicCloudDisclosure())) return;
     if (state.a0 && raw.trim() && !state.attach.length) {
       $("#input").value = "";
       autosize();
@@ -3763,20 +3785,21 @@ function renderModelsList() {
     const delBtn = m.deletable
       ? `<button class="btn sm danger ghost" data-delf="${esc(id)}" type="button" title="Permanently delete model files">Delete</button>`
       : "";
+    const infoBtn = `<button class="btn sm ghost" data-info="${esc(id)}" type="button" title="Read about this model">Info</button>`;
     if (trust === "blocked") {
-      actions = delBtn;
+      actions = infoBtn + delBtn;
     } else if (have) {
-      actions = `<span class="pill ok">installed</span><button class="btn sm primary" data-load="${esc(id)}" type="button" ${fit.k === "no" && m.runnable === false ? "disabled" : ""}>${run ? "Running" : loading ? "Loading…" : "Load"}</button>${(run || loading) ? `<button class="btn sm ghost" data-unload="${esc(id)}" type="button" title="Stop this model (chat and the app agent have no model until you load one)">Unload</button>` : ""}${delBtn}`;
+      actions = `${infoBtn}<span class="pill ok">installed</span><button class="btn sm primary" data-load="${esc(id)}" type="button" ${fit.k === "no" && m.runnable === false ? "disabled" : ""}>${run ? "Running" : loading ? "Loading…" : "Load"}</button>${(run || loading) ? `<button class="btn sm ghost" data-unload="${esc(id)}" type="button" title="Stop this model (chat and the app agent have no model until you load one)">Unload</button>` : ""}${delBtn}`;
     } else if (m.downloading || queueState(id) === "active" || dlActiveId === id) {
-      actions = `<span class="pill warn">downloading</span>`;
+      actions = `${infoBtn}<span class="pill warn">downloading</span>`;
     } else if (queueState(id) === "pending") {
-      actions = `<span class="pill">queued</span>`;
+      actions = `${infoBtn}<span class="pill">queued</span>`;
     } else if (queueState(id) === "paused") {
-      actions = `<span class="pill">paused</span>`;
+      actions = `${infoBtn}<span class="pill">paused</span>`;
     } else if (queueState(id) === "failed") {
-      actions = `<button class="btn sm" data-dl="${esc(id)}" type="button">Retry</button>`;
+      actions = `${infoBtn}<button class="btn sm" data-dl="${esc(id)}" type="button">Retry</button>`;
     } else {
-      actions = `<button class="btn sm ${fit.k === "no" ? "" : "primary"}" data-dl="${esc(id)}" type="button">Download</button>`;
+      actions = `${infoBtn}<button class="btn sm ${fit.k === "no" ? "" : "primary"}" data-dl="${esc(id)}" type="button">Download</button>`;
     }
     // Pill = this row's format only. Never stamp every HF/GGUF hit "NInfer"
     // just because Experimental default is NInfer (that misled Inkling downloads).
@@ -3806,6 +3829,10 @@ function renderModelsList() {
     c.onclick = pick;
     c.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(e); } };
   });
+  $$("#modelList [data-info]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    openModelCard(b.dataset.info);
+  }));
   $$("#modelList [data-dl]").forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation();
     selectedModelId = b.dataset.dl;
@@ -3970,6 +3997,118 @@ function syncModelActions() {
   }
   updateVramBar(m);
 }
+function modelCardText(m) {
+  const raw = String((m && (m.notes || m.note || m.description || "")) || "").trim();
+  return raw;
+}
+function closeModelCard() {
+  if ($("#modelCard")) $("#modelCard").hidden = true;
+  try { $("#modelCard").style.zIndex = ""; } catch (_) {}
+}
+function openModelCard(id) {
+  const m = findModel(id);
+  if (!m || !$("#modelCard")) return;
+  selectedModelId = id;
+  const name = m.name || id;
+  const q = modelQuant(m);
+  const gb = modelGb(m);
+  const gbTxt = gb ? (gb >= 10 ? gb.toFixed(1) : gb.toFixed(2)) + " GB" : "?";
+  const have = !!m.installed;
+  const run = !!m.running;
+  const fit = fitOf(m);
+  const trust = modelTrust(m);
+  const t = TRUST[trust] || TRUST.unverified;
+  const isNinfer = isNinferModel(m);
+  const fmt = isNinfer ? "NInfer" : "GGUF";
+  if ($("#mcTitle")) $("#mcTitle").textContent = name;
+  if ($("#mcSub")) {
+    $("#mcSub").textContent = [
+      q,
+      have ? gbTxt + " on disk" : "~" + gbTxt,
+      have ? ("on " + modelWhere(m)) : "not installed",
+      fit.label,
+    ].filter(Boolean).join(" · ");
+  }
+  const pills = [];
+  pills.push(`<span class="trust ${t.c}" title="${esc(t.d)}">${esc(t.l)}</span>`);
+  pills.push(`<span class="pill cap">${esc(fmt)}</span>`);
+  if (m.recommended) pills.push('<span class="pill acc">recommended</span>');
+  if (modelSees(m)) pills.push('<span class="pill acc">vision</span>');
+  if (run) pills.push('<span class="pill ok">running</span>');
+  else if (have) pills.push('<span class="pill ok">installed</span>');
+  if (m.min_vram_gb) pills.push(`<span class="pill" title="Catalog minimum VRAM">min ${Number(m.min_vram_gb)} GB VRAM</span>`);
+  if (m.ctx_max || m.max_context) {
+    const cx = Number(m.ctx_max || m.max_context);
+    if (cx > 0) pills.push(`<span class="pill" title="Engine context ceiling">ctx ≤ ${Math.round(cx / 1024)}K</span>`);
+  }
+  if ($("#mcMeta")) $("#mcMeta").innerHTML = pills.join("");
+  const body = modelCardText(m);
+  if ($("#mcBody")) {
+    $("#mcBody").textContent = body || (
+      isNinfer
+        ? "Official or on-disk NInfer profile. After Experimental Set default → NInfer, Download (if needed) then Load. Not a llama.cpp GGUF."
+        : "StickLLM catalog or Hugging Face GGUF for llama.cpp. Read the fit label against your VRAM before Download or Load."
+    );
+  }
+  const repo = String(m.hf_repo || m.repo || "").trim();
+  const file = String(m.file || (Array.isArray(m.hf_files) ? m.hf_files[0] : "") || "").trim();
+  const hf = $("#mcHf");
+  if (hf) {
+    if (repo) {
+      const url = "https://huggingface.co/" + repo.replace(/^https?:\/\/huggingface\.co\//i, "");
+      hf.hidden = false;
+      hf.innerHTML = `Hugging Face: <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(repo)}</a>`
+        + (file ? ` · <span class="mono">${esc(file)}</span>` : "")
+        + (body ? "" : " — open the repo for the full model card when online.");
+    } else if (m.path) {
+      hf.hidden = false;
+      hf.innerHTML = `Path: <span class="mono">${esc(m.path)}</span>`;
+    } else {
+      hf.hidden = true;
+      hf.innerHTML = "";
+    }
+  }
+  const prim = $("#mcPrimary");
+  if (prim) {
+    prim.onclick = null;
+    if (trust === "blocked") {
+      prim.hidden = true;
+    } else if (!have) {
+      prim.hidden = false;
+      prim.textContent = "Download";
+      prim.onclick = () => {
+        closeModelCard();
+        const btn = document.querySelector(`#modelList [data-dl="${CSS.escape(id)}"]`);
+        if (btn) btn.click();
+      };
+    } else if (!run) {
+      prim.hidden = false;
+      prim.textContent = "Load";
+      prim.disabled = fit.k === "no" && m.runnable === false;
+      prim.onclick = () => {
+        closeModelCard();
+        const btn = document.querySelector(`#modelList [data-load="${CSS.escape(id)}"]`);
+        if (btn) btn.click();
+      };
+    } else {
+      prim.hidden = true;
+    }
+  }
+  $("#modelCard").hidden = false;
+  try {
+    const lift = setupWizardShowing() || document.getElementById("deskRoot") || document.querySelector(".deskLayer");
+    $("#modelCard").style.zIndex = lift ? "10050" : "";
+  } catch (_) {}
+  setTimeout(() => ($("#mcDismiss") || $("#mcClose"))?.focus(), 20);
+}
+if ($("#mcClose")) $("#mcClose").onclick = closeModelCard;
+if ($("#mcDismiss")) $("#mcDismiss").onclick = closeModelCard;
+if ($("#modelCard")) {
+  $("#modelCard").addEventListener("click", (e) => {
+    if (e.target === $("#modelCard")) closeModelCard();
+  });
+}
+
 function findModel(id) {
   const q = (state.mf.q || "").trim();
   if (state.mtab === "browse" && q.length >= 2) {
@@ -4868,6 +5007,10 @@ async function loadNinferModel(id, name) {
         : staged ? ("Copied to RAM — loading " + (name || id) + "…")
           : ("Loading " + (name || id) + "…"));
     toast(loadNote, { ms: 15000 });
+    // TU3: host-RAM guard can pass while VRAM is near the ceiling.
+    if (r && r.vram_warn && r.vram_warn.warn && r.vram_warn.message) {
+      toast(r.vram_warn.message, { ms: 18000 });
+    }
     if (r && r.healthy) {
       finishLoadSuccess(r.name || name || id);
     } else {
@@ -7823,8 +7966,9 @@ async function ensureAgentZeroStarted() {
       cache: "no-store",
     }).then((r) => r.json());
     renderA0Drive(st);
-    // 0.6.7: never start while vault/settings are locked — clears stale "Open Agent Zero".
-    if (!st.vault_unlocked && !state.vaultOpen) {
+    // ISS-076: vault lock is ephemeral-only — still start A0. ISS-074: when
+    // vault is unlocked but settings are missing, do not pretend A0 is ready.
+    if (st.state === "settings_missing" || (st.vault_unlocked && st.settings_mounted === false)) {
       stickllmAutoStartA0 = false;
       return st;
     }
@@ -9139,7 +9283,10 @@ async function refreshStatus() {
     // with a stale "vault" session mode shows Ephemeral).
     if (j.session_mode && vaultFresh()) {
       const vOpen = j.vault ? vaultIsOpen(j.vault) : state.vaultOpen;
-      applyModeUi(j.session_mode === "vault" && vOpen ? "vault" : "ephemeral");
+      const sm = String(j.session_mode || "").toLowerCase();
+      if (sm === "public") applyModeUi("public");
+      else if (sm === "vault" && vOpen) applyModeUi("vault");
+      else applyModeUi("ephemeral");
     }
     const modelPath = String(j.connect?.model_path || "").trim();
     const named = friendlyModelLabel(j.connect?.model, modelPath);

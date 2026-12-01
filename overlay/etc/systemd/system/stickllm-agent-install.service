@@ -1,7 +1,7 @@
 [Unit]
 Description=StickLLM Agent Zero install (pull, smoke test, then stickllm-agent.service)
 After=local-fs.target
-ConditionPathIsMountPoint=/var/lib/stickllm/vault
+# ISS-076: install targets DATA/SSD graph — vault mount not required.
 
 [Service]
 Type=oneshot

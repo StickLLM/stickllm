@@ -35,6 +35,7 @@ NOTEPAD_ROOTS = frozenset({"home", "vault"})
 
 INLINE_TYPES = {
     ".txt": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -48,6 +49,18 @@ INLINE_TYPES = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
     ".ogv": "video/ogg",
+}
+
+# Office / archive downloads keep a real MIME (still attachment, not inline).
+DOWNLOAD_TYPES = {
+    ".pdf": "application/pdf",
+    ".zip": "application/zip",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".doc": "application/msword",
+    ".xls": "application/vnd.ms-excel",
+    ".ppt": "application/vnd.ms-powerpoint",
 }
 
 
@@ -327,6 +340,8 @@ def read_file(root_id: str, rel: str, mounts_text: str | None = None) -> tuple[P
     suffix = target.suffix.lower()
     if suffix in INLINE_TYPES:
         return target, INLINE_TYPES[suffix], True
+    if suffix in DOWNLOAD_TYPES:
+        return target, DOWNLOAD_TYPES[suffix], False
     return target, "application/octet-stream", False
 
 

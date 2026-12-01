@@ -5,7 +5,10 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import os
 import sys
+import threading
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,6 +145,62 @@ def test_gateway_saves_browser_page(tmp_path, monkeypatch):
     assert two["vault"]["path"] == "vault/Programs/HelloWorld 2.html"
     name = gw.program_filename("../../etc/passwd")
     assert name.endswith(".html") and "/" not in name and "\\" not in name and ".." not in name
+
+
+def test_browser_pages_single_csp_allows_inline_js(tmp_path):
+    """ISS-093: /browser-pages must not also send StickLLM script-src 'self'.
+
+    Chromium intersects multiple CSP headers; a second policy with script-src
+    'self' cancels BROWSER_PAGE_CSP's 'unsafe-inline' and kills open_file games.
+    """
+    pages = tmp_path / "browser-pages"
+    run = tmp_path / "run"
+    run.mkdir()
+    html = b"<!doctype html><script>window.__stickllm_js=1</script><title>t</title>"
+    env = {
+        "STICKLLM_UI": str(ROOT / "ui"),
+        "STICKLLM_RUN": str(run),
+        "STICKLLM_BROWSER_PAGES": str(pages),
+        "STICKLLM_VAULT_MNT": str(tmp_path / "vault"),
+        "STICKLLM_FILES_PORT": "9",
+    }
+    saved = {key: os.environ.get(key) for key in env}
+    for key, value in env.items():
+        os.environ[key] = value
+    httpd = None
+    try:
+        gw = _load(GATEWAY, "gw_v056_page_csp")
+        saved_page = gw.save_browser_page("JS Probe", html.decode("utf-8"))
+        assert saved_page["ok"]
+        token = saved_page["url"].rstrip("/").rsplit("/", 1)[-1]
+        httpd = gw.ThreadingHTTPServer(("127.0.0.1", 0), gw.Handler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/browser-pages/{token}/", timeout=5) as resp:
+            body = resp.read()
+            # get_all is the only way to see a duplicate CSP (getitem returns one).
+            policies = resp.headers.get_all("Content-Security-Policy") or []
+            assert len(policies) == 1, policies
+            csp = policies[0]
+            assert "script-src 'unsafe-inline'" in csp
+            assert "script-src 'self'" not in csp
+            assert body == html
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/browser-pages/{token}/", method="HEAD"
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            policies = resp.headers.get_all("Content-Security-Policy") or []
+            assert len(policies) == 1
+            assert "script-src 'unsafe-inline'" in policies[0]
+            assert resp.status == 200
+    finally:
+        if httpd is not None:
+            httpd.shutdown()
+        for key, old in saved.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
 
 
 def test_browser_urls_and_windows():

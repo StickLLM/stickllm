@@ -632,6 +632,15 @@ select:focus{border-color:var(--accent);outline:none}
 .mcName small{display:block;color:var(--muted);font-size:12px;margin-top:1px}
 .mcard .tags{margin-top:0}
 .mcFoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.modal.modelCardModal{width:min(520px,100%);max-height:min(80vh,640px);flex-direction:column}
+.modal.modelCardModal .cfBody{display:flex;flex-direction:column;gap:10px;padding:18px 18px 16px;max-height:min(80vh,640px);overflow:auto}
+.mcHead{display:flex;align-items:flex-start;gap:8px}
+.mcHead h2{flex:1;margin:0;font-size:17px;font-weight:650;letter-spacing:-.01em;text-align:left}
+.mcMeta{display:flex;flex-wrap:wrap;gap:6px}
+.mcMeta .pill{font-size:11.5px}
+.mcBody{text-align:left;font-size:13.5px;line-height:1.45;color:var(--ink);white-space:pre-wrap;word-break:break-word}
+.mcBody:empty{display:none}
+#mcHf a{color:var(--accent)}
 .vsel{font-family:var(--mono);font-size:12px;max-width:290px}
 .fit{font-size:11.5px;font-weight:650;padding:2px 9px;border-radius:99px;white-space:nowrap}
 .fit-ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}

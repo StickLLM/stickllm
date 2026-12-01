@@ -89,21 +89,34 @@ NINFER_MODEL_CATALOG: list[dict[str, Any]] = [
         "name": "Qwen3.8 27B (NInfer)",
         "approx_size_gb": 19.0,
         "ctx_max": NINFER_CTX_MAX_DEFAULT,
-        "note": "DFlash2 profile; ~19 GiB .ninfer",
+        "note": (
+            "Official NInfer-all DFlash2 profile (~19 GiB .ninfer). "
+            "OpenAI-compatible on :8080 after Experimental Set default → NInfer. "
+            "Includes vision in the pack (no separate mmproj). "
+            "Needs a large GPU (24 GB class comfortable). Context floor 32K; product presets up to 128K."
+        ),
     },
     {
         "id": "qwen36-27b",
         "name": "Qwen3.6 27B (NInfer)",
-        "approx_size_gb": 16.0,
+        # Lab measured on-disk ``qwen3_6_27b.ninfer`` = 17495538688 (~16.3 GiB).
+        "approx_size_gb": 16.3,
         "ctx_max": NINFER_CTX_MAX_DEFAULT,
-        "note": "NInfer profile; size varies by pack",
+        "note": (
+            "Official NInfer profile (~16 GiB pack; size varies). "
+            "Lab RTX 3090 (24 GB): Load at 96K ≈ 22.5 GB VRAM; 32K/64K should fit; 128K often VRAM-fails. "
+            "Set default to NInfer, Download, then Load. Not a llama.cpp GGUF."
+        ),
     },
     {
         "id": "qwen36-35b-a3b",
         "name": "Qwen3.6 35B-A3B (NInfer)",
         "approx_size_gb": 22.0,
         "ctx_max": NINFER_CTX_MAX_DEFAULT,
-        "note": "MoE profile; needs ample VRAM",
+        "note": (
+            "Official NInfer MoE profile (~22 GiB). Active params are a fraction of total; "
+            "still needs ample VRAM (24 GB+). Same NInfer Set default → Download → Load path."
+        ),
     },
 ]
 STRATA_DATA_DIR = Path(
@@ -112,8 +125,36 @@ STRATA_DATA_DIR = Path(
         "/mnt/stickllm-data/experimental/strata",
     )
 )
+# Where Strata Control looks for CUDA/HIP engine packs (ISS-092 / SG1).
+STRATA_COMPONENTS_DIR = Path(
+    os.environ.get(
+        "STRATA_COMPONENTS_DIR",
+        os.environ.get(
+            "STICKLLM_STRATA_COMPONENTS",
+            "/root/.local/share/strata/components",
+        ),
+    )
+)
 # Strata CUDA 13 engine needs NVIDIA driver ≥ 580.65; older sticks use cuda12.
 STRATA_CUDA13_MIN_DRIVER = (580, 65)
+_STRATA_ENGINE_LIB_RE = re.compile(
+    r"^(libcuda|libcudart|libcublas|libcublasLt|libnvrtc|libnvidia|"
+    r"libamdhip|libhip|librocm|libmigraphx|libsycl|libOpenCL|"
+    r"libggml|libstrata).*\.(so|dylib)(\.\d+)*$",
+    re.I,
+)
+_STRATA_ENGINE_HELPERS = frozenset(
+    {
+        "BUILD.json",
+        "SYSTEM-LIBS.txt",
+        "NOTICE",
+        "NOTICE.txt",
+        "LICENSE",
+        "LICENSE.txt",
+        "README",
+        "README.txt",
+    }
+)
 _PAYLOAD_SUFFIXES = (
     ".AppImage",
     ".tar.gz",
@@ -1200,6 +1241,10 @@ def write_active_engine(doc: dict[str, Any], path: str | Path | None = None) -> 
     env_tmp.replace(env_path)
     # Gate stickllm-exp-engine.service (ConditionPathExists).
     enabled = p.parent / "exp-engine.enabled"
+    # Gate stickllm-strata-openai.service — only when Strata is default.
+    # Desktop Strata binds a private port (often 18500+) with an API key;
+    # the OpenAI bridge publishes that on StickLLM :8080 for Agent Zero.
+    strata_bridge = p.parent / "strata-openai.enabled"
     if out["engine"] in ("ninfer-all", "strata"):
         enabled.write_text(out["engine"] + "\n", encoding="utf-8")
     elif enabled.exists():
@@ -1207,7 +1252,176 @@ def write_active_engine(doc: dict[str, Any], path: str | Path | None = None) -> 
             enabled.unlink()
         except OSError:
             pass
+    if out["engine"] == "strata":
+        strata_bridge.write_text("strata\n", encoding="utf-8")
+    elif strata_bridge.exists():
+        try:
+            strata_bridge.unlink()
+        except OSError:
+            pass
     return out
+
+
+# Strata desktop (AppImage host) defaults model OpenAI to 18500+ and requires
+# an API key. StickLLM Agent Zero + direct chat always dial 127.0.0.1:8080
+# (then 172.30.0.1:8080 from the container). Discover the live instance here.
+STRATA_NATIVE_INSTANCES_DIR = Path(
+    os.environ.get(
+        "STICKLLM_STRATA_NATIVE_INSTANCES",
+        "/root/.strata/data/native-instances",
+    )
+)
+STRATA_RUNTIME_DIR = Path(
+    os.environ.get(
+        "STICKLLM_STRATA_RUNTIME",
+        "/root/.local/state/strata/runtime",
+    )
+)
+
+
+def discover_strata_openai(
+    *,
+    instances_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Return host/port/api_key/model for a loaded Strata native instance.
+
+    Prefers ``*.ready.json`` under the runtime dir, then native-instances JSON.
+    Never logs the API key. Returns None when nothing is loaded.
+    """
+    ready_dir = Path(runtime_dir) if runtime_dir else STRATA_RUNTIME_DIR
+    inst_dir = Path(instances_dir) if instances_dir else STRATA_NATIVE_INSTANCES_DIR
+    # ready.json: {"api_url":"http://127.0.0.1:18500","bound_port":18500,"model_id":...}
+    candidates: list[tuple[float, dict[str, Any]]] = []
+    if ready_dir.is_dir():
+        try:
+            ready_files = list(ready_dir.glob("*.ready.json"))
+        except OSError:
+            ready_files = []
+        for rf in ready_files:
+            try:
+                doc = json.loads(rf.read_text(encoding="utf-8"))
+                mtime = rf.stat().st_mtime
+            except (OSError, ValueError, TypeError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            # Only advertise fully ready runtimes — native-instances can appear
+            # while the engine is still loading and :port is not accepting yet.
+            state = str(doc.get("model_state") or doc.get("api_state") or "").strip().lower()
+            if state and state not in ("ready", "loaded"):
+                continue
+            if not state and not (doc.get("bound_port") or doc.get("api_url")):
+                continue
+            port = 0
+            try:
+                port = int(doc.get("bound_port") or 0)
+            except (TypeError, ValueError):
+                port = 0
+            host = str(doc.get("bound_host") or "127.0.0.1").strip() or "127.0.0.1"
+            if not port:
+                url = str(doc.get("api_url") or "").strip()
+                if url.startswith("http://") or url.startswith("https://"):
+                    try:
+                        from urllib.parse import urlparse
+
+                        u = urlparse(url)
+                        host = u.hostname or host
+                        port = int(u.port or 0)
+                    except (TypeError, ValueError):
+                        port = 0
+            if not (1 <= port <= 65535):
+                continue
+            model = str(doc.get("model_id") or doc.get("model") or "").strip()
+            candidates.append(
+                (
+                    mtime,
+                    {
+                        "host": host,
+                        "port": port,
+                        "model": model,
+                        "api_key": "",
+                        "source": str(rf),
+                    },
+                )
+            )
+    # Merge API keys + fill gaps from native-instances.
+    by_port: dict[int, dict[str, Any]] = {}
+    for _mt, row in sorted(candidates, key=lambda x: x[0], reverse=True):
+        by_port.setdefault(int(row["port"]), row)
+    if inst_dir.is_dir():
+        try:
+            inst_files = list(inst_dir.glob("*.json"))
+        except OSError:
+            inst_files = []
+        for ip in inst_files:
+            try:
+                doc = json.loads(ip.read_text(encoding="utf-8"))
+                mtime = ip.stat().st_mtime
+            except (OSError, ValueError, TypeError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            try:
+                port = int(doc.get("port") or 0)
+            except (TypeError, ValueError):
+                port = 0
+            if not (1 <= port <= 65535):
+                continue
+            host = str(doc.get("host") or "127.0.0.1").strip() or "127.0.0.1"
+            key = str(doc.get("api_key") or "").strip()
+            model = str(doc.get("model_name") or doc.get("model_id") or "").strip()
+            aliases = doc.get("aliases")
+            if not model and isinstance(aliases, list) and aliases:
+                model = str(aliases[0] or "").strip()
+            row = by_port.get(port)
+            if row is None:
+                by_port[port] = {
+                    "host": host,
+                    "port": port,
+                    "model": model,
+                    "api_key": key,
+                    "source": str(ip),
+                    "_mtime": mtime,
+                }
+            else:
+                if key and not row.get("api_key"):
+                    row["api_key"] = key
+                if model and not row.get("model"):
+                    row["model"] = model
+                row.setdefault("_mtime", mtime)
+    if not by_port:
+        return None
+    # Prefer the newest / first ready candidate.
+    ranked = sorted(
+        by_port.values(),
+        key=lambda r: float(r.get("_mtime") or 0),
+        reverse=True,
+    )
+    best = dict(ranked[0])
+    best.pop("_mtime", None)
+    return best
+
+
+def inject_strata_auth_headers(request: bytes, api_key: str) -> bytes:
+    """Rewrite an HTTP request to send Strata's Bearer key (A0 uses ``dummy``)."""
+    key = (api_key or "").strip()
+    if not key or not request:
+        return request
+    head, sep, body = request.partition(b"\r\n\r\n")
+    if not sep:
+        return request
+    lines = head.split(b"\r\n")
+    if not lines:
+        return request
+    out_lines = [lines[0]]
+    for raw in lines[1:]:
+        name, _, _rest = raw.partition(b":")
+        if name.strip().lower() == b"authorization":
+            continue
+        out_lines.append(raw)
+    out_lines.append(f"Authorization: Bearer {key}".encode("ascii", "replace"))
+    return b"\r\n".join(out_lines) + b"\r\n\r\n" + body
 
 
 def _multipart_stems(dest: Path) -> list[str]:
@@ -1355,46 +1569,259 @@ def ensure_ninfer_extracted(dest: str | Path) -> dict[str, Any]:
     return {"ok": True, "root": str(out_dir), "engine": "ninfer-all", "already": False}
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def find_strata_engine_pack(extracted_or_dest: str | Path) -> Path | None:
+    """Locate an extracted ``strata-engine-*`` folder (CUDA pack after tar -xzf)."""
+    root = Path(extracted_or_dest)
+    candidates: list[Path] = []
+    search = [root]
+    if (root / "extracted").is_dir():
+        search.append(root / "extracted")
+    for base in search:
+        try:
+            for p in base.iterdir():
+                if p.is_dir() and p.name.startswith("strata-engine"):
+                    if (p / "strata").is_file() or (p / "strata.exe").is_file():
+                        candidates.append(p)
+        except OSError:
+            continue
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    return candidates[0]
+
+
+def install_strata_engine_into_components(
+    dest: str | Path,
+    *,
+    components_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Install/link the downloaded CUDA engine pack where Strata Control looks.
+
+    StickLLM used to tar-extract under ``…/extracted/strata-engine-…`` only.
+    Strata runtime resolves engines from ``$STRATA_COMPONENTS_DIR/engine/<pkg>/``
+    (normally ``/root/.local/share/strata/components``). Without that step the
+    host reports “No Strata engine for this PC” and never binds OpenAI on :8080.
+
+    Mirrors Strata ``local_engine.add_build`` (unsigned local package + pin).
+    """
+    dest_p = Path(dest)
+    extracted = dest_p / "extracted" if (dest_p / "extracted").is_dir() else dest_p
+    pack = find_strata_engine_pack(extracted)
+    if pack is None:
+        # Try extracting any pending tarball once more.
+        for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
+            subprocess.run(
+                ["tar", "-xzf", str(eng_tar), "-C", str(extracted)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        pack = find_strata_engine_pack(extracted)
+    if pack is None:
+        return {
+            "ok": False,
+            "error": "Strata CUDA engine pack not found under extracted/",
+            "dest": str(dest_p),
+        }
+
+    exe = pack / "strata"
+    if not exe.is_file():
+        exe = pack / "strata.exe"
+    if not exe.is_file():
+        return {"ok": False, "error": f"engine binary missing in {pack}"}
+
+    build: dict[str, Any] = {}
+    build_path = pack / "BUILD.json"
+    if build_path.is_file():
+        try:
+            build = json.loads(build_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            build = {}
+    version = str(build.get("version") or "0.0.0").strip() or "0.0.0"
+    backend = str(build.get("backend") or "cuda").strip().lower() or "cuda"
+    archs = build.get("archs") or []
+    if isinstance(archs, str):
+        archs = [a for a in re.split(r"[;,\s]+", archs) if a]
+    if not isinstance(archs, list):
+        archs = []
+    platform = "linux-x86_64"
+    folder_name = f"{version}-{platform}-{backend}-local"
+
+    if components_dir is not None:
+        comp = Path(components_dir)
+    else:
+        comp = Path(
+            os.environ.get("STRATA_COMPONENTS_DIR")
+            or os.environ.get("STICKLLM_STRATA_COMPONENTS")
+            or str(STRATA_COMPONENTS_DIR)
+        )
+    engine_root = comp / "engine"
+    final = engine_root / folder_name
+    engine_root.mkdir(parents=True, exist_ok=True)
+
+    # Refresh local package in place (idempotent re-Set-default).
+    if final.exists():
+        shutil.rmtree(final, ignore_errors=True)
+
+    staging = engine_root / f".stickllm-staging-{os.getpid()}"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        files_meta: list[dict[str, Any]] = []
+        picked: list[Path] = [exe]
+        try:
+            for path in sorted(pack.iterdir()):
+                if path == exe or not path.is_file():
+                    continue
+                if _STRATA_ENGINE_LIB_RE.match(path.name) or path.name in _STRATA_ENGINE_HELPERS:
+                    picked.append(path)
+        except OSError as exc:
+            return {"ok": False, "error": f"cannot read engine pack: {exc}"}
+        for src in picked:
+            dst = staging / src.name
+            shutil.copy2(src, dst)
+            try:
+                if src.name.startswith("strata"):
+                    dst.chmod(dst.stat().st_mode | 0o111)
+            except OSError:
+                pass
+            files_meta.append(
+                {
+                    "path": src.name,
+                    "sha256": _sha256_file(dst),
+                    "bytes": dst.stat().st_size,
+                }
+            )
+        manifest = {
+            "schema_version": 2,
+            "id": "strata-engine",
+            "name": "strata-engine",
+            "version": version,
+            "platform": platform,
+            "backend": backend,
+            "archs": list(archs),
+            "min_driver": {},
+            "build_id": "stickllm:" + str(build.get("commit") or build.get("source") or "pack"),
+            "min_runtime": None,
+            "entrypoint": exe.name,
+            "files": files_meta,
+            "signature": None,
+            "local": True,
+            "notes": "Installed by StickLLM from Experimental download (ISS-092)",
+        }
+        (staging / "engine-component.json").write_text(
+            json.dumps(manifest, indent=1) + "\n", encoding="utf-8"
+        )
+        os.replace(staging, final)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+    # Pin so Strata start picks this local package (locals are never auto-chosen).
+    state_path = comp / ".updates" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state: dict[str, Any] = {}
+    if state_path.is_file():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            state = {}
+    engine_sec = state.setdefault("engine", {})
+    if not isinstance(engine_sec, dict):
+        engine_sec = {}
+        state["engine"] = engine_sec
+    engine_sec["pinned"] = folder_name
+    engine_sec["active"] = folder_name
+    tmp = state_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(state_path)
+
+    return {
+        "ok": True,
+        "components_dir": str(comp),
+        "folder": folder_name,
+        "path": str(final),
+        "version": version,
+        "backend": backend,
+        "files": len(files_meta),
+    }
+
+
 def ensure_strata_extracted(dest: str | Path) -> dict[str, Any]:
-    """Prepare Strata AppImage (+ CUDA engine tarball) under <dest>/extracted."""
+    """Prepare Strata AppImage (+ CUDA engine) and register it in components."""
     dest_p = Path(dest)
     out_dir = dest_p / "extracted"
     marker = out_dir / ".ok"
-    if marker.is_file() and (out_dir / "squashfs-root").is_dir():
-        return {"ok": True, "root": str(out_dir), "engine": "strata", "already": True}
-    apps = sorted(dest_p.glob("*.AppImage"))
-    if not apps:
-        return {"ok": False, "error": "Strata AppImage not found", "dest": str(dest_p)}
-    app = apps[0]
-    try:
-        app.chmod(app.stat().st_mode | 0o111)
-    except OSError:
-        pass
-    out_dir.mkdir(parents=True, exist_ok=True)
-    # Extract without FUSE.
-    proc = subprocess.run(
-        [str(app), "--appimage-extract"],
-        cwd=str(out_dir),
-        capture_output=True,
-        text=True,
-        check=False,
-        env={**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1"},
-    )
-    if proc.returncode != 0 or not (out_dir / "squashfs-root").is_dir():
-        return {
-            "ok": False,
-            "error": (proc.stderr or proc.stdout or "AppImage extract failed")[:400],
-            "rc": proc.returncode,
-        }
-    for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
-        subprocess.run(
-            ["tar", "-xzf", str(eng_tar), "-C", str(out_dir)],
+    already = marker.is_file() and (out_dir / "squashfs-root").is_dir()
+    if not already:
+        apps = sorted(dest_p.glob("*.AppImage"))
+        if not apps:
+            return {"ok": False, "error": "Strata AppImage not found", "dest": str(dest_p)}
+        app = apps[0]
+        try:
+            app.chmod(app.stat().st_mode | 0o111)
+        except OSError:
+            pass
+        out_dir.mkdir(parents=True, exist_ok=True)
+        # Extract without FUSE.
+        proc = subprocess.run(
+            [str(app), "--appimage-extract"],
+            cwd=str(out_dir),
             capture_output=True,
             text=True,
             check=False,
+            env={**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1"},
         )
-    marker.write_text("ok\n", encoding="utf-8")
-    return {"ok": True, "root": str(out_dir), "engine": "strata", "already": False}
+        if proc.returncode != 0 or not (out_dir / "squashfs-root").is_dir():
+            return {
+                "ok": False,
+                "error": (proc.stderr or proc.stdout or "AppImage extract failed")[:400],
+                "rc": proc.returncode,
+            }
+        for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
+            subprocess.run(
+                ["tar", "-xzf", str(eng_tar), "-C", str(out_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        marker.write_text("ok\n", encoding="utf-8")
+    else:
+        # Re-extract CUDA pack if missing (partial prior extract).
+        if find_strata_engine_pack(out_dir) is None:
+            for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
+                subprocess.run(
+                    ["tar", "-xzf", str(eng_tar), "-C", str(out_dir)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+    installed = install_strata_engine_into_components(dest_p)
+    if not installed.get("ok"):
+        return {
+            "ok": False,
+            "error": installed.get("error") or "Strata engine components install failed",
+            "root": str(out_dir),
+            "engine": "strata",
+            "detail": installed,
+        }
+    return {
+        "ok": True,
+        "root": str(out_dir),
+        "engine": "strata",
+        "already": already,
+        "components": installed,
+    }
 
 
 def ensure_engine_ready(engine: str, dest: str | Path) -> dict[str, Any]:

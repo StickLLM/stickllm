@@ -1,9 +1,10 @@
-#!/bin/bash
-# Start Agent Zero only after the server vault is mounted.
+﻿#!/bin/bash
+# Start Agent Zero when STICKLLM-DATA / host SSD can hold the docker graph.
+# ISS-076: vault lock is ephemeral-only — do not hard-gate A0 on LUKS mount.
 # 0.6.3: Agent Zero is an OS-installed docker graph at /opt/stickllm/docker
 # (ordinary dirs in filesystem.squashfs). Writable root on STICKLLM-DATA;
 # optional Move to SSD materializes a full copy there.
-# It is not stored in the vault.
+# Durable chats/memory stay in the vault when unlocked; otherwise /run tmpfs.
 # Do not print API keys, vault passcodes, or chat text.
 set -euo pipefail
 
@@ -12,6 +13,7 @@ LIB="${STICKLLM_AGENT_LIB:-/usr/local/lib/stickllm_agent.py}"
 CHATS_LIB="${STICKLLM_CHATS_LIB:-/usr/local/lib/stickllm_chats.py}"
 VAULT="${STICKLLM_VAULT_MNT:-/var/lib/stickllm/vault}"
 ADDON="${VAULT}/addons/agent-zero"
+PORTABLE="${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero"
 SOCK="/run/stickllm/agent-docker.sock"
 RELAY_PIDFILE="/run/stickllm/agent-llama-relay.pid"
 APPS_PIDFILE="/run/stickllm/agent-apps-bridge.pid"
@@ -38,6 +40,42 @@ a0_ensure_seed() {
   elif [[ -f /opt/stickllm/docker/stickllm-docker.json || -f /opt/stickllm/docker/stickllm-seed.json ]]; then
     "$PYBIN" "$LIB" write-status --image_present true --low_space false 2>/dev/null || true
   fi
+}
+
+# ISS-075: quarantine broken DATA graph and re-bind from ISO seed.
+# Caller must not hold dockerd open (we halt it). Returns 0 on success.
+a0_reseed_corrupt() {
+  local reason="${1:-corrupt_graph}"
+  "$PYBIN" "$LIB" write-status --state starting --phase repairing \
+    --progress "$("$PYBIN" "$LIB" install-progress repairing 0)" --step 3 --steps 6 \
+    --image_present true --low_space false \
+    --message "Agent image on DATA is damaged — repairing…" >/dev/null || true
+  echo "stickllm-agent: reseeding corrupt docker graph (${reason})" >&2
+  stop_container || true
+  release_dockerd agent || true
+  release_dockerd agent-install || true
+  "$DOCKERD" halt 9>&- 2>/dev/null || true
+  sleep 1
+  if ! "$PYBIN" "$LIB" reseed-corrupt-graph --reason "$reason" >/tmp/stickllm-a0-reseed.json 2>/tmp/stickllm-a0-reseed.err; then
+    local err
+    err="$(tr '\n' ' ' </tmp/stickllm-a0-reseed.err 2>/dev/null | cut -c1-200)"
+    err="${err:-reseed failed}"
+    echo "stickllm-agent: reseed failed: $err" >&2
+    "$PYBIN" "$LIB" write-status --state error --image_present true \
+      --message "Agent image on DATA is damaged and could not be repaired. ${err}" >/dev/null || true
+    return 1
+  fi
+  return 0
+}
+
+# Layer/metadata check + optional reseed before trusting a tagged image (ISS-075).
+a0_repair_if_corrupt() {
+  local why
+  why="$("$PYBIN" "$LIB" graph-corrupt-reason 2>/dev/null || true)"
+  if [[ -z "$why" ]]; then
+    return 0
+  fi
+  a0_reseed_corrupt "$why"
 }
 
 if [[ -z "${PYBIN}" || ! -f "$LIB" ]]; then
@@ -106,9 +144,9 @@ dns_args() {
   done < <("$PYBIN" "$LIB" dns-servers 2>/dev/null || printf '1.1.1.1\n9.9.9.9\n')
 }
 
-refuse_locked() {
-  "$PYBIN" "$LIB" write-status --state locked --image_present false >/dev/null || true
-  echo "vault locked: docker not started" >&2
+refuse_no_drive() {
+  "$PYBIN" "$LIB" write-status --state no_ssd --image_present false >/dev/null || true
+  echo "no drive for Agent Zero: docker not started" >&2
 }
 
 resolve_docker_dir() {
@@ -133,7 +171,7 @@ cmd_gate() {
   if "$PYBIN" "$LIB" docker-may-start; then
     exit 0
   fi
-  refuse_locked
+  refuse_no_drive
   exit 2
 }
 
@@ -148,9 +186,9 @@ DOCKERD_USERS="${STICKLLM_DOCKERD_RUN:-/run/stickllm}/dockerd-users"
 # the daemon in the middle of a pull.
 ensure_dockerd() {
   local holder="${1:-agent}" err
-  # Gate again immediately before the daemon. A locked vault never reaches dockerd.
+  # ISS-076: vault lock is not a hard gate — need DATA/SSD for the docker graph.
   if ! "$PYBIN" "$LIB" docker-may-start; then
-    refuse_locked
+    refuse_no_drive
     exit 0
   fi
   if [[ -z "${DOCKER_DIR}" ]]; then
@@ -485,7 +523,7 @@ ensure_nft() {
 
 cmd_install() {
   if ! "$PYBIN" "$LIB" docker-may-start; then
-    refuse_locked
+    refuse_no_drive
     exit 0
   fi
   mkdir -p "$RUN_DIR"
@@ -630,15 +668,22 @@ cmd_run_container() {
     START_STATE=installing
   fi
   if ! "$PYBIN" "$LIB" docker-may-start; then
-    refuse_locked
+    refuse_no_drive
     exit 0
   fi
-  # Secrets live on the encrypted settings partition. Do not start without it.
-  if ! "$PYBIN" "$LIB" settings-mounted; then
-    "$PYBIN" "$LIB" write-status --state settings_missing --image_present false >/dev/null || true
-    echo "USB settings partition is not mounted: agent not started" >&2
-    exit 0
+  # ISS-076: settings required only while vault is unlocked (durable secrets).
+  # Vault locked → ephemeral A0 under /run; settings may stay closed.
+  if "$PYBIN" "$LIB" vault-mounted; then
+    if ! "$PYBIN" "$LIB" settings-mounted; then
+      "$PYBIN" "$LIB" write-status --state settings_missing --image_present false >/dev/null || true
+      echo "USB settings partition is not mounted: agent not started" >&2
+      exit 0
+    fi
   fi
+  # Resolve bind roots (vault/settings when open, else /run/stickllm/a0-ephemeral).
+  ADDON="$("$PYBIN" "$LIB" addon-root)" || ADDON="${VAULT}/addons/agent-zero"
+  PORTABLE="$("$PYBIN" "$LIB" portable-root)" || PORTABLE="${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero"
+  export ADDON PORTABLE
   if ! resolve_docker_dir; then
     exit 0
   fi
@@ -652,6 +697,22 @@ cmd_run_container() {
     "$PYBIN" "$LIB" write-status --state needs_install --image_present false --low_space false >/dev/null || true
     echo "agent image is not installed" >&2
     exit 0
+  fi
+  # ISS-075: tagged image can look present while overlay2/bash is broken.
+  if ! a0_repair_if_corrupt; then
+    exit 0
+  fi
+  # Reseed halted dockerd — bring it back before smoke/run.
+  ensure_dockerd agent
+  if ! image_present; then
+    # Fresh seed should restore the tag; if not, surface needs_install.
+    a0_ensure_seed
+    ensure_dockerd agent
+    if ! image_present; then
+      "$PYBIN" "$LIB" write-status --state needs_install --image_present false --low_space false >/dev/null || true
+      echo "agent image missing after reseed" >&2
+      exit 0
+    fi
   fi
   "$PYBIN" "$LIB" prepare-portable
   # llama may still be loading: finish the preset once it reports its id.
@@ -692,23 +753,42 @@ cmd_run_container() {
   local ref origins
   ref="$(run_ref)"
   origins="$("$PYBIN" "$LIB" allowed-origins)"
+  # ISS-075: smoke /bin/bash before the long docker run; reseed once if broken.
+  local smoke_err=""
+  if ! smoke_err="$(smoke_image "$ref" 2>&1)"; then
+    if printf '%s' "$smoke_err" | "$PYBIN" "$LIB" corrupt-graph-error; then
+      echo "stickllm-agent: smoke failed on corrupt graph; reseeding" >&2
+      if a0_reseed_corrupt "smoke_bash"; then
+        ensure_dockerd agent
+        a0_ensure_seed
+        ref="$(run_ref)" || ref=""
+        smoke_err=""
+        if [[ -n "$ref" ]] && smoke_err="$(smoke_image "$ref" 2>&1)"; then
+          :
+        else
+          smoke_err="${smoke_err:-smoke failed after reseed}"
+          smoke_err="$(printf '%s' "$smoke_err" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-280)"
+          "$PYBIN" "$LIB" write-status --state error --image_present true \
+            --message "Agent image on DATA is damaged (${smoke_err}). Retry after free space, or reflash." >/dev/null || true
+          exit 0
+        fi
+      else
+        exit 0
+      fi
+    else
+      smoke_err="$(printf '%s' "${smoke_err:-smoke failed}" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-280)"
+      echo "stickllm-agent: image smoke failed: $smoke_err" >&2
+      "$PYBIN" "$LIB" write-status --state error --image_present true --message "$smoke_err" >/dev/null || true
+      exit 0
+    fi
+  fi
   start_step starting 5 "starting the container"
   stop_container
-  # The status turns "running" when 127.0.0.1:5099 answers (gateway health
-  # check); until then the Agent window shows step 6 with a retry. First boot
-  # can spend minutes on overlay/+x settle, scipy repair, and one-shot package
-  # downloads (framework deps / spaCy) before uvicorn answers — surface that.
-  (
-    sleep 4
-    start_step health 6 "waiting for Agent Zero to answer (first start can take a few minutes)"
-  ) 9>&- &
   local DNS_ARGS=()
   mapfile -t DNS_ARGS < <(dns_args)
   # Own bridge: llama relay and the internet only. UI is published on loopback.
   # Kokoro and Whisper stay at the image defaults. No host disks except the
   # vault addon and the portable settings dir.
-  # --log-driver none: container stdout (chat tool output) is not written to
-  # the json log under stickllm-docker on the unencrypted models drive.
   local BLOCK_HOST_ARGS=()
   local h
   for h in metadata.google.internal metadata.goog metadata instance-data instance-data.ec2.internal \
@@ -730,96 +810,123 @@ cmd_run_container() {
     echo "stickllm-agent: chat-naming deferral files missing under ${CHAT_NAMING_DIR}" >&2
   fi
   : >>/run/stickllm/a0-init.log
-  local run_err
-  if ! run_err="$(docker_cli run -d --name "$CONTAINER" \
-    --log-driver local \
-    --log-opt max-size=2m \
-    --log-opt max-file=2 \
-    --network "$NETWORK" \
-    --add-host llama:host-gateway \
-    --add-host host.docker.internal:host-gateway \
-    "${BLOCK_HOST_ARGS[@]}" \
-    "${DNS_ARGS[@]}" \
-    -p 127.0.0.1:5099:5099 \
-    --cap-drop ALL \
-    --cap-add CHOWN \
-    --cap-add DAC_OVERRIDE \
-    --cap-add FOWNER \
-    --cap-add SETUID \
-    --cap-add SETGID \
-    --cap-add KILL \
-    --security-opt no-new-privileges=true \
-    "${SECCOMP_OPT[@]}" \
-    --pids-limit 1024 \
-    -e NVIDIA_VISIBLE_DEVICES=void \
-    -e CUDA_VISIBLE_DEVICES= \
-    -e "ALLOWED_ORIGINS=${origins}" \
-    -e HF_HOME=/a0/usr/.cache/huggingface \
-    -e SENTENCE_TRANSFORMERS_HOME=/a0/usr/.cache/sentence-transformers \
-    -e HF_HUB_DISABLE_TELEMETRY=1 \
-    -e HF_HUB_OFFLINE="${STICKLLM_HF_OFFLINE:-0}" \
-    -e TRANSFORMERS_OFFLINE="${STICKLLM_HF_OFFLINE:-0}" \
-    -e HF_DATASETS_OFFLINE="${STICKLLM_HF_OFFLINE:-0}" \
-    -e HTTP_PROXY=http://172.30.0.1:18080 \
-    -e HTTPS_PROXY=http://172.30.0.1:18080 \
-    -e http_proxy=http://172.30.0.1:18080 \
-    -e https_proxy=http://172.30.0.1:18080 \
-    -e NO_PROXY=172.30.0.1,llama,localhost,127.0.0.1 \
-    -e no_proxy=172.30.0.1,llama,localhost,127.0.0.1 \
-    -e A0_SET_update_check_enabled=false \
-    -e A0_SET_rfc_auto_docker=false \
-    -e A0_SET_a2a_server_enabled=false \
-    -e A0_SET_mcp_server_enabled=false \
-    -e A0_SET_workdir_path=/a0/usr/workdir \
-    --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=256m \
-    --tmpfs /var/tmp:rw,nosuid,nodev,mode=1777,size=64m \
-    -v "${ADDON}/state:/a0/usr" \
-    "${CHATS_ARGS[@]}" \
-    -v "${ADDON}/work:/a0/usr/workdir" \
-    -v "${ADDON}/memory:/a0/usr/memory" \
-    -v "${ADDON}/logs:/a0/usr/logs" \
-    -v "${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero/.env:/a0/usr/.env" \
-    -v "${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero/settings.json:/a0/usr/settings.json" \
-    -v "${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero/egress.json:/a0/usr/egress.json:ro" \
-    -v "${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero/prompts:/a0/usr/prompts" \
-    -v "${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero/instruments:/a0/usr/instruments" \
-    -v "${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero/skills:/a0/usr/skills" \
-    -v "${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero/skills:/git/agent-zero/usr/skills" \
-    -v "${ADDON}/plugins:/a0/usr/plugins" \
-    -v "${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero/model-config:/a0/usr/plugins/_model_config" \
-    -v "${ADDON}/plugin-data/_goal/goals:/a0/usr/plugins/_goal/goals" \
-    -v "${ADDON}/plugin-data/_orchestrator/data:/a0/usr/plugins/_orchestrator/data" \
-    -v "${ADDON}/empty-ro:/a0/usr/api:ro" \
-    -v "${ADDON}/empty-ro:/a0/usr/extensions:ro" \
-    "${CHAT_NAMING_ARGS[@]}" \
-    -v "${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero/open-app.token:/stickllm-open-app.token:ro" \
-    -v /run/stickllm/a0-init.log:/tmp/a0-init.log \
-    -v "${ENTRY}:/stickllm-entrypoint.sh:ro" \
-    --entrypoint /bin/bash \
-    "$ref" \
-    /stickllm-entrypoint.sh 2>&1)"; then
+
+  # ISS-088: do NOT arm step-6 status until docker run succeeds — a background
+  # writer used to overwrite a real error with endless "waiting…".
+  a0_docker_run() {
+    docker_cli run -d --name "$CONTAINER" \
+      --log-driver local \
+      --log-opt max-size=2m \
+      --log-opt max-file=2 \
+      --network "$NETWORK" \
+      --add-host llama:host-gateway \
+      --add-host host.docker.internal:host-gateway \
+      "${BLOCK_HOST_ARGS[@]}" \
+      "${DNS_ARGS[@]}" \
+      -p 127.0.0.1:5099:5099 \
+      --cap-drop ALL \
+      --cap-add CHOWN \
+      --cap-add DAC_OVERRIDE \
+      --cap-add FOWNER \
+      --cap-add SETUID \
+      --cap-add SETGID \
+      --cap-add KILL \
+      --security-opt no-new-privileges=true \
+      "${SECCOMP_OPT[@]}" \
+      --pids-limit 1024 \
+      -e NVIDIA_VISIBLE_DEVICES=void \
+      -e CUDA_VISIBLE_DEVICES= \
+      -e "ALLOWED_ORIGINS=${origins}" \
+      -e HF_HOME=/a0/usr/.cache/huggingface \
+      -e SENTENCE_TRANSFORMERS_HOME=/a0/usr/.cache/sentence-transformers \
+      -e HF_HUB_DISABLE_TELEMETRY=1 \
+      -e HF_HUB_OFFLINE="${STICKLLM_HF_OFFLINE:-0}" \
+      -e TRANSFORMERS_OFFLINE="${STICKLLM_HF_OFFLINE:-0}" \
+      -e HF_DATASETS_OFFLINE="${STICKLLM_HF_OFFLINE:-0}" \
+      -e HTTP_PROXY=http://172.30.0.1:18080 \
+      -e HTTPS_PROXY=http://172.30.0.1:18080 \
+      -e http_proxy=http://172.30.0.1:18080 \
+      -e https_proxy=http://172.30.0.1:18080 \
+      -e NO_PROXY=172.30.0.1,llama,localhost,127.0.0.1 \
+      -e no_proxy=172.30.0.1,llama,localhost,127.0.0.1 \
+      -e A0_SET_update_check_enabled=false \
+      -e A0_SET_rfc_auto_docker=false \
+      -e A0_SET_a2a_server_enabled=false \
+      -e A0_SET_mcp_server_enabled=false \
+      -e A0_SET_workdir_path=/a0/usr/workdir \
+      --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=256m \
+      --tmpfs /var/tmp:rw,nosuid,nodev,mode=1777,size=64m \
+      -v "${ADDON}/state:/a0/usr" \
+      "${CHATS_ARGS[@]}" \
+      -v "${ADDON}/work:/a0/usr/workdir" \
+      -v "${ADDON}/memory:/a0/usr/memory" \
+      -v "${ADDON}/logs:/a0/usr/logs" \
+      -v "${PORTABLE}/.env:/a0/usr/.env" \
+      -v "${PORTABLE}/settings.json:/a0/usr/settings.json" \
+      -v "${PORTABLE}/egress.json:/a0/usr/egress.json:ro" \
+      -v "${PORTABLE}/prompts:/a0/usr/prompts" \
+      -v "${PORTABLE}/instruments:/a0/usr/instruments" \
+      -v "${PORTABLE}/skills:/a0/usr/skills" \
+      -v "${PORTABLE}/skills:/git/agent-zero/usr/skills" \
+      -v "${ADDON}/plugins:/a0/usr/plugins" \
+      -v "${PORTABLE}/model-config:/a0/usr/plugins/_model_config" \
+      -v "${ADDON}/plugin-data/_goal/goals:/a0/usr/plugins/_goal/goals" \
+      -v "${ADDON}/plugin-data/_orchestrator/data:/a0/usr/plugins/_orchestrator/data" \
+      -v "${ADDON}/empty-ro:/a0/usr/api:ro" \
+      -v "${ADDON}/empty-ro:/a0/usr/extensions:ro" \
+      "${CHAT_NAMING_ARGS[@]}" \
+      -v "${PORTABLE}/open-app.token:/stickllm-open-app.token:ro" \
+      -v /run/stickllm/a0-init.log:/tmp/a0-init.log \
+      -v "${ENTRY}:/stickllm-entrypoint.sh:ro" \
+      --entrypoint /bin/bash \
+      "$ref" \
+      /stickllm-entrypoint.sh 2>&1
+  }
+
+  local run_err reseeded_run=0
+  while true; do
+    if run_err="$(a0_docker_run)"; then
+      break
+    fi
     run_err="${run_err:-docker run failed}"
-    # Truncate for UI; keep the actionable part (permission denied / OCI / etc.).
     run_err="$(printf '%s' "$run_err" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-280)"
     echo "stickllm-agent: $run_err" >&2
+    if [[ "$reseeded_run" -eq 0 ]] && printf '%s' "$run_err" | "$PYBIN" "$LIB" corrupt-graph-error; then
+      reseeded_run=1
+      stop_container || true
+      if a0_reseed_corrupt "docker_run"; then
+        ensure_dockerd agent
+        a0_ensure_seed
+        ref="$(run_ref)" || true
+        ensure_network
+        start_step starting 5 "starting the container (after repair)"
+        continue
+      fi
+      exit 0
+    fi
     "$PYBIN" "$LIB" write-status --state error --image_present true --message "$run_err" >/dev/null || true
     # Exit 0 so Restart=always does not flap steps 4↔5 forever.
     exit 0
-  fi
-  # Keep unit alive; restart container in-place if it exits (do not tear down dockerd).
+  done
+
+  # Step 6 only after the container exists (ISS-088).
+  start_step health 6 "waiting for Agent Zero to answer (first start can take a few minutes)"
+  # Keep unit alive; poll health; fail honestly if A0 never answers.
   (
-    for _i in $(seq 1 120); do
+    local ready=0
+    for _i in $(seq 1 180); do
       if curl -sf --max-time 2 http://127.0.0.1:5099/api/health >/dev/null \
         || curl -sf --max-time 2 http://127.0.0.1:5099/ >/dev/null; then
         "$PYBIN" "$LIB" write-status --state running --image_present true --low_space false \
           --message "Agent" >/dev/null || true
+        ready=1
         break
       fi
       # Prefer a real init line over a blank "waiting…" so first-boot feels alive.
       detail=""
       if [[ -f /run/stickllm/a0-init.log ]]; then
         detail="$(
-          grep -E 'Permission denied|repairing scipy|Updating framework|Local TTS|Preparing web|Initializing Agent|Starting UI|Uvicorn running|Agent Zero is running|a0-entrypoint .* starting' \
+          grep -E 'Permission denied|repairing scipy|Updating framework|Local TTS|Preparing web|Initializing Agent|Starting UI|Uvicorn running|Agent Zero is running|a0-entrypoint .* starting|stat /bin/bash|create shim' \
             /run/stickllm/a0-init.log 2>/dev/null \
             | tail -n 1 \
             | sed 's/\x1b\[[0-9;]*m//g' \
@@ -830,16 +937,44 @@ cmd_run_container() {
       if [[ -z "$detail" ]]; then
         detail="waiting for Agent Zero to answer (first start can take a few minutes)"
       fi
+      # Stop painting step 6 if a concurrent path already wrote error/running.
+      cur="$("$PYBIN" "$LIB" status-state 2>/dev/null || true)"
+      if [[ "$cur" == "error" || "$cur" == "running" ]]; then
+        break
+      fi
       "$PYBIN" "$LIB" write-status --state starting --phase health \
         --progress "$("$PYBIN" "$LIB" install-progress health 0)" --step 6 --steps 6 \
         --image_present true --low_space false \
         --message "Starting Agent Zero… step 6 of 6: ${detail}" >/dev/null || true
       sleep 2
     done
+    if [[ "$ready" -ne 1 ]]; then
+      cur="$("$PYBIN" "$LIB" status-state 2>/dev/null || true)"
+      if [[ "$cur" != "running" && "$cur" != "error" ]]; then
+        "$PYBIN" "$LIB" write-status --state error --image_present true \
+          --message "Agent Zero did not answer in time (still on step 6). Check DATA space or Retry." >/dev/null || true
+      fi
+    fi
   ) 9>&- &
+  local restarts=0
   while docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; do
     docker_cli wait "$CONTAINER" >/dev/null 2>&1 || true
     if ! docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; then
+      break
+    fi
+    local c_err=""
+    c_err="$(docker_cli inspect -f '{{.State.Error}}' "$CONTAINER" 2>/dev/null || true)"
+    if printf '%s' "$c_err" | "$PYBIN" "$LIB" corrupt-graph-error; then
+      echo "stickllm-agent: container error looks like corrupt graph: $c_err" >&2
+      "$PYBIN" "$LIB" write-status --state error --image_present true \
+        --message "Agent image on DATA is damaged (${c_err:0:200}). Use Retry to repair." >/dev/null || true
+      break
+    fi
+    restarts=$((restarts + 1))
+    if [[ "$restarts" -ge 5 ]]; then
+      echo "stickllm-agent: container keeps exiting; stopping restart loop" >&2
+      "$PYBIN" "$LIB" write-status --state error --image_present true \
+        --message "Agent Zero container keeps exiting. Open Retry or check logs." >/dev/null || true
       break
     fi
     echo "stickllm-agent: container exited; restarting in place" >&2
@@ -850,7 +985,7 @@ cmd_run_container() {
 
 cmd_run() {
   if ! "$PYBIN" "$LIB" docker-may-start; then
-    refuse_locked
+    refuse_no_drive
     exit 0
   fi
   # Unlock starts a container that is already installed. It does not pull.
@@ -880,7 +1015,7 @@ cmd_stop() {
 
 cmd_start() {
   if ! "$PYBIN" "$LIB" docker-may-start; then
-    refuse_locked
+    refuse_no_drive
     exit 0
   fi
   resolve_docker_dir 2>/dev/null || true

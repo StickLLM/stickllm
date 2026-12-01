@@ -1,0 +1,23 @@
+[Unit]
+Description=StickLLM Strata OpenAI bridge (:8080 → Strata private port)
+Documentation=file:///usr/local/share/stickllm/docs/DEBIAN13-EXPERIMENTAL.md
+After=network.target stickllm-exp-engine.service
+BindsTo=stickllm-exp-engine.service
+PartOf=stickllm-exp-engine.service
+# Only when Experimental Set default selected Strata (not NInfer / llama.cpp).
+ConditionPathExists=/var/lib/stickllm/experimental/strata-openai.enabled
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/stickllm/runtime.env
+EnvironmentFile=-/var/lib/stickllm/experimental/active-engine.env
+Environment=STICKLLM_LLAMA_HOST=127.0.0.1
+Environment=STICKLLM_LLAMA_PORT=8080
+ExecStart=/usr/local/bin/stickllm-strata-openai
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=stickllm-exp-engine.service

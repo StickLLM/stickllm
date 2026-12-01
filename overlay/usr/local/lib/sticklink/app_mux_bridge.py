@@ -78,6 +78,9 @@ ALLOWED_PREFIXES = (
     "/api/pair/status",
     # open_app + app pages on the StickLink client (same StickLLM pairing).
     "/api/ui",
+    # Desktop Files helper (a0work / home / vault / ssd) — ISS-095 / FD1.
+    # Gateway still requires pair auth before proxying to loopback stickllm-files.
+    "/api/files",
     "/apps",
 )
 
@@ -366,14 +369,27 @@ class AppMuxBridge:
                 headers["x-sticklink-upstream-ce"] = str(ce)
             plain_len = len(raw)
             cd = str(headers.get("content-disposition") or "")
+            # ISS-064: A0 work-dir download_work_dir_file. ISS-095: StickLLM /api/files/read.
             is_attachment = bool(_ATTACHMENT_RE.search(cd)) or (
                 "download_work_dir_file" in path_only
-            )
+            ) or path_only.rstrip("/").endswith("/api/files/read") or path_only == "/api/files/read"
             if is_attachment:
                 # Preserve filename for phone WebView save; keep identity body.
                 headers["x-sticklink-download"] = "1"
                 if "content-disposition" not in headers and plain_len:
                     name = path_only.rsplit("/", 1)[-1] or "download"
+                    if "?" in path:
+                        try:
+                            from urllib.parse import parse_qs, urlsplit
+
+                            qs = parse_qs(urlsplit(path).query)
+                            rel = (qs.get("path") or [""])[0].replace("\\", "/")
+                            leaf = rel.rsplit("/", 1)[-1] if rel else ""
+                            if leaf:
+                                name = leaf
+                        except Exception:
+                            pass
+                    name = str(name).replace('"', "")
                     headers["content-disposition"] = f'attachment; filename="{name}"'
             # Gzip on the Noise DC to cut base64 wire size (phone LTE).
             # Skip for attachments — corrupted/opaque gzip breaks phone downloads.

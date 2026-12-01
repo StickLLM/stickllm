@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>StickLLM</title>
 <link rel="icon" href="favicon.svg" />
-<link rel="stylesheet" href="style.css?v=v083term" />
+<link rel="stylesheet" href="style.css?v=v089mcard" />
 <link rel="stylesheet" href="desktop.css?v=v0612a0zoom" />
 </head>
 <body>
@@ -30,9 +30,10 @@
     <button class="btn primary block" id="newChatBtn" title="New chat (Ctrl+Shift+O)">
       <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> New chat
     </button>
-    <div class="modeSeg" role="radiogroup" aria-label="Storage mode">
+    <div class="modeSeg" role="radiogroup" aria-label="Session mode">
       <button role="radio" aria-checked="true" data-mode="ephemeral" class="on">Ephemeral</button>
       <button role="radio" aria-checked="false" data-mode="vault">Vault</button>
+      <button role="radio" aria-checked="false" data-mode="public">Public</button>
     </div>
     <p class="sideHint" id="modeHint">Nothing is written to disk. Chats are lost at reboot.</p>
     <nav class="convList" id="convList" aria-label="Chat history"></nav>
@@ -274,8 +275,8 @@
   <div class="group">
     <div class="row"><div><b>Theme</b><small>Dark is the default on the kiosk.</small></div>
       <div class="seg" id="themeSeg"><button data-theme="dark" class="on">Dark</button><button data-theme="light">Light</button></div></div>
-    <div class="row"><div><b>Storage mode</b><small>Ephemeral never writes to disk. Vault saves chats inside the encrypted vault.</small></div>
-      <div class="seg" id="modeSeg2"><button data-mode="ephemeral" class="on">Ephemeral</button><button data-mode="vault">Vault</button></div></div>
+    <div class="row"><div><b>Session mode</b><small>Ephemeral / Vault stay local-only. Public allows BYO cloud keys.</small></div>
+      <div class="seg" id="modeSeg2"><button data-mode="ephemeral" class="on">Ephemeral</button><button data-mode="vault">Vault</button><button data-mode="public">Public</button></div></div>
     <div class="row"><div><b>Web lookup by default</b><small>Same as the Web toggle in the composer. Sources are listed only when used.</small></div>
       <label class="switch"><input type="checkbox" checked id="webDefault"><span></span></label></div>
     <div class="row" id="layoutRow"><div><b>Layout</b><small>Desktop puts apps in movable windows with a taskbar. Auto uses Desktop on a computer with a mouse and a window at least 1024&times;600; smaller or touch screens keep a simple single-page layout. Desktop is the default. Saved for this browser only. <span id="layoutNow"></span></small></div>
@@ -511,7 +512,7 @@
 <section class="sec" id="sec-chats" data-title="Chats" hidden>
   <div class="group">
     <div class="row"><div><b>Where chats live</b><small id="chatWhere">Ephemeral: in memory only, gone at reboot.</small></div>
-      <div class="seg" id="modeSeg3"><button data-mode="ephemeral" class="on">Ephemeral</button><button data-mode="vault">Vault</button></div></div>
+      <div class="seg" id="modeSeg3"><button data-mode="ephemeral" class="on">Ephemeral</button><button data-mode="vault">Vault</button><button data-mode="public">Public</button></div></div>
     <div class="row"><div><b>Save current chat to vault</b><small>Vault mode saves automatically after each reply.</small></div><button class="btn sm" id="saveChat">Save now</button></div>
     <div class="row"><div><b>Vault for chats</b><small id="chatStoreNote">Both choices are encrypted with your vault passcode.</small></div>
       <div class="seg" id="chatStoreSeg"><button type="button" data-store="ssd" class="on">Host SSD</button><button type="button" data-store="usb">USB stick</button></div></div>
@@ -828,6 +829,26 @@
     </div>
   </div>
 
+  <!-- Model card (read before Download / Load) -->
+  <div class="modalWrap top2" id="modelCard" hidden>
+    <div class="modal small modelCardModal" role="dialog" aria-modal="true" aria-labelledby="mcTitle">
+      <div class="cfBody">
+        <header class="mcHead">
+          <h2 id="mcTitle">Model</h2>
+          <button class="iconBtn" id="mcClose" type="button" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </header>
+        <p class="muted small" id="mcSub"></p>
+        <div class="mcMeta" id="mcMeta"></div>
+        <div class="mcBody" id="mcBody"></div>
+        <p class="muted small" id="mcHf" hidden></p>
+        <div class="actions"><span class="grow"></span>
+          <button class="btn" id="mcDismiss" type="button">Close</button>
+          <button class="btn primary" id="mcPrimary" type="button" hidden>Download</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Fixed bottom load bar: must sit above Settings modal (z-index) so Activate progress stays visible -->
   <div class="loadStatus" id="loadStatus" hidden role="status" aria-live="polite">
     <span class="loadStatusText" id="loadStatusText">Loading model…</span>
@@ -839,7 +860,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </div>
 <script src="vendor/qrcode/qrcode.min.js"></script>
-<script src="app.js?v=v087ninfer"></script>
+<script src="app.js?v=v089mcard"></script>
 <script src="desktop-core.js?v=v081a0lan"></script>
 <script src="desktop.js?v=v087ninfer"></script>
 </body>

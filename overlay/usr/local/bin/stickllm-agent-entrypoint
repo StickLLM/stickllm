@@ -258,25 +258,31 @@ if [[ -x /opt/venv-a0/bin/python ]]; then
   fi
 fi
 
+# Host bind-mounts /run/stickllm/a0-init.log -> /tmp/a0-init.log when present.
+# Log patches too (ISS-087): previously only initialize.sh output was captured.
+mkdir -p /tmp /var/tmp
+chmod 1777 /tmp /var/tmp || true
+mkdir -p /a0/usr/logs
+exec >>/tmp/a0-init.log 2>&1
+
 # Debian 13 / A0 image refresh: startup_migration/_05_framework_dependencies raises
 # RuntimeError("Framework dependency update requires 'uv'.") when requirements.txt
 # drifts ahead of the venv (filelock/fsspec observed) and shutil.which("uv") fails
 # under /opt/venv-a0/bin/python even though /usr/local/bin/uv exists. That crash-loops
 # run_ui and leaves the desk on step 6 / ~94%. Put uv on the venv PATH and soft-fail
 # the migration so Agent Zero still comes up offline.
+#
+# ISS-087: initialize.sh copies /git/agent-zero → /a0 AFTER these patches. Patching
+# only /a0 is wiped; always patch both trees so the copy keeps the soft-fail.
 export PATH="/opt/venv-a0/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
 if [[ -x /usr/local/bin/uv && -d /opt/venv-a0/bin ]]; then
   ln -sfn /usr/local/bin/uv /opt/venv-a0/bin/uv 2>/dev/null || true
 fi
-if [[ -f /a0/extensions/python/startup_migration/_05_framework_dependencies.py ]]; then
-  "$A0_PY" - <<'PY' || true
+"$A0_PY" - <<'PY' || true
 from pathlib import Path
-p = Path("/a0/extensions/python/startup_migration/_05_framework_dependencies.py")
-text = p.read_text(encoding="utf-8", errors="replace")
-if "StickLLM: do not crash-loop" in text:
-    raise SystemExit(0)
-p.write_text(
-    '''"""StickLLM: do not crash-loop if framework deps need a network uv install."""
+
+MARKER = "StickLLM: do not crash-loop"
+STUB = '''"""StickLLM: do not crash-loop if framework deps need a network uv install."""
 from helpers.extension import Extension
 from helpers.print_style import PrintStyle
 
@@ -317,61 +323,102 @@ class FrameworkDependencies(Extension):
             PrintStyle.warning(f"StickLLM: framework dep migration skipped: {exc}")
             return
 '''
-    ,
-    encoding="utf-8",
-)
-print("a0-entrypoint: patched framework_dependencies soft-fail")
+rel = "extensions/python/startup_migration/_05_framework_dependencies.py"
+for root in (Path("/a0"), Path("/git/agent-zero")):
+    p = root / rel
+    if not p.is_file():
+        continue
+    text = p.read_text(encoding="utf-8", errors="replace")
+    if MARKER in text:
+        print(f"a0-entrypoint: framework soft-fail already present at {p}")
+        continue
+    p.write_text(STUB, encoding="utf-8")
+    print(f"a0-entrypoint: patched framework_dependencies soft-fail at {p}")
 PY
-fi
 
-# Best-effort: Local TTS / spaCy en-core-web-sm prep hard-fails offline without the model.
+# Local TTS / spaCy: soft-fail RuntimeError *and* skip network uv wheel installs
+# (en-core-web-sm from GitHub). The raise-only soft-fail still left a 60s
+# TimeoutExpired on every first start when egress was slow/offline (ISS-087).
 "$A0_PY" - <<'PY' || true
 import re
 from pathlib import Path
 
-MARKER = "StickLLM: local-tts offline soft-fail"
-NEEDLES = ("Local TTS requires", "en-core-web-sm", "en_core_web_sm")
-root = Path("/a0")
-if not root.is_dir():
-    raise SystemExit(0)
+# Marker MUST be a Python comment — bare text SyntaxError-crashes run_ui
+# (lab: plugins/_kokoro_tts/hooks.py got "StickLLM: local-tts…" as line 1).
+MARKER = "# StickLLM: local-tts offline soft-fail"
+TTS_STUB = '''"""StickLLM: skip Local TTS/spaCy network model install."""
+from helpers.extension import Extension
+from helpers.print_style import PrintStyle
+
+class LocalTtsDependencies(Extension):
+    def execute(self, **kwargs):
+        PrintStyle.warning("StickLLM: skip Local TTS/spaCy network install (offline)")
+        return
+'''
+NEEDLES = ("Local TTS requires", "en-core-web-sm", "en_core_web_sm", "Local TTS: preparing")
 patched = []
-for path in root.rglob("*.py"):
-    if "site-packages" in path.parts:
+for root in (Path("/a0"), Path("/git/agent-zero")):
+    if not root.is_dir():
         continue
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        continue
-    if MARKER in text or not any(n in text for n in NEEDLES):
-        continue
-    if "raise RuntimeError" not in text and "raise" not in text:
-        continue
-    new = text
-    for needle in NEEDLES:
-        new = re.sub(
-            rf"raise RuntimeError\(([^)]*{re.escape(needle)}[^)]*)\)",
-            r'PrintStyle.warning(\1); return',
-            new,
+    for path in root.rglob("*.py"):
+        if "site-packages" in path.parts:
+            continue
+        # Do not rewrite plugin hook modules (kokoro etc.) — only migrations / raises.
+        if path.name == "hooks.py" and "plugins" in path.parts:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        # Repair prior bad marker (non-comment) if present.
+        if text.startswith("StickLLM: local-tts offline soft-fail\n"):
+            text = MARKER + "\n" + text.split("\n", 1)[1]
+            try:
+                path.write_text(text, encoding="utf-8")
+                patched.append(str(path) + " (repaired marker)")
+            except OSError:
+                pass
+        # Network prep migrations: replace wholesale (avoids 60s uv timeouts).
+        # Stub *tts*dependencies* even when they only call plugin hooks (no NEEDLES).
+        is_tts_mig = "startup_migration" in path.parts and (
+            "tts" in path.name.lower()
+            or "uv" in text
+            or "subprocess" in text
+            or "preparing dependencies" in text
+            or any(n in text for n in NEEDLES)
         )
-    if new == text:
-        continue
-    if "from helpers.print_style import PrintStyle" not in new:
-        new = "from helpers.print_style import PrintStyle\n" + MARKER + "\n" + new
-    else:
-        new = MARKER + "\n" + new
-    try:
-        path.write_text(new, encoding="utf-8")
-        patched.append(str(path))
-    except OSError:
-        pass
+        if is_tts_mig and MARKER not in text:
+            try:
+                path.write_text(TTS_STUB, encoding="utf-8")
+                patched.append(str(path) + " (stub)")
+            except OSError:
+                pass
+            continue
+        if MARKER in text or not any(n in text for n in NEEDLES):
+            continue
+        if "raise RuntimeError" not in text and "raise" not in text:
+            continue
+        new = text
+        for needle in NEEDLES:
+            new = re.sub(
+                rf"raise RuntimeError\(([^)]*{re.escape(needle)}[^)]*)\)",
+                r'PrintStyle.warning(\1); return',
+                new,
+            )
+        if new == text:
+            continue
+        if "from helpers.print_style import PrintStyle" not in new:
+            new = "from helpers.print_style import PrintStyle\n" + MARKER + "\n" + new
+        else:
+            new = MARKER + "\n" + new
+        try:
+            path.write_text(new, encoding="utf-8")
+            patched.append(str(path))
+        except OSError:
+            pass
 if patched:
-    print("a0-entrypoint: softened Local TTS/spaCy hard-fails:", ", ".join(patched[:5]))
+    print("a0-entrypoint: softened Local TTS/spaCy hard-fails:", ", ".join(patched[:8]))
 PY
 
-mkdir -p /tmp /var/tmp
-chmod 1777 /tmp /var/tmp || true
-mkdir -p /a0/usr/logs
-# Host bind-mounts /run/stickllm/a0-init.log -> /tmp/a0-init.log when present.
-exec >>/tmp/a0-init.log 2>&1
 echo "a0-entrypoint $(date -u +%Y-%m-%dT%H:%M:%SZ) starting initialize.sh"
 exec /exe/initialize.sh main

@@ -96,6 +96,34 @@ class ClassifyTests(unittest.TestCase):
         self.assertFalse(S.classify_settings_partition(**self._row(part_type="disk", part="/dev/sdb"))[0])
         self.assertFalse(S.classify_settings_partition(**self._row(size_bytes=50 * 1024 * 1024 * 1024))[0])
 
+    def test_accepts_settings_on_data_disk_dual_usb(self):
+        """ISS-074: boot=sda (ISO only), DATA+settings on sdb."""
+        ok, why = S.classify_settings_partition(
+            **self._row(
+                part="/dev/sdb4",
+                pkname="sdb",
+                boot_disk="sda",
+                data_disk="sdb",
+                fstype="crypto_LUKS",
+                label="STICKLLM-SETTINGS",
+                live_source="/dev/sda1",
+            )
+        )
+        self.assertTrue(ok, why)
+        # Host NVMe still fail-closed even with a data_disk hint.
+        self.assertFalse(
+            S.classify_settings_partition(
+                **self._row(
+                    part="/dev/nvme0n1p4",
+                    pkname="nvme0n1",
+                    boot_disk="sda",
+                    data_disk="sdb",
+                    fstype="crypto_LUKS",
+                    label="STICKLLM-SETTINGS",
+                )
+            )[0]
+        )
+
     def test_choose_is_fail_closed_when_ambiguous(self):
         rows = [
             {"path": "/dev/sdb3", "type": "part", "pkname": "sdb", "size": 256 * 1024 * 1024, "fstype": "", "label": "", "mountpoint": ""},

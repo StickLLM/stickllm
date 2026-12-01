@@ -28,12 +28,68 @@ def test_entrypoint_prefers_venv_python_over_bare_python3():
     assert "Permission denied" in src  # documents the observed crash loop
 
 
+def test_entrypoint_soft_fail_survives_git_to_a0_copy():
+    """ISS-087: initialize.sh copies /git/agent-zero → /a0 after patches."""
+    src = ENTRY.read_text(encoding="utf-8")
+    assert "/git/agent-zero" in src
+    assert "framework_dependencies soft-fail" in src or "patched framework_dependencies" in src
+    # Both trees must be patched so the copy does not restore stock uv installs.
+    assert 'Path("/a0")' in src and 'Path("/git/agent-zero")' in src
+    assert "skip Local TTS/spaCy network install" in src
+    # Marker must be a Python comment (bare text SyntaxError-crashed kokoro hooks).
+    assert '# StickLLM: local-tts offline soft-fail' in src
+    assert 'path.name == "hooks.py"' in src
+
+
 def test_agent_health_wait_surfaces_a0_init_progress():
     src = AGENT_SH.read_text(encoding="utf-8")
     assert "first start can take a few minutes" in src
     assert "a0-init.log" in src
     assert "Updating framework" in src
     assert "Local TTS" in src
+
+
+def test_agent_reseeds_corrupt_graph_and_fails_step6_honestly():
+    """ISS-075 / ISS-088: no endless step 6 on broken DATA graph."""
+    src = AGENT_SH.read_text(encoding="utf-8")
+    assert "a0_reseed_corrupt" in src
+    assert "a0_repair_if_corrupt" in src
+    assert "graph-corrupt-reason" in src
+    assert "reseed-corrupt-graph" in src
+    assert "corrupt-graph-error" in src
+    assert "Agent image on DATA is damaged" in src
+    # Step 6 only after docker run succeeds (not armed before a failed run).
+    assert "Step 6 only after the container exists" in src or "do NOT arm step-6" in src
+    assert "did not answer in time" in src
+    lib = AGENT.read_text(encoding="utf-8")
+    assert "def graph_corrupt_reason(" in lib
+    assert "def reseed_corrupt_graph(" in lib
+    assert "def looks_like_corrupt_graph_error(" in lib
+
+
+def test_graph_corrupt_reason_detects_missing_bash(tmp_path, monkeypatch):
+    a = _load(AGENT, "stickllm_agent_graph_corrupt")
+    root = tmp_path / "stickllm-docker"
+    (root / "image" / "overlay2").mkdir(parents=True)
+    (root / "image" / "overlay2" / "repositories.json").write_text(
+        '{"Repositories":{"stickllm/agent-zero":{"stickllm/agent-zero:v2.15":"sha256:' + ("a" * 64) + '"}}}',
+        encoding="utf-8",
+    )
+    layer = root / "overlay2" / "layer1"
+    (layer / "diff" / "usr" / "bin").mkdir(parents=True)
+    (layer / "diff" / "usr" / "bin" / "notbash").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(a, "choose_docker_root", lambda **k: root)
+    monkeypatch.setattr(a, "image_on_disk", lambda root=None, ref=None: True)
+    assert a.graph_corrupt_reason(root) == "bin_bash_missing"
+    bash = layer / "diff" / "bin" / "bash"
+    bash.parent.mkdir(parents=True, exist_ok=True)
+    bash.write_bytes(b"#!/bin/sh\n")
+    monkeypatch.setattr(a, "_layer_file_executable", lambda p: True)
+    assert a.graph_corrupt_reason(root) is None
+    assert a.looks_like_corrupt_graph_error(
+        'exec: "/bin/bash": stat /bin/bash: no such file or directory'
+    )
+    assert a.looks_like_corrupt_graph_error("failed to create shim task: OCI runtime create failed")
 
 
 def test_seed_layers_executable_requires_python_when_present(tmp_path, monkeypatch):

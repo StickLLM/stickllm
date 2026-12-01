@@ -44,7 +44,7 @@ Intended UX:
 3. **After lock:** session mode is Ephemeral. Desktop + core StickLLM stay usable (browser, models still in RAM if loaded, Settings). Chat history that lived only on the vault is cleared from the screen. Agent Zero is allowed in ephemeral mode — do **not** require unlock to open/start A0.
 4. **Unlock:** opens the vault and USB settings; enables durable A0 chats, vault save, and HF token persistence in settings. Does **not** force-open Agent Zero.
 
-**Ephemeral vs Vault:** Ephemeral never writes StickLLM or Agent Zero chats to the SSD blob (A0 uses tmpfs under `/run`). Switching Ephemeral ↔ Vault alone does not lock or unlock LUKS — only **Lock** / **Unlock** does. Tree still hard-gates A0/dockerd on vault mount in places (`docker_may_start`, systemd `ConditionPathIsMountPoint`, UI “Unlock vault”) — that is a bug vs this rule (**ISS-076**), separate from dual-USB settings (**ISS-074**) and corrupt USB docker graph (**ISS-075**).
+**Ephemeral vs Vault vs Public:** Ephemeral never writes StickLLM or Agent Zero chats to the SSD blob (A0 uses tmpfs under `/run`). Vault saves encrypted. **Public** (ISS-091) allows BYO cloud keys; Vault/Ephemeral stay local-only with backend enforcement. Switching Ephemeral ↔ Vault alone does not lock or unlock LUKS — only **Lock** / **Unlock** does. **ISS-076 (in tree for v0.8.9):** vault lock no longer hard-gates A0/dockerd — locked mode uses `/run/stickllm/a0-ephemeral`. Dual-USB settings discovery is **ISS-074**; corrupt USB docker graph is **ISS-075**.
 
 ## Safety (fail-closed)
 

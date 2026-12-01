@@ -367,6 +367,107 @@ def test_ninfer_catalog_rows_and_artifact_lookup(tmp_path):
     assert next(r for r in hot if r["id"] == "qwen38-27b")["running"] is True
 
 
+def test_install_strata_engine_into_components(tmp_path, monkeypatch):
+    """CUDA pack under extracted/ must land in components/engine with pin (ISS-092)."""
+    m = _load()
+    dest = tmp_path / "strata" / "v0"
+    extracted = dest / "extracted"
+    pack = extracted / "strata-engine-experimental-noavx2-linux-x86_64-cuda12"
+    pack.mkdir(parents=True)
+    exe = pack / "strata"
+    exe.write_bytes(b"\x7fELFfake")
+    exe.chmod(0o755)
+    (pack / "BUILD.json").write_text(
+        '{"version":"0.1.70","backend":"cuda","archs":["sm_86"],"commit":"abc"}\n',
+        encoding="utf-8",
+    )
+    (pack / "libcudart.so.12").write_bytes(b"lib")
+    (extracted / "squashfs-root").mkdir()
+    (extracted / ".ok").write_text("ok\n", encoding="utf-8")
+
+    components = tmp_path / "components"
+    out = m.install_strata_engine_into_components(dest, components_dir=components)
+    assert out["ok"] is True
+    assert out["folder"] == "0.1.70-linux-x86_64-cuda-local"
+    final = Path(out["path"])
+    assert (final / "strata").is_file()
+    assert (final / "engine-component.json").is_file()
+    manifest = json.loads((final / "engine-component.json").read_text(encoding="utf-8"))
+    assert manifest["id"] == "strata-engine"
+    assert manifest["local"] is True
+    assert any(f["path"] == "strata" for f in manifest["files"])
+    state = json.loads((components / ".updates" / "state.json").read_text(encoding="utf-8"))
+    assert state["engine"]["pinned"] == out["folder"]
+
+    # ensure_strata_extracted (already extracted) still installs components.
+    again = components / "again"
+    monkeypatch.setenv("STRATA_COMPONENTS_DIR", str(again))
+    ready = m.ensure_strata_extracted(dest)
+    assert ready["ok"] is True
+    assert ready["already"] is True
+    assert ready["components"]["ok"] is True
+    assert Path(ready["components"]["path"]).is_relative_to(again)
+
+
+def test_discover_strata_openai_and_auth_inject(tmp_path):
+    """Ready + native-instance → :18500 upstream; A0 dummy key rewritten (ISS-092)."""
+    m = _load()
+    runtime = tmp_path / "runtime"
+    instances = tmp_path / "instances"
+    runtime.mkdir()
+    instances.mkdir()
+    (runtime / "app-1.ready.json").write_text(
+        json.dumps(
+            {
+                "api_state": "ready",
+                "model_state": "ready",
+                "api_url": "http://127.0.0.1:18500",
+                "bound_host": "127.0.0.1",
+                "bound_port": 18500,
+                "model_id": "ornith-1.5-35b-a3b-q4_k_m",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (instances / "native.json").write_text(
+        json.dumps(
+            {
+                "host": "127.0.0.1",
+                "port": 18500,
+                "model_name": "ornith-1.5-35b-a3b-q4_k_m",
+                "api_key": "secret-strata-key",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    hit = m.discover_strata_openai(instances_dir=instances, runtime_dir=runtime)
+    assert hit is not None
+    assert hit["port"] == 18500
+    assert hit["model"] == "ornith-1.5-35b-a3b-q4_k_m"
+    assert hit["api_key"] == "secret-strata-key"
+    req = (
+        b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n"
+        b"Authorization: Bearer dummy\r\n\r\n"
+    )
+    out = m.inject_strata_auth_headers(req, hit["api_key"])
+    assert b"Authorization: Bearer secret-strata-key" in out
+    assert b"Bearer dummy" not in out
+
+
+def test_write_active_engine_gates_strata_openai_bridge(tmp_path, monkeypatch):
+    m = _load()
+    path = tmp_path / "active-engine.json"
+    monkeypatch.setattr(m, "ACTIVE_ENGINE_PATH", path)
+    m.write_active_engine({"engine": "strata", "tag": "t", "dest": "/x", "root": "/x/e"})
+    assert (tmp_path / "exp-engine.enabled").read_text(encoding="utf-8").strip() == "strata"
+    assert (tmp_path / "strata-openai.enabled").is_file()
+    m.write_active_engine({"engine": "ninfer-all", "tag": "t", "dest": "/x", "root": "/x/e"})
+    assert not (tmp_path / "strata-openai.enabled").exists()
+    assert (tmp_path / "exp-engine.enabled").read_text(encoding="utf-8").strip() == "ninfer-all"
+
+
 def test_active_engine_env_id_does_not_override_json_path(tmp_path, monkeypatch):
     """systemd EnvironmentFile sets STICKLLM_ACTIVE_ENGINE=ninfer-all (engine id).
 

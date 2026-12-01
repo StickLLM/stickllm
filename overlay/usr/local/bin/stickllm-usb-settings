@@ -92,10 +92,29 @@ live_source() {
   printf '%s\n' "$src"
 }
 
+# Disk that backs the mounted STICKLLM-DATA (may differ from boot on dual-USB).
+data_disk() {
+  local src="" pk=""
+  if ! findmnt -n "$DATA_MNT" >/dev/null 2>&1; then
+    return 1
+  fi
+  src="$(findmnt -n -o SOURCE "$DATA_MNT" 2>/dev/null | head -1 || true)"
+  [[ -n "$src" ]] || return 1
+  pk="$(lsblk -no PKNAME "$src" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
+  if [[ -z "$pk" ]]; then
+    # SOURCE may already be the whole disk.
+    pk="$(lsblk -no NAME,TYPE "$src" 2>/dev/null | awk '$2=="disk"{print $1; exit}')"
+  fi
+  [[ -n "$pk" && -b "/dev/$pk" ]] || return 1
+  printf '%s\n' "$pk"
+}
+
 # Print the settings partition path, or nothing. Never prints secrets.
+# ISS-074: accept STICKLLM-SETTINGS on the DATA disk when boot has none.
 find_settings_part() {
-  local disk pref="" part=""
+  local disk pref="" part="" ddisk=""
   disk="$(boot_disk)" || return 1
+  ddisk="$(data_disk 2>/dev/null || true)"
   if [[ -f "$DATA_MNT/stickllm-settings-part.json" ]]; then
     pref="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8")).get("part") or "")' "$DATA_MNT/stickllm-settings-part.json" 2>/dev/null || true)"
   fi
@@ -105,35 +124,54 @@ find_settings_part() {
     mapfile -t labeled < <(blkid -t LABEL=STICKLLM-SETTINGS -o device 2>/dev/null || true)
   fi
   if [[ ${#labeled[@]} -eq 1 ]]; then
-    if assert_part "${labeled[0]}" "$disk"; then
+    if assert_part "${labeled[0]}" "$disk" "$ddisk"; then
       printf '%s\n' "${labeled[0]}"
       return 0
     fi
   elif [[ ${#labeled[@]} -gt 1 ]]; then
+    # Prefer the one on boot, else DATA disk (dual-USB reclaim).
+    local cand=""
+    for cand in "${labeled[@]}"; do
+      if assert_part "$cand" "$disk" "$ddisk"; then
+        printf '%s\n' "$cand"
+        return 0
+      fi
+    done
     echo "ambiguous STICKLLM-SETTINGS labels" >&2
     return 1
   fi
-  part="$(lsblk -J -b -o NAME,PATH,SIZE,TYPE,FSTYPE,LABEL,PKNAME,MOUNTPOINT "/dev/$disk" 2>/dev/null \
-    | python3 "$LIB" choose --boot-disk "$disk" --preferred "$pref" --live-source "$(live_source)" 2>/dev/null || true)"
-  [[ -n "$part" && -b "$part" ]] || return 1
-  assert_part "$part" "$disk" || return 1
-  printf '%s\n' "$part"
+  # Scan boot disk first, then DATA disk if different (ISS-074 dual-USB).
+  local scan_disk
+  for scan_disk in "$disk" $ddisk; do
+    [[ -n "$scan_disk" && -b "/dev/$scan_disk" ]] || continue
+    part="$(lsblk -J -b -o NAME,PATH,SIZE,TYPE,FSTYPE,LABEL,PKNAME,MOUNTPOINT "/dev/$scan_disk" 2>/dev/null \
+      | python3 "$LIB" choose --boot-disk "$disk" --data-disk "$ddisk" --preferred "$pref" --live-source "$(live_source)" 2>/dev/null || true)"
+    if [[ -n "$part" && -b "$part" ]] && assert_part "$part" "$disk" "$ddisk"; then
+      printf '%s\n' "$part"
+      return 0
+    fi
+  done
+  return 1
 }
 
 assert_part() {
-  local part="$1" disk="$2"
+  local part="$1" disk="$2" ddisk="${3:-}"
   local fstype="" label="" size="" pk="" mp=""
   fstype="$(lsblk -no FSTYPE "$part" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
   label="$(lsblk -no LABEL "$part" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//' || true)"
   size="$(lsblk -bno SIZE "$part" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
   pk="$(lsblk -no PKNAME "$part" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
   mp="$(lsblk -no MOUNTPOINT "$part" 2>/dev/null | head -1 || true)"
-  [[ "$pk" == "$disk" ]] || return 1
+  # Allow boot or DATA disk (ISS-074).
+  if [[ "$pk" != "$disk" && ( -z "$ddisk" || "$pk" != "$ddisk" ) ]]; then
+    return 1
+  fi
   python3 "$LIB" assert-part \
     --part "$part" \
     --type part \
     --pkname "$pk" \
     --boot-disk "$disk" \
+    --data-disk "$ddisk" \
     --size "${size:-0}" \
     --fstype "$fstype" \
     --label "$label" \
@@ -221,7 +259,7 @@ print(json.dumps({
     "second_password": False,
     "stores": ["per-computer SSD vault locations", "portable secrets"],
     "excludes": ["/opt/stickllm/speech", "vault chats"],
-    "safety": "boot USB only; host disks are not partitioned; no secret values in this status",
+    "safety": "boot USB or DATA disk only; host disks are not partitioned; no secret values in this status",
 }))
 PY
 }
@@ -250,8 +288,9 @@ cmd_open() {
   disk="$(boot_disk)" || die "cannot identify the StickLLM boot USB"
   # Exit 3 = nothing to open yet (no partition, or raw before first init).
   # stickllm-vault treats that as normal before the vault accepts the passcode.
-  part="$(find_settings_part)" || { unset pass; echo "stickllm-usb-settings: no settings partition on the boot USB" >&2; exit 3; }
-  assert_part "$part" "$disk" || die "refusing $part"
+  # ISS-074: may be on the DATA disk when boot is ISO-only.
+  part="$(find_settings_part)" || { unset pass; echo "stickllm-usb-settings: no settings partition on the boot USB or DATA disk" >&2; exit 3; }
+  assert_part "$part" "$disk" "$(data_disk 2>/dev/null || true)" || die "refusing $part"
   cryptsetup isLuks "$part" 2>/dev/null || { unset pass; echo "stickllm-usb-settings: settings partition is not LUKS yet" >&2; exit 3; }
   if findmnt -n -S "$part" >/dev/null 2>&1; then
     die "refusing to open mounted $part"
@@ -295,10 +334,11 @@ cmd_open_or_init() {
   fi
   local pass="${STICKLLM_VAULT_PASS:-}"
   [[ -n "$pass" ]] || die "vault passcode required (STICKLLM_VAULT_PASS); no second password"
-  local disk part fstype
+  local disk part fstype ddisk=""
   disk="$(boot_disk)" || { unset pass; die "cannot identify the StickLLM boot USB"; }
-  part="$(find_settings_part)" || { unset pass; die "no settings partition on the boot USB"; }
-  assert_part "$part" "$disk" || { unset pass; die "refusing $part"; }
+  ddisk="$(data_disk 2>/dev/null || true)"
+  part="$(find_settings_part)" || { unset pass; die "no settings partition on the boot USB or DATA disk"; }
+  assert_part "$part" "$disk" "$ddisk" || { unset pass; die "refusing $part"; }
   if findmnt -n -S "$part" >/dev/null 2>&1; then
     unset pass
     die "refusing to format or open mounted $part"
@@ -320,7 +360,7 @@ cmd_open_or_init() {
     fi
     fstype="$(lsblk -no FSTYPE "$part" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
     [[ -z "$fstype" ]] || { unset pass; die "refusing to format $part ($fstype)"; }
-    assert_part "$part" "$disk" || { unset pass; die "refusing $part before format"; }
+    assert_part "$part" "$disk" "$ddisk" || { unset pass; die "refusing $part before format"; }
     if ! luks_pass "$pass" luksFormat --type luks2 --label STICKLLM-SETTINGS \
         --pbkdf argon2id --batch-mode "$part"; then
       # Older cryptsetup may not accept --label on luksFormat.

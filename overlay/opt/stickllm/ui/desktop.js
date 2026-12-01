@@ -1366,24 +1366,23 @@
     const vaultOpen = !!(api.vaultOpen && api.vaultOpen()) || !!ag.vaultUnlocked;
     const st = String(ag.status || "");
     // Prefer live vault chrome over a stale agent status after create/unlock.
-    const needsUnlock = !vaultOpen;
-    const settingsGap = vaultOpen && st === "settings_missing";
-    const working = !needsUnlock && !settingsGap && (st === "installing" || st === "starting" || st === "locked"
+    // ISS-076: vault lock does not block A0. ISS-074: settings_missing is honest.
+    const settingsGap = st === "settings_missing" || (vaultOpen && !ag.settingsMounted && ag.settingsMounted !== undefined);
+    const working = !settingsGap && (st === "installing" || st === "starting"
       || (ag.installed && !ag.running && st !== "error" && st !== "pull_failed" && st !== "stopped")
       || openA0Busy);
     const pct = Number.isFinite(Number(ag.progress)) && ag.progress !== null && ag.progress !== "" ? Math.max(0, Math.min(99, Math.round(Number(ag.progress)))) : null;
     let line;
-    if (needsUnlock) line = "Unlock the vault to use Agent Zero.";
-    else if (settingsGap) line = ag.message || "USB settings still locked — unlock the vault again.";
+    if (settingsGap) line = ag.message || "USB settings still locked — unlock the vault again (settings may be on the DATA stick).";
     else if (openA0Busy) {
       line = ag.running
         ? "Agent Zero is running — opening…"
         : (ag.message || (ag.step ? "Starting… step " + ag.step + " of " + (ag.steps || 6) : "Starting Agent Zero…"));
     }
-    else if (st === "locked" || working) line = ag.message || (ag.step ? "Starting… step " + ag.step + " of " + (ag.steps || 6) : "Starting Agent Zero…");
+    else if (working) line = ag.message || (ag.step ? "Starting… step " + ag.step + " of " + (ag.steps || 6) : "Starting Agent Zero…");
     else if (st === "error" || st === "pull_failed") line = ag.message || "Agent Zero did not start.";
     else if (!ag.installed && !ag.preinstalled) line = ag.state && ag.state !== "Not installed" ? ag.state : "Agent Zero is not installed yet.";
-    else if (ag.running) line = "Agent Zero is ready.";
+    else if (ag.running) line = vaultOpen ? "Agent Zero is ready." : "Agent Zero is ready (ephemeral — vault locked).";
     else line = ag.message || ag.state || "Agent Zero is installed — open to start.";
     p.querySelector(".apState").textContent = line;
     const bar = p.querySelector(".apBar");
@@ -1397,14 +1396,13 @@
     const retry = p.querySelector(".apRetry");
     const store = p.querySelector(".apStore");
     if (inst) {
-      if (needsUnlock || settingsGap) {
-        // 0.6.7: stale Install/Open/Retry while locked confused first-boot.
+      if (settingsGap) {
         openA0Busy = false;
         inst.hidden = false;
         inst.disabled = false;
         inst.classList.remove("busy");
         inst.dataset.mode = "unlock";
-        inst.textContent = "Unlock vault";
+        inst.textContent = "Unlock settings";
       } else if (openA0Busy) {
         // Keep Starting… while Open is in flight — status polls must not
         // re-enable the button (that caused mash-click restarts).

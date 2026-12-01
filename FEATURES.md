@@ -73,6 +73,9 @@ Parked with security (do not build yet):
 - [x] P0 Signed model catalog, pinned SHA-256, re-checked at load (v0.3: fatal sha256 on download)
 - [x] Baked default GGUF: **Qwen2.5-7B Instruct Q4_K_M** (current ship v0.8.8). **Q5_K_M** remains download-only. Earlier slim-ISO “3B only” experiment is historical — see [docs/MODELS.md](docs/MODELS.md)
 - [x] Hugging Face search, one-at-a-time download queue (stop / start / delete, resume), hash check, and VRAM fit labels — v0.3.9
+- [x] **v0.8.9** Model **Info** card popup before Download / Load (catalog notes + HF link) — ISS-084
+- [x] **v0.8.9** NInfer ram+usb: no double fallocate stub / “32 GB of 16 GB” (ISS-086)
+- [x] **v0.8.9** RAM download/cache opt-in default off + Clear RAM cache (ISS-094)
 - [x] **v0.8.7–v0.8.8** NInfer Models path: HF search for `.ninfer`, Load / sticky Load, queue Stop / Resume / Delete, engine-scoped search (no GGUF as NInfer), false “loading / Downloading Qwen2.5” fixed (ISS-044…046, 052, 059, 060, 065, 068, 069)
 - [x] **v0.8.7–v0.8.8** USB→RAM stage before Load; download to free RAM + async USB persist; RAM spike guard; Models “Saving to USB” while durable copy finishes (ISS-053, 070, 071, 073)
 - [x] **v0.8.8** NInfer HF token export for catalog / gated pulls; Test whoami (ISS-066)
@@ -146,6 +149,7 @@ Parked with security (do not build yet):
   - Setup AP for first-time config: deferred (stub in Settings only)
 - [x] P1 Local timezone on first internet (geolocate public IP; NTP after Wi‑Fi) — **v0.8.7–v0.8.8** (ISS-047, 067)
 - [x] P0 StickLink Method C phone join / Always-On peer in the shipping ISO (QR on Devices; keepalive under load; A0 sync rewrite; large photo mux; work-dir downloads — through **v0.8.8**). StickLink Worker / signalling remains closed source. StickDroid APK is not in the ISO
+- [ ] P1 StickApp secure `/api/files` downloads over StickLink (ISS-095 / FD1 → **v0.8.9**): mux allowlist + StickApp download chips for A0 Markdown file links; extends Closed ISS-064
 - [ ] P1 True air-gap / NINO (“nothing in, nothing out”) OS network lockdown — ISS-023 (**parked**)
   - Today: UI **Web** pill gates stick browser uplink (Internet / Tor / No internet); Settings **Offline mode** Coming soon is not the same as NINO
   - Local/Server same machine: disable-network button (kill NIC / block all ingress+egress)
@@ -184,6 +188,7 @@ Parked with security (do not build yet):
 - [x] P1 Agent Zero — ships seeded (Docker on DATA); desk / LAN / StickLink open `/agent-zero/`; offline first-start + exec bits — **v0.8.5** (ISS-038). **Planned v0.8.9:** run when vault locked (ISS-076); dual-USB settings (ISS-074); corrupt graph reseed (ISS-075)
 - [x] P1 Agent Zero plugins: banned unless allowlisted — **0.5.0**; removed altogether — **0.5.4** (empty allowlist enforced by the build, installer plugins deleted in the container, kiosk console included). The two 0.5.0 plugins (clock_24h, chat_status_marklet) are gone; see [docs/PLUGIN-REVIEWS.md](docs/PLUGIN-REVIEWS.md)
 - [ ] P2 Rest of the companion catalog (Immich, Paperless-ngx, …; ComfyUI ships in 0.5.4) — [docs/APPS.md](docs/APPS.md) (ISS-022); not shipping yet
+- [ ] **P2 Remote App store catalog** — signed remote list to add/remove/update Apps without rebake; ISO seed + blocklist stay local/fail-closed. Today = local HTML + pins only. Track: **ISS-085**
 - [x] P2 Voice input + read-aloud — in the **v0.4.2** ISO. Voice on/off keeps whisper.cpp tiny.en and KittenTTS mini 0.8 resident (Bella by default), including `whisper-server`. Replies stream to speech; Stop speaking cuts that audio. While Voice is on, the reply budget is 80 tokens, a short spoken-style instruction is sent without appearing in the thread, and thinking text is not shown or spoken. After real speech, 1 second of silence sends the line. Weights are image-build pins (`overlay/usr/local/lib/stickllm-speech.pin`), not downloaded at runtime, and not stored in the vault. Wake word is still later.
 
 ## UI and extras

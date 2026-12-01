@@ -698,8 +698,13 @@ class LocalA0Bridge:
             hdrs["Cookie"] = cookie
         req = urllib.request.Request(url, data=body, method=method.upper(), headers=hdrs)
         try:
-            # Downloads (PDF/Doc from A0 work dir) need a longer read timeout.
-            timeout = 300 if "download_work_dir_file" in path else 60
+            # Downloads (A0 work-dir + StickLLM /api/files/read) need a longer read timeout.
+            path_l = str(path or "").lower()
+            timeout = (
+                300
+                if ("download_work_dir_file" in path_l or "/api/files/read" in path_l)
+                else 60
+            )
             with self.opener.open(req, timeout=timeout) as r:
                 raw, status, resp_headers = r.read(), r.status, r.headers
         except urllib.error.HTTPError as e:

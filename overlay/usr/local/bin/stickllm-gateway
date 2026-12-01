@@ -56,7 +56,7 @@ PAIR_CODE_TTL_SECS = 900
 REMINT_MAX = 10
 REMINT_WINDOW_SECS = 300
 # Storage session mode (header dropdown) — not boot/kiosk profile in stickllm.json.
-SESSION_MODES = frozenset({"ephemeral", "vault"})
+SESSION_MODES = frozenset({"ephemeral", "vault", "public"})
 CSP = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -2513,7 +2513,7 @@ def get_session_mode() -> str:
 def set_session_mode(mode: str) -> dict:
     mode = str(mode or "").strip().lower()
     if mode not in SESSION_MODES:
-        return {"ok": False, "error": "mode must be ephemeral or vault"}
+        return {"ok": False, "error": "mode must be ephemeral, vault, or public"}
     prev = get_session_mode()
     # Idempotent: re-selecting the same mode must not re-fire side effects
     # (UI health poll was toasting "Vault mode · starting your apps" forever).
@@ -2524,14 +2524,17 @@ def set_session_mode(mode: str) -> dict:
         doc["unchanged"] = True
         return doc
     RUN_DIR.mkdir(parents=True, exist_ok=True)
+    notes = {
+        "vault": "Vault mode: chats/settings in LUKS blob; local models only.",
+        "ephemeral": "Ephemeral: RAM/USB-DATA only; local models only.",
+        "public": "Public: BYO cloud keys allowed; fresh chat + provider disclosure.",
+    }
     doc = {
         "mode": mode,
         "updated": int(time.time()),
-        "note": (
-            "Vault mode: models may use clear SSD folder; chats/settings only in LUKS blob."
-            if mode == "vault"
-            else "Ephemeral: do not write to SSD/vault; RAM/USB-DATA only as before."
-        ),
+        "note": notes.get(mode, ""),
+        "fresh_chat": mode == "public" or prev == "public",
+        "cloud_allowed": mode == "public",
     }
     # 0.6.0 (bug B3) / v069i: toggle only switches where chats are read/written.
     # Never stop llama / other add-ons; never unmount the vault; never spawn
@@ -2569,6 +2572,23 @@ def set_session_mode(mode: str) -> dict:
         doc["browsers_closed"] = True
     except (OSError, subprocess.TimeoutExpired):
         doc["browsers_closed"] = False
+    # ISS-091: force local A0 providers outside Public (preserve keys in sidecar).
+    try:
+        port = int(os.environ.get("STICKLLM_CONTROL_PORT", "8091"))
+        payload = json.dumps(
+            {"action": "enforce_session_providers", "params": {"mode": mode}}
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = resp.read().decode("utf-8", "replace")
+        doc["providers"] = json.loads(body) if body.strip() else {"ok": True}
+    except Exception as exc:
+        doc["providers"] = {"ok": False, "error": str(exc)[:200]}
     return {"ok": True, **doc}
 
 
@@ -4916,6 +4936,37 @@ class Handler(SimpleHTTPRequestHandler):
             saved=mod.read_status(),
         )
 
+    def _serve_browser_page(self, path: str, *, head_only: bool) -> bool:
+        """Serve Agent Zero open_file HTML at /browser-pages/<token>/.
+
+        Returns True when this path was handled. Must not add StickLLM's default
+        CSP via end_headers(): multiple CSP headers are intersected, and
+        script-src 'self' would cancel BROWSER_PAGE_CSP's 'unsafe-inline'
+        (inline games like Space Invaders would paint HTML but never run JS).
+        """
+        page = re.fullmatch(r"/browser-pages/([0-9a-f]{32})(?:/|/(?:index\.html)?)?", path)
+        if not page:
+            return False
+        if not self._is_loopback():
+            self._json(403, {"ok": False, "error": "loopback_only"})
+            return True
+        data = load_browser_page(page.group(1))
+        if data is None:
+            self._json(404, {"ok": False, "error": "not_found"})
+            return True
+        self._skip_stick_headers = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", BROWSER_PAGE_CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        if not head_only and data:
+            self.wfile.write(data)
+        return True
+
     def _agent_embed_requested(self) -> bool:
         path = urllib.parse.urlparse(self.path).path
         return path == AGENT_EMBED_PREFIX or path.startswith(AGENT_EMBED_PREFIX + "/")
@@ -5566,6 +5617,8 @@ class Handler(SimpleHTTPRequestHandler):
         if self._docs_container_refused():
             return
         path = urllib.parse.urlparse(self.path).path
+        if self._serve_browser_page(path, head_only=True):
+            return
         if path == "/docs-server" or path.startswith("/docs-server/"):
             self._docs_proxy("HEAD")
             return
@@ -5834,23 +5887,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self._docs_container_refused():
             return
         path = urllib.parse.urlparse(self.path).path
-        page = re.fullmatch(r"/browser-pages/([0-9a-f]{32})(?:/|/(?:index\.html)?)?", path)
-        if page:
-            if not self._is_loopback():
-                self._json(403, {"ok": False, "error": "loopback_only"})
-                return
-            data = load_browser_page(page.group(1))
-            if data is None:
-                self._json(404, {"ok": False, "error": "not_found"})
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", BROWSER_PAGE_CSP)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(data)
+        if self._serve_browser_page(path, head_only=False):
             return
         if path.startswith("/api/docs/"):
             self._docs_api("GET", path)
@@ -7110,6 +7147,7 @@ class Handler(SimpleHTTPRequestHandler):
                     timeout = 7200
                 elif action in (
                     "experimental_ninfer_model_activate",
+                    "experimental_strata_model_activate",
                     "model_activate",
                     "activate",
                 ):
