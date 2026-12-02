@@ -125,4 +125,38 @@ assert.strictEqual(monitor.failureMessage(0, null, { name: "AbortError" }), "The
 assert.ok(monitor.failureMessage(500, { error: "system status failed" }, null).includes("system status failed"));
 assert.ok(monitor.failureMessage(500, { error: "system status failed" }, null).includes("500"));
 
+// Bonsai / llama.cpp b12617: idle shows "Idle · — tok/s" (never bogus "0 tok/s"),
+// active generation shows live rate + sparkline, post-generation idle shows "Idle · last ...".
+const bonsaiBase = {
+  ok: true,
+  cpu: { available: true, percent: 10, load: [0.2, 0.2, 0.2] },
+  memory: { available: true, total: 64 * 1024 ** 3, used: 16 * 1024 ** 3, free: 48 * 1024 ** 3 },
+  gpu: { available: true, gpus: [{ index: 0, name: "RTX 3090", memory_used_mib: 12000, memory_total_mib: 24576, temperature_c: 45, holds_model: true }] },
+  disk: { available: true, drives: [] },
+  model: { available: true, name: "Ternary-Bonsai-2.5-27B-Q2_0.gguf", llama_up: true, service: "active", engine: "llama.cpp" },
+};
+const bonsaiIdleZero = monitor.parseMonitor(Object.assign({}, bonsaiBase, {
+  llama: { available: true, busy: false, gen_tok_s: 0, prompt_tok_s: 0, n_ctx: 262144, ctx_used: 9 },
+})).cards.find((c) => c.kind === "model");
+const bonsaiIdleText = bonsaiIdleZero.lines.map((l) => l.text).join("\n");
+assert.ok(bonsaiIdleText.includes("Idle · — tok/s"), "idle should show — tok/s, got: " + bonsaiIdleText);
+assert.ok(!bonsaiIdleText.includes("0 tok/s"), "idle must never show 0 tok/s: " + bonsaiIdleText);
+assert.ok(!bonsaiIdleZero.spark, "no 0 spark when no positive tok/s history exists");
+
+const bonsaiStarting = monitor.parseMonitor(Object.assign({}, bonsaiBase, {
+  llama: { available: true, busy: true, n_ctx: 262144, ctx_used: 512 },
+})).cards.find((c) => c.kind === "model");
+assert.ok(bonsaiStarting.lines.some((l) => l.text === "Generating…"));
+
+const bonsaiLive = monitor.parseMonitor(Object.assign({}, bonsaiBase, {
+  llama: { available: true, busy: true, gen_tok_s: 73.2, last_gen_tok_s: 73.2, n_ctx: 262144, ctx_used: 696 },
+})).cards.find((c) => c.kind === "model");
+assert.ok(bonsaiLive.lines.some((l) => l.text === "73.2 tok/s gen"));
+assert.strictEqual(bonsaiLive.spark.value, 73.2);
+
+const bonsaiAfter = monitor.parseMonitor(Object.assign({}, bonsaiBase, {
+  llama: { available: true, busy: false, last_gen_tok_s: 73.2, n_ctx: 262144, ctx_used: 892 },
+})).cards.find((c) => c.kind === "model");
+assert.ok(bonsaiAfter.lines.some((l) => l.text === "Idle · last 73.2 tok/s"));
+
 console.log("starter logic ok");

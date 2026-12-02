@@ -971,7 +971,7 @@ def strata_metrics_live(doc: dict) -> dict:
     tok = metric(live.get("tok_s"))
     if tok is None:
         tok = metric(hardware.get("tok_s"))
-    if tok is not None:
+    if tok is not None and tok > 0:
         out["gen_tok_s"] = round(float(tok), 1)
     prefill = metric(live.get("prefill_tok_s_mean"))
     if prefill is not None and prefill > 0:
@@ -988,15 +988,41 @@ def strata_metrics_live(doc: dict) -> dict:
     return out
 
 
-def llama_live(port: int = 8080) -> dict:
+_LAST_LLAMA: dict[int, dict] = {}
+
+
+def _slot_next_token(slot: dict) -> dict:
+    nt = slot.get("next_token")
+    if isinstance(nt, list):
+        nt = nt[0] if nt else None
+    return nt if isinstance(nt, dict) else {}
+
+
+def _clear_llama_live_state(port: int = 8080) -> None:
+    with _STATE_LOCK:
+        _LAST_LLAMA.pop(port, None)
+
+
+def llama_live(port: int = 8080, *, now: float | None = None) -> dict:
     """Prompt / gen tok/s and context use from llama-server --metrics and /slots.
 
     Strata's /metrics is JSON (live.tok_s), not Prometheus. Read that first.
+
+    llama.cpp b12617+ resets its /metrics rate buckets on every scrape and only
+    flushes predicted_tokens_seconds when a slot resets after generation ends,
+    so polling /metrics during active generation otherwise reads 0. Derive live
+    tok/s from active /slots n_decoded deltas while generating, fall back to
+    /metrics gauges and cumulative counter deltas on completion, and omit 0
+    rates when idle (keeping last_gen_tok_s for display).
     """
     import urllib.request
     out: dict = {"available": False}
+    proc_start = ""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=1) as resp:
+            hdrs = getattr(resp, "headers", None)
+            if hdrs is not None and hasattr(hdrs, "get"):
+                proc_start = str(hdrs.get("Process-Start-Time-Unix") or "").strip()
             text = resp.read().decode("utf-8", "replace")
     except Exception:
         text = ""
@@ -1008,6 +1034,15 @@ def llama_live(port: int = 8080) -> dict:
             doc = None
         if isinstance(doc, dict) and (isinstance(doc.get("live"), dict) or isinstance(doc.get("engine"), dict)):
             return strata_metrics_live(doc)
+
+    metric_prompt_tok_s: float | None = None
+    metric_gen_tok_s: float | None = None
+    pred_total: float | None = None
+    pred_secs: float | None = None
+    prompt_total: float | None = None
+    prompt_secs: float | None = None
+    decode_total: float | None = None
+
     for line in text.splitlines():
         if line.startswith("#") or " " not in line:
             continue
@@ -1017,13 +1052,23 @@ def llama_live(port: int = 8080) -> dict:
         if n is None:
             continue
         if key == "llamacpp:prompt_tokens_seconds":
-            out["prompt_tok_s"] = round(n, 1)
+            metric_prompt_tok_s = n
         elif key == "llamacpp:predicted_tokens_seconds":
-            out["gen_tok_s"] = round(n, 1)
+            metric_gen_tok_s = n
         elif key == "llamacpp:requests_processing":
             out["busy"] = n > 0
         elif key == "llamacpp:kv_cache_usage_ratio":
             out["ctx_used_ratio"] = round(n, 3)
+        elif key == "llamacpp:tokens_predicted_total":
+            pred_total = n
+        elif key == "llamacpp:tokens_predicted_seconds_total":
+            pred_secs = n
+        elif key == "llamacpp:prompt_tokens_total":
+            prompt_total = n
+        elif key == "llamacpp:prompt_seconds_total":
+            prompt_secs = n
+        elif key == "llamacpp:n_decode_total":
+            decode_total = n
         out["available"] = True
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=1) as resp:
@@ -1039,26 +1084,182 @@ def llama_live(port: int = 8080) -> dict:
     if n_ctx:
         out["available"] = True
         out["n_ctx"] = n_ctx
+
+    active_slots: dict[int, tuple] = {}
     if isinstance(slots, list) and slots:
         out["available"] = True
         used = 0
         known = False
-        for s in slots:
+        for idx, s in enumerate(slots):
             if not isinstance(s, dict):
                 continue
+            nt = _slot_next_token(s)
             if s.get("is_processing"):
                 out["busy"] = True
+                sid = _int(s.get("id"))
+                if sid is None:
+                    sid = idx
+                n_dec = _int(nt.get("n_decoded"))
+                n_pp = _int(s.get("n_prompt_tokens_processed"))
+                active_slots[sid] = (s.get("id_task"), n_dec, n_pp)
             n_past = s.get("n_past")
-            if n_past is None:
-                nt = s.get("next_token")
-                nt = nt[0] if isinstance(nt, list) and nt else nt
-                if isinstance(nt, dict) and nt.get("n_past") is not None:
-                    n_past = nt.get("n_past")
+            if n_past is None and nt.get("n_past") is not None:
+                n_past = nt.get("n_past")
+            if n_past is None and s.get("n_prompt_tokens") is not None:
+                n_past = s.get("n_prompt_tokens")
             if isinstance(n_past, (int, float)):
                 used += int(n_past)
                 known = True
         if known:
             out["ctx_used"] = used
+
+    ts = time.monotonic() if now is None else float(now)
+    with _STATE_LOCK:
+        prev = _LAST_LLAMA.get(port)
+        restarted = False
+        if prev is not None:
+            if proc_start and prev.get("proc_start") and proc_start != prev["proc_start"]:
+                restarted = True
+            elif pred_total is not None and prev.get("pred_total") is not None and pred_total < prev["pred_total"]:
+                restarted = True
+            elif decode_total is not None and prev.get("decode_total") is not None and decode_total < prev["decode_total"]:
+                restarted = True
+        if restarted:
+            prev = None
+
+        prev_slots = (prev or {}).get("slots") or {}
+        next_slots: dict[int, dict] = {}
+        slot_gen_rate = 0.0
+        slot_prompt_rate = 0.0
+        for sid, (id_task, n_dec, n_pp) in active_slots.items():
+            ps = prev_slots.get(sid)
+            same_task = ps is not None and ps.get("task") == id_task
+            prev_pp = ps.get("pp") if same_task else None
+            pp_moved = same_task and n_pp is not None and prev_pp is not None and n_pp > prev_pp
+
+            if same_task and n_dec is not None and ps.get("dec") is not None:
+                if n_dec > ps["dec"]:
+                    # If prefill just ended during this interval (dec jumped from 0 while
+                    # prompt tokens were still processing), anchor the decode baseline here
+                    # so prefill time does not dilute the decode rate.
+                    if ps["dec"] == 0 and pp_moved:
+                        dec_val, dec_ts = n_dec, ts
+                    else:
+                        dt_dec = ts - ps["dec_ts"]
+                        if 0.15 <= dt_dec <= 60.0:
+                            slot_gen_rate += (n_dec - ps["dec"]) / dt_dec
+                        dec_val, dec_ts = n_dec, ts
+                elif n_dec == 0:
+                    dec_val, dec_ts = 0, ts
+                else:
+                    dec_val, dec_ts = ps["dec"], ps["dec_ts"]
+            else:
+                dec_val, dec_ts = n_dec, ts
+
+            if same_task and n_pp is not None and prev_pp is not None:
+                if n_pp > prev_pp:
+                    dt_pp = ts - ps["pp_ts"]
+                    if 0.15 <= dt_pp <= 60.0:
+                        slot_prompt_rate += (n_pp - prev_pp) / dt_pp
+                    pp_val, pp_ts = n_pp, ts
+                else:
+                    pp_val, pp_ts = prev_pp, ps["pp_ts"]
+            else:
+                pp_val, pp_ts = n_pp, ts
+
+            next_slots[sid] = {
+                "task": id_task,
+                "dec": dec_val,
+                "dec_ts": dec_ts,
+                "pp": pp_val,
+                "pp_ts": pp_ts,
+            }
+
+        delta_pred_tok_s: float | None = None
+        delta_prompt_tok_s: float | None = None
+        decode_gen_tok_s: float | None = None
+        if prev is not None:
+            dt = ts - prev["ts"]
+            if (
+                pred_total is not None
+                and pred_secs is not None
+                and prev.get("pred_total") is not None
+                and prev.get("pred_secs") is not None
+            ):
+                dn = pred_total - prev["pred_total"]
+                ds = pred_secs - prev["pred_secs"]
+                if dn > 0 and ds > 0:
+                    delta_pred_tok_s = round(dn / ds, 1)
+            if (
+                prompt_total is not None
+                and prompt_secs is not None
+                and prev.get("prompt_total") is not None
+                and prev.get("prompt_secs") is not None
+            ):
+                dn = prompt_total - prev["prompt_total"]
+                ds = prompt_secs - prev["prompt_secs"]
+                if dn > 0 and ds > 0:
+                    delta_prompt_tok_s = round(dn / ds, 1)
+            if (
+                out.get("busy")
+                and slot_gen_rate <= 0
+                and decode_total is not None
+                and prev.get("decode_total") is not None
+                and 0.15 <= dt <= 30.0
+            ):
+                dd = decode_total - prev["decode_total"]
+                dp = (
+                    prompt_total - prev["prompt_total"]
+                    if (prompt_total is not None and prev.get("prompt_total") is not None)
+                    else 0
+                )
+                if dd > 0 and dp <= 0:
+                    decode_gen_tok_s = round(dd / dt, 1)
+
+        gen_tok_s: float | None = None
+        if slot_gen_rate > 0:
+            gen_tok_s = round(slot_gen_rate, 1)
+        elif metric_gen_tok_s is not None and metric_gen_tok_s > 0:
+            gen_tok_s = round(metric_gen_tok_s, 1)
+        elif delta_pred_tok_s is not None and delta_pred_tok_s > 0:
+            gen_tok_s = delta_pred_tok_s
+        elif decode_gen_tok_s is not None and decode_gen_tok_s > 0:
+            gen_tok_s = decode_gen_tok_s
+
+        prompt_tok_s: float | None = None
+        if metric_prompt_tok_s is not None and metric_prompt_tok_s > 0:
+            prompt_tok_s = round(metric_prompt_tok_s, 1)
+        elif delta_prompt_tok_s is not None and delta_prompt_tok_s > 0:
+            prompt_tok_s = delta_prompt_tok_s
+        elif slot_prompt_rate > 0:
+            prompt_tok_s = round(slot_prompt_rate, 1)
+
+        last_gen = (prev or {}).get("last_gen_tok_s")
+        if gen_tok_s is not None and gen_tok_s > 0:
+            last_gen = gen_tok_s
+        elif last_gen is None and pred_total is not None and pred_secs is not None and pred_total > 1 and pred_secs > 0:
+            last_gen = round(pred_total / pred_secs, 1)
+
+        if gen_tok_s is not None:
+            out["gen_tok_s"] = gen_tok_s
+        if prompt_tok_s is not None:
+            out["prompt_tok_s"] = prompt_tok_s
+        if last_gen is not None and last_gen > 0:
+            out["last_gen_tok_s"] = last_gen
+
+        if out.get("available"):
+            _LAST_LLAMA[port] = {
+                "ts": ts,
+                "proc_start": proc_start or (prev or {}).get("proc_start") or "",
+                "slots": next_slots,
+                "pred_total": pred_total,
+                "pred_secs": pred_secs,
+                "prompt_total": prompt_total,
+                "prompt_secs": prompt_secs,
+                "decode_total": decode_total,
+                "last_gen_tok_s": last_gen,
+            }
+
     return out
 
 
@@ -1289,7 +1490,11 @@ def snapshot(
             pid_box: list[int | None] = []
             model = model_block(None, _out_pid=pid_box)
             main_pid = pid_box[0] if pid_box else None
-            f_live = pool.submit(llama_live) if model.get("llama_up") else None
+            if model.get("llama_up"):
+                f_live = pool.submit(llama_live)
+            else:
+                f_live = None
+                _clear_llama_live_state()
             gpu = gpus_block(
                 running=model_running(model),
                 main_pid=main_pid,
@@ -1311,7 +1516,12 @@ def snapshot(
                 main_pid=pid_box[0] if pid_box else None,
                 pid_known=bool(pid_box),
             )
-        live = llama_live() if include_model and model.get("llama_up") else {"available": False}
+        if include_model and model.get("llama_up"):
+            live = llama_live()
+        else:
+            if include_model:
+                _clear_llama_live_state()
+            live = {"available": False}
         disk = _disk_with_drives(disks)
         net = _safe_network()
 
@@ -1411,6 +1621,7 @@ def cached_snapshot(
     *,
     max_wait: float = _SNAP_COLD_WAIT,
     refresh_interval: float = _SNAP_REFRESH_INTERVAL,
+    refresh_wait: float = 0.25,
 ) -> dict:
     """Return the latest system snapshot without blocking on slow I/O or subprocesses."""
     global _SNAP_DATA, _SNAP_TS, _SNAP_REFRESHING
@@ -1449,6 +1660,12 @@ def cached_snapshot(
         threading.Thread(target=_worker, name="stickllm-sysmon", daemon=True).start()
 
     if snap is not None:
+        if start_bg:
+            grace = max(0.0, min(float(refresh_wait), float(max_wait)))
+            if grace > 0 and _SNAP_DONE.wait(timeout=grace):
+                with _SNAP_LOCK:
+                    if _SNAP_DATA is not None:
+                        return dict(_SNAP_DATA)
         return snap
 
     if wait_ev is not None:

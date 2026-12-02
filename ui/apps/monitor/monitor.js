@@ -297,14 +297,20 @@
     if (running && l.available) {
       const ctxPct = n(l.ctx_used) && n(l.n_ctx) && l.n_ctx > 0 ? (100 * l.ctx_used) / l.n_ctx : n(l.ctx_used_ratio) ? 100 * l.ctx_used_ratio : null;
       if (ctxPct != null) gauges.push({ label: "Context", pct: ctxPct, text: Math.round(ctxPct) + "%", tone: loadTone(ctxPct) });
+      const hasGen = n(l.gen_tok_s) && l.gen_tok_s > 0;
+      const hasPrompt = n(l.prompt_tok_s) && l.prompt_tok_s > 0;
       const t = [];
-      if (n(l.gen_tok_s)) t.push(l.gen_tok_s + " tok/s gen");
-      if (n(l.prompt_tok_s)) t.push(l.prompt_tok_s + " prompt");
+      if (hasGen) t.push(l.gen_tok_s + " tok/s gen");
+      if (hasPrompt) t.push(l.prompt_tok_s + " prompt");
       if (t.length) lines.push({ cls: "val", text: t.join(" · ") });
+      else if (l.busy) lines.push({ cls: "dim", text: "Generating…" });
+      else if (n(l.last_gen_tok_s) && l.last_gen_tok_s > 0) lines.push({ cls: "dim", text: "Idle · last " + l.last_gen_tok_s + " tok/s" });
+      else lines.push({ cls: "dim", text: "Idle · — tok/s" });
       if (n(l.ctx_used) && n(l.n_ctx)) lines.push({ cls: "dim clip", text: "Context " + l.ctx_used.toLocaleString() + " / " + l.n_ctx.toLocaleString() + " (" + ctxK(l.n_ctx) + ")" });
       else if (n(l.ctx_used_ratio)) lines.push({ cls: "dim", text: "Context " + Math.round(l.ctx_used_ratio * 100) + "% used" });
       else if (n(l.n_ctx)) lines.push({ cls: "dim", text: "Context size " + l.n_ctx.toLocaleString() + " (" + ctxK(l.n_ctx) + ")" });
-      if (n(l.gen_tok_s)) spark = { key: "toks", value: l.gen_tok_s, max: null, unit: " tok/s" };
+      if (hasGen) spark = { key: "toks", value: l.gen_tok_s, max: null, unit: " tok/s" };
+      else if (getHistory("toks").some((v) => n(v) && v > 0)) spark = { key: "toks", value: null, max: null, unit: " tok/s" };
     }
     if (row.service) {
       const eng = row.engine && row.engine !== "llama.cpp" ? " · " + row.engine : "";

@@ -313,18 +313,231 @@ def test_cached_snapshot_never_blocks_during_slow_probe(monkeypatch):
     s1 = sysmod.cached_snapshot(max_wait=0.15, refresh_interval=5.0)
     assert s1["status_line"] == "ready #1"
 
-    # Now make the next refresh stall again; warm cache MUST return immediately (< 0.05s)
-    # and only spawn ONE background refresh thread.
+    # Now make the next refresh stall again; warm cache MUST return quickly
+    # without waiting on the 3s probe and only spawn ONE background refresh thread.
     gate.clear()
     time.sleep(0.06)
     t1 = time.monotonic()
-    s2 = sysmod.cached_snapshot(max_wait=0.15, refresh_interval=0.01)
-    s3 = sysmod.cached_snapshot(max_wait=0.15, refresh_interval=0.01)
+    s2 = sysmod.cached_snapshot(max_wait=0.15, refresh_interval=0.01, refresh_wait=0.02)
+    s3 = sysmod.cached_snapshot(max_wait=0.15, refresh_interval=0.01, refresh_wait=0.02)
     assert s2["status_line"] == "ready #1"
     assert s3["status_line"] == "ready #1"
     assert (time.monotonic() - t1) < 0.1
     assert calls["n"] == 2
     gate.set()
+
+
+def test_llama_live_b12617_bonsai_tok_s_updates_during_generation_and_idle(monkeypatch):
+    """llama.cpp b12617 resets /metrics buckets on every scrape and only flushes
+    predicted_tokens_seconds on slot reset. Verify live tok/s updates from /slots
+    during active generation, reports completed rate, shows idle (not 0) afterwards,
+    and tracks b12617 n_prompt_tokens context usage."""
+    sysmod = _load_py(SYSTEM, "stickllm_system_bonsai_toks")
+    import urllib.request
+
+    state = {"metrics": "", "slots": [], "props": {"default_generation_settings": {"n_ctx": 262144}}, "start": "1700000001"}
+
+    class Resp:
+        def __init__(self, text, headers=None):
+            self._raw = text.encode("utf-8")
+            self.headers = headers or {}
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def fake_open(url, timeout=None):
+        u = str(url)
+        if u.endswith("/metrics"):
+            return Resp(state["metrics"], {"Process-Start-Time-Unix": state["start"]})
+        if u.endswith("/slots"):
+            return Resp(json.dumps(state["slots"]))
+        if u.endswith("/props"):
+            return Resp(json.dumps(state["props"]))
+        raise OSError("unexpected url " + u)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_open)
+
+    # Poll 0: freshly loaded Bonsai after 1-token warmup -> predicted_tokens_seconds is 0.
+    state["metrics"] = "\n".join([
+        "llamacpp:prompt_tokens_total 8",
+        "llamacpp:prompt_seconds_total 0.05",
+        "llamacpp:tokens_predicted_total 1",
+        "llamacpp:tokens_predicted_seconds_total 0",
+        "llamacpp:n_decode_total 1",
+        "llamacpp:prompt_tokens_seconds 0",
+        "llamacpp:predicted_tokens_seconds 0",
+        "llamacpp:requests_processing 0",
+    ]) + "\n"
+    state["slots"] = [{
+        "id": 0, "n_ctx": 262144, "is_processing": False, "id_task": 0,
+        "n_prompt_tokens": 9, "n_prompt_tokens_processed": 8,
+        "next_token": [{"n_decoded": 0, "n_remain": -1}],
+    }]
+    r0 = sysmod.llama_live(8080, now=100.0)
+    assert r0["available"] is True
+    assert r0["busy"] is False
+    assert "gen_tok_s" not in r0, f"idle after warmup must not report 0 tok/s: {r0}"
+    assert "last_gen_tok_s" not in r0
+    assert r0["n_ctx"] == 262144 and r0["ctx_used"] == 9
+
+    # Poll 1: Bonsai starts answering (prefill done, 38 tokens decoded; b12617 still reports predicted_tokens_seconds 0).
+    state["metrics"] = "\n".join([
+        "llamacpp:prompt_tokens_total 520",
+        "llamacpp:prompt_seconds_total 0.67",
+        "llamacpp:tokens_predicted_total 1",
+        "llamacpp:tokens_predicted_seconds_total 0",
+        "llamacpp:n_decode_total 40",
+        "llamacpp:prompt_tokens_seconds 820.0",
+        "llamacpp:predicted_tokens_seconds 0",
+        "llamacpp:requests_processing 1",
+    ]) + "\n"
+    state["slots"] = [{
+        "id": 0, "n_ctx": 262144, "is_processing": True, "id_task": 7,
+        "n_prompt_tokens": 550, "n_prompt_tokens_processed": 512,
+        "next_token": [{"n_decoded": 38, "n_remain": 962}],
+    }]
+    r1 = sysmod.llama_live(8080, now=102.0)
+    assert r1["busy"] is True
+    assert r1["prompt_tok_s"] == 820.0
+    assert "gen_tok_s" not in r1  # first active sample has no baseline yet; never emits 0
+    assert r1["ctx_used"] == 550
+
+    # Poll 2 (+2.0s): still generating; b12617 /metrics reports 0 for both gauges,
+    # but /slots n_decoded moved 38 -> 184 (+146 in 2s = 73.0 tok/s).
+    state["metrics"] = "\n".join([
+        "llamacpp:prompt_tokens_total 520",
+        "llamacpp:prompt_seconds_total 0.67",
+        "llamacpp:tokens_predicted_total 1",
+        "llamacpp:tokens_predicted_seconds_total 0",
+        "llamacpp:n_decode_total 186",
+        "llamacpp:prompt_tokens_seconds 0",
+        "llamacpp:predicted_tokens_seconds 0",
+        "llamacpp:requests_processing 1",
+    ]) + "\n"
+    state["slots"][0]["n_prompt_tokens"] = 696
+    state["slots"][0]["next_token"][0]["n_decoded"] = 184
+    r2 = sysmod.llama_live(8080, now=104.0)
+    assert r2["busy"] is True
+    assert r2["gen_tok_s"] == 73.0
+    assert r2["last_gen_tok_s"] == 73.0
+    assert r2["ctx_used"] == 696
+
+    # Poll 3 (+2.0s): still generating; n_decoded 184 -> 326 (+142 in 2s = 71.0 tok/s).
+    state["slots"][0]["n_prompt_tokens"] = 838
+    state["slots"][0]["next_token"][0]["n_decoded"] = 326
+    r3 = sysmod.llama_live(8080, now=106.0)
+    assert r3["busy"] is True
+    assert r3["gen_tok_s"] == 71.0
+    assert r3["last_gen_tok_s"] == 71.0
+
+    # Poll 4 (+2.0s): generation ended; callback_on_reset flushed predicted_tokens_seconds = 72.4.
+    state["metrics"] = "\n".join([
+        "llamacpp:prompt_tokens_total 520",
+        "llamacpp:prompt_seconds_total 0.67",
+        "llamacpp:tokens_predicted_total 381",
+        "llamacpp:tokens_predicted_seconds_total 5.25",
+        "llamacpp:n_decode_total 382",
+        "llamacpp:prompt_tokens_seconds 0",
+        "llamacpp:predicted_tokens_seconds 72.4",
+        "llamacpp:requests_processing 0",
+    ]) + "\n"
+    state["slots"] = [{
+        "id": 0, "n_ctx": 262144, "is_processing": False, "id_task": 7,
+        "n_prompt_tokens": 892, "n_prompt_tokens_processed": 512,
+        "next_token": [{"n_decoded": 0, "n_remain": -1}],
+    }]
+    r4 = sysmod.llama_live(8080, now=108.0)
+    assert r4["busy"] is False
+    assert r4["gen_tok_s"] == 72.4
+    assert r4["last_gen_tok_s"] == 72.4
+
+    # Poll 5 (+2.0s): truly idle; b12617 reset predict_bucket to 0 on Poll 4's scrape.
+    state["metrics"] = state["metrics"].replace("predicted_tokens_seconds 72.4", "predicted_tokens_seconds 0")
+    r5 = sysmod.llama_live(8080, now=110.0)
+    assert r5["busy"] is False
+    assert "gen_tok_s" not in r5, f"truly idle must not report 0 tok/s: {r5}"
+    assert "prompt_tok_s" not in r5
+    assert r5["last_gen_tok_s"] == 72.4
+
+    # Poll 6: llama-server restarts with a new Process-Start-Time-Unix -> stale last_gen_tok_s cleared.
+    state["start"] = "1700000999"
+    state["metrics"] = "\n".join([
+        "llamacpp:tokens_predicted_total 1",
+        "llamacpp:tokens_predicted_seconds_total 0",
+        "llamacpp:n_decode_total 1",
+        "llamacpp:predicted_tokens_seconds 0",
+        "llamacpp:requests_processing 0",
+    ]) + "\n"
+    r6 = sysmod.llama_live(8080, now=112.0)
+    assert "gen_tok_s" not in r6
+    assert "last_gen_tok_s" not in r6
+
+
+def test_llama_live_no_slots_fallback_uses_n_decode_delta(monkeypatch):
+    """If /slots is unavailable while busy on b12617, derive live gen_tok_s from n_decode_total."""
+    sysmod = _load_py(SYSTEM, "stickllm_system_noslots_toks")
+    import urllib.request
+
+    step = {"decode": 10}
+
+    class Resp:
+        def __init__(self, text):
+            self._raw = text.encode("utf-8")
+            self.headers = {"Process-Start-Time-Unix": "1700000002"}
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def fake_open(url, timeout=None):
+        if str(url).endswith("/metrics"):
+            return Resp(
+                "llamacpp:prompt_tokens_total 500\n"
+                f"llamacpp:n_decode_total {step['decode']}\n"
+                "llamacpp:predicted_tokens_seconds 0\n"
+                "llamacpp:requests_processing 1\n"
+            )
+        raise OSError("slots disabled")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_open)
+    r1 = sysmod.llama_live(8080, now=50.0)
+    assert r1["busy"] is True and "gen_tok_s" not in r1
+    step["decode"] = 150
+    r2 = sysmod.llama_live(8080, now=52.0)
+    assert r2["busy"] is True
+    assert r2["gen_tok_s"] == 70.0
+
+
+def test_cached_snapshot_updates_live_tok_s_without_freezing(monkeypatch):
+    """cached_snapshot must advance tok/s across polls and never stay frozen at the first value."""
+    sysmod = _load_py(SYSTEM, "stickllm_system_toks_refresh")
+    samples = iter([
+        {"ok": True, "llama": {"available": True, "busy": True, "gen_tok_s": 73.0}},
+        {"ok": True, "llama": {"available": True, "busy": True, "gen_tok_s": 71.5}},
+        {"ok": True, "llama": {"available": True, "busy": False, "last_gen_tok_s": 71.5}},
+    ])
+    monkeypatch.setattr(sysmod, "snapshot", lambda: next(samples))
+
+    s1 = sysmod.cached_snapshot(max_wait=0.5, refresh_interval=0.02, refresh_wait=0.25)
+    assert s1["llama"]["gen_tok_s"] == 73.0
+    time.sleep(0.03)
+    s2 = sysmod.cached_snapshot(max_wait=0.5, refresh_interval=0.02, refresh_wait=0.25)
+    assert s2["llama"]["gen_tok_s"] == 71.5
+    time.sleep(0.03)
+    s3 = sysmod.cached_snapshot(max_wait=0.5, refresh_interval=0.02, refresh_wait=0.25)
+    assert "gen_tok_s" not in s3["llama"]
+    assert s3["llama"]["last_gen_tok_s"] == 71.5
 
 
 def test_gateway_uses_cached_snapshot_and_download_uses_ionice():

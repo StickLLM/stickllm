@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-118 — System monitor shows 0 tok/s for running llama.cpp b12617 models (e.g. Bonsai Q2_0)
+| | |
+|---|---|
+| **ID** | ISS-118 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (System monitor + llama.cpp b12617+) |
+| **Severity** | MEDIUM (Model card displays `0 tok/s gen` and flat `peak 0 tok/s` sparkline while healthy/generating) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | In llama.cpp `b12617` (`tools/server/server-context.cpp`), `/metrics` resets its `predict_bucket`/`prompt_bucket` gauges on every scrape (`metrics_reset_bucket = true`), only flushes `predicted_tokens_seconds` on `slot.callback_on_reset` (after generation ends, never during generation), and excludes single-token warmup from decode steps. Polling `/metrics` every 2 s therefore read `0` throughout active generation and on every idle poll; `monitor.js` treated `0` as a live rate (`0 tok/s gen`). `b12617` also replaced `/slots` `n_past` with `n_prompt_tokens`. |
+| **Fix** | `stickllm_system.llama_live()` now derives live generation/prompt tok/s from active `/slots` `next_token[0].n_decoded` (and `n_prompt_tokens_processed`) deltas across polls while generating (with `n_decode_total` delta fallback if `/slots` is disabled), reads `/metrics` gauges and cumulative counter deltas on completion, falls back to `/slots` `n_prompt_tokens` for `ctx_used`, omits `0` rates when idle while remembering `last_gen_tok_s` (reset on server restart/stop), and `cached_snapshot()` waits a short grace window (≤0.25 s) when triggering a refresh so normal polls have zero 1-tick lag. `ui/apps/monitor/monitor.js` only displays positive live rates, shows `Generating…` while starting, and shows `Idle · last X tok/s` or `Idle · — tok/s` when idle without drawing a flat 0 sparkline. Short id **SM4**. |
+| **Tests** | `tests/test_download_refresh_and_monitor_responsiveness.py`, `tests/starter_logic.test.js`. |
+
 ### ISS-117 — System monitor times out while a model is downloading
 | | |
 |---|---|
