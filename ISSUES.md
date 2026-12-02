@@ -16,6 +16,30 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-117 — System monitor times out while a model is downloading
+| | |
+|---|---|
+| **ID** | ISS-117 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (System monitor) |
+| **Severity** | MEDIUM (System monitor blanks to "The status request timed out." while downloading models even though Wi-Fi is up) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | `GET /api/system` ran `stickllm_system.snapshot()` synchronously on every 2 s poll with unbounded `shutil.disk_usage()` (`statvfs()`) across all mounts and 4–5 sequential subprocesses (`systemctl show` ×2, `nvidia-smi` ×2, `iwgetid`, plus sequential `:8080` HTTP calls). Under heavy download writeback/USB fsync, `statvfs()` and fork/exec stalled past 8 s, and `monitor.js`'s overlapping `setInterval(tick, 2000)` piled up concurrent `/api/system` requests until `AbortError` wiped the board. |
+| **Fix** | Added non-blocking `cached_snapshot()` in `stickllm_system.py` (single-flight background sampler with fast in-memory `/proc`+`/sys` cold fallback), TTL-cached bounded-timeout `_disk_usage_cached()` (1.5 s timeout, 10 s TTL, single-flight per mount), combined `systemctl show` + concurrent collectors, and wired `stickllm-gateway` `/api/system` to `cached_snapshot()` with `daemon_threads=True` / `request_queue_size=64`. `ui/apps/monitor/monitor.js` switched to single-flight chained `setTimeout` polling with 12 s timeout and transient-error tolerance (keeps rendered cards visible for 1–2 delayed ticks). `stickllm-download-model` runs `curl` under `ionice -c 2 -n 7` when available. Short id **SM3**. |
+| **Tests** | `tests/test_download_refresh_and_monitor_responsiveness.py`, `tests/starter_logic.test.js`. |
+
+### ISS-116 — Models app does not show newly downloaded model until manual refresh
+| | |
+|---|---|
+| **ID** | ISS-116 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (Models app) |
+| **Severity** | MEDIUM (completed downloads stay showing Download until manual refresh) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | `stickllm-control` cached `gguf_index()` for 20 s (`GGUF_INDEX_TTL`) and ran `enrich_models_cached()` before `pump_download_queue()`, so `refreshCatalogAfterDownload()`'s ~3.7 s retries kept hitting the stale index after `.partial` → `.gguf` rename. In addition, `"moving"` was omitted from active download states (both control and `app.js`), `startDlPoll()` used overlapping `setInterval`, failed/multi-queue completions did not consistently force a fresh refresh, and HF Browse hits did not match newly discovered `local-*` catalog rows by filename. |
+| **Fix** | `stickllm-control` runs `pump_download_queue()` before catalog enrichment, invalidates `gguf_index` when `_drop_finished()` completes/fails a job, when `download_progress()` observes a new `done`/`failed` state, or when `status` receives `refresh: true`, and preserves `"moving"`/`"persisting"`. `overlay/opt/stickllm/ui/app.js` and `ui/app.js` (identical) include `"moving"` in active states, switch `startDlPoll()` to single-flight chained `setTimeout`, force `refreshModelsNow({ fresh: true })` + `renderModelsList()` on every download finish (success or failure, single or queued), and match HF search rows against installed catalog rows by filename basename. Short id **DL1**. |
+| **Tests** | `tests/test_download_refresh_and_monitor_responsiveness.py`. |
+
 ### ISS-115 — Stale model-load error stays after clicking a different model
 | | |
 |---|---|

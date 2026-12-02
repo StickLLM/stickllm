@@ -309,5 +309,37 @@ def test_ui_ignores_stale_error_after_new_click():
         assert "guardStale" in view and "foreignSvc" in view and "realLlamaError(svc.error)" in view
 
 
+def test_bonsai_q2_0_and_q1_0_are_loadable_only_pq2_0_blocked(ctl):
+    """Stock llama.cpp (b12617+) loads Bonsai Q2_0 / Q1_0 / TQ* GGUFs; only PrismML PQ2_0 is blocked."""
+    # Confirmed loaded on 10.0.0.165 (b12617): Ternary-Bonsai-2.5-27B-Q2_0.gguf (131072 ctx).
+    for name, arch, ftype in (
+        ("Ternary-Bonsai-2.5-27B-Q2_0.gguf", "qwen3", 10),
+        ("Ternary Bonsai 2.5 27B Q2 0", "qwen3", 37),
+        ("Ternary-Bonsai-2.5-27B-Q2_0.gguf", "llama", None),
+        ("Bonsai-8B-Q1_0.gguf", "qwen3", 44),
+        ("Bonsai-8B-Q1_0_g128.gguf", "qwen3", 45),
+        ("Bonsai-8B-TQ1_0.gguf", "qwen3", 36),
+        ("Bonsai-8B-TQ2_0.gguf", "qwen3", 37),
+        ("Bonsai-8B-Q2_0.gguf", "bonsai", 142),
+    ):
+        res = ctl.classify_gguf_loadability(
+            name, 10.0, arch, file_type=ftype, native_ctx=131072
+        )
+        assert res["cant_load"] is False, f"{name} (ftype={ftype}) must stay loadable: {res}"
+
+    # PrismML PQ2_0 stays blocked via file_type=141 or token-bounded PQ2_0 in name.
+    for name, ftype in (
+        ("Bonsai-8B-PQ2_0.gguf", 141),
+        ("Bonsai-8B-PQ2_0.gguf", None),
+        ("Bonsai 8B PQ2 0", None),
+        ("AnyModel-Q4.gguf", 141),
+    ):
+        res = ctl.classify_gguf_loadability(
+            name, 5.0, "qwen3", file_type=ftype, native_ctx=131072
+        )
+        assert res["cant_load"] is True, f"{name} (ftype={ftype}) must be cant_load"
+        assert "PQ2_0 needs the Prism llama.cpp fork" in res["cant_load_reason"]
+
+
 def test_root_and_overlay_app_js_match():
     assert APP == OVERLAY_APP

@@ -51,6 +51,7 @@ let loadSawNotOk = false;
 /** Non-empty when the model that came up is not the one that was clicked. Header stays failed. */
 let loadMismatchText = "";
 let dlPollTimer = null;
+let dlPollToken = 0;
 let vaultBrowsePath = "";
 let vaultPickerMount = "";
 let vaultBrowseBlobPath = "";
@@ -3631,6 +3632,21 @@ function correctedSearchQuery(q) {
 // e.g. the baked base 7B Q4) shows as that catalog row: one card with its
 // installed/running/Delete state, not an hf: duplicate. Also merges local
 // catalog / installed rows that fuzzy-match the query ("search within").
+function modelFileBase(raw) {
+  return String(raw || "").trim().split(/[/\\]/).pop().toLowerCase();
+}
+function catalogMatchForHit(h) {
+  if (!h) return null;
+  const exact = lastCatalog.find((x) => x.id === h.id || (h.catalog_id && x.id === h.catalog_id));
+  if (exact) return exact;
+  const want = modelFileBase(h.file);
+  if (!want) return null;
+  return lastCatalog.find((x) => {
+    if (!x) return false;
+    if (Array.isArray(x.hf_files) && x.hf_files.some((f) => modelFileBase(f) === want)) return true;
+    return modelFileBase(x.file) === want || modelFileBase(x.path) === want || modelFileBase(x.local_path) === want;
+  }) || null;
+}
 function searchRows() {
   const seen = new Set();
   const out = [];
@@ -3649,7 +3665,7 @@ function searchRows() {
     if (state.activeEngine === "strata") {
       if (fmt && fmt !== "strata") continue;
     }
-    const row = lastCatalog.find((x) => x.id === h.id || (h.catalog_id && x.id === h.catalog_id));
+    const row = catalogMatchForHit(h);
     const m = row ? { ...h, ...row, hf_id: h.hf_id || h.id, repo: h.repo, file: h.file, sha256: h.sha256 || "", hf: true } : h;
     if (seen.has(m.id)) continue;
     seen.add(m.id);
@@ -4227,7 +4243,15 @@ function findModel(id) {
     const hit = searchRows().find((x) => x.id === id || x.hf_id === id);
     if (hit) return hit;
   }
-  return lastCatalog.find((x) => x.id === id) || hfHits.find((x) => x.id === id);
+  const direct = lastCatalog.find((x) => x.id === id || x.hf_id === id);
+  if (direct) return direct;
+  const raw = String(id || "");
+  if (raw.startsWith("hf:")) {
+    const filePart = raw.slice(raw.lastIndexOf(":") + 1);
+    const byFile = catalogMatchForHit({ id: raw, file: filePart });
+    if (byFile) return byFile;
+  }
+  return hfHits.find((x) => x.id === id);
 }
 function resetModelFilters() {
   state.mf = { ...state.mf, fits: false, trust: ALL_TRUST(), abl: "include", quant: "any", lic: "any", vis: "any", q: "", sort: "fit" };
@@ -4249,14 +4273,23 @@ function friendlyModelLabel(raw, pathHint) {
 // Single flight: a slow control "status" must never pile up requests
 // (each one is a thread in the root control daemon).
 let modelsFlight = null;
-function refreshModels() {
-  if (modelsFlight) return modelsFlight;
-  modelsFlight = refreshModelsNow().finally(() => { modelsFlight = null; });
+function refreshModels(opts) {
+  const fresh = !!(opts && opts.fresh);
+  if (modelsFlight) {
+    if (!fresh) return modelsFlight;
+    const prev = modelsFlight;
+    const next = prev.catch(() => {}).then(() => refreshModelsNow({ fresh: true }));
+    modelsFlight = next.finally(() => { if (modelsFlight === next) modelsFlight = null; });
+    return modelsFlight;
+  }
+  const run = refreshModelsNow({ fresh });
+  modelsFlight = run.finally(() => { if (modelsFlight === run) modelsFlight = null; });
   return modelsFlight;
 }
-async function refreshModelsNow() {
+async function refreshModelsNow(opts) {
   if (!(await ensurePaired())) return;
-  const st = await control("status");
+  const fresh = !!(opts && opts.fresh);
+  const st = await control("status", fresh ? { refresh: true } : {});
   if (st.llama_service) lastLlama = st.llama_service;
   if (st.offload && st.offload.caption && lastLlama && !lastLlama.caption) lastLlama.caption = st.offload.caption;
   state.activeEngine = String(st.active_engine || "llama.cpp");
@@ -4362,6 +4395,7 @@ async function refreshModelsNow() {
   renderModelsList();
   if (downloadStillGoing(st) && !dlPollTimer) startDlPoll();
 }
+const DL_ACTIVE_STATES = ["downloading", "verifying", "starting", "moving", "persisting"];
 let dlQueue = [];
 let dlActiveId = "";
 function queueState(id) {
@@ -4371,7 +4405,7 @@ function queueState(id) {
 function applyDownloadView(st) {
   if (Array.isArray(st?.download_queue)) dlQueue = st.download_queue;
   const d = st?.download || {};
-  const live = ["downloading", "verifying", "starting", "persisting"].includes(d.state);
+  const live = DL_ACTIVE_STATES.includes(d.state);
   dlActiveId = live ? (d.id || "") : "";
   // Card "downloading" pill also follows NInfer / Strata jobs merged into the queue.
   if (!dlActiveId) {
@@ -4441,7 +4475,7 @@ function renderDownload(d) {
   const box = $("#dlBox");
   const state_ = d?.state || "idle";
   const waiting = dlQueue.filter((q) => q.state === "pending" || q.state === "failed" || q.state === "paused");
-  const active = ["downloading", "verifying", "starting", "persisting", "failed", "done", "paused"].includes(state_);
+  const active = DL_ACTIVE_STATES.includes(state_) || ["failed", "done", "paused"].includes(state_);
   if (!active && !waiting.length) {
     box.hidden = true;
     return;
@@ -4450,6 +4484,7 @@ function renderDownload(d) {
   const label = state_ === "done" ? "Downloaded "
     : state_ === "failed" ? "Failed "
     : state_ === "paused" ? "Paused "
+    : state_ === "moving" ? "Saving "
     : state_ === "persisting" ? "Saving to USB "
     : "Downloading ";
   $("#dlName").textContent = active ? label + (d.name || d.id || "model") : "Download queue";
@@ -4474,27 +4509,29 @@ function downloadStillGoing(st) {
   const ss = String(st?.strata_download?.state || "");
   const expLive = ns === "downloading" || ns === "persisting" || ss === "downloading"
     || (st?.download_queue || []).some((q) => q.state === "active" && (q.format === "ninfer" || q.engine === "ninfer-all" || q.format === "strata" || q.engine === "strata"));
-  return queued || expLive || ["downloading", "verifying", "starting", "persisting"].includes(s);
+  return queued || expLive || DL_ACTIVE_STATES.includes(s);
 }
-/** After GGUF/mmproj finishes, force a fresh catalog so the card flips to Installed / Load. */
-async function refreshCatalogAfterDownload(finishedId) {
+/** After a download finishes (success or failure), force a fresh model list fetch + re-render. */
+async function refreshCatalogAfterDownload(finishedId, opts) {
+  const failed = !!(opts && opts.failed);
   const raw = String(finishedId || "");
   const isMmproj = raw.startsWith("mmproj:");
   const id = raw.replace(/^mmproj:/, "");
-  for (let i = 0; i < 4; i++) {
+  const attempts = failed ? 1 : 4;
+  for (let i = 0; i < attempts; i++) {
     try {
-      await refreshModelsNow();
+      await refreshModelsNow({ fresh: true });
     } catch (_) {}
-    if (!id) {
+    if (failed || !id) {
       renderModelsList();
-      return null;
+      return id ? findModel(id) : null;
     }
     const m = findModel(id);
     if (m?.installed && (!isMmproj || m.mmproj || m.mmproj_ready)) {
       renderModelsList();
       return m;
     }
-    // Brief wait for control to re-walk the models dir after rename from .partial.
+    // Brief wait in case rename from .partial is still completing on disk.
     await new Promise((r) => setTimeout(r, 400 + i * 350));
   }
   renderModelsList();
@@ -4502,13 +4539,26 @@ async function refreshCatalogAfterDownload(finishedId) {
 }
 function startDlPoll() {
   stopDlPoll();
+  const myToken = ++dlPollToken;
   let lastDlState = "";
   let lastDlId = "";
-  dlPollTimer = setInterval(async () => {
+  let lastNinferState = "";
+  let lastStrataState = "";
+  let lastActiveIds = new Set((dlQueue || []).filter((q) => q.state === "active").map((q) => String(q.id || "")).filter(Boolean));
+  const pollStep = async () => {
+    if (myToken !== dlPollToken) return;
+    let keepPolling = true;
     try {
       const st = await control("status");
+      if (myToken !== dlPollToken) return;
       const curState = String(st?.download?.state || "");
-      const curId = String(st?.download?.id || lastDlId || "");
+      const curId = String(st?.download?.id || "");
+      const curNinferState = String(st?.ninfer_download?.state || "");
+      const curStrataState = String(st?.strata_download?.state || "");
+      const curQueue = Array.isArray(st?.download_queue) ? st.download_queue : [];
+      const curActiveIds = new Set(curQueue.filter((q) => q.state === "active").map((q) => String(q.id || "")).filter(Boolean));
+      const endedQueueIds = [...lastActiveIds].filter((qid) => !curActiveIds.has(qid));
+      const prevDlId = lastDlId;
       if (curId) lastDlId = curId;
       if (st.active_engine) state.activeEngine = String(st.active_engine);
       applyDownloadView(st);
@@ -4523,33 +4573,69 @@ function startDlPoll() {
         lastCatalog = st.catalog;
         renderModelsList();
       }
-      const finished = !downloadStillGoing(st) || curState === "done";
-      const wasLive = ["downloading", "verifying", "starting"].includes(lastDlState)
-        || String(st?.ninfer_download?.state || "") === "done"
-        || String(st?.strata_download?.state || "") === "done";
+      const going = downloadStillGoing(st);
+      const ggufWasLive = DL_ACTIVE_STATES.includes(lastDlState);
+      const ggufEnded = (ggufWasLive && !DL_ACTIVE_STATES.includes(curState))
+        || (curState === "done" && lastDlState !== "done")
+        || (curState === "failed" && lastDlState !== "failed");
+      const ninferWasLive = lastNinferState === "downloading" || lastNinferState === "persisting";
+      const ninferEnded = (ninferWasLive && curNinferState !== "downloading" && curNinferState !== "persisting")
+        || (curNinferState === "done" && lastNinferState !== "done")
+        || (curNinferState === "failed" && lastNinferState !== "failed");
+      const strataWasLive = lastStrataState === "downloading";
+      const strataEnded = (strataWasLive && curStrataState !== "downloading")
+        || (curStrataState === "done" && lastStrataState !== "done")
+        || (curStrataState === "failed" && lastStrataState !== "failed");
+      const itemFinished = ggufEnded || ninferEnded || strataEnded || endedQueueIds.length > 0 || !going;
+      const endedFailedQ = endedQueueIds.map((qid) => curQueue.find((q) => q.id === qid)).find((q) => q && q.state === "failed");
+      const didFail = curState === "failed" || curNinferState === "failed" || curStrataState === "failed" || !!endedFailedQ;
+      const doneId = (endedQueueIds[0] || curId || prevDlId || pendingMmprojModelId || "");
+      const wasLive = ggufWasLive || ninferWasLive || strataWasLive || endedQueueIds.length > 0;
       lastDlState = curState || lastDlState;
-      if (!finished) return;
-      stopDlPoll();
-      const doneId = curId || lastDlId || pendingMmprojModelId || "";
-      const m = await refreshCatalogAfterDownload(doneId);
-      if (pendingMmprojModelId) {
-        const mid = pendingMmprojModelId;
-        pendingMmprojModelId = "";
-        const row = findModel(mid) || m;
-        if (row && (row.mmproj || row.mmproj_ready)) offerLoadVisionModel(mid);
-        else toast("Vision download finished — open Models and Load the vision model to use images");
-      } else if (wasLive || curState === "done") {
-        const label = (m && (m.name || m.id)) || st?.download?.name || "Model";
-        if (m?.installed) {
-          toast(`${label} is installed — tap Load to use it`);
-        } else {
-          toast("Download finished — Refresh if the card still says Download");
+      lastNinferState = curNinferState || lastNinferState;
+      lastStrataState = curStrataState || lastStrataState;
+      lastActiveIds = curActiveIds;
+      if (itemFinished) {
+        if (!going) {
+          keepPolling = false;
+          stopDlPoll();
+        }
+        const m = await refreshCatalogAfterDownload(doneId, { failed: didFail });
+        if (pendingMmprojModelId && !going) {
+          const mid = pendingMmprojModelId;
+          pendingMmprojModelId = "";
+          const row = findModel(mid) || m;
+          if (didFail) {
+            toast("Vision download failed — check Download queue for details");
+          } else if (row && (row.mmproj || row.mmproj_ready)) {
+            offerLoadVisionModel(mid);
+          } else {
+            toast("Vision download finished — open Models and Load the vision model to use images");
+          }
+        } else if (didFail) {
+          const label = (m && (m.name || m.id)) || endedFailedQ?.name || st?.download?.name || "Model";
+          const reason = endedFailedQ?.error || st?.download?.note || st?.ninfer_download?.error || st?.strata_download?.error || "";
+          toast(reason ? `${label} download failed: ${reason}` : `${label} download failed`);
+        } else if (wasLive || curState === "done" || curNinferState === "done" || curStrataState === "done") {
+          const label = (m && (m.name || m.id)) || st?.download?.name || "Model";
+          if (m?.installed) {
+            toast(`${label} is installed — tap Load to use it`);
+          } else {
+            toast(`${label} download finished`);
+          }
         }
       }
     } catch (_) {}
-  }, 1500);
+    if (keepPolling && myToken === dlPollToken) {
+      dlPollTimer = setTimeout(pollStep, 1500);
+    }
+  };
+  dlPollTimer = setTimeout(pollStep, 1500);
 }
-function stopDlPoll() { if (dlPollTimer) { clearInterval(dlPollTimer); dlPollTimer = null; } }
+function stopDlPoll() {
+  dlPollToken++;
+  if (dlPollTimer) { clearTimeout(dlPollTimer); dlPollTimer = null; }
+}
 
 // Models > Preset / Advanced. A preset is ctx + KV type + temperature; the
 // highlight follows the knobs, so moving one away from a preset shows "Custom".
@@ -4703,7 +4789,7 @@ $("#probeBtn").onclick = async () => {
   try { toast("Probing GPU…"); await control("model_probe"); await refreshModels(); toast("Probe done"); }
   catch (e) { toast(e.message); }
 };
-$("#refreshCatalog").onclick = () => refreshModels().then(() => toast("Catalog refreshed")).catch((e) => toast(e.message));
+$("#refreshCatalog").onclick = () => refreshModels({ fresh: true }).then(() => toast("Catalog refreshed")).catch((e) => toast(e.message));
 let loadPollTimer = null;
 let loadTickTimer = null;
 let loadStartedAt = 0;

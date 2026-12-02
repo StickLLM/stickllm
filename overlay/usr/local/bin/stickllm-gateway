@@ -5095,7 +5095,9 @@ class Handler(SimpleHTTPRequestHandler):
         if not self._desktop_allowed():
             return
         try:
-            self._json(200, system_lib().snapshot())
+            mod = system_lib()
+            fn = getattr(mod, "cached_snapshot", None) or mod.snapshot
+            self._json(200, fn())
         except Exception:
             self._json(500, {"ok": False, "error": "system status failed"})
 
@@ -7847,6 +7849,8 @@ class Handler(SimpleHTTPRequestHandler):
 
 class _ReuseHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 64
 
 
 def _tls_ips() -> list[str]:
@@ -8169,7 +8173,7 @@ def main() -> int:
     start_agent_tls_server()
     start_addon_tls_servers()
     start_addon_kiosk_servers()
-    httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    httpd = _ReuseHTTPServer((HOST, PORT), Handler)
     print(f"stickllm-gateway on http://{HOST}:{PORT} → {LLAMA} control={CONTROL}", flush=True)
     httpd.serve_forever()
     return 0

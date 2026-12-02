@@ -889,6 +889,24 @@ _GGUF_PRUNE = {
 _GGUF_HIDDEN_OK = {".lmstudio", ".cache", "huggingface", ".ollama"}
 _gguf_index_lock = threading.Lock()
 _gguf_index_cache: dict[str, tuple[float, list[Path]]] = {}
+_last_dl_terminal_sig: tuple[str, str, str] | None = None
+
+
+def _invalidate_on_new_terminal_download(prog: dict | None) -> bool:
+    """Invalidate the cached GGUF index once per newly-observed done/failed download."""
+    global _last_dl_terminal_sig
+    if not isinstance(prog, dict):
+        return False
+    st = str(prog.get("state") or "")
+    if st not in ("done", "failed"):
+        return False
+    sig = (st, str(prog.get("id") or ""), str(prog.get("updated") or ""))
+    with _gguf_index_lock:
+        if sig == _last_dl_terminal_sig:
+            return False
+        _last_dl_terminal_sig = sig
+        _gguf_index_cache.clear()
+        return True
 
 
 def _walk_ggufs(root: Path) -> list[Path]:
@@ -1000,7 +1018,7 @@ def classify_gguf_loadability(
             "(llama-server segfaults in libggml-base even on b12617)")
     if file_type in UNSUPPORTED_GGUF_FILE_TYPES:
         reasons.append(UNSUPPORTED_GGUF_FILE_TYPES[file_type])
-    elif "pq2_0" in low:
+    elif re.search(r"(^|[^a-z0-9])pq2[_\-\s]?0([^a-z0-9]|$)", low):
         reasons.append(UNSUPPORTED_GGUF_FILE_TYPES[141])
     if native_ctx and 0 < int(native_ctx) < LLAMA_CTX_FLOOR:
         reasons.append(
@@ -6822,14 +6840,17 @@ def _drop_finished(items: list[dict]) -> list[dict]:
     prog_id = str(prog.get("id") or "")
     prog_state = str(prog.get("state") or "")
     kept = []
+    changed = False
     for j in items:
         if _job_complete(j):
+            changed = True
             try:
                 maybe_stage_after_download(_final_path(j))
             except Exception:
                 pass
             continue
         if prog_id and _same_job(j, {"id": prog_id, "file": prog.get("file") or ""}) and prog_state == "done":
+            changed = True
             try:
                 maybe_stage_after_download(_final_path(j))
             except Exception:
@@ -6838,7 +6859,10 @@ def _drop_finished(items: list[dict]) -> list[dict]:
         if j.get("state") == "active" and prog_state == "failed" and prog_id and str(j.get("id") or "") == prog_id:
             j["state"] = "failed"
             j["error"] = str(prog.get("note") or "download failed")
+            changed = True
         kept.append(j)
+    if changed:
+        gguf_index_invalidate()
     return kept
 
 
@@ -7976,6 +8000,9 @@ def queue_remove(mid: str) -> dict:
 def download_progress() -> dict:
     """Best-effort download progress from progress file or *.partial sizes."""
     prog = read_json(RUN / "download-progress.json")
+    if prog.get("state") in ("moving", "persisting"):
+        if download_running() or _live_downloader_pid() is not None:
+            return prog
     if prog.get("state") in ("downloading", "verifying", "starting"):
         mid = prog.get("id") or ""
         still_partial = False
@@ -7987,6 +8014,7 @@ def download_progress() -> dict:
             except OSError:
                 pass
         if not still_partial and mid and not download_running():
+            gguf_index_invalidate()
             for m in parse_catalog():
                 if m.get("id") == mid:
                     files = m.get("hf_files") or []
@@ -10694,11 +10722,16 @@ def handle(action: str, params: dict) -> dict:
         action = "status"
     if action == "status":
         light = bool(params.get("light") or params.get("cheap") or params.get("monitor"))
+        force_refresh = bool(params.get("refresh") or params.get("force_refresh"))
         inv = gpu_inventory()
         vram = float(inv.get("vram_gb") or 0)
         ram = detect_ram_gb()
-        models = enrich_models_cached(vram, force=not light)
         watchdog = pump_download_queue() if not light else {"ok": True, "skipped": True}
+        dl_prog_pre = download_progress()
+        dl_finished_now = _invalidate_on_new_terminal_download(dl_prog_pre)
+        if force_refresh:
+            gguf_index_invalidate()
+        models = enrich_models_cached(vram, force=(not light or force_refresh or dl_finished_now))
         # Reclaim USB→RAM staging when MemAvailable is tight (never locks RAM).
         if not light:
             try:

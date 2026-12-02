@@ -407,7 +407,11 @@ PY
         if [[ -n "${STICKLLM_HF_TOKEN:-}" ]]; then
           HDR=(-H "Authorization: Bearer ${STICKLLM_HF_TOKEN}")
         fi
-        curl -L --fail --progress-bar \
+        IO_NICE=()
+        if command -v ionice >/dev/null 2>&1; then
+          IO_NICE=(ionice -c 2 -n 7)
+        fi
+        "${IO_NICE[@]}" curl -L --fail --progress-bar \
           -C - \
           --retry 8 \
           --retry-delay 3 \

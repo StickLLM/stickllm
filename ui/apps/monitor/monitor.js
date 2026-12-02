@@ -446,11 +446,30 @@
     return art;
   }
 
+  let hasRendered = false;
+  let consecutiveErrors = 0;
+  let pollInFlight = false;
+  let pollTimer = null;
+
   function showError(text) {
     const board = document.getElementById("board");
     if (!board) return;
+    hasRendered = false;
     board.replaceChildren();
     board.appendChild(card({ title: "Status", lines: [{ text: text || "Could not read the stick." }] }));
+  }
+
+  function handleTransientError(text, fatal) {
+    consecutiveErrors += 1;
+    if (!fatal && hasRendered && consecutiveErrors < 3) {
+      const sl = document.getElementById("statusLine");
+      if (sl) {
+        const base = String(sl.textContent || "").replace(/\s*·\s*status delayed — retrying…$/i, "");
+        sl.textContent = (base ? base + " · " : "") + "status delayed — retrying…";
+      }
+      return;
+    }
+    showError(text);
   }
 
   function render(view) {
@@ -460,6 +479,8 @@
       showError(view && view.error);
       return;
     }
+    hasRendered = true;
+    consecutiveErrors = 0;
     (view.cards || []).forEach((item) => { if (item.spark) pushHistory(item.spark.key, item.spark.value); });
     board.replaceChildren();
     const sl = document.getElementById("statusLine");
@@ -468,8 +489,10 @@
   }
 
   async function tick() {
+    if (pollInFlight) return;
+    pollInFlight = true;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
       const r = await fetch("/api/system", { cache: "no-store", signal: ctrl.signal });
       const text = await r.text();
@@ -477,27 +500,36 @@
       if (text) {
         try { doc = JSON.parse(text); }
         catch (e) {
-          showError("Status response was not JSON (" + r.status + ").");
+          handleTransientError("Status response was not JSON (" + r.status + ").", false);
           return;
         }
       }
       if (!r.ok) {
-        showError(failureMessage(r.status, doc, null));
+        handleTransientError(failureMessage(r.status, doc, null), r.status === 401);
         return;
       }
       render(parseMonitor(doc));
     } catch (e) {
-      showError(failureMessage(0, null, e));
+      handleTransientError(failureMessage(0, null, e), false);
     } finally {
       clearTimeout(timer);
+      pollInFlight = false;
     }
+  }
+
+  function scheduleNext() {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      await tick();
+      scheduleNext();
+    }, POLL_MS);
   }
 
   function boot() {
     if (typeof document === "undefined" || !document.getElementById("board")) return;
     if (root_preview()) return;
-    tick();
-    setInterval(tick, POLL_MS);
+    tick().finally(scheduleNext);
   }
 
   // A static preview page sets window.STICKLLM_MONITOR_PREVIEW and calls render itself.
@@ -506,5 +538,5 @@
   }
 
   boot();
-  return { parseMonitor, failureMessage, gb, gpuLines, tempTone, loadTone, pushHistory, render, arcPath, size, netCards, signalTone, rate };
+  return { parseMonitor, failureMessage, gb, gpuLines, tempTone, loadTone, pushHistory, render, arcPath, size, netCards, signalTone, rate, tick };
 });
