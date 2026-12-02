@@ -155,6 +155,31 @@ _STRATA_ENGINE_HELPERS = frozenset(
         "README.txt",
     }
 )
+_STRATA_ENGINE_BIN_SKIP_SUFFIXES = (
+    ".tar.gz",
+    ".tgz",
+    ".tar.xz",
+    ".zip",
+    ".7z",
+    ".appimage",
+    ".sig",
+    ".json",
+    ".txt",
+    ".md",
+    ".sha256",
+    ".part",
+    ".tmp",
+)
+
+
+def _is_strata_engine_companion_bin(name: str) -> bool:
+    """True for companion executables like strata-vision or strata-split-2-sm86."""
+    if not name.startswith("strata-"):
+        return False
+    low = name.lower()
+    if low.endswith(_STRATA_ENGINE_BIN_SKIP_SUFFIXES) or low.endswith("setup.exe"):
+        return False
+    return bool(re.fullmatch(r"strata-[a-z0-9._-]+(\.exe)?", name))
 _PAYLOAD_SUFFIXES = (
     ".AppImage",
     ".tar.gz",
@@ -606,13 +631,14 @@ def select_strata_assets(
 ) -> dict[str, Any]:
     """Choose Strata AppImage/setup + CUDA engine (+ SHA256SUMS) from a release JSON."""
     assets = _asset_map(release)
+    non_sig = {k: v for k, v in assets.items() if not k.lower().endswith(".sig")}
     plat = (platform or "linux").lower()
     cuda_key = "cuda13" if "13" in (cuda or "cuda13") else "cuda12"
     picked: list[dict[str, Any]] = []
     blocked = ""
     if plat == "windows":
-        setup = _pick_named(assets, "windows", "setup.exe")
-        engine = _pick_named(assets, "strata-engine", "windows", cuda_key)
+        setup = _pick_named(non_sig, "windows", "setup.exe")
+        engine = _pick_named(non_sig, "strata-engine", "windows", cuda_key)
         if setup:
             picked.append(setup)
         if engine:
@@ -620,15 +646,15 @@ def select_strata_assets(
         if not setup:
             blocked = "Strata Windows setup.exe not found in release"
     else:
-        app = _pick_named(assets, "appimage")
+        app = _pick_named(non_sig, "appimage")
         if not app:
-            app = _pick_named(assets, "linux-x86_64.AppImage".lower())
+            app = _pick_named(non_sig, "linux-x86_64.AppImage".lower())
         # Prefer exact AppImage name pattern
-        for name, meta in assets.items():
+        for name, meta in non_sig.items():
             if name.endswith(".AppImage") and "linux" in name.lower() and "aarch64" not in name.lower():
                 app = meta
                 break
-        engine = _pick_named(assets, "strata-engine", "linux-x86_64", cuda_key)
+        engine = _pick_named(non_sig, "strata-engine", "linux-x86_64", cuda_key)
         if app:
             picked.append(app)
         if engine:
@@ -2186,25 +2212,107 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def find_strata_engine_pack(extracted_or_dest: str | Path) -> Path | None:
-    """Locate an extracted ``strata-engine-*`` folder (CUDA pack after tar -xzf)."""
-    root = Path(extracted_or_dest)
-    candidates: list[Path] = []
-    search = [root]
-    if (root / "extracted").is_dir():
-        search.append(root / "extracted")
-    for base in search:
+def _strata_pack_exe(folder: Path) -> Path | None:
+    for name in ("strata", "strata.exe"):
+        exe = folder / name
         try:
-            for p in base.iterdir():
-                if p.is_dir() and p.name.startswith("strata-engine"):
-                    if (p / "strata").is_file() or (p / "strata.exe").is_file():
-                        candidates.append(p)
+            if exe.is_file():
+                return exe
         except OSError:
             continue
+    return None
+
+
+def _extract_strata_engine_tar(eng_tar: Path, out_dir: Path) -> str:
+    """Extract a Strata engine .tar.gz into out_dir. Returns error string or ''."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if shutil.which("tar"):
+        proc = subprocess.run(
+            ["tar", "-xzf", str(eng_tar), "-C", str(out_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return ""
+        tar_err = (proc.stderr or proc.stdout or f"tar exit {proc.returncode}").strip()[:300]
+        try:
+            with open(eng_tar, "rb") as fh:
+                _extract_tar_gz_stream(fh, out_dir)
+            return ""
+        except Exception as exc:
+            return f"{tar_err}; py-tar: {exc}"[:300]
+    try:
+        with open(eng_tar, "rb") as fh:
+            _extract_tar_gz_stream(fh, out_dir)
+        return ""
+    except Exception as exc:
+        return str(exc)[:300]
+
+
+def find_strata_engine_pack(extracted_or_dest: str | Path) -> Path | None:
+    """Locate an extracted Strata CUDA engine pack (nested folder or flat root).
+
+    Older experimental packs (e.g. v0.2.23 noavx2) unpacked into a top-level
+    ``strata-engine-*`` folder, while standard upstream releases (v0.2.22,
+    v0.2.24+) unpack flat directly into ``extracted/`` beside ``squashfs-root/``.
+    """
+    root = Path(extracted_or_dest)
+    search: list[Path] = []
+    if (root / "extracted").is_dir():
+        search.append(root / "extracted")
+    search.append(root)
+
+    candidates: list[tuple[int, float, Path]] = []
+    seen: set[Path] = set()
+
+    def _add(folder: Path, priority: int) -> None:
+        if "squashfs-root" in folder.parts:
+            return
+        try:
+            key = folder.resolve()
+        except OSError:
+            key = folder
+        if key in seen:
+            return
+        exe = _strata_pack_exe(folder)
+        if exe is None:
+            return
+        seen.add(key)
+        try:
+            mtime = exe.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        candidates.append((priority, mtime, folder))
+
+    for base in search:
+        if not base.is_dir():
+            continue
+        try:
+            children = list(base.iterdir())
+        except OSError:
+            children = []
+        for p in children:
+            if not p.is_dir() or p.name == "squashfs-root" or p.name.startswith("."):
+                continue
+            if base == root and p.name == "extracted":
+                continue
+            if p.name.startswith("strata-engine"):
+                _add(p, 3)
+            else:
+                _add(p, 2)
+            try:
+                for sub in p.iterdir():
+                    if sub.is_dir() and sub.name != "squashfs-root" and not sub.name.startswith("."):
+                        _add(sub, 1)
+            except OSError:
+                pass
+        _add(base, 3 if base.name == "extracted" else 2)
+
     if not candidates:
         return None
-    candidates.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
-    return candidates[0]
+    candidates.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    return candidates[0][2]
 
 
 def install_strata_engine_into_components(
@@ -2222,45 +2330,77 @@ def install_strata_engine_into_components(
     Mirrors Strata ``local_engine.add_build`` (unsigned local package + pin).
     """
     dest_p = Path(dest)
-    extracted = dest_p / "extracted" if (dest_p / "extracted").is_dir() else dest_p
+    if (dest_p / "extracted").is_dir():
+        extracted = dest_p / "extracted"
+    elif dest_p.name == "extracted":
+        extracted = dest_p
+    elif any(dest_p.glob("strata-engine*.tar.gz")):
+        extracted = dest_p / "extracted"
+        extracted.mkdir(parents=True, exist_ok=True)
+    else:
+        extracted = dest_p
+
     pack = find_strata_engine_pack(extracted)
+    extract_err = ""
     if pack is None:
         # Try extracting any pending tarball once more.
         for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
-            subprocess.run(
-                ["tar", "-xzf", str(eng_tar), "-C", str(extracted)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            err = _extract_strata_engine_tar(eng_tar, extracted)
+            if err and not extract_err:
+                extract_err = err
         pack = find_strata_engine_pack(extracted)
     if pack is None:
+        msg = "Strata CUDA engine pack not found under extracted/"
+        if extract_err:
+            msg = f"{msg} ({extract_err})"
         return {
             "ok": False,
-            "error": "Strata CUDA engine pack not found under extracted/",
+            "error": msg,
             "dest": str(dest_p),
         }
 
-    exe = pack / "strata"
-    if not exe.is_file():
-        exe = pack / "strata.exe"
-    if not exe.is_file():
+    exe = _strata_pack_exe(pack)
+    if exe is None:
         return {"ok": False, "error": f"engine binary missing in {pack}"}
 
     build: dict[str, Any] = {}
     build_path = pack / "BUILD.json"
     if build_path.is_file():
         try:
-            build = json.loads(build_path.read_text(encoding="utf-8-sig"))
+            loaded = json.loads(build_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                build = loaded
         except (OSError, json.JSONDecodeError):
             build = {}
-    version = str(build.get("version") or "0.0.0").strip() or "0.0.0"
-    backend = str(build.get("backend") or "cuda").strip().lower() or "cuda"
-    archs = build.get("archs") or []
-    if isinstance(archs, str):
-        archs = [a for a in re.split(r"[;,\s]+", archs) if a]
-    if not isinstance(archs, list):
-        archs = []
+
+    upstream: dict[str, Any] = {}
+    upstream_path = pack / "engine-component.json"
+    if upstream_path.is_file():
+        try:
+            loaded = json.loads(upstream_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                upstream = loaded
+        except (OSError, json.JSONDecodeError):
+            upstream = {}
+
+    version = str(build.get("version") or upstream.get("version") or "0.0.0").strip() or "0.0.0"
+    backend = str(build.get("backend") or upstream.get("backend") or "cuda").strip().lower() or "cuda"
+    archs: list[str] = []
+    up_archs = upstream.get("archs")
+    if isinstance(up_archs, list) and up_archs:
+        archs = [str(a).strip() for a in up_archs if str(a).strip()]
+    else:
+        raw_archs = build.get("archs") or []
+        if isinstance(raw_archs, str):
+            raw_archs = [a for a in re.split(r"[;,\s]+", raw_archs) if a]
+        if isinstance(raw_archs, list):
+            for item in raw_archs:
+                tok = str(item).strip()
+                if not tok:
+                    continue
+                if tok.isdigit():
+                    tok = f"sm_{tok}"
+                archs.append(tok)
     platform = "linux-x86_64"
     folder_name = f"{version}-{platform}-{backend}-local"
 
@@ -2286,31 +2426,62 @@ def install_strata_engine_into_components(
     staging.mkdir(parents=True, exist_ok=True)
     try:
         files_meta: list[dict[str, Any]] = []
-        picked: list[Path] = [exe]
+        pack_root = pack.resolve()
+        picked: list[tuple[str, Path]] = []
+        seen_rel: set[str] = set()
+
+        def _add_file(src: Path, rel_str: str | None = None) -> None:
+            try:
+                resolved = src.resolve()
+                rel = Path(rel_str) if rel_str else resolved.relative_to(pack_root)
+                resolved.relative_to(pack_root)
+            except (OSError, ValueError):
+                return
+            rel_posix = rel.as_posix().lstrip("/")
+            if not rel_posix or rel_posix == "engine-component.json" or ".." in rel.parts:
+                return
+            if rel_posix in seen_rel or not src.is_file():
+                return
+            seen_rel.add(rel_posix)
+            picked.append((rel_posix, src))
+
+        _add_file(exe, exe.name)
+        for item in upstream.get("files") or []:
+            if not isinstance(item, dict):
+                continue
+            rel_raw = str(item.get("path") or "").strip().replace("\\", "/")
+            if not rel_raw or rel_raw.startswith("/") or ".." in Path(rel_raw).parts:
+                continue
+            _add_file(pack / rel_raw, rel_raw)
         try:
             for path in sorted(pack.iterdir()):
                 if path == exe or not path.is_file():
                     continue
-                if _STRATA_ENGINE_LIB_RE.match(path.name) or path.name in _STRATA_ENGINE_HELPERS:
-                    picked.append(path)
+                if (
+                    _STRATA_ENGINE_LIB_RE.match(path.name)
+                    or path.name in _STRATA_ENGINE_HELPERS
+                    or _is_strata_engine_companion_bin(path.name)
+                ):
+                    _add_file(path, path.name)
         except OSError as exc:
             return {"ok": False, "error": f"cannot read engine pack: {exc}"}
-        for src in picked:
-            dst = staging / src.name
+        for rel_posix, src in picked:
+            dst = staging / rel_posix
+            dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             try:
-                if src.name.startswith("strata"):
+                if src == exe or _is_strata_engine_companion_bin(src.name):
                     dst.chmod(dst.stat().st_mode | 0o111)
             except OSError:
                 pass
             files_meta.append(
                 {
-                    "path": src.name,
+                    "path": rel_posix,
                     "sha256": _sha256_file(dst),
                     "bytes": dst.stat().st_size,
                 }
             )
-        manifest = {
+        manifest: dict[str, Any] = {
             "schema_version": 2,
             "id": "strata-engine",
             "name": "strata-engine",
@@ -2319,7 +2490,8 @@ def install_strata_engine_into_components(
             "backend": backend,
             "archs": list(archs),
             "min_driver": {},
-            "build_id": "stickllm:" + str(build.get("commit") or build.get("source") or "pack"),
+            "build_id": "stickllm:"
+            + str(build.get("commit") or upstream.get("build_id") or build.get("source") or "pack"),
             "min_runtime": None,
             "entrypoint": exe.name,
             "files": files_meta,
@@ -2327,6 +2499,9 @@ def install_strata_engine_into_components(
             "local": True,
             "notes": "Installed by StickLLM from Experimental download (ISS-092)",
         }
+        variant = str(upstream.get("variant") or "").strip()
+        if variant:
+            manifest["variant"] = variant
         (staging / "engine-component.json").write_text(
             json.dumps(manifest, indent=1) + "\n", encoding="utf-8"
         )
@@ -2397,23 +2572,13 @@ def ensure_strata_extracted(dest: str | Path) -> dict[str, Any]:
                 "rc": proc.returncode,
             }
         for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
-            subprocess.run(
-                ["tar", "-xzf", str(eng_tar), "-C", str(out_dir)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            _extract_strata_engine_tar(eng_tar, out_dir)
         marker.write_text("ok\n", encoding="utf-8")
     else:
         # Re-extract CUDA pack if missing (partial prior extract).
         if find_strata_engine_pack(out_dir) is None:
             for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
-                subprocess.run(
-                    ["tar", "-xzf", str(eng_tar), "-C", str(out_dir)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                _extract_strata_engine_tar(eng_tar, out_dir)
 
     installed = install_strata_engine_into_components(dest_p)
     if not installed.get("ok"):

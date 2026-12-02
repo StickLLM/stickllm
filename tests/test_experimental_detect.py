@@ -670,3 +670,346 @@ def test_dismissed_failed_strata_download_stays_hidden():
         [failed["job_id"]],
     ) is False
 
+
+def _make_tar_gz(path: Path, entries: dict[str, bytes]) -> None:
+    import io
+    import tarfile
+
+    with tarfile.open(path, "w:gz") as tf:
+        for name, data in entries.items():
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            info.mode = 0o755 if name.rsplit("/", 1)[-1].startswith("strata") else 0o644
+            tf.addfile(info, io.BytesIO(data))
+
+
+def test_strata_v0224_asset_selection_skips_sig_files():
+    """Real v0.2.24 release includes .sig companions that must not be picked as payloads."""
+    m = _load()
+    release = {
+        "tag_name": "v0.2.24",
+        "html_url": "https://github.com/Niko1221/Strata/releases/tag/v0.2.24",
+        "assets": [
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.test/SHA256SUMS.txt", "size": 5241},
+            {"name": "Strata-0.2.24-linux-x86_64.AppImage.sig", "browser_download_url": "https://example.test/app.sig", "size": 428},
+            {"name": "Strata-0.2.24-linux-x86_64.AppImage", "browser_download_url": "https://example.test/app", "size": 289245688},
+            {"name": "strata-engine-0.1.72-linux-x86_64-cuda-cuda12.tar.gz.sig", "browser_download_url": "https://example.test/c12.sig", "size": 428},
+            {"name": "strata-engine-0.1.72-linux-x86_64-cuda-cuda12.tar.gz", "browser_download_url": "https://example.test/c12", "size": 822122546},
+            {"name": "strata-engine-0.1.72-linux-x86_64-cuda-cuda13.tar.gz", "browser_download_url": "https://example.test/c13", "size": 611878955},
+            {"name": "strata-inkling-0.1.72-linux-x86_64-cuda-cuda12.tar.gz", "browser_download_url": "https://example.test/ink12", "size": 663491122},
+        ],
+    }
+    plan = m.plan_engine_download("strata", release, platform="linux", driver_version="550.163.01")
+    assert not plan["blocked"]
+    assert plan["cuda"] == "cuda12"
+    names = [a["name"] for a in plan["assets"]]
+    assert "Strata-0.2.24-linux-x86_64.AppImage" in names
+    assert "strata-engine-0.1.72-linux-x86_64-cuda-cuda12.tar.gz" in names
+    assert "SHA256SUMS.txt" in names
+    assert not any(n.endswith(".sig") for n in names)
+
+
+def test_strata_flat_v0224_tarball_extract_and_set_default(tmp_path, monkeypatch):
+    """Real v0.2.24 flat strata-engine tarball (no top-level dir) extracts and installs cleanly."""
+    import subprocess
+
+    m = _load()
+    dest = tmp_path / "engines" / "strata" / "v0.2.24"
+    dest.mkdir(parents=True)
+    app = dest / "Strata-0.2.24-linux-x86_64.AppImage"
+    app.write_bytes(b"#!/bin/sh\n")
+
+    upstream_manifest = {
+        "schema_version": 2,
+        "id": "strata-engine",
+        "name": "strata-engine",
+        "version": "0.1.72",
+        "platform": "linux-x86_64",
+        "backend": "cuda",
+        "archs": ["sm_60", "sm_61", "sm_70", "sm_75", "sm_80", "sm_86", "sm_120", "sm_89", "compute_89"],
+        "min_driver": {"nvidia": "575.51"},
+        "build_id": "de049c2208cb+cuda12.9",
+        "entrypoint": "strata",
+        "files": [
+            {"path": "strata", "sha256": "0" * 64, "bytes": 8},
+            {"path": "BUILD.json", "sha256": "0" * 64, "bytes": 10},
+            {"path": "SYSTEM-LIBS.txt", "sha256": "0" * 64, "bytes": 4},
+            {"path": "libcublas.so.12", "sha256": "0" * 64, "bytes": 4},
+            {"path": "libcublasLt.so.12", "sha256": "0" * 64, "bytes": 4},
+            {"path": "libcudart.so.12", "sha256": "0" * 64, "bytes": 4},
+            {"path": "strata-vision", "sha256": "0" * 64, "bytes": 8},
+            {"path": "strata-split-2-sm86", "sha256": "0" * 64, "bytes": 8},
+        ],
+        "signature": {"alg": "ed25519", "key_id": "5d1bc23abbeffd0d", "value": "sig=="},
+        "variant": "cuda12",
+    }
+    build_json = {
+        "version": "0.1.72",
+        "source": "tools/packaging/build_cuda_linux.sh",
+        "archs": "60;61;70;75;80;86;120;89",
+        "cuda": "12.9",
+        "portable": True,
+        "vision_archs": "60;61;70;75;80;86;120;89",
+    }
+    tar_path = dest / "strata-engine-0.1.72-linux-x86_64-cuda-cuda12.tar.gz"
+    _make_tar_gz(
+        tar_path,
+        {
+            "BUILD.json": (json.dumps(build_json) + "\n").encode("utf-8"),
+            "engine-component.json": (json.dumps(upstream_manifest) + "\n").encode("utf-8"),
+            "SYSTEM-LIBS.txt": b"libc\n",
+            "libcublas.so.12": b"cubl",
+            "libcublasLt.so.12": b"cblt",
+            "libcudart.so.12": b"cdrt",
+            "strata": b"\x7fELFmain",
+            "strata-vision": b"\x7fELFvisn",
+            "strata-split-2-sm86": b"\x7fELFsplt",
+        },
+    )
+
+    real_run = subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and len(cmd) >= 2 and cmd[1] == "--appimage-extract":
+            cwd = Path(kwargs.get("cwd") or ".")
+            sq = cwd / "squashfs-root"
+            (sq / "usr" / "bin").mkdir(parents=True, exist_ok=True)
+            (sq / "AppRun").write_text("#!/bin/sh\n", encoding="utf-8")
+            (sq / "usr" / "bin" / "strata").write_bytes(b"not-the-engine")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    components = tmp_path / "components"
+    monkeypatch.setenv("STRATA_COMPONENTS_DIR", str(components))
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+
+    # 1. Fresh Set default path (extract AppImage + flat tarball + install into components).
+    ready = m.ensure_engine_ready("strata", dest)
+    assert ready["ok"] is True, ready
+    assert ready["already"] is False
+    comp_info = ready["components"]
+    assert comp_info["ok"] is True
+    assert comp_info["folder"] == "0.1.72-linux-x86_64-cuda-local"
+    final = Path(comp_info["path"])
+    assert (final / "strata").is_file()
+    assert (final / "strata-vision").is_file()
+    assert (final / "strata-split-2-sm86").is_file()
+    assert (final / "libcublas.so.12").is_file()
+    assert (final / "libcublasLt.so.12").is_file()
+    assert (final / "libcudart.so.12").is_file()
+    assert (final / "BUILD.json").is_file()
+    assert (final / "SYSTEM-LIBS.txt").is_file()
+    assert not (final / ".ok").exists()
+    assert not (final / "squashfs-root").exists()
+
+    manifest = json.loads((final / "engine-component.json").read_text(encoding="utf-8"))
+    assert manifest["local"] is True
+    assert manifest["signature"] is None
+    assert manifest["min_driver"] == {}
+    assert manifest["variant"] == "cuda12"
+    assert "sm_86" in manifest["archs"]
+    paths = {f["path"] for f in manifest["files"]}
+    assert {"strata", "strata-vision", "strata-split-2-sm86", "libcublas.so.12", "BUILD.json"} <= paths
+    assert "engine-component.json" not in paths
+
+    state = json.loads((components / ".updates" / "state.json").read_text(encoding="utf-8"))
+    assert state["engine"]["pinned"] == "0.1.72-linux-x86_64-cuda-local"
+    assert state["engine"]["active"] == "0.1.72-linux-x86_64-cuda-local"
+
+    # 2. Idempotent re-Set-default when already extracted (e.g. retrying after hotfix).
+    comp2 = tmp_path / "components-retry"
+    monkeypatch.setenv("STRATA_COMPONENTS_DIR", str(comp2))
+    again = m.ensure_engine_ready("strata", dest)
+    assert again["ok"] is True, again
+    assert again["already"] is True
+    assert Path(again["components"]["path"]).is_relative_to(comp2)
+    assert (Path(again["components"]["path"]) / "strata-vision").is_file()
+
+
+def test_strata_flat_pack_without_upstream_manifest_normalizes_archs(tmp_path):
+    """Flat pack with only BUILD.json normalizes bare numeric archs and copies strata-* helpers."""
+    m = _load()
+    dest = tmp_path / "strata" / "v0.2.24"
+    extracted = dest / "extracted"
+    (extracted / "squashfs-root" / "usr" / "bin").mkdir(parents=True)
+    # Must never match a binary inside squashfs-root.
+    (extracted / "squashfs-root" / "strata").write_bytes(b"wrong")
+    assert m.find_strata_engine_pack(dest) is None
+
+    (extracted / "strata").write_bytes(b"\x7fELF")
+    (extracted / "strata-vision").write_bytes(b"\x7fELFvis")
+    (extracted / "libcudart.so.12").write_bytes(b"rt")
+    (extracted / "BUILD.json").write_text(
+        json.dumps({"version": "0.1.72", "archs": "60;86;89", "source": "build_cuda_linux.sh"}) + "\n",
+        encoding="utf-8",
+    )
+    (extracted / ".ok").write_text("ok\n", encoding="utf-8")
+
+    assert m.find_strata_engine_pack(dest) == extracted
+    comp = tmp_path / "components"
+    out = m.install_strata_engine_into_components(dest, components_dir=comp)
+    assert out["ok"] is True, out
+    final = Path(out["path"])
+    assert (final / "strata").is_file()
+    assert (final / "strata-vision").is_file()
+    manifest = json.loads((final / "engine-component.json").read_text(encoding="utf-8"))
+    assert manifest["archs"] == ["sm_60", "sm_86", "sm_89"]
+
+
+def test_strata_experimental_download_and_serve_plan_end_to_end(tmp_path, monkeypatch):
+    """Download CLI + Set-default extract + stickllm-experimental-serve --print on flat v0.2.24 layout."""
+    import hashlib
+    import http.server
+    import subprocess
+    import threading
+
+    m = _load()
+    srv_dir = tmp_path / "remote"
+    srv_dir.mkdir()
+    app_bytes = b"#!/bin/sh\n# fake AppImage\n"
+    (srv_dir / "Strata-0.2.24-linux-x86_64.AppImage").write_bytes(app_bytes)
+
+    tar_file = srv_dir / "strata-engine-0.1.72-linux-x86_64-cuda-cuda12.tar.gz"
+    _make_tar_gz(
+        tar_file,
+        {
+            "BUILD.json": b'{"version":"0.1.72","archs":"86;89","cuda":"12.9"}\n',
+            "SYSTEM-LIBS.txt": b"libc\n",
+            "libcudart.so.12": b"cdrt",
+            "strata": b"\x7fELFmain",
+            "strata-vision": b"\x7fELFvis",
+        },
+    )
+    tar_bytes = tar_file.read_bytes()
+    sha_text = (
+        f"{hashlib.sha256(app_bytes).hexdigest()}  Strata-0.2.24-linux-x86_64.AppImage\n"
+        f"{hashlib.sha256(tar_bytes).hexdigest()}  strata-engine-0.1.72-linux-x86_64-cuda-cuda12.tar.gz\n"
+    )
+    (srv_dir / "SHA256SUMS.txt").write_text(sha_text, encoding="utf-8")
+
+    class _Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=str(srv_dir), **kw)
+
+        def log_message(self, *a, **kw):
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        release_json = tmp_path / "release.json"
+        release_json.write_text(
+            json.dumps(
+                {
+                    "tag_name": "v0.2.24",
+                    "html_url": f"{base_url}/v0.2.24",
+                    "assets": [
+                        {
+                            "name": "Strata-0.2.24-linux-x86_64.AppImage",
+                            "browser_download_url": f"{base_url}/Strata-0.2.24-linux-x86_64.AppImage",
+                            "size": len(app_bytes),
+                        },
+                        {
+                            "name": "strata-engine-0.1.72-linux-x86_64-cuda-cuda12.tar.gz",
+                            "browser_download_url": f"{base_url}/strata-engine-0.1.72-linux-x86_64-cuda-cuda12.tar.gz",
+                            "size": len(tar_bytes),
+                        },
+                        {
+                            "name": "SHA256SUMS.txt",
+                            "browser_download_url": f"{base_url}/SHA256SUMS.txt",
+                            "size": len(sha_text.encode("utf-8")),
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        engines_root = tmp_path / "engines"
+        run_dir = tmp_path / "run"
+        monkeypatch.setenv("STICKLLM_EXPERIMENTAL_LIB", str(MOD))
+        monkeypatch.setenv("STICKLLM_EXPERIMENTAL_ENGINES", str(engines_root))
+        monkeypatch.setenv("STICKLLM_RUN", str(run_dir))
+
+        import importlib.machinery
+
+        dl_bin = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-experimental-engine"
+        spec = importlib.util.spec_from_file_location(
+            "stickllm_exp_dl",
+            dl_bin,
+            loader=importlib.machinery.SourceFileLoader("stickllm_exp_dl", str(dl_bin)),
+        )
+        dl_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dl_mod)
+        rc = dl_mod.main(
+            [
+                "--i-understand",
+                "--engine",
+                "strata",
+                "--cuda",
+                "cuda12",
+                "--release-json",
+                str(release_json),
+            ]
+        )
+        assert rc == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    found = m.scan_installed_engines(engines_root)
+    assert "strata" in found and found["strata"]["tag"] == "v0.2.24"
+    dest = Path(found["strata"]["dest"])
+
+    # Simulate AppImage extract + run real Set-default extraction & component install.
+    real_run = subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and len(cmd) >= 2 and cmd[1] == "--appimage-extract":
+            cwd = Path(kwargs.get("cwd") or ".")
+            sq = cwd / "squashfs-root"
+            sq.mkdir(parents=True, exist_ok=True)
+            (sq / "AppRun").write_text("#!/bin/sh\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return real_run(cmd, *args, **kwargs)
+
+    components = tmp_path / "components"
+    monkeypatch.setenv("STRATA_COMPONENTS_DIR", str(components))
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+
+    ready = m.ensure_engine_ready("strata", dest)
+    assert ready["ok"] is True, ready
+
+    # Now verify stickllm-experimental-serve --print resolves Strata cleanly.
+    active_file = tmp_path / "active-engine.json"
+    monkeypatch.setattr(m, "ACTIVE_ENGINE_PATH", active_file)
+    monkeypatch.setenv("STICKLLM_ACTIVE_ENGINE_FILE", str(active_file))
+    m.write_active_engine(
+        {
+            "engine": "strata",
+            "tag": "v0.2.24",
+            "dest": str(dest),
+            "root": ready["root"],
+            "model_dir": str(tmp_path / "strata-models"),
+        }
+    )
+    import importlib.machinery
+
+    serve_bin = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-experimental-serve"
+    spec_s = importlib.util.spec_from_file_location(
+        "stickllm_exp_serve",
+        serve_bin,
+        loader=importlib.machinery.SourceFileLoader("stickllm_exp_serve", str(serve_bin)),
+    )
+    serve_mod = importlib.util.module_from_spec(spec_s)
+    spec_s.loader.exec_module(serve_mod)
+    plan = serve_mod._plan(m)
+    assert plan["ok"] is True, plan
+    assert plan["engine"] == "strata"
+    assert plan["argv"][0].endswith("AppRun")
+    assert Path(plan["components_dir"]) == components
+
+
