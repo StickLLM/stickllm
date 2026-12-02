@@ -23,7 +23,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-01 |
 | **Mode** | Local / Term / Server / all |
 | **Severity** | MEDIUM (diagnosability: Wi-Fi/Ethernet drops and stalls were invisible in the monitor while debugging ISS-102) |
-| **Status** | Open — In tree → bake v0.8.10 (lab hotfix to @ 10.0.0.165 pending SSH credential) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed on @ 10.0.0.165 2026-12-01 (`/api/system` `network` verified: wlp41s0 up, -54 dBm, 80% quality; enp42s0 no carrier). Reboot resets the lab copy. |
 | **Summary** | System monitor showed CPU / memory / GPU / disk / model but nothing about the network, so link drops, weak Wi-Fi, or a dead Ethernet port could not be seen. |
 | **Fix** | `stickllm_system.network_block()` adds a `network` section to `/api/system`: per interface (skips lo/docker/veth/virtual) kind (Wi-Fi/Ethernet), operstate/carrier, default-route flag, IPv4, SSID (if `iwgetid`), Wi-Fi link quality + dBm from `/proc/net/wireless`, Ethernet speed, rx/tx throughput (bytes/s from `/sys/class/net/*/statistics` deltas), totals, errors, drops. `ui/apps/monitor/monitor.js` renders one tile per interface (signal gauge, state, IP, down/up rate, errors/dropped, 60 s throughput sparkline). Tests: `tests/test_monitor_network_103.py`. |
 | **Notes** | Read-only; never touches NetworkManager or radios. First sample has no rate (shows —). |
