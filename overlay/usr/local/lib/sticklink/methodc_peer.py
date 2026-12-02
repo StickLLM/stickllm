@@ -712,7 +712,13 @@ class LocalA0Bridge:
     def cookie_header(self) -> str:
         return "; ".join(f"{c.name}={c.value}" for c in self.jar)
 
-    def request(self, method: str, path: str, headers: dict | None = None, body: bytes | None = None) -> dict:
+    def _build_request(
+        self,
+        method: str,
+        path: str,
+        headers: dict | None = None,
+        body: bytes | None = None,
+    ) -> urllib.request.Request:
         # Defense in depth: never leave loopback.
         if urlparse(self.origin).hostname not in ("127.0.0.1", "localhost", "::1"):
             raise RuntimeError("A0 bridge origin escaped loopback")
@@ -745,21 +751,67 @@ class LocalA0Bridge:
         cookie = self.cookie_header()
         if cookie:
             hdrs["Cookie"] = cookie
-        req = urllib.request.Request(url, data=body, method=method.upper(), headers=hdrs)
+        return urllib.request.Request(url, data=body, method=method.upper(), headers=hdrs)
+
+    @staticmethod
+    def _timeout_for(path: str) -> int:
+        # Downloads and Direct Chat generations need a longer read timeout.
+        path_l = str(path or "").lower()
+        path_only = path_l.split("?", 1)[0]
+        if (
+            "download_work_dir_file" in path_l
+            or "/api/files/read" in path_l
+            or path_only == "/api/chat"
+        ):
+            return 300
+        return 60
+
+    def request(self, method: str, path: str, headers: dict | None = None, body: bytes | None = None) -> dict:
+        req = self._build_request(method, path, headers, body)
         try:
-            # Downloads (A0 work-dir + StickLLM /api/files/read) need a longer read timeout.
-            path_l = str(path or "").lower()
-            timeout = (
-                300
-                if ("download_work_dir_file" in path_l or "/api/files/read" in path_l)
-                else 60
-            )
-            with self.opener.open(req, timeout=timeout) as r:
+            with self.opener.open(req, timeout=self._timeout_for(path)) as r:
                 raw, status, resp_headers = r.read(), r.status, r.headers
         except urllib.error.HTTPError as e:
             raw, status, resp_headers = e.read(), e.code, e.headers
         out_headers = {k.lower(): v for k, v in resp_headers.items()}
         return {"status": status, "headers": out_headers, "body_b64": b64u(raw), "cookies": self.cookie_header()}
+
+    def open_stream(
+        self,
+        method: str,
+        path: str,
+        headers: dict | None = None,
+        body: bytes | None = None,
+        timeout: int = 300,
+    ) -> dict:
+        """Open an upstream HTTP request without buffering text/event-stream responses.
+
+        Returns {"status", "headers", "stream": response | None, "body": bytes}.
+        When "stream" is not None, the caller owns closing it.
+        """
+        req = self._build_request(method, path, headers, body)
+        try:
+            r = self.opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            out_headers = {k.lower(): v for k, v in e.headers.items()}
+            try:
+                e.close()
+            except Exception:
+                pass
+            return {"status": int(e.code), "headers": out_headers, "stream": None, "body": raw}
+        out_headers = {k.lower(): v for k, v in r.headers.items()}
+        ct = str(out_headers.get("content-type") or "").lower()
+        if int(r.status) == 200 and "text/event-stream" in ct:
+            return {"status": int(r.status), "headers": out_headers, "stream": r, "body": b""}
+        try:
+            raw = r.read()
+        finally:
+            try:
+                r.close()
+            except Exception:
+                pass
+        return {"status": int(r.status), "headers": out_headers, "stream": None, "body": raw}
 
 
 def publish_remint_status(status: str, **extra) -> None:
@@ -2228,6 +2280,10 @@ async def run_one_session(a0_https: str) -> None:
                             }
                         )
         finally:
+            try:
+                mux.close()
+            except Exception:
+                pass
             dc_task.cancel()
             sig_task.cancel()
             for task in (dc_task, sig_task):

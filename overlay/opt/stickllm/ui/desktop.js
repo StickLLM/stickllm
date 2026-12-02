@@ -28,11 +28,14 @@
     monitor: { title: "System monitor", w: 760, h: 540 },
   };
   const CHAT = "chat";
+  const DIRECT_CHAT = "directchat";
   // StickLLM's own apps (0.5.6). Settings, Models and the App Store mount the
   // existing panels from index.html; Agent and catalog apps are iframes.
   const SYS = {
     // 0.6.5: one Agent Zero window (legacy StickLLM Chat chrome + icon retired).
     chat: { title: "Agent Zero", w: 1180, h: 800 },
+    // ISS-078 / CW1: plain local-model chat separate from Agent Zero / Work mode.
+    directchat: { title: "Direct Chat", w: 960, h: 720 },
     browser: { title: "Browser", w: 1180, h: 780 },
     // 0.8.3: real Linux terminal on the stick screen; tracked on the StickLLM
     // taskbar like Browser (minimise / restore via stickllm-control).
@@ -44,6 +47,7 @@
   };
   const GLYPH = {
     // agent: use agent-zero.png via iconFor() — not this SVG robot.
+    directchat: '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 01-8.5 8.5 8.6 8.6 0 01-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1116.1-3.8z"/></svg>',
     browser: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>',
     terminal: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>',
     store: '<svg viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 016 0v2"/></svg>',
@@ -71,7 +75,8 @@
   }
   function appOrder() {
     const front = isLocal() ? FRONT : FRONT.filter((id) => id !== "terminal");
-    return front.concat(Object.keys(APPS), catalog.map((a) => a.id), BACK);
+    const withDirect = front.slice(0, 1).concat([DIRECT_CHAT], front.slice(1));
+    return withDirect.concat(Object.keys(APPS), catalog.map((a) => a.id), BACK);
   }
   function hideTerminalOffStick() {
     document.querySelectorAll('a.deskIcon[data-starter="terminal"]').forEach((a) => {
@@ -437,10 +442,11 @@
     const mode = el("div", "trayMode");
     mode.id = "trayMode";
     mode.setAttribute("role", "radiogroup");
-    mode.setAttribute("aria-label", "Storage mode");
+    mode.setAttribute("aria-label", "Session mode");
     mode.innerHTML =
       '<button type="button" role="radio" data-tmode="ephemeral"><svg viewBox="0 0 24 24"><path d="M12 3c3 4 6 7 6 11a6 6 0 01-12 0c0-4 3-7 6-11z"/></svg><span>Ephemeral</span></button>' +
-      '<button type="button" role="radio" data-tmode="vault"><span class="tmLock"></span><span>Vault</span></button>';
+      '<button type="button" role="radio" data-tmode="vault"><span class="tmLock"></span><span>Vault</span></button>' +
+      '<button type="button" role="radio" data-tmode="public"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg><span>Public</span></button>';
     mode.addEventListener("click", (e) => {
       const b = e.target.closest("[data-tmode]");
       if (!b) return;
@@ -516,7 +522,7 @@
   // ---------- vault popover (taskbar) ----------
   function curMode() {
     const api = appApi();
-    if (api.sessionMode) return api.sessionMode() === "vault" ? "vault" : "ephemeral";
+    if (api.sessionMode) { const sm = api.sessionMode(); return sm === "vault" || sm === "public" ? sm : "ephemeral"; }
     const b = $(".modeSeg [data-mode].on");
     return b ? b.dataset.mode : "ephemeral";
   }
@@ -738,6 +744,7 @@
       vb.title = v === "open" ? (m === "vault" ? "Vault mode: chats are saved encrypted (click to lock or manage)" : "Vault unlocked \u2014 click to save chats in the vault")
         : v === "none" ? "No vault yet \u2014 click to set one up" : "Vault locked \u2014 click to unlock";
       tm.querySelector('[data-tmode="ephemeral"]').title = "Ephemeral: nothing is written to disk; chats are gone at reboot";
+      tm.querySelector('[data-tmode="public"]').title = m === "public" ? "Public: cloud providers may receive messages you send (fresh chat)" : "Public: switch to a fresh chat that may use your cloud key";
     }
     const tb = $("#trayModel");
     if (tb) {
@@ -1058,7 +1065,7 @@
   }
   function needsLanPair(id) {
     if (isLocal()) return false;
-    if (id === CHAT || id === "agent") return true;
+    if (id === CHAT || id === "agent" || id === DIRECT_CHAT) return true;
     if (has(APPS, id)) return true;
     if (catalogApp(id)) return true;
     return false;
@@ -1157,6 +1164,23 @@
           else renderAgentPanel(ag);
         })
         .catch(() => {});
+      return w;
+    }
+    if (id === DIRECT_CHAT) {
+      // ISS-078 / CW1: plain local-model chat — independent of Agent Zero and
+      // works even when the vault is locked (Ephemeral/Public) or A0 is stopped.
+      const appEl = $("#app");
+      if (!appEl) return null;
+      if (!ui.sideObs) chatSidebar();
+      const w = wm.open(mountSpec(DIRECT_CHAT, appEl));
+      try {
+        if (api.sessionMode && api.sessionMode() === "vault" && api.vaultOpen && api.vaultOpen() && api.loadVaultChats) {
+          api.loadVaultChats().catch(() => {});
+        } else if (api.renderConvs) {
+          api.renderConvs();
+        }
+      } catch (_) {}
+      setTimeout(() => { try { const box = $("#input"); if (box) box.focus(); } catch (_) {} }, 20);
       return w;
     }
     if (id === "settings") {
@@ -1366,23 +1390,24 @@
     const vaultOpen = !!(api.vaultOpen && api.vaultOpen()) || !!ag.vaultUnlocked;
     const st = String(ag.status || "");
     // Prefer live vault chrome over a stale agent status after create/unlock.
-    // ISS-076: vault lock does not block A0. ISS-074: settings_missing is honest.
-    const settingsGap = st === "settings_missing" || (vaultOpen && !ag.settingsMounted && ag.settingsMounted !== undefined);
-    const working = !settingsGap && (st === "installing" || st === "starting"
+    const needsUnlock = !vaultOpen;
+    const settingsGap = vaultOpen && st === "settings_missing";
+    const working = !needsUnlock && !settingsGap && (st === "installing" || st === "starting" || st === "locked"
       || (ag.installed && !ag.running && st !== "error" && st !== "pull_failed" && st !== "stopped")
       || openA0Busy);
     const pct = Number.isFinite(Number(ag.progress)) && ag.progress !== null && ag.progress !== "" ? Math.max(0, Math.min(99, Math.round(Number(ag.progress)))) : null;
     let line;
-    if (settingsGap) line = ag.message || "USB settings still locked — unlock the vault again (settings may be on the DATA stick).";
+    if (needsUnlock) line = "Unlock the vault to use Agent Zero.";
+    else if (settingsGap) line = ag.message || "USB settings still locked — unlock the vault again.";
     else if (openA0Busy) {
       line = ag.running
         ? "Agent Zero is running — opening…"
         : (ag.message || (ag.step ? "Starting… step " + ag.step + " of " + (ag.steps || 6) : "Starting Agent Zero…"));
     }
-    else if (working) line = ag.message || (ag.step ? "Starting… step " + ag.step + " of " + (ag.steps || 6) : "Starting Agent Zero…");
+    else if (st === "locked" || working) line = ag.message || (ag.step ? "Starting… step " + ag.step + " of " + (ag.steps || 6) : "Starting Agent Zero…");
     else if (st === "error" || st === "pull_failed") line = ag.message || "Agent Zero did not start.";
     else if (!ag.installed && !ag.preinstalled) line = ag.state && ag.state !== "Not installed" ? ag.state : "Agent Zero is not installed yet.";
-    else if (ag.running) line = vaultOpen ? "Agent Zero is ready." : "Agent Zero is ready (ephemeral — vault locked).";
+    else if (ag.running) line = "Agent Zero is ready.";
     else line = ag.message || ag.state || "Agent Zero is installed — open to start.";
     p.querySelector(".apState").textContent = line;
     const bar = p.querySelector(".apBar");
@@ -1396,13 +1421,14 @@
     const retry = p.querySelector(".apRetry");
     const store = p.querySelector(".apStore");
     if (inst) {
-      if (settingsGap) {
+      if (needsUnlock || settingsGap) {
+        // 0.6.7: stale Install/Open/Retry while locked confused first-boot.
         openA0Busy = false;
         inst.hidden = false;
         inst.disabled = false;
         inst.classList.remove("busy");
         inst.dataset.mode = "unlock";
-        inst.textContent = "Unlock settings";
+        inst.textContent = "Unlock vault";
       } else if (openA0Busy) {
         // Keep Starting… while Open is in flight — status polls must not
         // re-enable the button (that caused mash-click restarts).

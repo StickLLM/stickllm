@@ -28,11 +28,14 @@
     monitor: { title: "System monitor", w: 760, h: 540 },
   };
   const CHAT = "chat";
+  const DIRECT_CHAT = "directchat";
   // StickLLM's own apps (0.5.6). Settings, Models and the App Store mount the
   // existing panels from index.html; Agent and catalog apps are iframes.
   const SYS = {
     // 0.6.5: one Agent Zero window (legacy StickLLM Chat chrome + icon retired).
     chat: { title: "Agent Zero", w: 1180, h: 800 },
+    // ISS-078 / CW1: plain local-model chat separate from Agent Zero / Work mode.
+    directchat: { title: "Direct Chat", w: 960, h: 720 },
     browser: { title: "Browser", w: 1180, h: 780 },
     // 0.8.3: real Linux terminal on the stick screen; tracked on the StickLLM
     // taskbar like Browser (minimise / restore via stickllm-control).
@@ -44,6 +47,7 @@
   };
   const GLYPH = {
     // agent: use agent-zero.png via iconFor() — not this SVG robot.
+    directchat: '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 01-8.5 8.5 8.6 8.6 0 01-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1116.1-3.8z"/></svg>',
     browser: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>',
     terminal: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>',
     store: '<svg viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 016 0v2"/></svg>',
@@ -71,7 +75,8 @@
   }
   function appOrder() {
     const front = isLocal() ? FRONT : FRONT.filter((id) => id !== "terminal");
-    return front.concat(Object.keys(APPS), catalog.map((a) => a.id), BACK);
+    const withDirect = front.slice(0, 1).concat([DIRECT_CHAT], front.slice(1));
+    return withDirect.concat(Object.keys(APPS), catalog.map((a) => a.id), BACK);
   }
   function hideTerminalOffStick() {
     document.querySelectorAll('a.deskIcon[data-starter="terminal"]').forEach((a) => {
@@ -1060,7 +1065,7 @@
   }
   function needsLanPair(id) {
     if (isLocal()) return false;
-    if (id === CHAT || id === "agent") return true;
+    if (id === CHAT || id === "agent" || id === DIRECT_CHAT) return true;
     if (has(APPS, id)) return true;
     if (catalogApp(id)) return true;
     return false;
@@ -1159,6 +1164,23 @@
           else renderAgentPanel(ag);
         })
         .catch(() => {});
+      return w;
+    }
+    if (id === DIRECT_CHAT) {
+      // ISS-078 / CW1: plain local-model chat — independent of Agent Zero and
+      // works even when the vault is locked (Ephemeral/Public) or A0 is stopped.
+      const appEl = $("#app");
+      if (!appEl) return null;
+      if (!ui.sideObs) chatSidebar();
+      const w = wm.open(mountSpec(DIRECT_CHAT, appEl));
+      try {
+        if (api.sessionMode && api.sessionMode() === "vault" && api.vaultOpen && api.vaultOpen() && api.loadVaultChats) {
+          api.loadVaultChats().catch(() => {});
+        } else if (api.renderConvs) {
+          api.renderConvs();
+        }
+      } catch (_) {}
+      setTimeout(() => { try { const box = $("#input"); if (box) box.focus(); } catch (_) {} }, 20);
       return w;
     }
     if (id === "settings") {

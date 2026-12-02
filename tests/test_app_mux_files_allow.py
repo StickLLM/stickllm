@@ -20,4 +20,11 @@ def test_api_files_paths_allowed():
 def test_unrelated_api_still_denied():
     # Broad /api/* is not open — only the allowlisted prefixes.
     assert not path_allowed("/api/system")
-    assert not path_allowed("/api/chat")
+    assert not path_allowed("/api/cloud-config")
+    assert not path_allowed("/api/control")
+    # Direct Chat routes are allowlisted for StickApp (ISS-078 / CW1).
+    assert path_allowed("/api/chat")
+    assert path_allowed("/api/chat/stop")
+    assert path_allowed("/api/chat/status")
+    assert path_allowed("/api/chats")
+    assert path_allowed("/api/chat-store")

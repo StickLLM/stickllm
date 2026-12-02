@@ -3034,6 +3034,73 @@ def chats_available() -> tuple[bool, str]:
     return True, ""
 
 
+_DIRECT_CHAT_LOCAL_PROVIDERS = frozenset(
+    {"", "local", "llama", "llama_cpp", "llama.cpp", "ninfer", "ninfer-all", "strata", "stickllm"}
+)
+
+
+def _direct_chat_session_meta() -> dict:
+    mode = get_session_mode()
+    vault_doc = vault_health()
+    if mode == "vault" and not vault_doc.get("mounted"):
+        mode = "ephemeral"
+    chats_ok, _ = chats_available()
+    return {
+        "mode": mode,
+        "provider": "local",
+        "cloud_allowed": mode == "public",
+        "history_saved": bool(mode == "vault" and chats_ok),
+    }
+
+
+def _direct_chat_cloud_rejected(req: dict) -> dict | None:
+    """Block explicit cloud routing requests outside Public mode."""
+    if not isinstance(req, dict):
+        return None
+    want_cloud = bool(req.get("cloud") is True)
+    prov = str(req.get("provider") or "").strip().lower()
+    if not want_cloud and prov in _DIRECT_CHAT_LOCAL_PROVIDERS:
+        return None
+    mode = get_session_mode()
+    if mode != "public":
+        return {
+            "ok": False,
+            "error": "cloud_blocked_in_mode",
+            "mode": mode,
+            "message": "Cloud providers are blocked outside Public mode. Direct Chat uses the local model on this stick.",
+        }
+    return None
+
+
+def direct_chat_status() -> dict:
+    """Safe Direct Chat readiness/model/session status (no secrets, no Agent Zero dependency)."""
+    llama_ok = False
+    try:
+        llama = http_json(LLAMA + "/health", timeout=3)
+        st = str(llama.get("status") or "").lower()
+        llama_ok = st in ("ok", "healthy") and not llama.get("error")
+    except Exception:
+        llama_ok = False
+    engine = _active_experimental_engine()
+    model_name, model_path, model_id, _ = resolve_model()
+    sess = _direct_chat_session_meta()
+    vault_doc = vault_health()
+    return {
+        "ok": True,
+        "ready": bool(llama_ok),
+        "llama_ok": bool(llama_ok),
+        "engine": engine,
+        "model": model_name or model_id or (Path(model_path).name if model_path else ""),
+        "model_id": model_id,
+        "session_mode": sess["mode"],
+        "cloud_allowed": sess["cloud_allowed"],
+        "provider": "local",
+        "history_saved": sess["history_saved"],
+        "vault_unlocked": bool(vault_doc.get("mounted")),
+        "busy": bool(_CHAT_GATE.locked()),
+    }
+
+
 def _chat_sync_bg() -> None:
     """Optional USB<->SSD sync (bug B10), off the request thread."""
     info = chat_store_info()
@@ -6500,6 +6567,13 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/web-mode":
             self._json(200, web_mode_info())
             return
+        if path == "/api/chat/status":
+            doc, ok = self._auth()
+            if doc.get("require_pair") and not ok:
+                self._json(401, {"error": "pair_required"})
+                return
+            self._json(200, direct_chat_status())
+            return
         if path == "/api/chats":
             doc, ok = self._auth()
             if doc.get("require_pair") and not ok:
@@ -7187,7 +7261,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/chats":
-            if not stickllm_ui_client(self.headers):
+            if not (self._is_loopback() or stickllm_ui_client(self.headers)):
                 self._json(403, {"error": "ui_only"})
                 return
             doc, ok = self._auth()
@@ -7677,6 +7751,11 @@ class Handler(SimpleHTTPRequestHandler):
             )
             return
 
+        denied = _direct_chat_cloud_rejected(req)
+        if denied:
+            self._json(403, denied)
+            return
+
         chat_epoch = LLAMA_CANCEL.enter()
         try:
             self._finish_chat(req, messages_in=req.get("messages") or [], chat_epoch=chat_epoch)
@@ -7759,7 +7838,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.flush()
             headers_sent = True
-            meta: dict = {"stickllm_web": {"used": bool(hits), "results": hits or []}}
+            meta: dict = {
+                "stickllm_web": {"used": bool(hits), "results": hits or []},
+                "stickllm_session": _direct_chat_session_meta(),
+            }
             if attach_meta.get("used"):
                 meta["stickllm_attachments"] = {
                     "truncated": bool(attach_meta.get("truncated")),
@@ -7934,6 +8016,7 @@ class Handler(SimpleHTTPRequestHandler):
                     data["stickllm_web"] = {"used": True, "results": hits}
                 else:
                     data["stickllm_web"] = {"used": False, "results": []}
+                data["stickllm_session"] = _direct_chat_session_meta()
                 if attach_meta.get("used"):
                     data["stickllm_attachments"] = {
                         "truncated": bool(attach_meta.get("truncated")),
