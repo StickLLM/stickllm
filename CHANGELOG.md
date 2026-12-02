@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.10)
 
+- **Failed Strata downloads can be deleted from the queue (ISS-109 / SG5).** A finished Inkling error stayed in the queue because Strata kept the job and Delete only cancelled a job that was still running.
 - **Inkling download no longer unloads the loaded model (ISS-108 / SG4).** StickLLM refuses the download when the Inkling engine pack is not installed, instead of asking Strata to stop the model that is already running.
 - **System monitor Strata tok/s (ISS-107 / SM2).** The 60 s spark reads Strata’s JSON `live.tok_s` instead of staying at peak 0 tok/s.
 - **System monitor Strata service (ISS-106 / SM1).** The model card reads the engine that is actually serving :8080. Strata no longer shows “Service inactive” from the parked llama.cpp unit.

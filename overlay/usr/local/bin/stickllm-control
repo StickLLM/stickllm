@@ -7424,6 +7424,72 @@ def queue_start(mid: str) -> dict:
         return _queue_start(mid)
 
 
+def _strata_dismissed_job_ids() -> set[str]:
+    raw = read_json(RUN / "strata-queue-dismissed.json")
+    ids = raw.get("ids") if isinstance(raw, dict) else []
+    if not isinstance(ids, list):
+        return set()
+    return {str(x) for x in ids if x}
+
+
+def _strata_dismiss_jobs(job_ids: list[str]) -> None:
+    cur = _strata_dismissed_job_ids()
+    cur.update(str(x) for x in job_ids if x)
+    if not cur:
+        return
+    kept = sorted(cur)[-40:]
+    try:
+        (RUN / "strata-queue-dismissed.json").write_text(
+            json.dumps({"ids": kept}) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _strata_queue_remove(mid: str) -> dict:
+    """Cancel a running Strata download, or dismiss a finished failed one.
+
+    Failed installs stay in the host job list, so status kept putting Inkling
+    back in the queue after Delete (ISS-109).
+    """
+    mid = str(mid or "").strip()
+    mod = _experimental_mod()
+    job_ids: list[str] = []
+    running = ""
+    if mod is not None and hasattr(mod, "strata_host_native"):
+        nat = mod.strata_host_native(timeout=3.0)
+        if isinstance(nat, dict) and hasattr(mod, "strata_download_progress"):
+            sdl = mod.strata_download_progress(nat) or {}
+            if str(sdl.get("id") or "") == mid and sdl.get("job_id"):
+                job_ids.append(str(sdl["job_id"]))
+                if str(sdl.get("state") or "") == "downloading":
+                    running = str(sdl["job_id"])
+            for job in nat.get("jobs") or []:
+                if not isinstance(job, dict) or str(job.get("kind") or "") != "install":
+                    continue
+                jid = str(job.get("id") or "")
+                fam = str(job.get("family") or "").lower()
+                model = str(job.get("model") or "").lower()
+                derived = f"{fam}-{model}" if fam and model else ""
+                if mid not in (jid, derived) and not (fam and fam in mid.lower() and model and model in mid.lower()):
+                    continue
+                if jid:
+                    job_ids.append(jid)
+                if str(job.get("state") or "") == "running":
+                    running = jid
+    if running:
+        experimental_strata_download_cancel({"id": mid, "job_id": running})
+    if job_ids:
+        _strata_dismiss_jobs(job_ids)
+    return {
+        "ok": True,
+        "note": "Removed from the download queue.",
+        "download": {"state": "idle", "id": "", "name": "", "percent": 0},
+        "download_queue": [],
+    }
+
+
 def queue_remove(mid: str) -> dict:
     if not str(mid or "").strip():
         return {"ok": False, "error": "id required"}
@@ -7431,7 +7497,7 @@ def queue_remove(mid: str) -> dict:
         with QUEUE_LOCK:
             return _ninfer_queue_remove(mid)
     if _strata_queue_id_match(mid):
-        return experimental_strata_download_cancel({"id": mid})
+        return _strata_queue_remove(mid)
     with QUEUE_LOCK:
         return _queue_remove(mid)
 
@@ -10177,6 +10243,12 @@ def handle(action: str, params: dict) -> dict:
                         if hasattr(_emod, "strata_download_progress")
                         else {}
                     )
+                    if (
+                        isinstance(strata_dl, dict)
+                        and hasattr(_emod, "strata_failed_download_hidden")
+                        and _emod.strata_failed_download_hidden(strata_dl, _strata_dismissed_job_ids())
+                    ):
+                        strata_dl = {"state": "idle"}
                     strata_catalog = _emod.strata_catalog_rows(
                         _snat,
                         active_key=str(_adoc.get("model_key") or ""),

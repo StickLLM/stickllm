@@ -1506,6 +1506,16 @@ def strata_shape_for_family(family: str) -> str:
     return ""
 
 
+def strata_failed_download_hidden(progress: dict[str, Any] | None, dismissed_job_ids) -> bool:
+    """A finished failed install stays in Strata's job list. Hide it after Delete."""
+    if not isinstance(progress, dict) or str(progress.get("state") or "") != "failed":
+        return False
+    job = str(progress.get("job_id") or "")
+    if not job:
+        return False
+    return job in {str(x) for x in (dismissed_job_ids or []) if x}
+
+
 def strata_shape_engine_installed(shape: str, components: str | Path | None = None) -> bool:
     """True when ``components/shapes/<shape>/`` already holds an engine package."""
     shape = (shape or "").strip()

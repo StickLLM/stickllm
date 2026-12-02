@@ -16,6 +16,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-109 — Failed Inkling download stays in the queue and Delete does not remove it
+| | |
+|---|---|
+| **ID** | ISS-109 |
+| **Date** | 2026-12-01 |
+| **Mode** | Models / Downloads / Strata |
+| **Severity** | MED (a finished failed download cannot be cleared) |
+| **Status** | Open — In tree → bake v0.8.10 |
+| **Summary** | After Inkling-2-Mini SQ-20 failed, the row stayed in the download queue. Delete did not remove it. Strata keeps the finished error job, and every status refresh put that job back. Cancel only works while a job is still running. |
+| **Fix** | Delete records that finished job id and the queue stops showing it. A download that is still running is cancelled. Short id **SG5**. |
+
 ### ISS-108 — Inkling download unloads the loaded model, then fails with no engine
 | | |
 |---|---|

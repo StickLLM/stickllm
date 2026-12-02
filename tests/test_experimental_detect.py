@@ -655,3 +655,18 @@ def test_inkling_shape_engine_is_absent_until_a_pack_exists(tmp_path):
     pack.mkdir(parents=True)
     assert m.strata_shape_engine_installed("inkling2", tmp_path) is True
 
+
+def test_dismissed_failed_strata_download_stays_hidden():
+    m = _load()
+    failed = {
+        "state": "failed",
+        "id": "inkling-2-mini-sq-20",
+        "job_id": "c7f6593c-8fb8-4a7b-b596-ec3f43126a42",
+    }
+    assert m.strata_failed_download_hidden(failed, []) is False
+    assert m.strata_failed_download_hidden(failed, [failed["job_id"]]) is True
+    assert m.strata_failed_download_hidden(
+        {"state": "downloading", "id": "inkling-2-mini-sq-20", "job_id": failed["job_id"]},
+        [failed["job_id"]],
+    ) is False
+
