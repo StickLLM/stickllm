@@ -10,6 +10,7 @@ the next build.
 | Where | Notes |
 |-------|-------|
 | **Local bake `StickLLM-v0.8.10.iso`** | Already built and lab-flashed; not to be overwritten or rebuilt under the same name |
+| **Local bake `StickLLM-v0.8.11.iso`** | Built 2026-12-02 (`out/v0.8.11/`, sha256 `ca22585b…`, `checksums/v0.8.11.sha256`). **Not SHIPPED**: no HW confirm, no tag, not flashed. Contains every row below marked In tree. |
 | **This file** | New fixes after the v0.8.10 cut bake in **v0.8.11** |
 
 ## Must bake
