@@ -728,6 +728,27 @@ class _UiOpenBus:
             self._cond.notify_all()
         return event
 
+    def publish_session_mode(self, doc: dict) -> dict:
+        """Session mode changed: every main screen (kiosk + paired browsers) syncs."""
+        event = {
+            "kind": "session_mode",
+            "mode": str(doc.get("mode") or ""),
+            "fresh_chat": bool(doc.get("fresh_chat")),
+            "chat_id": str(doc.get("chat_id") or ""),
+            "cloud_allowed": bool(doc.get("cloud_allowed")),
+            "provider": str(doc.get("provider") or ""),
+            "target": "",
+            "conn": None,
+            "published_at": time.time(),
+        }
+        with self._cond:
+            self._seq += 1
+            event["seq"] = self._seq
+            self._events.append(dict(event))
+            del self._events[:-40]
+            self._cond.notify_all()
+        return event
+
     def publish_install_started(self, app_id: str, name: str, target: str = "", conn: int | None = None) -> dict:
         """0.6.0 (A6): Agent Zero started an add-on install; that screen shows
         progress, then the desktop icon, then opens the app window."""
@@ -2659,6 +2680,16 @@ def control_action_allowed(action: str, loopback: bool, ui_client: bool) -> bool
     return True
 
 
+def _agent_denied_body(reason: str, plugins_message: str, plugins_error: str = "plugins_locked") -> dict:
+    if reason == "cloud_blocked_in_mode":
+        return {
+            "ok": False,
+            "error": reason,
+            "message": "Cloud keys and providers can only be changed in Public mode.",
+        }
+    return {"ok": False, "error": plugins_error, "message": plugins_message}
+
+
 def stickllm_ui_client(headers) -> bool:
     """StickLLM web UI only — external OpenAI clients are rejected (ISS-004)."""
     marker = (headers.get("X-StickLLM-Client") or "").strip().lower()
@@ -2694,7 +2725,18 @@ def set_session_mode(mode: str) -> dict:
         doc["ok"] = True
         doc["addons_restart"] = False
         doc["unchanged"] = True
+        doc["mode"] = prev
+        doc["fresh_chat"] = False
+        doc["cloud_allowed"] = prev == "public"
         return doc
+    if mode == "vault" and not vault_unlocked():
+        return {
+            "ok": False,
+            "error": "vault_locked",
+            "mode": prev,
+            "vault_locked": True,
+            "message": "Unlock the vault on the stick first.",
+        }
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     notes = {
         "vault": "Vault mode: chats/settings in LUKS blob; local models only.",
@@ -2707,6 +2749,7 @@ def set_session_mode(mode: str) -> dict:
         "note": notes.get(mode, ""),
         "fresh_chat": mode == "public" or prev == "public",
         "cloud_allowed": mode == "public",
+        "chat_id": secrets.token_hex(8) if (mode == "public" or prev == "public") else "",
     }
     # 0.6.0 (bug B3) / v069i: toggle only switches where chats are read/written.
     # Never stop llama / other add-ons; never unmount the vault; never spawn
@@ -2761,7 +2804,36 @@ def set_session_mode(mode: str) -> dict:
         doc["providers"] = json.loads(body) if body.strip() else {"ok": True}
     except Exception as exc:
         doc["providers"] = {"ok": False, "error": str(exc)[:200]}
+    doc["mode"] = get_session_mode()
+    doc["cloud_allowed"] = doc["mode"] == "public"
+    doc["provider"] = _session_cloud_provider(doc["cloud_allowed"])
+    doc["a0_restarting"] = bool(doc.get("agent_chats_remount"))
+    doc["a0_context_id"] = None
+    try:
+        SESSION_MODE_PATH.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        UI_OPEN.publish_session_mode(doc)
+    except Exception:
+        pass
     return {"ok": True, **doc}
+
+
+def control_call(action: str, params: dict | None = None, timeout: int = 20) -> dict:
+    data = http_json(CONTROL + "/action", {"action": action, "params": params or {}}, timeout=timeout)
+    return data if isinstance(data, dict) else {"ok": False, "error": "bad_control"}
+
+
+def _session_cloud_provider(cloud_allowed: bool) -> str:
+    """Configured cloud provider label in Public; 'local' otherwise (never a key)."""
+    if not cloud_allowed:
+        return "local"
+    try:
+        res = control_call("cloud_config_get", {})
+        return str(res.get("provider") or "") if isinstance(res, dict) else ""
+    except Exception:
+        return ""
 
 
 VAULT_MNT = Path(os.environ.get("STICKLLM_VAULT_MNT", "/var/lib/stickllm/vault"))
@@ -5011,6 +5083,17 @@ class Handler(SimpleHTTPRequestHandler):
                     if want and want != conn and UI_OPEN.conn_alive(int(want)):
                         return
                     payload = {"id": event["id"], "name": event.get("name") or event["id"], "seq": event.get("seq")}
+                elif kind == "session_mode":
+                    if app or time.time() - float(event.get("published_at") or 0) > 10:
+                        return
+                    payload = {
+                        "mode": event.get("mode") or "",
+                        "fresh_chat": bool(event.get("fresh_chat")),
+                        "chat_id": event.get("chat_id") or "",
+                        "cloud_allowed": bool(event.get("cloud_allowed")),
+                        "provider": event.get("provider") or "",
+                        "seq": event.get("seq"),
+                    }
                 elif kind in ("app_state", "app_act"):
                     payload = {"id": event["id"], "req": event["req"], "seq": event.get("seq")}
                     if "action" in event:
@@ -5200,9 +5283,9 @@ class Handler(SimpleHTTPRequestHandler):
                     )
                 except Exception:
                     pass
-        if agent_lib().agent_request_denied(method, upstream, body):
-            self._json(403, {"ok": False, "error": "plugins_locked",
-                             "message": "Plugins are locked on StickLLM."})
+        denied = agent_lib().agent_request_denied(method, upstream, body)
+        if denied:
+            self._json(403, _agent_denied_body(denied, "Plugins are locked on StickLLM."))
             return
         conn = http.client.HTTPConnection("127.0.0.1", 5099, timeout=300)
         try:
@@ -5680,14 +5763,15 @@ class Handler(SimpleHTTPRequestHandler):
         # v0.5.9: plugins are unlocked (agent_request_denied returns "").
         # Locked mode: no installer, Plugin Hub, scan, delete, or
         # execute-script calls reach Agent Zero through this proxy.
-        if agent_lib().agent_request_denied(method, upstream, body):
+        denied = agent_lib().agent_request_denied(method, upstream, body)
+        if denied:
             self._json(
                 403,
-                {
-                    "ok": False,
-                    "error": "plugins_locked",
-                    "message": "Plugins are locked on StickLLM. Only reviewed plugins built into the ISO load.",
-                },
+                _agent_denied_body(
+                    denied,
+                    "Plugins are locked on StickLLM. Only reviewed plugins built into the ISO load.",
+                    "plugins_locked",
+                ),
             )
             return
         target = upstream + (("?" + query) if query else "")
@@ -6402,6 +6486,17 @@ class Handler(SimpleHTTPRequestHandler):
                 },
             )
             return
+        if path == "/api/cloud-config":
+            doc, ok = self._auth()
+            if doc.get("require_pair") and not ok and not self._is_loopback():
+                self._json(401, {"error": "pair_required"})
+                return
+            try:
+                self._json(200, control_call("cloud_config_get", {}))
+            except Exception:
+                self._json(200, {"ok": True, "mode": get_session_mode(), "allowed": get_session_mode() == "public",
+                                 "provider": "", "model": "", "key_present": False, "providers_supported": []})
+            return
         if path == "/api/web-mode":
             self._json(200, web_mode_info())
             return
@@ -7030,8 +7125,31 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(401, {"error": "pair_required"})
                 return
             result = set_session_mode(str(req.get("mode") or ""))
-            code = 200 if result.get("ok") else 400
+            code = 200 if result.get("ok") else (409 if result.get("error") == "vault_locked" else 400)
             self._json(code, result)
+            return
+
+        if path in ("/api/cloud-config", "/api/cloud-config/validate"):
+            if not stickllm_ui_client(self.headers):
+                self._json(403, {"error": "ui_only"})
+                return
+            doc, ok = self._auth()
+            if doc.get("require_pair") and not ok and not self._is_loopback():
+                self._json(401, {"error": "pair_required"})
+                return
+            if get_session_mode() != "public":
+                self._json(403, {"ok": False, "error": "cloud_blocked_in_mode", "mode": get_session_mode()})
+                return
+            try:
+                if path.endswith("/validate"):
+                    data = control_call("cloud_config_validate", {})
+                else:
+                    params = {k: req.get(k) for k in ("provider", "model", "api_key", "clear_key") if k in req}
+                    data = control_call("cloud_config_set", params)
+            except Exception as e:
+                self._json(502, {"ok": False, "error": f"cloud_config failed: {e.__class__.__name__}"})
+                return
+            self._json(200 if data.get("ok") else 400, data)
             return
 
         if path == "/api/web-mode":

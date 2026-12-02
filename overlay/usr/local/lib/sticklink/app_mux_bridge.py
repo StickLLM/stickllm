@@ -76,6 +76,8 @@ ALLOWED_PREFIXES = (
     "/api/agent",
     "/api/csrf",
     "/api/pair/status",
+    # ISS-125: read / switch Public | Vault | Ephemeral from the phone.
+    "/api/session-mode",
     # open_app + app pages on the StickLink client (same StickLLM pairing).
     "/api/ui",
     # Desktop Files helper (a0work / home / vault / ssd) — ISS-095 / FD1.

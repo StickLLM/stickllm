@@ -275,8 +275,15 @@
   <div class="group">
     <div class="row"><div><b>Theme</b><small>Dark is the default on the kiosk.</small></div>
       <div class="seg" id="themeSeg"><button data-theme="dark" class="on">Dark</button><button data-theme="light">Light</button></div></div>
-    <div class="row"><div><b>Session mode</b><small>Ephemeral / Vault stay local-only. Public allows BYO cloud keys.</small></div>
-      <div class="seg" id="modeSeg2"><button data-mode="ephemeral" class="on">Ephemeral</button><button data-mode="vault">Vault</button><button data-mode="public">Public</button></div></div>
+    <div class="row"><div><b>Session mode</b><small id="modeNowHint">Switch Public / Vault / Ephemeral from the status bar. Vault and Ephemeral stay local-only.</small></div>
+      <span class="modeNow" id="modeNow" aria-live="polite">Ephemeral</span></div>
+    <div class="row" id="cloudRow"><div><b>Cloud provider &amp; key</b><small id="cloudHint">Available in Public mode only. Your key is stored on this stick and is never shown again after saving.</small></div>
+      <div class="cloudForm" id="cloudForm">
+        <select id="cloudProvider" aria-label="Cloud provider" disabled></select>
+        <input id="cloudModel" type="text" placeholder="Model (optional)" autocomplete="off" spellcheck="false" aria-label="Cloud model" disabled>
+        <input id="cloudKey" type="text" class="secret" placeholder="API key" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" aria-label="Cloud API key" disabled>
+        <button class="btn sm" id="cloudSave" type="button" disabled>Save</button>
+      </div></div>
     <div class="row"><div><b>Web lookup by default</b><small>Same as the Web toggle in the composer. Sources are listed only when used.</small></div>
       <label class="switch"><input type="checkbox" checked id="webDefault"><span></span></label></div>
     <div class="row" id="layoutRow"><div><b>Layout</b><small>Desktop puts apps in movable windows with a taskbar. Auto uses Desktop on a computer with a mouse and a window at least 1024&times;600; smaller or touch screens keep a simple single-page layout. Desktop is the default. Saved for this browser only. <span id="layoutNow"></span></small></div>
@@ -512,7 +519,7 @@
 <section class="sec" id="sec-chats" data-title="Chats" hidden>
   <div class="group">
     <div class="row"><div><b>Where chats live</b><small id="chatWhere">Ephemeral: in memory only, gone at reboot.</small></div>
-      <div class="seg" id="modeSeg3"><button data-mode="ephemeral" class="on">Ephemeral</button><button data-mode="vault">Vault</button><button data-mode="public">Public</button></div></div>
+      <span class="modeNow" id="modeNow2" aria-live="polite">Ephemeral</span></div>
     <div class="row"><div><b>Save current chat to vault</b><small>Vault mode saves automatically after each reply.</small></div><button class="btn sm" id="saveChat">Save now</button></div>
     <div class="row"><div><b>Vault for chats</b><small id="chatStoreNote">Both choices are encrypted with your vault passcode.</small></div>
       <div class="seg" id="chatStoreSeg"><button type="button" data-store="ssd" class="on">Host SSD</button><button type="button" data-store="usb">USB stick</button></div></div>

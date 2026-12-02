@@ -822,3 +822,8 @@ body.setup-active #setupWizard.show {
 .setup-card .checkRow{display:flex;align-items:flex-start;gap:8px;font-size:14px;cursor:pointer}
 .setup-card .checkRow input{margin-top:3px}
 .setup-card pre.recovery{max-height:160px;overflow:auto}
+.modeNow{display:inline-flex;align-items:center;padding:4px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font-size:13px;font-weight:600}
+.cloudForm{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end}
+.cloudForm select,.cloudForm input{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:13px;min-width:0}
+.cloudForm input{width:150px}
+.cloudForm[data-off="1"]{opacity:.55}

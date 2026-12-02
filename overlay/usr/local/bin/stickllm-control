@@ -557,6 +557,100 @@ def enforce_session_providers(mode: str | None = None) -> dict:
     }
 
 
+CLOUD_CONFIG_ERROR = "cloud_blocked_in_mode"
+CLOUD_CONFIG_PROVIDERS = (
+    "openai", "anthropic", "openrouter", "groq", "google", "mistral",
+    "deepseek", "xai", "together_ai", "fireworks", "perplexity",
+)
+
+
+def _cloud_config_path() -> Path:
+    override = os.environ.get("STICKLLM_CLOUD_CONFIG", "").strip()
+    if override:
+        return Path(override)
+    try:
+        import stickllm_agent as ag  # type: ignore
+
+        root = ag.portable_root() if hasattr(ag, "portable_root") else Path("/mnt/stickllm-settings/agent-zero")
+    except Exception:
+        root = Path("/mnt/stickllm-settings/agent-zero")
+    return Path(root) / "cloud-config.json"
+
+
+def _cloud_config_blocked() -> dict | None:
+    mode = session_mode()
+    if mode == "public":
+        return None
+    return {
+        "ok": False,
+        "error": CLOUD_CONFIG_ERROR,
+        "mode": mode,
+        "message": "Cloud keys can only be viewed or changed in Public mode.",
+    }
+
+
+def cloud_config_get() -> dict:
+    """Provider / model / key_present for the Public panel. Never returns the key."""
+    mode = session_mode()
+    cfg = read_json(_cloud_config_path())
+    return {
+        "ok": True,
+        "mode": mode,
+        "allowed": mode == "public",
+        "provider": str(cfg.get("provider") or "") if mode == "public" else "",
+        "model": str(cfg.get("model") or "") if mode == "public" else "",
+        "key_present": bool(cfg.get("api_key")),
+        "providers_supported": list(CLOUD_CONFIG_PROVIDERS),
+    }
+
+
+def cloud_config_set(params: dict) -> dict:
+    blocked = _cloud_config_blocked()
+    if blocked:
+        return blocked
+    path = _cloud_config_path()
+    cfg = read_json(path)
+    provider = str(params.get("provider") or cfg.get("provider") or "").strip().lower()
+    if provider and provider not in CLOUD_CONFIG_PROVIDERS:
+        return {"ok": False, "error": "unknown_provider", "providers_supported": list(CLOUD_CONFIG_PROVIDERS)}
+    model = str(params.get("model") if params.get("model") is not None else cfg.get("model") or "").strip()[:200]
+    key = params.get("api_key")
+    if isinstance(key, str) and key.strip():
+        cfg["api_key"] = key.strip()
+    elif params.get("clear_key"):
+        cfg.pop("api_key", None)
+    cfg["provider"] = provider
+    cfg["model"] = model
+    cfg["updated"] = int(time.time())
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        return {"ok": False, "error": f"write_failed:{exc.__class__.__name__}"}
+    return {"ok": True, "mode": "public", "provider": provider, "model": model, "key_present": bool(cfg.get("api_key"))}
+
+
+def cloud_config_validate() -> dict:
+    """Format check only (no network call from the control daemon)."""
+    blocked = _cloud_config_blocked()
+    if blocked:
+        return blocked
+    cfg = read_json(_cloud_config_path())
+    provider = str(cfg.get("provider") or "")
+    key = str(cfg.get("api_key") or "")
+    problems = []
+    if provider not in CLOUD_CONFIG_PROVIDERS:
+        problems.append("provider")
+    if len(key) < 8:
+        problems.append("api_key")
+    return {"ok": not problems, "mode": "public", "provider": provider, "problems": problems, "network_checked": False}
+
 def vault_host_root() -> str:
     """Vault setup folder on the host SSD (may hold stickllm-vault.img)."""
     st = read_json(RUN / "vault.json")
@@ -11047,6 +11141,12 @@ def handle(action: str, params: dict) -> dict:
         return {"ok": True, "mode": session_mode(), "modes": sorted(SESSION_MODES)}
     if action == "set_session_mode":
         return set_session_mode(str(params.get("mode") or ""))
+    if action == "cloud_config_get":
+        return cloud_config_get()
+    if action == "cloud_config_set":
+        return cloud_config_set(params)
+    if action == "cloud_config_validate":
+        return cloud_config_validate()
     if action == "enforce_session_providers":
         return enforce_session_providers(str(params.get("mode") or "") or None)
     if action == "set_models_dir":

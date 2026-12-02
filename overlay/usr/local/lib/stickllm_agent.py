@@ -2382,6 +2382,9 @@ def read_egress_events() -> list[dict]:
         return []
 
 
+CLOUD_BLOCKED_ERROR = "cloud_blocked_in_mode"
+
+
 def session_mode_cloud_allowed() -> bool:
     """ISS-091: only Public session mode may dial cloud LLM APIs."""
     try:
@@ -5777,8 +5780,83 @@ def _norm_proxy_path(path: str) -> str:
     return norm
 
 
+CLOUD_PROVIDER_NAMES = frozenset({
+    "openai", "anthropic", "azure", "azure_openai", "google", "gemini", "groq",
+    "mistral", "cohere", "openrouter", "together_ai", "together", "fireworks",
+    "perplexity", "xai", "deepseek", "ollama", "grok", "bedrock", "vertex_ai",
+    "claude", "huggingface",
+})
+LOCAL_API_BASE_HOSTS = frozenset({"127.0.0.1", "localhost", "172.30.0.1", "host.docker.internal", "::1"})
+CLOUD_VALIDATE_SEGMENTS = frozenset({
+    "test_model", "model_test", "test_api_key", "validate_key", "validate_api_key",
+    "test_connection", "test_provider", "models_list", "list_models",
+})
+CLOUD_SETTINGS_SEGMENTS = frozenset({"settings_set", "settings_save", "api_keys_set", "set_api_key", "secrets_set"})
+_MASKED_SECRET = re.compile(r"^[\s*\u2022\u25cf\.\-]*$")
+
+
+def _cloud_payload_reason(node, key: str = "") -> str:
+    """Walk an A0 settings payload; return a reason when it carries cloud config."""
+    if isinstance(node, dict):
+        secretish = "api_key" in key.lower() or "secrets" in key.lower()
+        for k, v in node.items():
+            hit = _cloud_payload_reason(v, key if secretish else str(k))
+            if hit:
+                return hit
+        return ""
+    if isinstance(node, list):
+        for item in node:
+            hit = _cloud_payload_reason(item, key)
+            if hit:
+                return hit
+        return ""
+    if not isinstance(node, str):
+        return ""
+    k = key.lower()
+    val = node.strip()
+    if not val:
+        return ""
+    if "api_key" in k or "secrets" in k or k in ("apikey", "token", "secret") or k.endswith("_secret"):
+        return "" if _MASKED_SECRET.match(val) else "cloud key"
+    if k.endswith("_provider") and val.lower() in CLOUD_PROVIDER_NAMES:
+        if "embed" in k and val.lower() == "huggingface":
+            return ""
+        return "cloud provider"
+    if k.endswith("_api_base") or k.endswith("_base_url") or k in ("api_base", "base_url"):
+        host = urllib.parse.urlparse(val if "://" in val else "//" + val).hostname or ""
+        if host.lower() not in LOCAL_API_BASE_HOSTS:
+            return "cloud endpoint"
+    return ""
+
+
+def agent_cloud_denied(method: str, path: str, body: bytes | None = None) -> str:
+    """ISS-091: Vault/Ephemeral refuse A0 cloud key writes and provider test/validation."""
+    if session_mode_cloud_allowed():
+        return ""
+    if (method or "GET").upper() in ("GET", "HEAD", "OPTIONS"):
+        return ""
+    segs = [s for s in _norm_proxy_path(path).lower().split("/") if s]
+    tail = set(segs[-2:]) if segs else set()
+    if tail & CLOUD_VALIDATE_SEGMENTS:
+        return CLOUD_BLOCKED_ERROR
+    if tail & CLOUD_SETTINGS_SEGMENTS:
+        text = (body or b"")[:2_000_000].decode("utf-8", "replace")
+        try:
+            doc = json.loads(text) if text.strip() else {}
+        except json.JSONDecodeError:
+            if re.search(r"api_key[\"']?\s*[:=]\s*[\"']?[^\s\"'*]", text, re.I):
+                return CLOUD_BLOCKED_ERROR
+            return ""
+        if _cloud_payload_reason(doc):
+            return CLOUD_BLOCKED_ERROR
+    return ""
+
+
 def agent_request_denied(method: str, path: str, body: bytes | None = None) -> str:
     """Reason string when the Agent proxy must refuse this request, else ''."""
+    cloud = agent_cloud_denied(method, path, body)
+    if cloud:
+        return cloud
     if PLUGINS_UNLOCKED:
         return ""
     norm = _norm_proxy_path(path)

@@ -24,6 +24,7 @@ const TOKEN_KEY = "stickllm_pair_token";
 let token = localStorage.getItem(TOKEN_KEY) || "";
 let isLocalMode = false;
 let sessionMode = "ephemeral";
+let cloudCfg = null;
 let mainView = "chat";
 let selectedAppId = "";
 let loadedCtx = 0;
@@ -1200,6 +1201,9 @@ function applyModeUi(m) {
     const on = b.dataset.mode === m;
     b.classList.toggle("on", on); b.setAttribute("aria-checked", on);
   });
+  const modeLabel = m === "vault" ? "Vault" : m === "public" ? "Public" : "Ephemeral";
+  ["#modeNow", "#modeNow2"].forEach((sel) => { const n = $(sel); if (n) n.textContent = modeLabel; });
+  paintCloudPanel(m);
   $("#modeHint").textContent = m === "vault"
     ? "Chats are saved in your encrypted vault. Local models only."
     : m === "public"
@@ -1276,6 +1280,70 @@ if ($("#chatSync")) $("#chatSync").onchange = (e) => {
   setChatStore(cur, e.target.checked);
 };
 
+function onRemoteSessionMode(data) {
+  const mode = String((data && data.mode) || "").toLowerCase();
+  if (!["ephemeral", "vault", "public"].includes(mode) || mode === sessionMode || sessionModeBusy) return;
+  if (mode === "vault" && !state.vaultOpen) return;
+  applyModeUi(mode);
+  if (data.fresh_chat) {
+    publicCloudDisclosed = mode !== "public";
+    try { newChat(); } catch (_) {}
+  }
+  renderConvs();
+  toast(mode === "public" ? "Public mode (switched remotely) · fresh chat" : mode === "vault" ? "Vault mode (switched remotely)" : "Ephemeral mode (switched remotely)");
+}
+
+function paintCloudPanel(m) {
+  const form = $("#cloudForm");
+  if (!form) return;
+  const on = m === "public";
+  form.dataset.off = on ? "0" : "1";
+  ["#cloudProvider", "#cloudModel", "#cloudKey", "#cloudSave"].forEach((sel) => { const n = $(sel); if (n) n.disabled = !on; });
+  const hint = $("#cloudHint");
+  if (hint) {
+    hint.textContent = on
+      ? (cloudCfg && cloudCfg.key_present ? "A key is saved on this stick. Type a new one to replace it." : "Messages in Public mode may go to this provider.")
+      : "Available in Public mode only. Your saved key is kept but never used in Vault or Ephemeral.";
+  }
+  if (on && !cloudCfg) loadCloudConfig().catch(() => {});
+}
+async function loadCloudConfig() {
+  const r = await fetch("/api/cloud-config", { cache: "no-store", headers: authHeaders() });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) return null;
+  cloudCfg = j;
+  const sel = $("#cloudProvider");
+  if (sel && !sel.options.length) {
+    (j.providers_supported || []).forEach((p) => { const o = document.createElement("option"); o.value = p; o.textContent = p; sel.appendChild(o); });
+  }
+  if (sel && j.provider) sel.value = j.provider;
+  const mdl = $("#cloudModel");
+  if (mdl && j.model && !mdl.value) mdl.value = j.model;
+  paintCloudPanel(sessionMode);
+  return j;
+}
+async function saveCloudConfig() {
+  if (sessionMode !== "public") { toast("Cloud keys can only be changed in Public mode"); return; }
+  const key = $("#cloudKey");
+  const body = { provider: ($("#cloudProvider") || {}).value || "", model: ($("#cloudModel") || {}).value || "" };
+  if (key && key.value.trim()) body.api_key = key.value.trim();
+  try {
+    const r = await fetch("/api/cloud-config", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.message || j.error || `HTTP ${r.status}`);
+    if (key) key.value = "";
+    cloudCfg = null;
+    await loadCloudConfig();
+    toast("Cloud provider saved");
+  } catch (e) {
+    toast("Cloud settings: " + e.message);
+  }
+}
+if ($("#cloudSave")) $("#cloudSave").onclick = () => saveCloudConfig();
 async function setSessionMode(m, opts) {
   const next = (m === "vault" || m === "public") ? m : "ephemeral";
   const prev = sessionMode;
@@ -1320,8 +1388,15 @@ async function setSessionMode(m, opts) {
       body: JSON.stringify({ mode: next }),
     });
     const j = await r.json().catch(() => ({}));
+    if (r.status === 409 && j.error === "vault_locked") throw new Error("Unlock the vault first");
     if (!r.ok || j.ok === false) throw new Error(j.error || j.message || `HTTP ${r.status}`);
-    applyModeUi(next);
+    const confirmed = (j.mode === "vault" || j.mode === "public" || j.mode === "ephemeral") ? j.mode : null;
+    if (!confirmed) throw new Error("stick did not confirm the mode");
+    applyModeUi(confirmed);
+    if (confirmed !== next) {
+      if (!quiet) toast(`The stick stayed in ${confirmed} mode`);
+      return;
+    }
     // ISS-091: Public starts a fresh chat; leaving Public also clears the screen
     // so private history is not carried into / out of cloud mode silently.
     if (next === "public" || prev === "public" || next === "ephemeral") {
@@ -12419,6 +12494,11 @@ function startOpenAppEvents() {
       let data = {};
       try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
       if (data && typeof data.url === "string") openAgentUrl(data.url, String(data.title || ""));
+    });
+    es.addEventListener("session_mode", (ev) => {
+      let data = {};
+      try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
+      onRemoteSessionMode(data);
     });
     es.addEventListener("install_started", (ev) => {
       let data = {};

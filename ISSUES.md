@@ -16,6 +16,29 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-126 — Remote (StickLink) mode read/switch + mode-change push to paired phones
+| | |
+|---|---|
+| **ID** | ISS-126 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. Stick side only; StickApp is not edited. |
+| **Summary** | A paired phone could not read or change the stick's Public / Vault / Ephemeral mode, and was not told when the kiosk changed it. |
+| **Fix** | `app_mux_bridge.ALLOWED_PREFIXES` gains `/api/session-mode` (GET read, POST switch; `/api/cloud-config` is deliberately NOT routable, so keys cannot be entered or read over the phone). `set_session_mode` now returns the backend-confirmed `mode`, `cloud_allowed`, `provider`, and a fresh `chat_id` when entering Public (`fresh_chat`); Vault while locked returns 409 `vault_locked`. The gateway publishes `session_mode` on the kiosk SSE bus; `methodc_peer.SessionModeWatcher` watches `/run/stickllm/session-mode.json` and sends a Noise `stick_event` frame `{event:"session_mode", mode, fresh_chat, chat_id, cloud_allowed, provider}` to the live paired client (the mux buffers whole HTTP responses, so SSE cannot carry it). Short id **RM1**. |
+| **Tests** | `tests/test_iss091_public_mode.py` (set_session_mode result shape, mux allowlist, `SessionModeWatcher` frames). |
+
+### ISS-125 — Public / Vault / Ephemeral: one selector, backend-confirmed, cloud hard-blocked outside Public (ISS-091 hardening)
+| | |
+|---|---|
+| **ID** | ISS-125 |
+| **Date** | 2026-12-02 |
+| **Mode** | all |
+| **Severity** | HIGH (privacy) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | Mode switching was duplicated across the status bar and two Settings segmented controls, the UI applied the requested mode optimistically rather than the backend's, cloud-key controls were visible in every mode, and the block on cloud keys / validation / inference was enforced only by the local engine path. |
+| **Fix** | `ui/desktop.js` tray is the single Public / Vault / Ephemeral selector (Settings `modeSeg2/3` replaced by read-only badges). `setSessionMode` applies the backend `mode` and toasts if it differs; entering Public starts a fresh chat. Cloud key panel (`#cloudForm`) is enabled only in Public and loads via new `/api/cloud-config` (never returns the key; 403 `cloud_blocked_in_mode` outside Public). `stickllm-control` `cloud_config_get/set/validate` actions refuse outside Public (key file is 0600 and preserved across switches). `stickllm_agent.agent_cloud_denied()` blocks Agent Zero validate / settings writes that carry cloud keys, cloud `*_provider` or non-local `*_api_base` unless Public (including when the session-mode file is missing), even if the local engine is down. Direct Chat `/api/chat` stays local-only. Short id **PM2**. |
+| **Tests** | `tests/test_iss091_public_mode.py` (agent deny matrix, control gating + key preservation, gateway mode transitions, UI source assertions). |
 ### ISS-124 — Pairing QR should open StickApp (https://stickllm.com/app/)
 | | |
 |---|---|

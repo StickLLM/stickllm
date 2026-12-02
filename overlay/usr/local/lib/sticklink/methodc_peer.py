@@ -370,6 +370,43 @@ class ReplyQueue:
         return sorted((k, v) for k, v in self._frames.items() if k > n)
 
 
+class SessionModeWatcher:
+    """ISS-125: turn session-mode.json changes into Noise `stick_event` frames."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        run = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
+        self.path = path or Path(os.environ.get("STICKLLM_SESSION_MODE_PATH", str(run / "session-mode.json")))
+        self._sig: tuple | None = None
+
+    def _read(self) -> dict | None:
+        try:
+            doc = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def poll(self) -> dict | None:
+        doc = self._read()
+        if doc is None:
+            return None
+        mode = str(doc.get("mode") or "").strip().lower()
+        if mode not in ("ephemeral", "vault", "public"):
+            return None
+        sig = (mode, doc.get("updated"))
+        prev, self._sig = self._sig, sig
+        if prev is None or prev == sig:
+            return None
+        return {
+            "t": "stick_event",
+            "event": "session_mode",
+            "mode": mode,
+            "fresh_chat": bool(doc.get("fresh_chat")),
+            "chat_id": str(doc.get("chat_id") or ""),
+            "cloud_allowed": mode == "public",
+            "provider": str(doc.get("provider") or ""),
+        }
+
+
 def kiosk_join_url(qr: str) -> str:
     """URL encoded into the kiosk pairing QR (opens StickApp; payload intact)."""
     base = APP_JOIN_URL or "https://stickllm.com/app/"
@@ -2048,8 +2085,18 @@ async def run_one_session(a0_https: str) -> None:
             await ingest_transport_wire(resume_tail)
         dc_task = asyncio.create_task(_dc_to_mux())
         sig_task = asyncio.create_task(_signalling_mux())
+        mode_watch = SessionModeWatcher()
+        mode_watch.poll()
         try:
             while True:
+                if phone_live and (wss_mux or dc.readyState == "open"):
+                    mode_evt = mode_watch.poll()
+                    if mode_evt:
+                        try:
+                            send_pt(mode_evt)
+                            log(f"stick_event session_mode={mode_evt['mode']}")
+                        except Exception as e:
+                            log(f"stick_event send failed: {e}")
                 if remint_requested():
                     force_remint = True
                     publish_remint_status(
