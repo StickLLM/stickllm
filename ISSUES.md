@@ -16,6 +16,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-102 — PCIe ASPM / mt7921e hard lockup under sustained download (MediaTek RZ608)
+| | |
+|---|---|
+| **ID** | ISS-102 |
+| **Date** | 2026-12-01 |
+| **Mode** | Local / Term / Server / all |
+| **Severity** | HIGH (kiosk + network freeze under sustained ~30 MB/s Strata model download; user must power-cycle) |
+| **Status** | Open — In tree → bake v0.8.10. Live-tested live (`power/control=on`, `lspci` ASPM Disabled) on lab stick @ 10.0.0.165. |
+| **Summary** | On lab box (AMD 500-series chipset), MediaTek MT7921K / RZ608 Wi-Fi 6E (`mt7921e`, `disable_aspm=N`), ASM1064 SATA SSD, RX 570 GPU, and RTL8168 Ethernet all share one PCIe switch. Sustain ~30 MB/s (Strata Ornith 21.7 GB download) hangs `mt7921e` and takes down Wi-Fi, the kiosk desktop (RX 570 `AMD-Vi IOTLB_INV_TIMEOUT`), and the SSD. Caused 3× hard lockups on 2026-12-01. |
+| **Fix** | (1) `boot/grub.cfg` + `boot/isolinux/live.cfg`: add `pcie_aspm=off` to all boot entries. (2) New `overlay/usr/local/bin/stickllm-pcie-pm` + `stickllm-pcie-pm.service` (early boot, before NetworkManager): sets `pcie_aspm policy=performance`, `mt7921e disable_aspm=Y`, and `power/control=on` for all `/sys/bus/pci/devices/*` and net devices. (3) `overlay/etc/modprobe.d/stickllm-pcie-pm.conf`: `options pcie_aspm policy=performance`, `options mt7921e disable_aspm=1`. Best-effort; never blocks boot. |
+| **Verified on lab stick @ 10.0.0.165** | Live set `power/control=on` for Wi-Fi/SATA/RX 570/Ethernet; `lspci -vv` shows ASPM Disabled on `29:00.0` and `21:00.0`; gateway ping 0% loss. Ornith partial (351/648 chunks, ~54%) left intact. |
+| **Notes** | Lab-only runtime change before bake; reboot resets rootfs overlay. Full soak test pending (Ornith resume) and requires stable link (Ethernet preferred). Users who can disable ASPM in BIOS get the same effect. |
+
 ### ISS-101 — Strata Models tab: Download / Load / Unload / Delete wired to Strata host (:47831)
 | | |
 |---|---|

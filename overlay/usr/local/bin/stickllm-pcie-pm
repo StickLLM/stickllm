@@ -1,0 +1,34 @@
+#!/bin/bash
+# StickLLM: disable PCIe ASPM + prevent runtime PM autosuspend on all PCI devices.
+# Root cause: MediaTek MT7921K / RZ608 (mt7921e) with ASPM enabled hangs under
+# sustained ~30 MB/s downloads on AMD 500-series chipset (shared PCIe switch with
+# RX 570 display GPU + ASM1064 SATA). Lockups observed 3x on lab stick during
+# Strata Ornith 21.7 GB download (Dec 2026).
+# This is best-effort: never fails boot. See ISS-102.
+set -u
+# Global ASPM policy (if writable): performance disables ASPM entries.
+if [[ -w /sys/module/pcie_aspm/parameters/policy ]]; then
+  echo performance >/sys/module/pcie_aspm/parameters/policy 2>/dev/null || true
+fi
+# MT7921e driver-level ASPM disable (param write if writable).
+if [[ -w /sys/module/mt7921e/parameters/disable_aspm ]]; then
+  echo Y >/sys/module/mt7921e/parameters/disable_aspm 2>/dev/null || true
+fi
+# Prevent runtime PM (autosuspend) on all PCI devices (esp. 29:00.0 Wi-Fi,
+# 26:00.0 SATA, 21:00.0 display, 2a:00.0 Ethernet on lab box).
+for c in /sys/bus/pci/devices/*/power/control; do
+  [[ -w "$c" ]] || continue
+  echo on >"$c" 2>/dev/null || true
+done
+# Also power/control on net devices (covers USB / other adapters).
+for c in /sys/class/net/*/device/power/control /sys/class/net/*/power/control; do
+  [[ -w "$c" ]] || continue
+  echo on >"$c" 2>/dev/null || true
+done
+# Wi-Fi power save off if iw available (best-effort; iw not in stick ISO).
+if command -v iw >/dev/null 2>&1; then
+  for dev in $(ls /sys/class/net/ 2>/dev/null); do
+    iw dev "$dev" set power_save off 2>/dev/null || true
+  done
+fi
+exit 0

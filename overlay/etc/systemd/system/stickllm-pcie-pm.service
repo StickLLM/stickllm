@@ -1,0 +1,16 @@
+[Unit]
+Description=StickLLM disable PCIe ASPM / PCI runtime PM (mt7921e stability)
+DefaultDependencies=no
+Before=systemd-modules-load.service local-fs.target NetworkManager.service
+After=procfs.target sys-kernel-debug.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/stickllm-pcie-pm
+RemainAfterExit=yes
+TimeoutStartSec=15
+# Best-effort helper — never paint Failed on the StickLLM boot logo.
+SuccessExitStatus=0 1
+
+[Install]
+WantedBy=multi-user.target
