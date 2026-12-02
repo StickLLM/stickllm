@@ -304,7 +304,7 @@
       if (n(l.ctx_used) && n(l.n_ctx)) lines.push({ cls: "dim clip", text: "Context " + l.ctx_used.toLocaleString() + " / " + l.n_ctx.toLocaleString() + " (" + ctxK(l.n_ctx) + ")" });
       else if (n(l.ctx_used_ratio)) lines.push({ cls: "dim", text: "Context " + Math.round(l.ctx_used_ratio * 100) + "% used" });
       else if (n(l.n_ctx)) lines.push({ cls: "dim", text: "Context size " + l.n_ctx.toLocaleString() + " (" + ctxK(l.n_ctx) + ")" });
-      spark = { key: "toks", value: n(l.gen_tok_s) ? l.gen_tok_s : 0, max: null, unit: " tok/s" };
+      if (n(l.gen_tok_s)) spark = { key: "toks", value: l.gen_tok_s, max: null, unit: " tok/s" };
     }
     if (row.service) {
       const eng = row.engine && row.engine !== "llama.cpp" ? " · " + row.engine : "";

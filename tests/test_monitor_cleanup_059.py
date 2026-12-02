@@ -75,6 +75,27 @@ def test_strata_monitor_uses_strata_unit_not_llama(tmp_path, monkeypatch):
     assert block["name"] == "ornith-1.5-35b-a3b-q4_k_m"
 
 
+def test_strata_metrics_json_feeds_tok_s():
+    m = _load()
+    doc = {
+        "engine": {"model": "ornith", "max_context": 32768},
+        "live": {
+            "state": "generating",
+            "phase": "answering",
+            "prompt_tokens": 29061,
+            "tok_s": 27.8,
+            "prefill_tok_s_mean": 761.6,
+            "running": 1,
+        },
+    }
+    live = m.strata_metrics_live(doc)
+    assert live["gen_tok_s"] == 27.8
+    assert live["prompt_tok_s"] == 761.6
+    assert live["busy"] is True
+    assert live["n_ctx"] == 32768
+    assert live["ctx_used"] == 29061
+
+
 def test_stopped_service_never_holds_the_model(tmp_path, monkeypatch):
     m = _load()
     run = tmp_path / "run"

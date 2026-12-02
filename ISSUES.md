@@ -16,6 +16,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-107 — System monitor peak stays 0 tok/s while Strata is generating
+| | |
+|---|---|
+| **ID** | ISS-107 |
+| **Date** | 2026-12-01 |
+| **Mode** | Desktop / System monitor / Strata |
+| **Severity** | MED (speed graph reads 0 while the model is answering) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01. Live read: gen 27.0 tok/s, prompt 761.6, context 29061/32768. |
+| **Summary** | The 60 s spark says “peak 0 tok/s” during Strata generation. Strata’s `/metrics` is JSON (`live.tok_s`, about 28 while Ornith answers). The monitor only parsed llama.cpp Prometheus gauges. |
+| **Fix** | Read Strata JSON metrics into the same gen tok/s, prompt tok/s, and context fields. Do not draw a 0 spark when no rate was reported. Short id **SM2**. |
+
 ### ISS-106 — System monitor says Strata service is inactive while the model is running
 | | |
 |---|---|

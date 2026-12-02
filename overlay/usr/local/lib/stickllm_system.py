@@ -861,8 +861,50 @@ def server_n_ctx(props, slots) -> int | None:
     return None
 
 
+def strata_metrics_live(doc: dict) -> dict:
+    """Map Strata's JSON /metrics onto the monitor's tok/s and context fields.
+
+    llama.cpp publishes Prometheus gauges. Strata publishes one JSON document
+    with live.tok_s (about 28 while Ornith is answering). Ignoring that made
+    the 60 s spark sit at 0.
+    """
+    live = doc.get("live") if isinstance(doc.get("live"), dict) else {}
+    engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
+    hardware = doc.get("hardware") if isinstance(doc.get("hardware"), dict) else {}
+
+    def metric(raw):
+        if isinstance(raw, bool) or raw is None:
+            return None
+        if isinstance(raw, (int, float)):
+            return float(raw)
+        return _num(str(raw))
+
+    out: dict = {"available": True}
+    tok = metric(live.get("tok_s"))
+    if tok is None:
+        tok = metric(hardware.get("tok_s"))
+    if tok is not None:
+        out["gen_tok_s"] = round(float(tok), 1)
+    prefill = metric(live.get("prefill_tok_s_mean"))
+    if prefill is not None and prefill > 0:
+        out["prompt_tok_s"] = round(float(prefill), 1)
+    state = str(live.get("state") or live.get("phase") or "").lower()
+    running = metric(live.get("running")) or 0
+    out["busy"] = state in {"generating", "answering", "prefill", "decoding"} or running > 0
+    n_ctx = _int(engine.get("max_context"))
+    used = _int(live.get("prompt_tokens"))
+    if n_ctx:
+        out["n_ctx"] = n_ctx
+    if used is not None:
+        out["ctx_used"] = used
+    return out
+
+
 def llama_live(port: int = 8080) -> dict:
-    """Prompt / gen tok/s and context use from llama-server --metrics and /slots."""
+    """Prompt / gen tok/s and context use from llama-server --metrics and /slots.
+
+    Strata's /metrics is JSON (live.tok_s), not Prometheus. Read that first.
+    """
     import urllib.request
     out: dict = {"available": False}
     try:
@@ -870,6 +912,14 @@ def llama_live(port: int = 8080) -> dict:
             text = resp.read().decode("utf-8", "replace")
     except Exception:
         text = ""
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            doc = json.loads(stripped)
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict) and (isinstance(doc.get("live"), dict) or isinstance(doc.get("engine"), dict)):
+            return strata_metrics_live(doc)
     for line in text.splitlines():
         if line.startswith("#") or " " not in line:
             continue
