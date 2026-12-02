@@ -16,6 +16,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-104 — Strata Models list shows only Strata models (machine + Hugging Face)
+| | |
+|---|---|
+| **ID** | ISS-104 |
+| **Date** | 2026-12-01 |
+| **Mode** | Experimental / Strata / Models |
+| **Severity** | MED (GGUF and NInfer rows appear while Strata is the active engine; Hugging Face search was skipped) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01 (`/opt/stickllm/ui/app.js` + `stickllm-control`; ui and control restarted). |
+| **Summary** | With Strata active, Models still fell back to the llama.cpp catalog when the Strata catalog was empty, and Browse did not search Hugging Face. NInfer already limits the machine list and Hugging Face to `.ninfer` and says so in the banner. |
+| **Fix** | While Strata is active, the machine list is only `strata_catalog` (never the GGUF catalog). Browse searches Hugging Face with `format=strata` and keeps Ornith, Inkling, and Qwen3.6 files; other GGUF hits are dropped. Banner matches the NInfer shape: only Strata models on this machine and on Hugging Face; other GGUF stays under llama.cpp. Short id **SG3**. |
+
 ### ISS-103 — System monitor: add network monitor block (Wi-Fi / Ethernet)
 | | |
 |---|---|

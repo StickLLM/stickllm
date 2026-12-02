@@ -2958,6 +2958,12 @@ _VISION_RE = re.compile(
     r"|glm-?4v|kimi-?vl|idefics|inkling",
     re.I,
 )
+# Families Strata's local/preview accepts. Generic llama.cpp GGUFs (Qwen2.5,
+# Qwen3.5, Gemma, …) are rejected by the engine.
+_STRATA_HF_RE = re.compile(
+    r"ornith|inkling|qwen3[.\-_]?6|qwen36",
+    re.I,
+)
 
 
 def _pick_mmproj(files: list[tuple[str, int]]) -> tuple[str, int] | None:
@@ -3085,8 +3091,11 @@ def hf_search(query: str, abl: str = "include", vision: str = "any", fmt: str = 
     fmt = str(fmt or "gguf").lower().strip()
     if fmt in ("ninfer", "ninfer-all", ".ninfer"):
         fmt = "ninfer"
+    elif fmt in ("strata",):
+        fmt = "strata"
     else:
         fmt = "gguf"
+    # Strata loads its own MoE/sparse GGUF families, not generic llama.cpp GGUFs.
     want_ext = ".ninfer" if fmt == "ninfer" else ".gguf"
     search_q = q
     if fmt == "ninfer" and "ninfer" not in q.lower():
@@ -3172,6 +3181,11 @@ def hf_search(query: str, abl: str = "include", vision: str = "any", fmt: str = 
             if re.fullmatch(r"[0-9a-f]{64}", oid):
                 lfs_sha[name] = oid
             files.append((name, size))
+        if fmt == "strata":
+            files = [
+                pair for pair in files
+                if _STRATA_HF_RE.search(repo) or _STRATA_HF_RE.search(pair[0])
+            ]
         if not files:
             continue
 
@@ -3266,8 +3280,8 @@ def hf_search(query: str, abl: str = "include", vision: str = "any", fmt: str = 
                 "catalog_id": cat_id or "",
                 "hf_id": mid,
                 "source": "huggingface",
-                "format": "ninfer" if fmt == "ninfer" else "GGUF",
-                "engine": "ninfer-all" if fmt == "ninfer" else "llama.cpp",
+                "format": "strata" if fmt == "strata" else ("ninfer" if fmt == "ninfer" else "GGUF"),
+                "engine": "strata" if fmt == "strata" else ("ninfer-all" if fmt == "ninfer" else "llama.cpp"),
                 "hf": True,
                 "pinned": bool(sha),
                 "abliterated": ablit,

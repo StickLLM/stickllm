@@ -3519,6 +3519,8 @@ function modelVisible(m) {
   const f = state.mf;
   const trust = modelTrust(m);
   if (state.mtab === "local" ? !m.installed : false) return false;
+  // Strata cannot run generic GGUF / NInfer rows (same idea as the NInfer catalog swap).
+  if (state.activeEngine === "strata" && !isStrataModel(m)) return false;
   if (state.policy.verifiedOnly && trust !== "verified") return false;
   if (state.policy.hideUnc && isAbliterated(m)) return false;
   if (!f.trust.has(trust)) return false;
@@ -3619,12 +3621,14 @@ function searchRows() {
     seen.add(row.id);
     out.push(row);
   }
-  // Strata uses its native catalog only; NInfer merges HF .ninfer hits; llama merges HF GGUF.
-  if (state.activeEngine === "strata") return out;
+  // NInfer merges HF .ninfer hits; Strata merges HF Strata-family hits; llama merges HF GGUF.
   for (const h of hfHits) {
+    const fmt = String(h.format || "").toLowerCase();
     if (state.activeEngine === "ninfer-all") {
-      const fmt = String(h.format || "").toLowerCase();
       if (fmt && fmt !== "ninfer") continue;
+    }
+    if (state.activeEngine === "strata") {
+      if (fmt && fmt !== "strata") continue;
     }
     const row = lastCatalog.find((x) => x.id === h.id || (h.catalog_id && x.id === h.catalog_id));
     const m = row ? { ...h, ...row, hf_id: h.hf_id || h.id, repo: h.repo, file: h.file, sha256: h.sha256 || "", hf: true } : h;
@@ -3718,7 +3722,7 @@ function renderModelsList() {
   if ($("#policyBanner")) {
     if (strataMode) {
       $("#policyBanner").hidden = false;
-      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>Strata active:</b> Download and Load native Strata models here (Inkling-2-Mini, Ornith, Qwen3.6, …). StickLLM bridges OpenAI onto <b>:8080</b> for chat and Agent Zero.</span>`;
+      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>Strata active:</b> On this machine and on Hugging Face, only Strata models are listed (Ornith, Inkling-2-Mini, Qwen3.6). Other GGUF stays under llama.cpp.</span>`;
     } else if (ninferMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>NInfer active:</b> Browse searches Hugging Face for <b>.ninfer</b> files (plus the 3 official Qwen pins). GGUF stays under llama.cpp.</span>`;
@@ -3734,7 +3738,9 @@ function renderModelsList() {
   const localHits = searching ? catalogFuzzyHits(state.mf.q) : [];
   if ($("#browseNote")) {
     if (strataMode) {
-      $("#browseNote").textContent = "Strata native catalog · filter by model name or family";
+      $("#browseNote").textContent = searching
+        ? (hfBusy ? "Searching Hugging Face for Strata models…" : "Hugging Face · Strata models only")
+        : "Strata catalog · type to search Hugging Face for Strata models";
     } else if (ninferMode) {
       $("#browseNote").textContent = searching
         ? (hfBusy ? "Searching Hugging Face for .ninfer…" : "Hugging Face · .ninfer only")
@@ -3747,12 +3753,17 @@ function renderModelsList() {
   }
   // Keep local catalog / installed fuzzy hits visible while HF loads (or fails).
   if (searching && hfBusy && !hfHits.length && !localHits.length) {
-    list.innerHTML = `<div class="emptyCards">${ninferMode ? "Searching Hugging Face for .ninfer…" : "Searching Hugging Face…"}</div>`;
+    list.innerHTML = `<div class="emptyCards">${ninferMode ? "Searching Hugging Face for .ninfer…" : strataMode ? "Searching Hugging Face for Strata models…" : "Searching Hugging Face…"}</div>`;
     syncModelActions();
     return;
   }
   if (searching && hfErr && !hfHits.length && !localHits.length) {
     list.innerHTML = `<div class="emptyCards">${esc(hfErr)}</div>`;
+    syncModelActions();
+    return;
+  }
+  if (strataMode && searching && !source.length) {
+    list.innerHTML = `<div class="emptyCards">No Strata models match “${esc((state.mf.q || "").trim())}”. Try Ornith, Inkling, or Qwen3.6. Other GGUF stays under llama.cpp — switch Experimental → llama.cpp.</div>`;
     syncModelActions();
     return;
   }
@@ -3879,6 +3890,15 @@ function renderModelsList() {
     if (state.activeEngine === "strata") {
       const m = findModel(selectedModelId);
       const id = String(selectedModelId || "");
+      if (m && m.repo && m.file) {
+        b.disabled = true;
+        try {
+          await doModelDownload(m);
+        } finally {
+          b.disabled = false;
+        }
+        return;
+      }
       b.disabled = true;
       try {
         const ctxSize = Math.max(LLAMA_CTX_FLOOR, Math.round(Number($("#ctx")?.value) || LLAMA_CTX_FLOOR));
@@ -4223,8 +4243,8 @@ async function refreshModelsNow() {
   state.activeEngine = String(st.active_engine || "llama.cpp");
   if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
     lastCatalog = st.ninfer_catalog;
-  } else if (state.activeEngine === "strata" && Array.isArray(st.strata_catalog) && st.strata_catalog.length) {
-    lastCatalog = st.strata_catalog;
+  } else if (state.activeEngine === "strata") {
+    lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
   } else {
     lastCatalog = st.catalog || [];
   }
@@ -4477,8 +4497,8 @@ function startDlPoll() {
       if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
         lastCatalog = st.ninfer_catalog;
         renderModelsList();
-      } else if (state.activeEngine === "strata" && Array.isArray(st.strata_catalog) && st.strata_catalog.length) {
-        lastCatalog = st.strata_catalog;
+      } else if (state.activeEngine === "strata") {
+        lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
         renderModelsList();
       } else if (st.catalog) {
         lastCatalog = st.catalog;
@@ -11405,14 +11425,8 @@ if ($("#mfSearch")) $("#mfSearch").addEventListener("input", (e) => {
   hfTimer = setTimeout(() => runHfSearch(q), 450);
 });
 async function runHfSearch(q) {
-  if (state.activeEngine === "strata") {
-    hfHits = [];
-    hfErr = "";
-    hfBusy = false;
-    renderModelsList();
-    return;
-  }
   const ninfer = state.activeEngine === "ninfer-all";
+  const strata = state.activeEngine === "strata";
   try {
     // Typo fix against catalog tokens (lnkling → inkling) before asking HF.
     const hq = correctedSearchQuery(q);
@@ -11420,7 +11434,7 @@ async function runHfSearch(q) {
       q: hq,
       abl: state.mf.abl || "include",
       vision: state.mf.vis || "any",
-      format: ninfer ? "ninfer" : "gguf",
+      format: ninfer ? "ninfer" : (strata ? "strata" : "gguf"),
     });
     if ((state.mf.q || "").trim() !== q) return;
     if (!res.ok) {
@@ -11430,7 +11444,9 @@ async function runHfSearch(q) {
       hfHits = res.models || [];
       const emptyMsg = ninfer
         ? (state.mf.vis === "only" ? "No vision .ninfer files for that search" : state.mf.abl === "only" ? "No abliterated .ninfer files for that search" : "No .ninfer files for that search")
-        : (state.mf.vis === "only" ? "No vision GGUF files for that search" : state.mf.abl === "only" ? "No abliterated GGUF files for that search" : "No GGUF files for that search");
+        : strata
+          ? "No Strata models for that search. Try Ornith, Inkling, or Qwen3.6. Other GGUF stays under llama.cpp."
+          : (state.mf.vis === "only" ? "No vision GGUF files for that search" : state.mf.abl === "only" ? "No abliterated GGUF files for that search" : "No GGUF files for that search");
       hfErr = hfHits.length || catalogFuzzyHits(q).length ? "" : emptyMsg;
     }
   } catch (e) {
