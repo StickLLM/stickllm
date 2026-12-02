@@ -5360,6 +5360,34 @@ def experimental_strata_model_download(params: dict | None = None) -> dict:
                 break
     if not (fam and quant):
         return {"ok": False, "error": f"unknown Strata model: {mid or '(empty)'}"}
+    # Strata's installer unloads every loaded model before setup. Inkling needs
+    # a separate engine the update feed does not have, so refuse before that
+    # unload (ISS-108). The model that is already on the GPU stays loaded.
+    shape = mod.strata_shape_for_family(fam) if hasattr(mod, "strata_shape_for_family") else ""
+    if shape and not mod.strata_shape_engine_installed(shape):
+        held = ""
+        for inst in nat.get("instances") or []:
+            if not isinstance(inst, dict):
+                continue
+            if str(inst.get("status") or "").lower() in ("ready", "loading", "starting"):
+                held = str(inst.get("label") or inst.get("model") or "").strip()
+                break
+        title = display if display and display != mid else (
+            "Inkling-2-Mini" if shape == "inkling2" else (fam or "This model")
+        )
+        extra = f" {held} stays loaded." if held else ""
+        return {
+            "ok": False,
+            "error": (
+                f"{title} needs its own engine. The update feed has no engine for it "
+                f"on this computer, so the download was not started.{extra} "
+                "Nothing was downloaded."
+            ),
+            "engine_missing": True,
+            "family": fam,
+            "shape": shape,
+            "kept_model": held,
+        }
     try:
         ctx_size = int(params.get("ctx_size") or params.get("ctx") or 32768)
     except (TypeError, ValueError):

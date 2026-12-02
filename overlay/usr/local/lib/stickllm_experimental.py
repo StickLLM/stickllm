@@ -1492,6 +1492,35 @@ _STRATA_FAMILY_ORDER = {
 }
 
 
+def strata_shape_for_family(family: str) -> str:
+    """Model families that need their own engine pack, beside the Strata CUDA engine.
+
+    Inkling-2-Mini is shape ``inkling2`` (component ``strata-inkling``). The
+    signed update feed currently has no build of that pack for this PC.
+    """
+    fam = (family or "").strip().lower()
+    if fam.startswith("inkling"):
+        return "inkling2"
+    if fam.startswith("hy4"):
+        return "hy4"
+    return ""
+
+
+def strata_shape_engine_installed(shape: str, components: str | Path | None = None) -> bool:
+    """True when ``components/shapes/<shape>/`` already holds an engine package."""
+    shape = (shape or "").strip()
+    if not shape or shape in (".", "..") or "/" in shape or "\\" in shape:
+        return False
+    root = Path(components) if components else STRATA_COMPONENTS_DIR
+    base = root / "shapes" / shape
+    try:
+        if not base.is_dir():
+            return False
+        return any(p.is_dir() for p in base.iterdir())
+    except OSError:
+        return False
+
+
 def strata_host_request(
     method: str,
     path: str,

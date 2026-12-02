@@ -645,3 +645,13 @@ def test_strata_catalog_download_and_runtime_status():
     assert idle["state"] == "no_model"
     assert m.strata_runtime_status(None)["state"] == "host_starting"
 
+
+def test_inkling_shape_engine_is_absent_until_a_pack_exists(tmp_path):
+    m = _load()
+    assert m.strata_shape_for_family("inkling-2-mini") == "inkling2"
+    assert m.strata_shape_for_family("ornith") == ""
+    assert m.strata_shape_engine_installed("inkling2", tmp_path) is False
+    pack = tmp_path / "shapes" / "inkling2" / "engine" / "0.1.70"
+    pack.mkdir(parents=True)
+    assert m.strata_shape_engine_installed("inkling2", tmp_path) is True
+

@@ -16,6 +16,7 @@ Post–**v0.8.9 lab flash** punch list. Shipping tag/ISO must be a **new** name
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
+| **SG4** | Inkling download does not unload the loaded model (ISS-108) | In tree + lab stick → bake v0.8.10 | Refuse before Strata install when the shape engine is missing. Loaded model stays up. |
 | **SM2** | System monitor reads Strata tok/s (ISS-107) | In tree + lab stick → bake v0.8.10 | “peak 0 tok/s” was a missing llama.cpp gauge. Strata JSON `live.tok_s` feeds the same spark. |
 | **SM1** | System monitor follows the Strata/NInfer unit (ISS-106) | In tree + lab stick → bake v0.8.10 | “Service inactive” was `stickllm-llama` parked while Strata served :8080. Card now reads the engine’s own unit. |
 | **EU1** | Engine Delete + Update under Download and Set default (ISS-105) | In tree + lab stick → bake v0.8.10 | Four-button block per engine (Strata, NInfer, future). Delete requires typing `DELETE_ENGINE`. Update checks GitHub latest and downloads when the tag is newer. |

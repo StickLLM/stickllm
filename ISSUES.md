@@ -16,6 +16,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-108 — Inkling download unloads the loaded model, then fails with no engine
+| | |
+|---|---|
+| **ID** | ISS-108 |
+| **Date** | 2026-12-01 |
+| **Mode** | Models / Strata / Inkling-2-Mini |
+| **Severity** | HIGH (a download stopped the model that was already on the GPU) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01. A retry of Inkling-2-Mini SQ-20 was refused; Ornith stayed ready. |
+| **Summary** | Download of Inkling-2-Mini SQ-20 called Strata install. That installer unloads every loaded model first. The unload returned `server_stop_failed`, so Ornith dropped. The install then failed: the update feed has no Inkling engine for this computer, and nothing was downloaded. |
+| **Fix** | StickLLM refuses an Inkling (or HY4) download when `components/shapes/<shape>/` has no engine pack, and does not call Strata install. The loaded model stays up. Short id **SG4**. |
+
 ### ISS-107 — System monitor peak stays 0 tok/s while Strata is generating
 | | |
 |---|---|
