@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.10)
 
+- **System monitor Strata service (ISS-106 / SM1).** The model card reads the engine that is actually serving :8080. Strata no longer shows “Service inactive” from the parked llama.cpp unit.
 - **Experimental engine Delete and Update (ISS-105 / EU1).** Each engine row is Download, Set default, Update, and Delete. Delete requires typing `DELETE_ENGINE` and removes that engine (active engine falls back to llama.cpp). Update checks the latest GitHub release and downloads it when newer.
 - **Strata Models list is Strata-only (ISS-104 / SG3).** With Strata active, Models shows only Strata catalog rows on this machine and Hugging Face hits for Ornith, Inkling, and Qwen3.6. Other GGUF stays under llama.cpp. Banner matches the NInfer notice.
 - **System monitor network block (ISS-103 / NM1).** `/api/system` gains a `network` section and the monitor shows one tile per real interface: Wi-Fi signal (dBm / link quality), link state, IPv4, live down/up throughput with a 60 s sparkline, and error/drop counters.

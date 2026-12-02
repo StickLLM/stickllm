@@ -16,6 +16,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-106 — System monitor says Strata service is inactive while the model is running
+| | |
+|---|---|
+| **ID** | ISS-106 |
+| **Date** | 2026-12-01 |
+| **Mode** | Desktop / System monitor / Strata |
+| **Severity** | MED (monitor reports the parked llama.cpp unit) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01. Live check: engine strata, service active, model ornith-1.5-35b-a3b-q4_k_m. |
+| **Summary** | With Strata loaded, System monitor shows “Service inactive” because it reads `stickllm-llama.service`. That unit is stopped on purpose; Strata is served by `stickllm-strata-openai.service`. |
+| **Fix** | Monitor follows the active engine (`model.env` / `active-engine.json`): Strata → strata OpenAI bridge, NInfer → exp-engine, llama.cpp → llama. The model card says `Service active · strata` while Ornith (or any loaded Strata model) is up. Short id **SM1**. |
+
 ### ISS-105 — Experimental engines: Delete and Update beside Download and Set default
 | | |
 |---|---|

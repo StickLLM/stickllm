@@ -35,6 +35,46 @@ def test_compute_apps_match_by_pid_or_name():
     assert m.parse_compute_apps(text, main_pid=None) == {"0000:81:00.0": 1000}
 
 
+def test_strata_monitor_uses_strata_unit_not_llama(tmp_path, monkeypatch):
+    """Strata leaves stickllm-llama inactive. The card must follow the Strata unit."""
+    m = _load()
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "model.env").write_text(
+        "STICKLLM_ENGINE=strata\nSTICKLLM_MODEL_NAME=ornith-1.5-35b-a3b-q4_k_m\n",
+        encoding="utf-8",
+    )
+
+    def fake_run(argv, **_kw):
+        unit = " ".join(argv)
+        stdout = "ActiveState=inactive\nSubState=dead\n"
+        if "stickllm-strata-openai.service" in unit:
+            stdout = "ActiveState=active\nSubState=running\n"
+        if "stickllm-llama.service" in unit:
+            raise AssertionError("monitor asked llama while Strata is the engine")
+        return type("P", (), {"stdout": stdout, "returncode": 0})()
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return b'{"status":"ok","loaded":true,"service":"strata"}'
+
+    import urllib.request
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Resp())
+    block = m.model_block(run)
+    assert block["engine"] == "strata"
+    assert block["service"] == "active"
+    assert block["llama_up"] is True
+    assert block["name"] == "ornith-1.5-35b-a3b-q4_k_m"
+
+
 def test_stopped_service_never_holds_the_model(tmp_path, monkeypatch):
     m = _load()
     run = tmp_path / "run"

@@ -14,6 +14,19 @@ import subprocess
 from pathlib import Path
 
 RUN_DIR = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
+ACTIVE_ENGINE_FILE = Path(
+    os.environ.get(
+        "STICKLLM_ACTIVE_ENGINE_FILE",
+        "/var/lib/stickllm/experimental/active-engine.json",
+    )
+)
+# The unit that actually serves :8080. llama.cpp stays inactive while Strata
+# or NInfer is the default, so the monitor must not report that unit.
+_ENGINE_UNITS = {
+    "llama.cpp": ("stickllm-llama.service",),
+    "ninfer-all": ("stickllm-exp-engine.service",),
+    "strata": ("stickllm-strata-openai.service", "stickllm-exp-engine.service"),
+}
 _LAST_CPU: tuple[int, int] | None = None
 
 
@@ -379,6 +392,70 @@ def drives_block(sys_block: Path | None = None, mounts_text: str | None = None,
     return sorted(disks.values(), key=lambda r: (min([order[x] for x in r["roles"]] or [9]), r["name"]))
 
 
+def _normalize_engine(raw: str) -> str:
+    eng = (raw or "").strip().lower()
+    if eng in ("llama", "llamacpp", "llama-cpp", "llama.cpp"):
+        return "llama.cpp"
+    if eng in ("ninfer", "ninfer_all", "ninfer-all"):
+        return "ninfer-all"
+    if eng == "strata":
+        return "strata"
+    return ""
+
+
+def active_engine_id(run: Path | None = None) -> str:
+    """llama.cpp, ninfer-all, or strata. model.env wins, then active-engine.json."""
+    base = RUN_DIR if run is None else Path(run)
+    eng = _normalize_engine(_kv(_read(base / "model.env")).get("STICKLLM_ENGINE") or "")
+    if eng:
+        return eng
+    try:
+        raw = json.loads(ACTIVE_ENGINE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if isinstance(raw, dict):
+        eng = _normalize_engine(str(raw.get("engine") or ""))
+        if eng:
+            return eng
+    return "llama.cpp"
+
+
+def _unit_state(unit: str) -> tuple[str, str]:
+    try:
+        proc = subprocess.run(
+            ["systemctl", "show", unit, "-p", "ActiveState", "-p", "SubState", "--no-pager"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "", ""
+    active = ""
+    sub = ""
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("ActiveState="):
+            active = line.split("=", 1)[1].strip()
+        elif line.startswith("SubState="):
+            sub = line.split("=", 1)[1].strip()
+    return active, sub
+
+
+def serving_unit_state(engine: str) -> tuple[str, str]:
+    """ActiveState of the unit that serves this engine, not a parked llama.cpp unit."""
+    units = _ENGINE_UNITS.get(engine) or _ENGINE_UNITS["llama.cpp"]
+    rank = {"active": 3, "activating": 2, "deactivating": 1}
+    best = ("", "")
+    best_rank = -1
+    for unit in units:
+        active, sub = _unit_state(unit)
+        score = rank.get(active, 0)
+        if score > best_rank:
+            best_rank = score
+            best = (active, sub)
+    return best
+
+
 def model_block(run_dir: Path | None = None) -> dict:
     run = RUN_DIR if run_dir is None else Path(run_dir)
     env = _kv(_read(run / "model.env"))
@@ -387,30 +464,17 @@ def model_block(run_dir: Path | None = None) -> dict:
     path = env.get("STICKLLM_MODEL") or runtime.get("model") or runtime.get("STICKLLM_MODEL") or ""
     if not name and path:
         name = Path(path).name
-    active = ""
-    sub = ""
-    try:
-        proc = subprocess.run(
-            ["systemctl", "show", "stickllm-llama.service", "-p", "ActiveState", "-p", "SubState", "--no-pager"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        for line in (proc.stdout or "").splitlines():
-            if line.startswith("ActiveState="):
-                active = line.split("=", 1)[1].strip()
-            elif line.startswith("SubState="):
-                sub = line.split("=", 1)[1].strip()
-    except (OSError, subprocess.SubprocessError):
-        active = ""
+    engine = active_engine_id(run)
+    active, sub = serving_unit_state(engine)
     llama_up = False
     try:
         import urllib.request
 
         with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=1) as resp:
             doc = json.loads(resp.read().decode() or "{}")
-        llama_up = str(doc.get("status") or "").lower() in {"ok", "healthy"}
+        status = str(doc.get("status") or "").lower()
+        loaded = doc.get("loaded")
+        llama_up = status in {"ok", "healthy", "ready"} or loaded is True
     except Exception:
         llama_up = False
     if not name and not path and not active:
@@ -419,6 +483,7 @@ def model_block(run_dir: Path | None = None) -> dict:
         "available": True,
         "name": name,
         "path": path,
+        "engine": engine,
         "service": active or "unknown",
         "sub_state": sub,
         "llama_up": llama_up,

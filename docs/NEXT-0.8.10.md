@@ -16,6 +16,7 @@ Post–**v0.8.9 lab flash** punch list. Shipping tag/ISO must be a **new** name
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
+| **SM1** | System monitor follows the Strata/NInfer unit (ISS-106) | In tree + lab stick → bake v0.8.10 | “Service inactive” was `stickllm-llama` parked while Strata served :8080. Card now reads the engine’s own unit. |
 | **EU1** | Engine Delete + Update under Download and Set default (ISS-105) | In tree + lab stick → bake v0.8.10 | Four-button block per engine (Strata, NInfer, future). Delete requires typing `DELETE_ENGINE`. Update checks GitHub latest and downloads when the tag is newer. |
 | **SG3** | Strata Models list is Strata-only on the machine and on Hugging Face (ISS-104) | In tree + lab stick → bake v0.8.10 | Active engine Strata: no GGUF catalog fallback; HF search `format=strata` keeps Ornith / Inkling / Qwen3.6; banner matches NInfer (“other GGUF stays under llama.cpp”). Lab hotfixed @ 10.0.0.165 2026-12-01. |
 | **NM1** | System monitor network block (ISS-103) | In tree + lab stick → bake v0.8.10 | `/api/system` `network` section + per-interface monitor tile (Wi-Fi signal dBm/quality, state, IP, rx/tx rate, errors/drops, sparkline). `tests/test_monitor_network_103.py`. Lab hotfixed @ 10.0.0.165 (`/api/system` network section live; gateway restarted via `stickllm-ui`). |

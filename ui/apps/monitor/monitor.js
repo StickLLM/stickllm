@@ -306,7 +306,10 @@
       else if (n(l.n_ctx)) lines.push({ cls: "dim", text: "Context size " + l.n_ctx.toLocaleString() + " (" + ctxK(l.n_ctx) + ")" });
       spark = { key: "toks", value: n(l.gen_tok_s) ? l.gen_tok_s : 0, max: null, unit: " tok/s" };
     }
-    if (row.service) lines.push({ cls: "dim", text: "Service " + row.service });
+    if (row.service) {
+      const eng = row.engine && row.engine !== "llama.cpp" ? " · " + row.engine : "";
+      lines.push({ cls: "dim", text: "Service " + row.service + eng });
+    }
     return { title: "Model", tip: fullName || undefined, kind: "model", state, gauges, lines, spark };
   }
 
