@@ -35,11 +35,11 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-01 |
 | **Mode** | Local / Term / Server / all |
 | **Severity** | HIGH (kiosk + network freeze under sustained ~30 MB/s Strata model download; user must power-cycle) |
-| **Status** | Open — In tree → bake v0.8.10. Live-tested live (`power/control=on`, `lspci` ASPM Disabled) on lab stick @ 10.0.0.165. |
+| **Status** | Open — In tree → bake v0.8.10, **but NOT proven to fix the freeze**. 4th hard lockup on 2026-12-01 (~21:25 ET, ~60 s after resuming the Ornith download) happened with ASPM disabled and `power/control=on` already applied live. Root cause still unknown. |
 | **Summary** | On lab box (AMD 500-series chipset), MediaTek MT7921K / RZ608 Wi-Fi 6E (`mt7921e`, `disable_aspm=N`), ASM1064 SATA SSD, RX 570 GPU, and RTL8168 Ethernet all share one PCIe switch. Sustain ~30 MB/s (Strata Ornith 21.7 GB download) hangs `mt7921e` and takes down Wi-Fi, the kiosk desktop (RX 570 `AMD-Vi IOTLB_INV_TIMEOUT`), and the SSD. Caused 3× hard lockups on 2026-12-01. |
 | **Fix** | (1) `boot/grub.cfg` + `boot/isolinux/live.cfg`: add `pcie_aspm=off` to all boot entries. (2) New `overlay/usr/local/bin/stickllm-pcie-pm` + `stickllm-pcie-pm.service` (early boot, before NetworkManager): sets `pcie_aspm policy=performance`, `mt7921e disable_aspm=Y`, and `power/control=on` for all `/sys/bus/pci/devices/*` and net devices. (3) `overlay/etc/modprobe.d/stickllm-pcie-pm.conf`: `options pcie_aspm policy=performance`, `options mt7921e disable_aspm=1`. Best-effort; never blocks boot. |
 | **Verified on lab stick @ 10.0.0.165** | Live set `power/control=on` for Wi-Fi/SATA/RX 570/Ethernet; `lspci -vv` shows ASPM Disabled on `29:00.0` and `21:00.0`; gateway ping 0% loss. Ornith partial (351/648 chunks, ~54%) left intact. |
-| **Notes** | Lab-only runtime change before bake; reboot resets rootfs overlay. Full soak test pending (Ornith resume) and requires stable link (Ethernet preferred). Users who can disable ASPM in BIOS get the same effect. |
+| **Notes** | Lab-only runtime change before bake; reboot resets rootfs overlay. **Soak test FAILED:** resuming the Ornith download (~12.5/21.7 GB) with the live settings froze the whole box again within ~1 min (no ping, no SSH), so ASPM / runtime PM is not the (sole) cause. Next: bisect after reboot with network-only (curl to /dev/null) vs disk-only (dd to the SSD) load, and check for a persisted journal. Keep the change as harmless hardening but do not claim it fixes the lockup. Users who can disable ASPM in BIOS get the same effect. |
 
 ### ISS-101 — Strata Models tab: Download / Load / Unload / Delete wired to Strata host (:47831)
 | | |
