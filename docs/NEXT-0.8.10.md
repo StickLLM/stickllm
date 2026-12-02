@@ -8,11 +8,14 @@ Post–**v0.8.9 lab flash** punch list. Shipping tag/ISO must be a **new** name
 
 | Where | Notes |
 |-------|-------|
-| **`StickLLM-v0.8.8.iso`** | N (shipped) · checksum `c5aa2305…` |
-| **Local bake `StickLLM-v0.8.9.iso`** | Lab-flashed Lexar 2026-12-01 · `47d2d510…` · **not SHIPPED** (no tag/Drive cut yet) |
-| **This file** | New product fixes after the v0.8.9 lab ISO — do **not** pretend they are in that ISO without rebuild |
+| **`StickLLM-v0.8.8.iso`** | N (shipped) · checksum `c5aa2305…` · not overwritten |
+| **Local bake `StickLLM-v0.8.9.iso`** | Lab-flashed Lexar 2026-12-01 · `47d2d510…` · **not SHIPPED** · not overwritten |
+| **Local bake `StickLLM-v0.8.10.iso`** | `E:\stickllm-build\out\v0.8.10\StickLLM-v0.8.10.iso` · `88e00ae64724a98804796f2c97ad5fe1fc09723d41cf67f16419352bb5292fac` · 9466605568 bytes · built 2026-12-01 11:17 PM ET · **not flashed, not tagged** |
+| **This file** | Must-bake rows below are in that v0.8.10 ISO, including Agent Zero start (ISS-099 / AZ4 plus AZ1–AZ3). Not on the running stick until it is flashed. |
 
 ## Must bake
+
+In the local v0.8.10 ISO above. Not flashed. Not a git tag. Squashfs check: every `/usr/local/bin/stickllm-*` is BOM-free with an LF shebang, `stickllm-agent` health subshell has no `local`, `stickllm-agent.service` is enabled with `ExecCondition=image-ready`, and the Agent Zero docker seed is at `/opt/stickllm/docker`.
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
