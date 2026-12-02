@@ -981,6 +981,8 @@ def read_active_engine(path: str | Path | None = None) -> dict[str, Any]:
         "root": str(raw.get("root") or ""),
         "model_dir": str(raw.get("model_dir") or ""),
         "model_key": str(raw.get("model_key") or ""),
+        "model_path": str(raw.get("model_path") or ""),
+        "max_context": int(raw.get("max_context") or 0),
         "note": str(raw.get("note") or ""),
         "updated": int(raw.get("updated") or 0),
     }
@@ -1279,19 +1281,18 @@ STRATA_RUNTIME_DIR = Path(
 )
 
 
-def discover_strata_openai(
+def discover_strata_openai_candidates(
     *,
     instances_dir: str | Path | None = None,
     runtime_dir: str | Path | None = None,
-) -> dict[str, Any] | None:
-    """Return host/port/api_key/model for a loaded Strata native instance.
+) -> list[dict[str, Any]]:
+    """Return newest-first list of candidate Strata OpenAI endpoints.
 
-    Prefers ``*.ready.json`` under the runtime dir, then native-instances JSON.
-    Never logs the API key. Returns None when nothing is loaded.
+    Prefers ``*.ready.json`` under the runtime dir, merged with API keys from
+    native-instances JSON. Never logs API keys.
     """
     ready_dir = Path(runtime_dir) if runtime_dir else STRATA_RUNTIME_DIR
     inst_dir = Path(instances_dir) if instances_dir else STRATA_NATIVE_INSTANCES_DIR
-    # ready.json: {"api_url":"http://127.0.0.1:18500","bound_port":18500,"model_id":...}
     candidates: list[tuple[float, dict[str, Any]]] = []
     if ready_dir.is_dir():
         try:
@@ -1306,8 +1307,6 @@ def discover_strata_openai(
                 continue
             if not isinstance(doc, dict):
                 continue
-            # Only advertise fully ready runtimes — native-instances can appear
-            # while the engine is still loading and :port is not accepting yet.
             state = str(doc.get("model_state") or doc.get("api_state") or "").strip().lower()
             if state and state not in ("ready", "loaded"):
                 continue
@@ -1342,10 +1341,10 @@ def discover_strata_openai(
                         "model": model,
                         "api_key": "",
                         "source": str(rf),
+                        "_mtime": mtime,
                     },
                 )
             )
-    # Merge API keys + fill gaps from native-instances.
     by_port: dict[int, dict[str, Any]] = {}
     for _mt, row in sorted(candidates, key=lambda x: x[0], reverse=True):
         by_port.setdefault(int(row["port"]), row)
@@ -1389,18 +1388,577 @@ def discover_strata_openai(
                     row["api_key"] = key
                 if model and not row.get("model"):
                     row["model"] = model
-                row.setdefault("_mtime", mtime)
+                row["_mtime"] = max(float(row.get("_mtime") or 0), mtime)
     if not by_port:
-        return None
-    # Prefer the newest / first ready candidate.
+        return []
     ranked = sorted(
         by_port.values(),
         key=lambda r: float(r.get("_mtime") or 0),
         reverse=True,
     )
-    best = dict(ranked[0])
-    best.pop("_mtime", None)
-    return best
+    out: list[dict[str, Any]] = []
+    for item in ranked:
+        clean = dict(item)
+        clean.pop("_mtime", None)
+        out.append(clean)
+    return out
+
+
+def discover_strata_openai(
+    *,
+    instances_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Return host/port/api_key/model for a loaded Strata native instance.
+
+    Prefers ``*.ready.json`` under the runtime dir, then native-instances JSON.
+    Never logs the API key. Returns None when nothing is loaded.
+    """
+    cands = discover_strata_openai_candidates(
+        instances_dir=instances_dir,
+        runtime_dir=runtime_dir,
+    )
+    return cands[0] if cands else None
+
+
+STRATA_HOST_URL = os.environ.get("STICKLLM_STRATA_HOST_URL", "http://127.0.0.1:47831").rstrip("/")
+
+# Fallback catalog shown briefly while Strata host (:47831) is still booting.
+STRATA_MODEL_CATALOG: list[dict[str, Any]] = [
+    {
+        "id": "inkling-2-mini-sq-10",
+        "name": "Inkling-2-Mini SQ-10",
+        "strata_family": "inkling-2-mini",
+        "strata_model": "SQ-10",
+        "approx_size_gb": 11.7,
+        "ctx_max": 131072,
+        "vision": True,
+        "note": "Compact native Strata build (100% GPU on 12+ GiB cards, DFlash 2 drafter).",
+    },
+    {
+        "id": "inkling-2-mini-sq-15",
+        "name": "Inkling-2-Mini SQ-15",
+        "strata_family": "inkling-2-mini",
+        "strata_model": "SQ-15",
+        "approx_size_gb": 15.5,
+        "ctx_max": 131072,
+        "vision": True,
+        "recommended": True,
+        "note": "Flagship native Strata build (100% GPU on 20–24 GiB cards, DFlash 2 drafter).",
+    },
+    {
+        "id": "inkling-2-mini-sq-20",
+        "name": "Inkling-2-Mini SQ-20",
+        "strata_family": "inkling-2-mini",
+        "strata_model": "SQ-20",
+        "approx_size_gb": 20.6,
+        "ctx_max": 131072,
+        "vision": True,
+        "note": "Bit-exact lossless native Strata build (100% GPU on 24 GiB cards).",
+    },
+    {
+        "id": "ornith-1.5-35b-a3b-q4_k_m",
+        "name": "Ornith-1.5-35B-A3B Q4_K_M",
+        "strata_family": "ornith",
+        "strata_model": "Q4_K_M",
+        "approx_size_gb": 21.7,
+        "ctx_max": 131072,
+        "vision": True,
+        "note": "35B MoE (3B active) with MTP drafter — fits 24 GiB GPU + RAM.",
+    },
+    {
+        "id": "qwen36-ud-q4_k_xl",
+        "name": "Qwen3.6-35B-A3B UD-Q4_K_XL",
+        "strata_family": "qwen36",
+        "strata_model": "UD-Q4_K_XL",
+        "approx_size_gb": 22.9,
+        "ctx_max": 262144,
+        "vision": True,
+        "note": "Qwen3.6 35B MoE (3B active, Unsloth Dynamic 4-bit).",
+    },
+]
+
+_STRATA_FAMILY_ORDER = {
+    "ornith": 0,
+    "qwen36": 1,
+    "qwen": 2,
+    "swift": 3,
+    "coder": 4,
+    "gyro": 5,
+    "unsloth": 6,
+    "hy4-flash": 7,
+    "nvfp4": 8,
+    "inkling-2-mini": 9,
+}
+
+
+def strata_host_request(
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    base_url: str | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Call Strata's loopback control host (127.0.0.1:47831)."""
+    base = (base_url or os.environ.get("STICKLLM_STRATA_HOST_URL") or STRATA_HOST_URL).rstrip("/")
+    url = f"{base}{path if path.startswith('/') else '/' + path}"
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                body = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                body = {"raw": raw}
+            return {"ok": True, "status": resp.status, "data": body}
+    except urllib.error.HTTPError as exc:
+        raw = ""
+        try:
+            raw = exc.read().decode("utf-8", "replace")
+        except Exception:
+            raw = ""
+        msg = f"HTTP {exc.code}"
+        body: Any = None
+        if raw.strip():
+            try:
+                body = json.loads(raw)
+                if isinstance(body, dict):
+                    msg = str(body.get("error") or body.get("message") or msg)
+            except ValueError:
+                msg = raw.strip()[:240]
+        return {"ok": False, "status": exc.code, "error": msg, "data": body}
+    except Exception as exc:
+        return {"ok": False, "status": 0, "error": str(exc)}
+
+
+def strata_host_native(
+    *,
+    refresh: bool = False,
+    base_url: str | None = None,
+    timeout: float = 8.0,
+) -> dict[str, Any] | None:
+    """Return GET /api/native JSON from the local Strata host, or None if unreachable."""
+    qs = "?refresh=1" if refresh else ""
+    res = strata_host_request("GET", f"/api/native{qs}", base_url=base_url, timeout=timeout)
+    if res.get("ok") and isinstance(res.get("data"), dict):
+        return res["data"]
+    return None
+
+
+def strata_set_download_dir(
+    directory: str | Path,
+    *,
+    base_url: str | None = None,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Point Strata's native download directory at StickLLM's models drive."""
+    target = Path(directory)
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"cannot create strata models dir {target}: {exc}"}
+    return strata_host_request(
+        "POST",
+        "/api/native/directory",
+        {"directory": str(target)},
+        base_url=base_url,
+        timeout=timeout,
+    )
+
+
+def strata_download_progress(native_doc: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Extract live/recent Strata model install (download) job progress."""
+    if not isinstance(native_doc, dict):
+        return {"state": "idle"}
+    jobs = [j for j in (native_doc.get("jobs") or []) if isinstance(j, dict)]
+    install_jobs = [j for j in jobs if str(j.get("kind") or "") == "install"]
+    if not install_jobs:
+        # Also check top-level install snapshot if host resumed a running install.
+        top = native_doc.get("install")
+        if isinstance(top, dict) and top.get("running"):
+            parts = [p for p in (top.get("parts") or []) if isinstance(p, dict)]
+            done_gb = sum(float(p.get("done_gb") or 0) for p in parts)
+            tot_gb = sum(float(p.get("total_gb") or 0) for p in parts)
+            pct = round(100.0 * done_gb / tot_gb, 1) if tot_gb > 0 else 0.0
+            fam = str(top.get("family") or "")
+            mod = str(top.get("model") or "")
+            mid = mod.lower() if fam == "qwen" else (f"{fam}-{mod}".lower() if fam and mod else mod.lower())
+            return {
+                "state": "downloading",
+                "id": mid,
+                "name": f"{fam} {mod}".strip() or mid or "Strata model",
+                "percent": min(99.0, max(0.0, pct)),
+                "bytes_done": int(done_gb * (1024**3)),
+                "bytes_total": int(tot_gb * (1024**3)),
+                "note": str(top.get("step") or "Downloading Strata model…"),
+                "engine": "strata",
+                "format": "strata",
+            }
+        return {"state": "idle"}
+
+    # Prefer a running install job; otherwise inspect the newest finished/failed job.
+    running = [j for j in install_jobs if str(j.get("state") or "") == "running"]
+    job = running[-1] if running else install_jobs[-1]
+    jstate = str(job.get("state") or "").lower()
+    fam = str(job.get("family") or "")
+    qmodel = str(job.get("model") or "")
+    mid = ""
+    if fam and qmodel:
+        mid = qmodel.lower() if fam == "qwen" else f"{fam}-{qmodel}".lower()
+        # Match catalog id for ornith etc. (ornith-1.5-35b-a3b-q4_k_m)
+        for f in (native_doc.get("catalog") or {}).get("families") or []:
+            if not isinstance(f, dict):
+                continue
+            if str(f.get("family") or "") == fam:
+                for s in f.get("sizes") or []:
+                    if isinstance(s, dict) and str(s.get("model") or "").lower() == qmodel.lower():
+                        mid = str(s.get("id") or mid)
+                        break
+    elif qmodel:
+        mid = qmodel.lower()
+
+    name = f"{fam} {qmodel}".strip() or mid or "Strata model"
+    for f in (native_doc.get("catalog") or {}).get("families") or []:
+        if isinstance(f, dict) and str(f.get("family") or "") == fam:
+            title = str(f.get("title") or fam)
+            name = f"{title} {qmodel}".strip()
+            break
+
+    done_bytes = 0
+    total_bytes = 0
+    pct: float | None = None
+    prog = job.get("progress")
+    if isinstance(prog, dict):
+        done_bytes = int(prog.get("done") or prog.get("bytesDone") or prog.get("bytes_done") or 0)
+        total_bytes = int(prog.get("total") or prog.get("bytesTotal") or prog.get("bytes_total") or 0)
+        if prog.get("percent") is not None:
+            try:
+                pct = float(prog.get("percent"))
+            except (TypeError, ValueError):
+                pct = None
+    res = job.get("result")
+    if isinstance(res, dict):
+        inst = res.get("install")
+        if isinstance(inst, dict):
+            parts = [p for p in (inst.get("parts") or []) if isinstance(p, dict)]
+            if parts and total_bytes <= 0:
+                d_gb = sum(float(p.get("done_gb") or 0) for p in parts)
+                t_gb = sum(float(p.get("total_gb") or 0) for p in parts)
+                if t_gb > 0:
+                    done_bytes = int(d_gb * (1024**3))
+                    total_bytes = int(t_gb * (1024**3))
+            if pct is None and inst.get("percent") is not None:
+                try:
+                    pct = float(inst["percent"])
+                except (TypeError, ValueError):
+                    pct = None
+    if pct is None and total_bytes > 0:
+        pct = round(100.0 * done_bytes / total_bytes, 1)
+
+    mapped_state = {
+        "running": "downloading",
+        "done": "done",
+        "error": "failed",
+        "failed": "failed",
+        "cancelled": "paused",
+    }.get(jstate, "idle")
+    note = str(job.get("error") or job.get("summary") or "").strip()
+    if mapped_state == "downloading" and pct is not None:
+        pct = min(99.0, max(0.0, pct))
+    elif mapped_state == "done":
+        pct = 100.0
+    return {
+        "state": mapped_state,
+        "id": mid,
+        "name": name,
+        "job_id": str(job.get("id") or ""),
+        "percent": pct,
+        "bytes_done": done_bytes,
+        "bytes_total": total_bytes,
+        "note": note,
+        "engine": "strata",
+        "format": "strata",
+    }
+
+
+def strata_runtime_status(native_doc: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Summarize Strata host model state: ready | loading | error | no_model | host_starting."""
+    if not isinstance(native_doc, dict):
+        return {
+            "host_up": False,
+            "state": "host_starting",
+            "model": "",
+            "instance_id": "",
+            "caption": "Starting Strata host…",
+            "error": "",
+        }
+    instances = [i for i in (native_doc.get("instances") or []) if isinstance(i, dict)]
+    jobs = [j for j in (native_doc.get("jobs") or []) if isinstance(j, dict)]
+    # 1. Check live ready instance first.
+    for inst in instances:
+        st = str(inst.get("status") or "").lower()
+        if st == "ready":
+            return {
+                "host_up": True,
+                "state": "ready",
+                "model": str(inst.get("model") or ""),
+                "label": str(inst.get("label") or inst.get("model") or ""),
+                "instance_id": str(inst.get("id") or ""),
+                "port": int(inst.get("port") or 0),
+                "caption": "",
+                "error": "",
+            }
+    # 2. Check actively loading instance or running load job.
+    for inst in instances:
+        st = str(inst.get("status") or "").lower()
+        if st in ("loading", "starting"):
+            return {
+                "host_up": True,
+                "state": "loading",
+                "model": str(inst.get("model") or ""),
+                "label": str(inst.get("label") or inst.get("model") or ""),
+                "instance_id": str(inst.get("id") or ""),
+                "port": int(inst.get("port") or 0),
+                "caption": str(inst.get("phase") or "Loading Strata model…"),
+                "error": "",
+            }
+    running_load = [
+        j for j in jobs
+        if str(j.get("kind") or "") == "load" and str(j.get("state") or "") == "running"
+    ]
+    if running_load:
+        j = running_load[-1]
+        return {
+            "host_up": True,
+            "state": "loading",
+            "model": str(j.get("model") or ""),
+            "label": str(j.get("model") or ""),
+            "instance_id": "",
+            "caption": str(j.get("summary") or "Loading Strata model…"),
+            "error": "",
+        }
+    # 3. Check errored instance or recently failed load job.
+    for inst in instances:
+        st = str(inst.get("status") or "").lower()
+        if st == "error":
+            return {
+                "host_up": True,
+                "state": "error",
+                "model": str(inst.get("model") or ""),
+                "label": str(inst.get("label") or inst.get("model") or ""),
+                "instance_id": str(inst.get("id") or ""),
+                "caption": "",
+                "error": str(inst.get("error") or "Strata model load failed"),
+            }
+    load_jobs = [j for j in jobs if str(j.get("kind") or "") == "load"]
+    if load_jobs and str(load_jobs[-1].get("state") or "") in ("error", "failed"):
+        j = load_jobs[-1]
+        return {
+            "host_up": True,
+            "state": "error",
+            "model": str(j.get("model") or ""),
+            "label": str(j.get("model") or ""),
+            "instance_id": "",
+            "caption": "",
+            "error": str(j.get("error") or j.get("summary") or "Strata model load failed"),
+        }
+    return {
+        "host_up": True,
+        "state": "no_model",
+        "model": "",
+        "label": "",
+        "instance_id": "",
+        "caption": "",
+        "error": "",
+    }
+
+
+def strata_catalog_rows(
+    native_doc: dict[str, Any] | None = None,
+    *,
+    active_key: str = "",
+    serving: bool = False,
+) -> list[dict[str, Any]]:
+    """Models-page rows when active engine is Strata (live host catalog + fallback)."""
+    rows: list[dict[str, Any]] = []
+    if not isinstance(native_doc, dict) or not (native_doc.get("catalog") or {}).get("families"):
+        for entry in STRATA_MODEL_CATALOG:
+            mid = str(entry["id"])
+            selected = bool(active_key and active_key == mid)
+            rows.append(
+                {
+                    "id": mid,
+                    "name": entry["name"],
+                    "strata_family": entry["strata_family"],
+                    "strata_model": entry["strata_model"],
+                    "approx_size_gb": float(entry["approx_size_gb"]),
+                    "size_gb": float(entry["approx_size_gb"]),
+                    "installed": False,
+                    "path": "",
+                    "engine": "strata",
+                    "format": "strata",
+                    "quant": entry["strata_model"],
+                    "ctx_max": int(entry.get("ctx_max") or 131072),
+                    "max_context": int(entry.get("ctx_max") or 131072),
+                    "recommended": bool(entry.get("recommended")),
+                    "deletable": False,
+                    "runnable": False,
+                    "running": bool(selected and serving),
+                    "active": selected,
+                    "fits": True,
+                    "trust": "verified",
+                    "note": entry.get("note") or "",
+                    "source": "strata",
+                    "vision": bool(entry.get("vision")),
+                }
+            )
+        return rows
+
+    installed_map: dict[str, dict[str, Any]] = {}
+    for im in (native_doc.get("installed") or {}).get("models") or []:
+        if isinstance(im, dict) and im.get("model"):
+            installed_map[str(im["model"])] = im
+
+    inst_by_model: dict[str, dict[str, Any]] = {}
+    for inst in native_doc.get("instances") or []:
+        if isinstance(inst, dict) and inst.get("model"):
+            inst_by_model[str(inst["model"])] = inst
+
+    dl_prog = strata_download_progress(native_doc)
+    dl_id = str(dl_prog.get("id") or "") if dl_prog.get("state") == "downloading" else ""
+
+    rec = (native_doc.get("catalog") or {}).get("recommendation") or {}
+    rec_fam = str(rec.get("family") or "")
+    rec_mod = str(rec.get("model") or "")
+
+    families = [f for f in ((native_doc.get("catalog") or {}).get("families") or []) if isinstance(f, dict)]
+    families.sort(key=lambda f: _STRATA_FAMILY_ORDER.get(str(f.get("family") or ""), 50))
+
+    seen_ids: set[str] = set()
+    for fam in families:
+        fam_id = str(fam.get("family") or "").strip()
+        fam_title = str(fam.get("title") or fam_id).strip()
+        if not fam_id:
+            continue
+        for s in fam.get("sizes") or []:
+            if not isinstance(s, dict):
+                continue
+            mid = str(s.get("id") or "").strip()
+            qmodel = str(s.get("model") or "").strip()
+            if not mid or not qmodel or mid in seen_ids:
+                continue
+            seen_ids.add(mid)
+            inst_info = installed_map.get(mid)
+            installed = bool(s.get("installed") or (inst_info and inst_info.get("ready")))
+            live = inst_by_model.get(mid)
+            live_st = str((live or {}).get("status") or "").lower()
+            selected = bool(live is not None or (active_key and active_key == mid))
+            running = bool((live_st == "ready") or (selected and serving and installed))
+            loading = bool(live_st in ("loading", "starting"))
+            size_gb = float(
+                (inst_info or {}).get("diskGb")
+                or s.get("download_gb")
+                or s.get("memory_gb")
+                or 0
+            )
+            fit_label = str(s.get("on_this_pc") or "").strip().lower()
+            fits = fit_label in ("fits", "recommended", "") or installed
+            is_rec = bool(
+                (isinstance(s.get("inkling"), dict) and s["inkling"].get("recommended"))
+                or (rec_fam and rec_fam == fam_id and rec_mod.lower() == qmodel.lower())
+            )
+            ctx_max = 262144 if fam_id in ("qwen", "swift", "coder", "unsloth", "gyro", "nvfp4", "qwen36") else 131072
+            note = str(s.get("about") or "").strip()
+            if fit_label and fit_label != "fits" and not installed:
+                note = f"[{fit_label}] {note}".strip()
+            rows.append(
+                {
+                    "id": mid,
+                    "name": f"{fam_title} {qmodel}".strip(),
+                    "family": fam_id,
+                    "model": qmodel,
+                    "strata_family": fam_id,
+                    "strata_model": qmodel,
+                    "on_this_pc": str(s.get("on_this_pc") or "").strip(),
+                    "approx_size_gb": round(size_gb, 1),
+                    "size_gb": round(size_gb, 1),
+                    "installed": installed,
+                    "path": str((inst_info or {}).get("configPath") or ""),
+                    "engine": "strata",
+                    "format": str(s.get("format") or "strata"),
+                    "quant": qmodel,
+                    "ctx_max": ctx_max,
+                    "max_context": ctx_max,
+                    "recommended": is_rec,
+                    "deletable": installed,
+                    "runnable": installed,
+                    "running": running,
+                    "loading": loading,
+                    "downloading": bool(dl_id and dl_id == mid),
+                    "active": selected,
+                    "instance_id": str((live or {}).get("id") or ""),
+                    "fits": fits,
+                    "trust": "verified",
+                    "note": note,
+                    "source": "strata",
+                    "vision": bool(s.get("imagesCapable") or s.get("images")),
+                }
+            )
+
+    # Also include any custom imported models already registered in Strata.
+    for mid, im in installed_map.items():
+        if mid in seen_ids:
+            continue
+        live = inst_by_model.get(mid)
+        live_st = str((live or {}).get("status") or "").lower()
+        size_gb = float(im.get("diskGb") or 0)
+        rows.append(
+            {
+                "id": mid,
+                "name": str(im.get("display_name") or im.get("model_name") or mid),
+                "strata_family": "custom",
+                "strata_model": mid,
+                "approx_size_gb": round(size_gb, 1),
+                "size_gb": round(size_gb, 1),
+                "installed": bool(im.get("ready")),
+                "path": str(im.get("configPath") or ""),
+                "engine": "strata",
+                "format": "strata",
+                "quant": "custom",
+                "ctx_max": int(im.get("context") or 131072),
+                "max_context": int(im.get("context") or 131072),
+                "recommended": False,
+                "deletable": True,
+                "runnable": bool(im.get("ready")),
+                "running": bool(live_st == "ready" or (active_key == mid and serving)),
+                "loading": bool(live_st in ("loading", "starting")),
+                "downloading": False,
+                "active": bool(live is not None or active_key == mid),
+                "instance_id": str((live or {}).get("id") or ""),
+                "fits": True,
+                "trust": "local",
+                "note": "Custom model registered in Strata.",
+                "source": "strata",
+                "vision": False,
+            }
+        )
+
+    # Installed & fitting models first so the Models tab immediately surfaces usable picks.
+    rows.sort(
+        key=lambda r: (
+            0 if r.get("running") else (1 if r.get("installed") else (2 if r.get("fits") else 3)),
+            0 if r.get("recommended") else 1,
+            _STRATA_FAMILY_ORDER.get(str(r.get("strata_family") or ""), 50),
+            float(r.get("approx_size_gb") or 999),
+        )
+    )
+    return rows
 
 
 def inject_strata_auth_headers(request: bytes, api_key: str) -> bytes:

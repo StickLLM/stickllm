@@ -2017,7 +2017,28 @@ def model_unload() -> dict:
         if mod is not None and hasattr(mod, "read_active_engine"):
             doc = mod.read_active_engine() or {}
             engine = str(doc.get("engine") or "llama.cpp")
-            if engine in ("ninfer-all", "strata"):
+            if engine == "strata":
+                # Keep Strata control host (:47831) alive; unload active GPU
+                # instances cleanly so Models stays responsive and VRAM frees.
+                doc["model_key"] = ""
+                doc["model_path"] = ""
+                try:
+                    mod.write_active_engine(doc)
+                except Exception:
+                    pass
+                unloaded_any = False
+                if hasattr(mod, "strata_host_native") and hasattr(mod, "strata_host_request"):
+                    nat = mod.strata_host_native(timeout=5.0)
+                    if isinstance(nat, dict):
+                        for inst in nat.get("instances") or []:
+                            iid = str((inst or {}).get("id") or "").strip()
+                            if iid:
+                                mod.strata_host_request(
+                                    "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                                )
+                                unloaded_any = True
+                r = {"ok": True, "unloaded_instances": unloaded_any}
+            elif engine == "ninfer-all":
                 # Keep engine as default, but clear the selected weight (Load again).
                 doc["model_key"] = ""
                 try:
@@ -4186,6 +4207,8 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
                 env_gguf_bak.replace(env_path)
             except OSError:
                 pass
+        sh(["systemctl", "stop", "stickllm-strata-openai.service"], timeout=30)
+        sh(["systemctl", "reset-failed", "stickllm-strata-openai.service"], timeout=15)
         sh(["systemctl", "stop", "stickllm-exp-engine.service"], timeout=60)
         sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
         # Resume llama only when a model is already selected.
@@ -4260,13 +4283,17 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
             "Set default → llama.cpp to restore."
         )
     else:
-        model_dir = str(getattr(mod, "STRATA_DATA_DIR", Path("/mnt/stickllm-data/experimental/strata")))
+        pref = vault_download_models_dir() or get_preferred_models_dir()
+        if pref is not None:
+            model_dir = str(Path(pref) / "strata")
+        else:
+            model_dir = str(getattr(mod, "STRATA_DATA_DIR", Path("/mnt/stickllm-data/experimental/strata")))
         Path(model_dir).mkdir(parents=True, exist_ok=True)
         note = (
-            "Strata is now StickLLM default. CUDA engine pack is registered for this PC. "
-            "Open Models and Load a GGUF — StickLLM starts Strata with that path and "
-            "bridges OpenAI onto :8080 for chat / Agent Zero. "
-            "Driver <580 uses the CUDA 12 engine pack."
+            "Strata is now StickLLM default on :8080. CUDA engine pack is registered "
+            "for this PC. Open Models to download and load a Strata model "
+            "(Inkling-2-Mini, Ornith, Qwen3.6, …) — StickLLM bridges OpenAI onto "
+            ":8080 for chat and Agent Zero."
         )
 
     doc = mod.write_active_engine(
@@ -4281,14 +4308,14 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
         }
     )
 
-    # Park GGUF model.env when switching to NInfer without a selected profile so
-    # tray/health stop saying "loading Qwen2.5…" during engine activate / downloads.
+    # Park GGUF model.env when switching to NInfer or Strata without a selected
+    # model so tray/health stop saying "loading <old GGUF>…".
     env_path = RUN / "model.env"
     env_gguf_bak = RUN / "model.env.gguf-prev"
-    if engine == "ninfer-all" and not model_key and env_path.is_file():
+    if engine in ("ninfer-all", "strata") and not model_key and env_path.is_file():
         try:
             text = env_path.read_text(encoding="utf-8", errors="replace")
-            if ".gguf" in text.lower() or "qwen2.5" in text.lower():
+            if ".gguf" in text.lower() or "qwen2.5" in text.lower() or "stickllm_engine=" not in text.lower():
                 try:
                     env_gguf_bak.unlink(missing_ok=True)
                 except TypeError:
@@ -4297,6 +4324,14 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
                 env_path.replace(env_gguf_bak)
         except OSError:
             pass
+    if engine in ("ninfer-all", "strata"):
+        for stale_name in ("llama-fit.json", "llama-plan.env", "llama-fail.txt"):
+            try:
+                sf = RUN / stale_name
+                if sf.is_file():
+                    sf.unlink()
+            except OSError:
+                pass
 
     # Free GPU from llama.cpp, then start Experimental engine on the same port.
     sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
@@ -4310,6 +4345,17 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
         st = sh(["systemctl", "is-active", "stickllm-exp-engine.service"], timeout=15)
         active = ((st.get("stdout") or "") if isinstance(st, dict) else "").strip()
         started = active in ("active", "activating")
+    if engine == "strata":
+        sh(["systemctl", "reset-failed", "stickllm-strata-openai.service"], timeout=15)
+        sh(["systemctl", "restart", "stickllm-strata-openai.service"], timeout=30)
+        # Point Strata's download directory at StickLLM's preferred models drive
+        # once the host (:47831) responds.
+        if hasattr(mod, "strata_set_download_dir"):
+            for _ in range(8):
+                if mod.strata_host_native(timeout=1.5) is not None:
+                    mod.strata_set_download_dir(model_dir, timeout=5.0)
+                    break
+                time.sleep(0.75)
     return {
         "ok": True,
         "engine": engine,
@@ -5069,12 +5115,237 @@ def _ninfer_load_ram_guard(art: Path, ctx_size: int) -> tuple[bool, str, dict]:
     return True, "", info
 
 
-def experimental_strata_model_activate(params: dict | None = None) -> dict:
-    """ISS-081: Models › Load under Strata — pick a GGUF and restart Strata with it.
+def _strata_models_dir(mod, doc: dict | None = None) -> str:
+    """Pick a spacious disk directory for Strata downloads (never /root tmpfs)."""
+    pref = vault_download_models_dir() or get_preferred_models_dir()
+    if pref is not None:
+        mdir = Path(pref) / "strata"
+    elif isinstance(doc, dict) and doc.get("model_dir"):
+        mdir = Path(str(doc.get("model_dir")))
+    else:
+        mdir = Path(str(getattr(mod, "STRATA_DATA_DIR", "/mnt/stickllm-data/experimental/strata")))
+    try:
+        mdir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return str(mdir)
 
-    Writes model_path into active-engine, restarts stickllm-exp-engine so
-    ``strata launch --model-path …`` loads it, and relies on stickllm-strata-openai
-    to publish the live instance on :8080 for Agent Zero.
+
+def _strata_ensure_host(mod, wait_s: float = 8.0) -> dict | None:
+    """Ensure Strata local control host (:47831) + :8080 bridge are running."""
+    nat = mod.strata_host_native(timeout=2.0) if hasattr(mod, "strata_host_native") else None
+    if isinstance(nat, dict):
+        # Ensure :8080 bridge is active without disturbing the host.
+        st = sh(["systemctl", "is-active", "stickllm-strata-openai.service"], timeout=10)
+        if ((st.get("stdout") or "") if isinstance(st, dict) else "").strip() != "active":
+            sh(["systemctl", "start", "stickllm-strata-openai.service"], timeout=20)
+        return nat
+    sh(["systemctl", "start", "stickllm-exp-engine.service"], timeout=30)
+    sh(["systemctl", "start", "stickllm-strata-openai.service"], timeout=20)
+    deadline = time.time() + max(1.0, float(wait_s))
+    while time.time() < deadline:
+        nat = mod.strata_host_native(timeout=2.0)
+        if isinstance(nat, dict):
+            return nat
+        time.sleep(0.5)
+    return None
+
+
+def _strata_sync_download_dir(mod, nat: dict | None, doc: dict | None = None) -> str:
+    """Point Strata's downloadDirectory off /root tmpfs onto StickLLM's models drive."""
+    mdir = _strata_models_dir(mod, doc)
+    cur = str((nat or {}).get("downloadDirectory") or "").strip()
+    if (not cur or cur.startswith("/root/")) and mdir and hasattr(mod, "strata_set_download_dir"):
+        res = mod.strata_set_download_dir(mdir, timeout=5.0)
+        if isinstance(res, dict) and res.get("ok"):
+            return mdir
+    return cur or mdir
+
+
+def experimental_strata_model_download(params: dict | None = None) -> dict:
+    """ISS-092: Models › Download under Strata via Strata local host (:47831)."""
+    params = params or {}
+    mid = str(params.get("id") or "").strip()
+    fam = str(params.get("family") or "").strip()
+    quant = str(params.get("model") or params.get("quant") or "").strip()
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    doc = mod.read_active_engine() or {}
+    if str(doc.get("engine") or "") != "strata":
+        return {
+            "ok": False,
+            "error": "Strata is not the active engine",
+            "hint": "Settings → Experimental → Set default (Strata) first.",
+        }
+    nat = _strata_ensure_host(mod, wait_s=8.0)
+    if not isinstance(nat, dict):
+        return {
+            "ok": False,
+            "error": "Strata host (:47831) is not responding",
+            "hint": "Wait a few seconds or re-apply Settings → Experimental → Set default (Strata).",
+        }
+    # Resolve (family, quant, display) from live Strata catalog (fallback static catalog).
+    display = str(params.get("name") or mid or "").strip()
+    if not (fam and quant):
+        for fobj in ((nat.get("catalog") or {}).get("families") or []):
+            if not isinstance(fobj, dict):
+                continue
+            fname = str(fobj.get("family") or "")
+            ftitle = str(fobj.get("title") or fname)
+            for s in (fobj.get("sizes") or []):
+                if not isinstance(s, dict):
+                    continue
+                sid = str(s.get("id") or "")
+                smod = str(s.get("model") or "")
+                if mid and (sid == mid or sid.lower() == mid.lower()):
+                    fam = fname
+                    quant = smod
+                    display = display or f"{ftitle} ({smod})"
+                    break
+            if fam and quant:
+                break
+    if not (fam and quant):
+        for e in list(getattr(mod, "STRATA_MODEL_CATALOG", []) or []):
+            if str(e.get("id") or "") == mid:
+                fam = str(e.get("family") or "")
+                quant = str(e.get("model") or "")
+                display = display or str(e.get("name") or mid)
+                break
+    if not (fam and quant):
+        return {"ok": False, "error": f"unknown Strata model: {mid or '(empty)'}"}
+    try:
+        ctx_size = int(params.get("ctx_size") or params.get("ctx") or 32768)
+    except (TypeError, ValueError):
+        ctx_size = 32768
+    if ctx_size < 4096:
+        ctx_size = 32768
+    mdir = _strata_sync_download_dir(mod, nat, doc)
+    if mdir and mdir != doc.get("model_dir"):
+        doc["model_dir"] = mdir
+        try:
+            mod.write_active_engine(doc)
+        except Exception:
+            pass
+    res = mod.strata_host_request(
+        "POST",
+        "/api/native/operations",
+        {
+            "kind": "install",
+            "args": {
+                "family": fam,
+                "model": quant,
+                "context": ctx_size,
+                "loadAfter": False,
+            },
+        },
+        timeout=20.0,
+    )
+    if not isinstance(res, dict) or not res.get("ok"):
+        err = (res.get("error") if isinstance(res, dict) else "") or "Strata host request failed"
+        return {"ok": False, "error": str(err)}
+    resp = res.get("data") if isinstance(res.get("data"), dict) else {}
+    job = resp.get("job") if isinstance(resp.get("job"), dict) else resp
+    job_id = str((job or {}).get("id") or "")
+    return {
+        "ok": True,
+        "id": mid or f"{fam}-{quant.lower()}",
+        "name": display or mid,
+        "family": fam,
+        "model": quant,
+        "job_id": job_id,
+        "model_dir": mdir,
+        "engine": "strata",
+        "note": f"Downloading {display or mid} into {mdir} — progress in Models / Downloads queue.",
+    }
+
+
+def experimental_strata_download_cancel(params: dict | None = None) -> dict:
+    """Cancel an in-progress Strata install/load job on :47831."""
+    params = params or {}
+    job_id = str(params.get("job_id") or "").strip()
+    mid = str(params.get("id") or "").strip()
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    nat = mod.strata_host_native(timeout=3.0) if hasattr(mod, "strata_host_native") else None
+    if not job_id and isinstance(nat, dict):
+        for j in reversed(nat.get("jobs") or []):
+            if not isinstance(j, dict) or j.get("state") != "running":
+                continue
+            if not mid:
+                job_id = str(j.get("id") or "")
+                break
+            jfam = str(j.get("family") or "").lower()
+            jmod = str(j.get("model") or "").lower()
+            if mid.lower() in (jmod, f"{jfam}-{jmod}") or (jfam and jfam in mid.lower()):
+                job_id = str(j.get("id") or "")
+                break
+    if not job_id:
+        return {"ok": False, "error": "no active Strata download job found"}
+    res = mod.strata_host_request(
+        "POST", f"/api/native/operations/{job_id}/cancel", {}, timeout=15.0
+    )
+    if not isinstance(res, dict) or not res.get("ok"):
+        err = (res.get("error") if isinstance(res, dict) else "") or "Strata host request failed"
+        return {"ok": False, "error": str(err)}
+    return {"ok": True, "job_id": job_id, "note": "Cancelled Strata download."}
+
+
+def experimental_strata_model_delete(params: dict | None = None) -> dict:
+    """ISS-092: Delete an installed Strata model via Strata local host (:47831)."""
+    params = params or {}
+    mid = str(params.get("id") or params.get("model") or "").strip()
+    if not mid:
+        return {"ok": False, "error": "id required"}
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    nat = _strata_ensure_host(mod, wait_s=5.0)
+    if not isinstance(nat, dict):
+        return {"ok": False, "error": "Strata host (:47831) is not responding"}
+    # Unload first if currently loaded so file handles & VRAM release cleanly.
+    for inst in nat.get("instances") or []:
+        if not isinstance(inst, dict):
+            continue
+        if str(inst.get("model") or "") == mid:
+            iid = str(inst.get("id") or "").strip()
+            if iid:
+                mod.strata_host_request(
+                    "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                )
+    res = mod.strata_host_request(
+        "POST",
+        "/api/native/operations",
+        {"kind": "remove", "args": {"model": mid}},
+        timeout=30.0,
+    )
+    if not isinstance(res, dict) or not res.get("ok"):
+        err = (res.get("error") if isinstance(res, dict) else "") or "Strata host request failed"
+        return {"ok": False, "error": str(err)}
+    # Clear model.env + active-engine model_key if this was the active model.
+    doc = mod.read_active_engine() or {}
+    if str(doc.get("model_key") or "") == mid:
+        doc["model_key"] = ""
+        doc["model_path"] = ""
+        try:
+            mod.write_active_engine(doc)
+        except Exception:
+            pass
+        try:
+            (RUN / "model.env").unlink()
+        except OSError:
+            pass
+    return {"ok": True, "id": mid, "removed": [mid], "note": f"Removed Strata model {mid}."}
+
+
+def experimental_strata_model_activate(params: dict | None = None) -> dict:
+    """ISS-092: Models › Load under Strata via Strata local control host (:47831).
+
+    Loads an installed Strata model (by id) through POST /api/native/operations
+    without restarting stickllm-exp-engine.service. For a local GGUF path, asks
+    Strata's /api/native/local/preview first so unsupported dense GGUFs return
+    an immediate, clear error instead of hanging.
     """
     params = params or {}
     mid = str(params.get("id") or params.get("model") or "").strip()
@@ -5090,8 +5361,148 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
             "error": "Strata is not the active engine",
             "hint": "Settings → Experimental → Set default (Strata) first.",
         }
+    nat = _strata_ensure_host(mod, wait_s=8.0)
+    if not isinstance(nat, dict):
+        return {
+            "ok": False,
+            "error": "Strata host (:47831) is not responding",
+            "hint": "Wait a few seconds or re-apply Settings → Experimental → Set default (Strata).",
+        }
+    try:
+        ctx_size = int(params.get("ctx_size") or params.get("ctx") or params.get("n_ctx") or 32768)
+    except (TypeError, ValueError):
+        ctx_size = 32768
+    if ctx_size < 4096:
+        ctx_size = 32768
+
+    # Check if mid is an installed Strata model (refresh once to catch new downloads).
+    nat_fresh = mod.strata_host_native(refresh=True, timeout=5.0) or nat
+    installed_models = (nat_fresh.get("installed") or {}).get("models") or []
+    inst_entry = next(
+        (
+            m
+            for m in installed_models
+            if isinstance(m, dict)
+            and (
+                str(m.get("model") or "") == mid
+                or str(m.get("model") or "").lower() == mid.lower()
+            )
+        ),
+        None,
+    )
+
+    if inst_entry is not None:
+        target_id = str(inst_entry.get("model") or mid)
+        display = str(inst_entry.get("display_name") or display or target_id)
+        # Unload any OTHER active Strata instance first so VRAM doesn't OOM.
+        already_ready = False
+        for inst in nat_fresh.get("instances") or []:
+            if not isinstance(inst, dict):
+                continue
+            iid = str(inst.get("id") or "").strip()
+            imod = str(inst.get("model") or "").strip()
+            ist = str(inst.get("status") or "").lower()
+            if imod == target_id and ist == "ready":
+                already_ready = True
+            elif iid and imod != target_id:
+                mod.strata_host_request(
+                    "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                )
+        job_id = ""
+        if not already_ready:
+            res = mod.strata_host_request(
+                "POST",
+                "/api/native/operations",
+                {"kind": "load", "args": {"model": target_id}},
+                timeout=25.0,
+            )
+            if not isinstance(res, dict) or not res.get("ok"):
+                err = (res.get("error") if isinstance(res, dict) else "") or "Strata host request failed"
+                return {"ok": False, "error": str(err)}
+            resp = res.get("data") if isinstance(res.get("data"), dict) else {}
+            job = resp.get("job") if isinstance(resp.get("job"), dict) else resp
+            job_id = str((job or {}).get("id") or "")
+        doc["model_key"] = target_id
+        doc["model_path"] = str(inst_entry.get("configPath") or "")
+        doc["max_context"] = ctx_size
+        doc["model_dir"] = _strata_sync_download_dir(mod, nat_fresh, doc)
+        doc["note"] = (
+            f"Strata serving {display} on :8080."
+            if already_ready
+            else f"Strata loading {display} — StickLLM bridges OpenAI onto :8080 for chat / Agent Zero."
+        )
+        mod.write_active_engine(doc)
+        try:
+            env_txt = (
+                f"STICKLLM_MODEL={doc['model_path'] or target_id}\n"
+                f"STICKLLM_MODEL_ID={target_id}\n"
+                f"STICKLLM_MODEL_NAME={display}\n"
+                f"STICKLLM_ENGINE=strata\n"
+                f"STICKLLM_CTX={ctx_size}\n"
+            )
+            (RUN / "model.env").write_text(env_txt, encoding="utf-8")
+            try:
+                os.chmod(RUN / "model.env", 0o644)
+            except OSError:
+                pass
+        except OSError as e:
+            return {"ok": False, "error": f"cannot write model.env: {e}"}
+        # Make sure the :8080 bridge is running (do NOT restart exp-engine!).
+        st = sh(["systemctl", "is-active", "stickllm-strata-openai.service"], timeout=10)
+        if ((st.get("stdout") or "") if isinstance(st, dict) else "").strip() != "active":
+            sh(["systemctl", "reset-failed", "stickllm-strata-openai.service"], timeout=15)
+            sh(["systemctl", "start", "stickllm-strata-openai.service"], timeout=30)
+        try:
+            subprocess.Popen(
+                ["/usr/local/bin/stickllm-agent", "sync-model", "600", target_id],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            pass
+        healthy = False
+        health_msg = "loading"
+        for _ in range(6):
+            time.sleep(0.5)
+            healthy, health_msg = llama_health_ok()
+            if healthy:
+                break
+        note = (
+            f"Strata serving {display} on :8080."
+            if healthy
+            else f"Strata loading {display} — Agent Zero uses :8080 via the StickLLM bridge."
+        )
+        return {
+            "ok": True,
+            "id": target_id,
+            "model_key": target_id,
+            "name": display,
+            "engine": "strata",
+            "active_engine": "strata",
+            "job_id": job_id,
+            "started": True,
+            "healthy": healthy,
+            "loading": not healthy,
+            "health": health_msg,
+            "ctx_size": ctx_size,
+            "note": note,
+        }
+
+    # Not installed in Strata: check if it's a Strata catalog id (not downloaded yet).
+    for fobj in ((nat_fresh.get("catalog") or {}).get("families") or []):
+        if not isinstance(fobj, dict):
+            continue
+        for s in (fobj.get("sizes") or []):
+            if isinstance(s, dict) and str(s.get("id") or "").lower() == mid.lower():
+                return {
+                    "ok": False,
+                    "error": f"{display or mid} is not downloaded yet",
+                    "hint": "Download it from Models first, then click Load.",
+                }
+
+    # Local GGUF / .strata path fallback: validate with Strata's /api/native/local/preview first.
     if not path or not Path(path).is_file():
-        # Fall back to catalog/enrich lookup by id.
         try:
             models = enrich_models()
             row = next((x for x in models if x.get("id") == mid), None)
@@ -5104,109 +5515,74 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
         return {
             "ok": False,
             "error": f"{mid or 'model'} is not downloaded yet",
-            "hint": "Download a GGUF from Models first, then Load while Strata is default.",
+            "hint": "Download a Strata model from Models first, then Load.",
         }
-    if not str(path).lower().endswith(".gguf"):
+    pres = mod.strata_host_request(
+        "POST", "/api/native/local/preview", {"path": path}, timeout=15.0
+    )
+    preview = pres.get("data") if isinstance(pres, dict) and isinstance(pres.get("data"), dict) else {}
+    usable = bool(isinstance(pres, dict) and pres.get("ok") and preview.get("usable"))
+    if not usable:
+        reason = ""
+        if isinstance(preview, dict):
+            reason = str(
+                preview.get("error")
+                or preview.get("reason")
+                or preview.get("detail")
+                or preview.get("message")
+                or ""
+            ).strip()
+        if not reason and isinstance(pres, dict):
+            reason = str(pres.get("error") or "").strip()
         return {
             "ok": False,
-            "error": "Strata Models Load expects a GGUF file",
-            "hint": "NInfer .ninfer packs need Set default → NInfer; Strata loads GGUF.",
+            "error": reason or f"Strata does not support local file {Path(path).name}",
+            "hint": (
+                "Strata supports its native MoE / sparse families (Ornith, Qwen3.6, "
+                "Qwen, …). Download a Strata model from Models, or switch back to "
+                "llama.cpp in Settings → Experimental to load this GGUF."
+            ),
             "path": path,
         }
-    try:
-        ctx_size = int(params.get("ctx_size") or params.get("ctx") or params.get("n_ctx") or LLAMA_CTX_FLOOR)
-    except (TypeError, ValueError):
-        ctx_size = LLAMA_CTX_FLOOR
-    if ctx_size < LLAMA_CTX_FLOOR:
-        ctx_size = LLAMA_CTX_FLOOR
-    # Prefer USB→RAM stage when free memory allows (same as llama Activate).
-    stg = stage_model_path(path)
-    load_path = Path(str(stg.get("path") or path))
-    if not load_path.is_file():
-        load_path = Path(path)
-    doc["model_key"] = mid or load_path.stem
-    doc["model_path"] = str(load_path)
-    doc["max_context"] = ctx_size
-    model_dir = str(doc.get("model_dir") or "")
-    if not model_dir:
-        model_dir = str(
-            getattr(mod, "STRATA_DATA_DIR", Path("/mnt/stickllm-data/experimental/strata"))
-        )
-        doc["model_dir"] = model_dir
-    doc["note"] = (
-        f"Strata loading {display} — StickLLM bridges the OpenAI port onto :8080 for chat / Agent Zero."
+    p_fam = str(preview.get("family") or "").strip()
+    p_mod = str(preview.get("model") or preview.get("quant") or "").strip()
+    gguf_dir = str(Path(path).parent)
+    res2 = mod.strata_host_request(
+        "POST",
+        "/api/native/operations",
+        {
+            "kind": "install",
+            "args": {
+                "family": p_fam,
+                "model": p_mod,
+                "gguf_dir": gguf_dir,
+                "custom_label": display,
+                "context": ctx_size,
+                "loadAfter": True,
+            },
+        },
+        timeout=25.0,
     )
-    mod.write_active_engine(doc)
-    try:
-        env_txt = (
-            f"STICKLLM_MODEL={load_path}\n"
-            f"STICKLLM_MODEL_ID={doc['model_key']}\n"
-            f"STICKLLM_MODEL_NAME={display}\n"
-            f"STICKLLM_ENGINE=strata\n"
-            f"STICKLLM_CTX={ctx_size}\n"
-            f"STRATA_MODEL_PATH={load_path}\n"
-        )
-        if stg.get("staged"):
-            env_txt += "STICKLLM_MODEL_STAGED=1\n"
-        (RUN / "model.env").write_text(env_txt, encoding="utf-8")
-        try:
-            os.chmod(RUN / "model.env", 0o644)
-        except OSError:
-            pass
-    except OSError as e:
-        return {"ok": False, "error": f"cannot write model.env: {e}"}
-    # Ensure Strata OpenAI bridge is enabled, then restart engine with new model-path.
-    try:
-        sh(["systemctl", "stop", "stickllm-exp-engine.service"], timeout=90)
-    except Exception:
-        pass
-    sh(["systemctl", "daemon-reload"], timeout=60)
-    sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
-    sh(["systemctl", "reset-failed", "stickllm-strata-openai.service"], timeout=30)
-    r = sh(["systemctl", "restart", "stickllm-exp-engine.service"], timeout=120)
-    started = bool(isinstance(r, dict) and r.get("ok"))
-    if not started:
-        st = sh(["systemctl", "is-active", "stickllm-exp-engine.service"], timeout=15)
-        active = ((st.get("stdout") or "") if isinstance(st, dict) else "").strip()
-        started = active in ("active", "activating")
-    # Bridge may already be up; try-restart so it rediscovers the new instance.
-    sh(["systemctl", "try-restart", "stickllm-strata-openai.service"], timeout=60)
-    try:
-        subprocess.Popen(
-            ["/usr/local/bin/stickllm-agent", "sync-model", "600", str(doc["model_key"])],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except OSError:
-        pass
-    healthy = False
-    health_msg = "starting"
-    for _ in range(6):
-        time.sleep(0.5)
-        healthy, health_msg = llama_health_ok()
-        if healthy:
-            break
-    note = (
-        f"Strata loading {display} — Agent Zero uses :8080 via the StickLLM bridge."
-        if not healthy
-        else f"Strata serving {display} on :8080."
-    )
+    if not isinstance(res2, dict) or not res2.get("ok"):
+        err = (res2.get("error") if isinstance(res2, dict) else "") or "Strata host request failed"
+        return {"ok": False, "error": str(err)}
+    resp2 = res2.get("data") if isinstance(res2.get("data"), dict) else {}
+    job = resp2.get("job") if isinstance(resp2.get("job"), dict) else resp2
     return {
         "ok": True,
-        "id": mid or doc["model_key"],
-        "model_key": doc["model_key"],
+        "id": mid or Path(path).stem,
+        "model_key": mid or Path(path).stem,
         "name": display,
-        "path": str(load_path),
-        "usb_path": path,
-        "staged": bool(stg.get("staged")),
+        "path": path,
         "engine": "strata",
         "active_engine": "strata",
-        "started": started,
-        "healthy": healthy,
-        "health": health_msg,
+        "job_id": str((job or {}).get("id") or ""),
+        "started": True,
+        "healthy": False,
+        "loading": True,
+        "health": "loading",
         "ctx_size": ctx_size,
-        "note": note,
+        "note": f"Strata registering and loading {display} — Agent Zero uses :8080 via the StickLLM bridge.",
     }
 
 
@@ -6830,12 +7206,36 @@ def _ninfer_queue_remove(mid: str) -> dict:
     }
 
 
+def _strata_queue_id_match(mid: str) -> bool:
+    """True when mid matches an active Strata download job on :47831."""
+    if not str(mid or "").strip():
+        return False
+    mod = _experimental_mod()
+    if mod is None or not hasattr(mod, "strata_host_native"):
+        return False
+    doc = mod.read_active_engine() or {}
+    if str(doc.get("engine") or "") != "strata":
+        return False
+    nat = mod.strata_host_native(timeout=2.0)
+    if not isinstance(nat, dict):
+        return False
+    sdl = mod.strata_download_progress(nat)
+    if isinstance(sdl, dict) and str(sdl.get("id") or "") == str(mid):
+        return True
+    for j in nat.get("jobs") or []:
+        if isinstance(j, dict) and str(j.get("id") or "") == str(mid):
+            return True
+    return False
+
+
 def queue_stop(mid: str) -> dict:
     if not str(mid or "").strip():
         return {"ok": False, "error": "id required"}
     if _ninfer_queue_id_match(mid):
         with QUEUE_LOCK:
             return _ninfer_queue_stop(mid)
+    if _strata_queue_id_match(mid):
+        return experimental_strata_download_cancel({"id": mid})
     with QUEUE_LOCK:
         return _queue_stop(mid)
 
@@ -6856,6 +7256,8 @@ def queue_remove(mid: str) -> dict:
     if _ninfer_queue_id_match(mid):
         with QUEUE_LOCK:
             return _ninfer_queue_remove(mid)
+    if _strata_queue_id_match(mid):
+        return experimental_strata_download_cancel({"id": mid})
     with QUEUE_LOCK:
         return _queue_remove(mid)
 
@@ -7868,6 +8270,19 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
 
 
 def delete_model(model_id: str) -> dict:
+    # When Strata is active, check if model_id is an installed Strata model first.
+    try:
+        _emod = _experimental_mod()
+        if _emod is not None and hasattr(_emod, "read_active_engine"):
+            _adoc = _emod.read_active_engine() or {}
+            if str(_adoc.get("engine") or "") == "strata" and hasattr(_emod, "strata_host_native"):
+                _nat = _emod.strata_host_native(timeout=3.0)
+                if isinstance(_nat, dict):
+                    for _sm in ((_nat.get("installed") or {}).get("models") or []):
+                        if isinstance(_sm, dict) and str(_sm.get("model") or "") == model_id:
+                            return experimental_strata_model_delete({"id": model_id})
+    except Exception:
+        pass
     models = enrich_models()
     m = next((x for x in models if x["id"] == model_id), None)
     if not m:
@@ -9555,6 +9970,9 @@ def handle(action: str, params: dict) -> dict:
         active_engine = "llama.cpp"
         ninfer_catalog: list = []
         ninfer_dl = {}
+        strata_catalog: list = []
+        strata_dl = {}
+        strata_status: dict = {}
         try:
             _emod = _experimental_mod()
             if _emod is not None and hasattr(_emod, "read_active_engine"):
@@ -9567,6 +9985,38 @@ def handle(action: str, params: dict) -> dict:
                         active_key=str(_adoc.get("model_key") or ""),
                         serving=_healthy,
                     )
+                elif active_engine == "strata" and hasattr(_emod, "strata_catalog_rows"):
+                    _healthy, _ = llama_health_ok()
+                    _snat = _emod.strata_host_native(timeout=2.5) if hasattr(_emod, "strata_host_native") else None
+                    # Ensure Strata downloadDirectory isn't stuck on /root tmpfs.
+                    if isinstance(_snat, dict):
+                        _sdir = _strata_sync_download_dir(_emod, _snat, _adoc)
+                        if _sdir and _sdir != _adoc.get("model_dir"):
+                            _adoc["model_dir"] = _sdir
+                    strata_status = (
+                        _emod.strata_runtime_status(_snat)
+                        if hasattr(_emod, "strata_runtime_status")
+                        else {}
+                    )
+                    strata_dl = (
+                        _emod.strata_download_progress(_snat)
+                        if hasattr(_emod, "strata_download_progress")
+                        else {}
+                    )
+                    strata_catalog = _emod.strata_catalog_rows(
+                        _snat,
+                        active_key=str(_adoc.get("model_key") or ""),
+                        serving=_healthy,
+                    )
+                    if strata_status.get("state") == "ready" and strata_status.get("model"):
+                        loaded = {
+                            "id": str(strata_status.get("model") or ""),
+                            "name": str(strata_status.get("label") or strata_status.get("model") or ""),
+                            "path": str(strata_status.get("model") or ""),
+                            "engine": "strata",
+                        }
+                    elif not _healthy and strata_status.get("state") in ("no_model", "starting", "host_starting"):
+                        loaded = {"id": "", "name": "", "path": "", "engine": "strata"}
         except Exception:
             pass
         # ISS-044: NInfer downloads share the Models Downloads queue UI.
@@ -9578,6 +10028,52 @@ def handle(action: str, params: dict) -> dict:
                     row["downloading"] = True
         dl_prog = download_progress()
         dl_queue = list(watchdog.get("queue") or [])
+        if isinstance(strata_dl, dict) and strata_dl.get("id") and strata_dl.get("state") in (
+            "downloading",
+            "failed",
+            "done",
+        ):
+            sq_state = {
+                "downloading": "active",
+                "failed": "failed",
+                "done": "done",
+            }.get(str(strata_dl.get("state")), "active")
+            gguf_really_running = bool(download_running())
+            strata_live = sq_state == "active"
+            use_strata_bar = (strata_live and not gguf_really_running) or (
+                dl_prog.get("state") not in ("downloading", "verifying", "starting", "persisting")
+            )
+            if use_strata_bar and sq_state != "done":
+                dl_prog = {
+                    "state": "downloading" if sq_state == "active" else strata_dl.get("state"),
+                    "id": strata_dl.get("id"),
+                    "name": strata_dl.get("name") or strata_dl.get("id"),
+                    "percent": strata_dl.get("percent"),
+                    "bytes_done": strata_dl.get("bytes_done") or 0,
+                    "bytes_total": strata_dl.get("bytes_total") or 0,
+                    "note": strata_dl.get("note") or "",
+                    "engine": "strata",
+                    "format": "strata",
+                    "job_id": strata_dl.get("job_id") or "",
+                }
+            dl_queue = [q for q in dl_queue if str(q.get("id") or "") != str(strata_dl.get("id"))]
+            if sq_state != "done":
+                dl_queue.insert(
+                    0,
+                    {
+                        "id": strata_dl.get("id"),
+                        "name": strata_dl.get("name") or strata_dl.get("id"),
+                        "state": sq_state,
+                        "percent": strata_dl.get("percent"),
+                        "bytes": strata_dl.get("bytes_total") or 0,
+                        "bytes_done": strata_dl.get("bytes_done") or 0,
+                        "engine": "strata",
+                        "format": "strata",
+                        "job_id": strata_dl.get("job_id") or "",
+                        "queueable": True,
+                        "error": strata_dl.get("note") if sq_state == "failed" else "",
+                    },
+                )
         if isinstance(ninfer_dl, dict) and ninfer_dl.get("id") and ninfer_dl.get("state") in (
             "downloading",
             "persisting",
@@ -9670,12 +10166,15 @@ def handle(action: str, params: dict) -> dict:
             "active_engine": active_engine,
             "ninfer_catalog": ninfer_catalog,
             "ninfer_download": ninfer_dl if isinstance(ninfer_dl, dict) else {},
+            "strata_catalog": strata_catalog,
+            "strata_download": strata_dl if isinstance(strata_dl, dict) else {},
+            "strata_status": strata_status if isinstance(strata_status, dict) else {},
             "download": dl_prog,
             "download_queue": dl_queue,
             "watchdog": watchdog,
             "llama_service": llama_service_snapshot(),
             "stage": stage_progress_for_status(),
-            "offload": read_json(RUN / "llama-fit.json"),
+            "offload": {} if active_engine in ("ninfer-all", "strata") else read_json(RUN / "llama-fit.json"),
             "models_dirs": [str(p) for p in model_dirs()],
             "download_dir": str(dl_dir) if dl_dir else (str(preferred) if preferred else ""),
             "models_dir_preferred": str(preferred) if preferred else "",
@@ -9807,8 +10306,14 @@ def handle(action: str, params: dict) -> dict:
         return experimental_ninfer_model_download(params)
     if action == "experimental_ninfer_model_activate":
         return experimental_ninfer_model_activate(params)
+    if action == "experimental_strata_model_download":
+        return experimental_strata_model_download(params)
     if action == "experimental_strata_model_activate":
         return experimental_strata_model_activate(params)
+    if action == "experimental_strata_model_delete":
+        return experimental_strata_model_delete(params)
+    if action == "experimental_strata_download_cancel":
+        return experimental_strata_download_cancel(params)
     if action == "experimental_unlock_apply":
         return experimental_action_stub("unlock_apply", params)
     if action == "experimental_unlock_disable":

@@ -16,6 +16,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-101 — Strata Models tab: Download / Load / Unload / Delete wired to Strata host (:47831)
+| | |
+|---|---|
+| **ID** | ISS-101 |
+| **Date** | 2026-12-01 |
+| **Mode** | Experimental / Strata / Local |
+| **Severity** | HIGH (Strata worked in its own UI but StickLLM Models could not download, load, unload or delete; `:8080` health was misleading) |
+| **Status** | Open — In tree + lab stick (partial) → bake v0.8.10. **Live Load/Unload E2E still pending** (Ornith download interrupted by Wi-Fi drops). |
+| **Summary** | ISS-092/ISS-081 only bridged a model loaded in the Strata UI. Models › Download/Load/Unload/Delete under Strata did not drive Strata, and `/health` could report stale llama state. |
+| **Fix** | Strata control host runs on `:47831`; StickLLM control drives it through `/api/native` (`install`, `load`, `remove`, cancel, instance unload). Download dir redirected from tmpfs to the SSD `models/strata`. Catalog rows from the live Strata catalog (Ornith first, Inkling last). `models_status` merges Strata downloads/status. `:8080` bridge tries all candidates and returns an honest 503 (`no_model` / `loading` / `error`). Gateway has no stale-GGUF fallback for ninfer/strata. UI wiring in `ui/app.js` (identical to the overlay copy). |
+| **Verified on lab stick @ 10.0.0.165** | `no_model` health; 40-row catalog; download-dir redirect; Ornith-1.5-35B-A3B Q4_K_M install started and resumed through StickLLM control (progress 4% → 41%+ before link loss); `local/preview` on 19 SSD GGUFs. 26/26 unit tests pass. |
+| **Not yet verified** | Load fills RTX 3090 VRAM, `:8080/health` 200, `/v1/chat/completions`, Unload frees VRAM (needs the Ornith download to finish). |
+| **Notes** | (1) **Strata does not load generic llama.cpp GGUFs.** `local/preview` rejects all 19 non-mmproj SSD GGUFs (llama, gemma, glm4, qwen2vl, qwen3vl, qwen35, dflash) with “not supported by the Strata engine — add as Custom model API (llama-server)”; GLM-4.7-Flash is rejected as DeepSeek. Only Strata catalog models work; use **Use llama.cpp** for the GGUFs. (2) Inkling-2-Mini install fails: update feed has no engine for this computer. (3) A reboot resets on-stick overlay hotfixes and the ISS-099 BOM returns until baked. (4) Lab stick Wi-Fi (`wlp41s0`) drops repeatedly; Ethernet `enp42s0` was unplugged. Short id **SG2**. |
+
 ### ISS-100 — StickApp Open browser page from vault/Programs (open_file)
 | | |
 |---|---|

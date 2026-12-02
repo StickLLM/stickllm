@@ -504,3 +504,144 @@ def test_active_engine_env_id_does_not_override_json_path(tmp_path, monkeypatch)
     mod2 = importlib.util.module_from_spec(spec2)
     spec2.loader.exec_module(mod2)
     assert Path(mod2.ACTIVE_ENGINE_PATH).as_posix() == "/var/lib/stickllm/experimental/active-engine.json"
+
+
+def test_read_active_engine_preserves_model_path_and_max_context(tmp_path, monkeypatch):
+    """ISS-092: read_active_engine keeps model_path and max_context written by control."""
+    m = _load()
+    path = tmp_path / "active-engine.json"
+    monkeypatch.setattr(m, "ACTIVE_ENGINE_PATH", path)
+    m.write_active_engine(
+        {
+            "engine": "strata",
+            "tag": "v0.2.23",
+            "dest": "/x",
+            "root": "/x/e",
+            "model_key": "inkling-2-mini-sq-10",
+            "model_path": "/mnt/data/models/strata/inkling/config.json",
+            "max_context": 65536,
+        }
+    )
+    doc = m.read_active_engine()
+    assert doc["engine"] == "strata"
+    assert doc["model_key"] == "inkling-2-mini-sq-10"
+    assert doc["model_path"] == "/mnt/data/models/strata/inkling/config.json"
+    assert doc["max_context"] == 65536
+
+
+def test_discover_strata_openai_candidates_newest_first(tmp_path):
+    """Multiple ready files return newest-first so stale dead ports don't shadow live ones."""
+    import os
+    import time
+
+    m = _load()
+    runtime = tmp_path / "runtime"
+    instances = tmp_path / "instances"
+    runtime.mkdir()
+    instances.mkdir()
+    old_f = runtime / "old.ready.json"
+    new_f = runtime / "new.ready.json"
+    old_f.write_text(
+        json.dumps({"api_state": "ready", "bound_host": "127.0.0.1", "bound_port": 18500, "model_id": "old"}),
+        encoding="utf-8",
+    )
+    new_f.write_text(
+        json.dumps({"api_state": "ready", "bound_host": "127.0.0.1", "bound_port": 18501, "model_id": "new"}),
+        encoding="utf-8",
+    )
+    now = time.time()
+    os.utime(old_f, (now - 100, now - 100))
+    os.utime(new_f, (now, now))
+    cands = m.discover_strata_openai_candidates(instances_dir=instances, runtime_dir=runtime)
+    assert [c["port"] for c in cands] == [18501, 18500]
+
+
+def test_strata_catalog_download_and_runtime_status():
+    """ISS-092: Strata native JSON maps cleanly into StickLLM Models rows, progress, and health."""
+    m = _load()
+    native = {
+        "available": True,
+        "downloadDirectory": "/mnt/host/models/strata",
+        "catalog": {
+            "families": [
+                {
+                    "family": "inkling-2-mini",
+                    "title": "Inkling-2-Mini",
+                    "sizes": [
+                        {
+                            "id": "inkling-2-mini-sq-10",
+                            "model": "SQ-10",
+                            "download_gb": 11.7,
+                            "on_this_pc": "Fastest — 100% GPU",
+                            "installed": True,
+                            "imagesCapable": True,
+                            "about": "Fast 100% GPU",
+                        },
+                        {
+                            "id": "inkling-2-mini-sq-15",
+                            "model": "SQ-15",
+                            "download_gb": 15.5,
+                            "on_this_pc": "Fastest — 100% GPU",
+                            "installed": False,
+                            "imagesCapable": True,
+                        },
+                    ],
+                }
+            ]
+        },
+        "installed": {
+            "models": [
+                {
+                    "model": "inkling-2-mini-sq-10",
+                    "configPath": "/mnt/host/models/strata/inkling/config.json",
+                    "ready": True,
+                    "diskGb": 11.7,
+                    "display_name": "Inkling-2-Mini (SQ-10)",
+                }
+            ]
+        },
+        "instances": [
+            {
+                "id": "inst-1",
+                "model": "inkling-2-mini-sq-10",
+                "label": "Inkling-2-Mini (SQ-10)",
+                "status": "ready",
+                "port": 18500,
+            }
+        ],
+        "jobs": [
+            {
+                "id": "job-42",
+                "kind": "install",
+                "state": "running",
+                "family": "inkling-2-mini",
+                "model": "SQ-15",
+                "progress": {"percent": 42, "bytesDone": 6_500_000_000, "bytesTotal": 15_500_000_000},
+                "summary": "Downloading weights",
+            }
+        ],
+    }
+    rows = m.strata_catalog_rows(native, active_key="inkling-2-mini-sq-10", serving=True)
+    assert len(rows) == 2
+    r0 = next(r for r in rows if r["id"] == "inkling-2-mini-sq-10")
+    r1 = next(r for r in rows if r["id"] == "inkling-2-mini-sq-15")
+    assert r0["installed"] is True and r0["running"] is True and r0["vision"] is True
+    assert r0["format"] == "strata" and r0["engine"] == "strata"
+    assert r1["installed"] is False and r1["downloading"] is True
+
+    dl = m.strata_download_progress(native)
+    assert dl["state"] == "downloading"
+    assert dl["id"] == "inkling-2-mini-sq-15"
+    assert dl["percent"] == 42.0
+    assert dl["engine"] == "strata"
+
+    st = m.strata_runtime_status(native)
+    assert st["state"] == "ready"
+    assert st["model"] == "inkling-2-mini-sq-10"
+    assert st["port"] == 18500
+
+    # Idle host with no instances → no_model (never false "loading").
+    idle = m.strata_runtime_status({"available": True, "instances": [], "jobs": []})
+    assert idle["state"] == "no_model"
+    assert m.strata_runtime_status(None)["state"] == "host_starting"
+

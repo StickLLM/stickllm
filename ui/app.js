@@ -3408,14 +3408,33 @@ function isNinferModel(m) {
   if (/\.ninfer$/i.test(String(m.file || m.path || m.id || ""))) return true;
   return false;
 }
+function isStrataModel(m) {
+  if (!m) return false;
+  if (String(m.format || "").toLowerCase() === "strata") return true;
+  if (m.engine === "strata" || m.source === "strata") return true;
+  return false;
+}
 function fitOf(m) {
   const hw = hardwarePool();
   const gb = modelGb(m) || Number(m.min_vram_gb || 0) || 4;
   const ninfer = isNinferModel(m);
+  const strata = isStrataModel(m);
+  if (strata && m.on_this_pc) {
+    const pc = String(m.on_this_pc || "").trim();
+    const size = fitGb(gb);
+    if (/100%\s*GPU|Fastest|^fits$/i.test(pc)) {
+      const pretty = /^fits$/i.test(pc) ? "Fits on this PC" : pc;
+      return { k: "gpu", need: gb, kv: 1.5, label: `${pretty} · ${size}`, cls: "fit-ok" };
+    }
+    if (/RAM|Balanced|Hybrid|Partial|Tight|slower/i.test(pc)) {
+      const pretty = pc.charAt(0).toUpperCase() + pc.slice(1);
+      return { k: "offload", need: gb, kv: 1.5, label: `${pretty} · ${size}`, cls: "fit-warn" };
+    }
+  }
   let kv;
   let need;
   let weightForSpill = gb;
-  if (ninfer) {
+  if (ninfer || strata) {
     // ISS-082: NInfer MoE packs are not dense GGUF. The old heuristic
     // need = file_gb + (gb/8)*(ctx/8k) marks qwen36-27b Partial at 32K on a
     // 24 GB 3090 while lab Load at 96K only uses ~22.5 GB VRAM.
@@ -3600,7 +3619,8 @@ function searchRows() {
     seen.add(row.id);
     out.push(row);
   }
-  // NInfer: merge HF .ninfer hits (not GGUF). llama: merge HF GGUF hits.
+  // Strata uses its native catalog only; NInfer merges HF .ninfer hits; llama merges HF GGUF.
+  if (state.activeEngine === "strata") return out;
   for (const h of hfHits) {
     if (state.activeEngine === "ninfer-all") {
       const fmt = String(h.format || "").toLowerCase();
@@ -3627,20 +3647,30 @@ function showLoadTune() {
 /** Grey knobs the active engine cannot honor; keep the panel visible (ISS-058). */
 function syncEngineTuneChrome(ninferMode) {
   const ninfer = ninferMode === true || state.activeEngine === "ninfer-all";
-  // KV cache type is llama.cpp-only; NInfer uses its own KV capacity (= max-context).
+  const strata = state.activeEngine === "strata";
+  const disableKv = ninfer || strata;
+  // KV cache type is llama.cpp-only; NInfer and Strata manage KV natively.
   $$("#kvSeg button").forEach((b) => {
-    b.disabled = ninfer;
-    b.title = ninfer ? "KV cache type is llama.cpp-only; NInfer uses context size for KV capacity" : "";
+    b.disabled = disableKv;
+    b.title = strata
+      ? "KV cache type is llama.cpp-only; Strata manages KV cache natively"
+      : ninfer
+        ? "KV cache type is llama.cpp-only; NInfer uses context size for KV capacity"
+        : "";
   });
-  if ($("#kvSeg")) $("#kvSeg").classList.toggle("disabled", ninfer);
+  if ($("#kvSeg")) $("#kvSeg").classList.toggle("disabled", disableKv);
   const note = $("#tuneApplies");
   if (note) {
-    note.textContent = ninfer
-      ? "Context size applies on the next Load (NInfer --max-context, floor 32K). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed). Agent Zero uses its own settings."
-      : "Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).";
+    note.textContent = strata
+      ? "Strata sets context on install/load and manages KV cache natively. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed)."
+      : ninfer
+        ? "Context size applies on the next Load (NInfer --max-context, floor 32K). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed). Agent Zero uses its own settings."
+        : "Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).";
   }
   const ctxNote = $("#ctxNote");
-  if (ctxNote && ninfer) {
+  if (ctxNote && strata) {
+    ctxNote.textContent = "Strata configures context window per installed model (32K default; bridges OpenAI on :8080).";
+  } else if (ctxNote && ninfer) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. NInfer Load passes this as --max-context / --kv-capacity.";
   } else if (ctxNote && !ninfer) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. Models that cannot fit that are refused.";
@@ -3650,6 +3680,7 @@ function renderModelsList() {
   const list = $("#modelList");
   if (!list) return;
   const ninferMode = state.activeEngine === "ninfer-all";
+  const strataMode = state.activeEngine === "strata";
   $$(".tabs [data-tab]").forEach((b) => {
     const on = b.dataset.tab === state.mtab;
     b.classList.toggle("on", on);
@@ -3685,7 +3716,10 @@ function renderModelsList() {
     state.policy.hideUnc && "uncensored models hidden",
   ].filter(Boolean);
   if ($("#policyBanner")) {
-    if (ninferMode) {
+    if (strataMode) {
+      $("#policyBanner").hidden = false;
+      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>Strata active:</b> Download and Load native Strata models here (Inkling-2-Mini, Ornith, Qwen3.6, …). StickLLM bridges OpenAI onto <b>:8080</b> for chat and Agent Zero.</span>`;
+    } else if (ninferMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>NInfer active:</b> Browse searches Hugging Face for <b>.ninfer</b> files (plus the 3 official Qwen pins). GGUF stays under llama.cpp.</span>`;
     } else {
@@ -3699,7 +3733,9 @@ function renderModelsList() {
   const searching = state.mtab === "browse" && (state.mf.q || "").trim().length >= 2;
   const localHits = searching ? catalogFuzzyHits(state.mf.q) : [];
   if ($("#browseNote")) {
-    if (ninferMode) {
+    if (strataMode) {
+      $("#browseNote").textContent = "Strata native catalog · filter by model name or family";
+    } else if (ninferMode) {
       $("#browseNote").textContent = searching
         ? (hfBusy ? "Searching Hugging Face for .ninfer…" : "Hugging Face · .ninfer only")
         : "Official NInfer pins · type to search Hugging Face .ninfer";
@@ -3806,13 +3842,17 @@ function renderModelsList() {
     const isNinferRow = String(m.format || "").toLowerCase() === "ninfer"
       || m.engine === "ninfer-all"
       || m.source === "ninfer";
-    const fmtPill = isNinferRow ? "NInfer" : "GGUF";
+    const isStrataRow = String(m.format || "").toLowerCase() === "strata"
+      || m.engine === "strata"
+      || m.source === "strata";
+    const fmtPill = isStrataRow ? "Strata" : (isNinferRow ? "NInfer" : "GGUF");
+    const fmtTitle = isStrataRow ? "Strata native model" : (isNinferRow ? "NInfer .ninfer profile" : "llama.cpp GGUF");
     return `<article class="mcard ${trust === "blocked" ? "blocked" : ""} ${sel ? "sel" : ""}" data-id="${esc(id)}" tabindex="0">
       <div class="mcTop">
         <div class="mcName"><b>${esc(name)}</b><small>${esc(q)} · ${have ? gbTxt + " on disk" : "~" + gbTxt}${have && !(fastDisk && where === "stick") ? " · on " + where : ""}${rec ? " · recommended" : ""}${have && fastDisk && where === "stick" ? ' <span class="pill slowUsb" title="Loads from the USB stick; a copy on the SSD loads much faster">Slow USB load</span>' : ""}</small></div>
         ${run ? '<span class="pill ok">running</span>' : ""}${loading ? '<span class="pill warn">loading</span>' : ""}${rec ? '<span class="pill acc">recommended</span>' : ""}
       </div>
-      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${isNinferRow ? "NInfer .ninfer profile" : "llama.cpp GGUF"}">${fmtPill}</span></div>
+      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
       <div class="mcFoot">
         <span class="fit ${fit.cls}" title="Needs ~${fit.need.toFixed(1)} GB">${fit.label}</span>${m.ram_warning && fit.k !== "no" ? `<span class="pill warn" title="${esc(m.ram_warning)}">low RAM</span>` : ""}${m.arch_warning ? `<span class="pill warn" title="${esc(m.arch_warning)}">experimental</span>` : ""}
         <span class="grow"></span>${actions}
@@ -3836,6 +3876,32 @@ function renderModelsList() {
   $$("#modelList [data-dl]").forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation();
     selectedModelId = b.dataset.dl;
+    if (state.activeEngine === "strata") {
+      const m = findModel(selectedModelId);
+      const id = String(selectedModelId || "");
+      b.disabled = true;
+      try {
+        const ctxSize = Math.max(LLAMA_CTX_FLOOR, Math.round(Number($("#ctx")?.value) || LLAMA_CTX_FLOOR));
+        const r = await control("experimental_strata_model_download", {
+          id,
+          family: m?.family || "",
+          model: m?.quant || m?.model || "",
+          name: m?.name || id,
+          ctx_size: ctxSize,
+        });
+        if (r && r.ok === false) {
+          throw new Error(r.error || r.hint || "Strata download failed");
+        }
+        toast((r && r.note) || ("Downloading " + (m?.name || id) + " via Strata — see Downloads"), { ms: 12000 });
+        await refreshModels();
+        if (!dlPollTimer) startDlPoll();
+      } catch (err) {
+        toast(plainError(err.message || String(err)) || String(err));
+      } finally {
+        b.disabled = false;
+      }
+      return;
+    }
     if (state.activeEngine === "ninfer-all") {
       const m = findModel(selectedModelId);
       const id = String(selectedModelId || "");
@@ -3923,6 +3989,10 @@ function renderModelsList() {
     e.stopPropagation();
     const id = b.dataset.load;
     const m = findModel(id);
+    if (state.activeEngine === "strata") {
+      loadStrataModel(id, m?.name || id);
+      return;
+    }
     if (state.activeEngine === "ninfer-all") {
       loadNinferModel(id, m?.name || id);
       return;
@@ -3983,8 +4053,11 @@ function syncModelActions() {
   // NInfer rows must expose ctx_max (default 128K). Falling back to 32768 made
   // #ctx.min === #ctx.max so the Advanced context slider could not move (ISS-072).
   const ninferRow = state.activeEngine === "ninfer-all"
+    || state.activeEngine === "strata"
     || m.engine === "ninfer-all"
-    || m.format === "ninfer";
+    || m.engine === "strata"
+    || m.format === "ninfer"
+    || m.format === "strata";
   const max = Number(m.ctx_max || m.ctxMax || m.max_context || (ninferRow ? 131072 : 32768));
   try { updateDynamicPresets(m); } catch (_) {}
   if ($("#ctx")) {
@@ -4150,6 +4223,8 @@ async function refreshModelsNow() {
   state.activeEngine = String(st.active_engine || "llama.cpp");
   if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
     lastCatalog = st.ninfer_catalog;
+  } else if (state.activeEngine === "strata" && Array.isArray(st.strata_catalog) && st.strata_catalog.length) {
+    lastCatalog = st.strata_catalog;
   } else {
     lastCatalog = st.catalog || [];
   }
@@ -4194,21 +4269,21 @@ async function refreshModelsNow() {
   let name = st.loaded?.name || run?.name || "none";
   if (loadingModelId) name = requestedLoadName();
   else if (loadMismatchText) name = "Load failed";
-  // NInfer default + no .ninfer selected: do not show parked GGUF (Qwen2.5) as
-  // "loading …" while downloads / exp-engine activate (ISS-065).
+  // NInfer / Strata default + no model selected: do not show parked GGUF as "loading …".
   const ninferEng = state.activeEngine === "ninfer-all";
+  const strataEng = state.activeEngine === "strata";
+  const expEng = ninferEng || strataEng;
   const loadedPath = String(st.loaded?.path || "");
   const loadedIsGguf = /\.gguf$/i.test(loadedPath);
-  const ninferHasProfile = !!(st.loaded?.id) && !loadedIsGguf;
-  if (ninferEng && !loadingModelId && !loadMismatchText && !ninferHasProfile) {
+  const expHasProfile = !!(st.loaded?.id) && !loadedIsGguf;
+  if (expEng && !loadingModelId && !loadMismatchText && !expHasProfile) {
     if (downloadStillGoing(st)) {
       const d = st.download || {};
       const q = (st.download_queue || []).find((x) => x.state === "active" || x.state === "paused");
-      // Prefer NInfer queue row; never show a stale GGUF partial name (Qwen2.5).
-      const ninferBar = (d.format === "ninfer" || d.engine === "ninfer-all") ? d : null;
-      const ninferQ = (q && (q.format === "ninfer" || q.engine === "ninfer-all")) ? q : null;
-      name = (ninferBar && ninferBar.name) || ninferQ?.name || ninferBar?.id || ninferQ?.id
-        || "NInfer download…";
+      const expBar = (d.format === "ninfer" || d.engine === "ninfer-all" || d.format === "strata" || d.engine === "strata") ? d : null;
+      const expQ = (q && (q.format === "ninfer" || q.engine === "ninfer-all" || q.format === "strata" || q.engine === "strata")) ? q : null;
+      name = (expBar && expBar.name) || expQ?.name || expBar?.id || expQ?.id
+        || (strataEng ? "Strata download…" : "NInfer download…");
     } else {
       name = "none";
     }
@@ -4217,16 +4292,18 @@ async function refreshModelsNow() {
   if ($("#recName")) $("#recName").textContent = String(probe.recommend_id || probe.recommend || "—");
   const pill = $("#runPill");
   if (pill) {
-    const loadedRun = !!(st.loaded && st.loaded.running) && !(ninferEng && loadedIsGguf);
-    const activeLoading = !!loadingModelId || (!loadMismatchText && !ninferEng
+    const loadedRun = !!(st.loaded && st.loaded.running) && !(expEng && loadedIsGguf);
+    const strataReady = strataEng && st.strata_status?.state === "ready";
+    const strataLoading = strataEng && st.strata_status?.state === "loading";
+    const activeLoading = !!loadingModelId || strataLoading || (!loadMismatchText && !expEng
       && lastCatalog.some((m) => m.active && !m.running && llamaStarting()));
-    if (loadingModelId) {
+    if (loadingModelId || strataLoading) {
       pill.textContent = "loading"; pill.className = "pill warn";
-    } else if (loadMismatchText) {
+    } else if (loadMismatchText || (strataEng && st.strata_status?.state === "error")) {
       pill.textContent = "failed"; pill.className = "pill";
-    } else if (ninferEng && !ninferHasProfile && downloadStillGoing(st)) {
+    } else if (expEng && !expHasProfile && downloadStillGoing(st)) {
       pill.textContent = "downloading"; pill.className = "pill warn";
-    } else if (st.llama_ok || st.llama?.status === "ok" || loadedRun || run?.running) {
+    } else if (st.llama_ok || st.llama?.status === "ok" || loadedRun || strataReady || run?.running) {
       pill.textContent = "running"; pill.className = "pill ok";
     } else if (activeLoading) {
       pill.textContent = "loading"; pill.className = "pill warn";
@@ -4257,10 +4334,10 @@ function applyDownloadView(st) {
   const d = st?.download || {};
   const live = ["downloading", "verifying", "starting", "persisting"].includes(d.state);
   dlActiveId = live ? (d.id || "") : "";
-  // Card "downloading" pill also follows NInfer jobs merged into the queue.
+  // Card "downloading" pill also follows NInfer / Strata jobs merged into the queue.
   if (!dlActiveId) {
-    const ni = (dlQueue || []).find((q) => q.state === "active" && (q.format === "ninfer" || q.engine === "ninfer-all"));
-    if (ni) dlActiveId = ni.id || "";
+    const exp = (dlQueue || []).find((q) => q.state === "active" && (q.format === "ninfer" || q.engine === "ninfer-all" || q.format === "strata" || q.engine === "strata"));
+    if (exp) dlActiveId = exp.id || "";
   }
   renderDownload(d);
   renderQueuePanel();
@@ -4268,8 +4345,9 @@ function applyDownloadView(st) {
 function queueStatusLine(q) {
   const labels = { active: "Downloading", pending: "Queued", paused: "Paused", failed: "Failed", done: "Done" };
   const label = labels[q.state] || q.state || "Queued";
-  // Queue label follows the job, not the active engine (GGUF must not say NInfer).
-  const eng = (q.format === "ninfer" || q.engine === "ninfer-all") ? " · NInfer"
+  // Queue label follows the job, not the active engine (GGUF must not say NInfer/Strata).
+  const eng = (q.format === "strata" || q.engine === "strata") ? " · Strata"
+    : (q.format === "ninfer" || q.engine === "ninfer-all") ? " · NInfer"
     : (/\.gguf$/i.test(String(q.id || q.name || "")) || q.format === "gguf" || q.repo) ? " · GGUF" : "";
   const pct = q.percent == null ? "" : ` · ${Math.round(Number(q.percent))}%`;
   const size = q.bytes ? ` · ${fmtBytes(q.bytes_done)} / ${fmtBytes(q.bytes)}` : "";
@@ -4280,7 +4358,7 @@ function renderQueuePanel() {
   const box = $("#queueList");
   if (!box) return;
   if (!dlQueue.length) {
-    box.innerHTML = '<div class="row"><div><b>Queue empty</b><small>Downloads you start from Models show up here (GGUF and NInfer).</small></div></div>';
+    box.innerHTML = '<div class="row"><div><b>Queue empty</b><small>Downloads you start from Models show up here (GGUF, NInfer, and Strata).</small></div></div>';
     return;
   }
   box.innerHTML = dlQueue.map((q) => {
@@ -4354,9 +4432,10 @@ function downloadStillGoing(st) {
   const s = st?.download?.state;
   const queued = (st?.download_queue || dlQueue).some((q) => q.state === "pending" || q.state === "active");
   const ns = String(st?.ninfer_download?.state || "");
-  const ninferLive = ns === "downloading" || ns === "persisting"
-    || (st?.download_queue || []).some((q) => q.state === "active" && (q.format === "ninfer" || q.engine === "ninfer-all"));
-  return queued || ninferLive || ["downloading", "verifying", "starting", "persisting"].includes(s);
+  const ss = String(st?.strata_download?.state || "");
+  const expLive = ns === "downloading" || ns === "persisting" || ss === "downloading"
+    || (st?.download_queue || []).some((q) => q.state === "active" && (q.format === "ninfer" || q.engine === "ninfer-all" || q.format === "strata" || q.engine === "strata"));
+  return queued || expLive || ["downloading", "verifying", "starting", "persisting"].includes(s);
 }
 /** After GGUF/mmproj finishes, force a fresh catalog so the card flips to Installed / Load. */
 async function refreshCatalogAfterDownload(finishedId) {
@@ -4394,9 +4473,12 @@ function startDlPoll() {
       if (curId) lastDlId = curId;
       if (st.active_engine) state.activeEngine = String(st.active_engine);
       applyDownloadView(st);
-      // Keep engine-filtered catalog (NInfer) — do not clobber with GGUF-only st.catalog.
+      // Keep engine-filtered catalog (NInfer / Strata) — do not clobber with GGUF-only st.catalog.
       if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
         lastCatalog = st.ninfer_catalog;
+        renderModelsList();
+      } else if (state.activeEngine === "strata" && Array.isArray(st.strata_catalog) && st.strata_catalog.length) {
+        lastCatalog = st.strata_catalog;
         renderModelsList();
       } else if (st.catalog) {
         lastCatalog = st.catalog;
@@ -4404,7 +4486,8 @@ function startDlPoll() {
       }
       const finished = !downloadStillGoing(st) || curState === "done";
       const wasLive = ["downloading", "verifying", "starting"].includes(lastDlState)
-        || String(st?.ninfer_download?.state || "") === "done";
+        || String(st?.ninfer_download?.state || "") === "done"
+        || String(st?.strata_download?.state || "") === "done";
       lastDlState = curState || lastDlState;
       if (!finished) return;
       stopDlPoll();
@@ -4463,8 +4546,11 @@ function pickCtx(m, target, kvs, max, poolGb) {
 }
 function dynamicPresets(m, poolGb = vramPoolGb()) {
   const ninferRow = state.activeEngine === "ninfer-all"
+    || state.activeEngine === "strata"
     || m?.engine === "ninfer-all"
-    || m?.format === "ninfer";
+    || m?.engine === "strata"
+    || m?.format === "ninfer"
+    || m?.format === "strata";
   const max = Number(m?.ctx_max || m?.ctxMax || m?.max_context || 131072) || 131072;
   // NInfer KV capacity follows --max-context; llama.cpp VRAM/KV estimates do not
   // apply and would pin every preset at the 32K floor on large .ninfer packs.
@@ -4643,6 +4729,9 @@ function guessSizeGb(name) {
 function ninferLoadActive() {
   return state.activeEngine === "ninfer-all" || String(lastLlama?.engine || "") === "ninfer-all";
 }
+function strataLoadActive() {
+  return state.activeEngine === "strata" || String(lastLlama?.engine || "") === "strata";
+}
 function llamaUnitBusy(health) {
   const svc = health && health.llama_service;
   if (!svc || typeof svc !== "object") return false;
@@ -4679,26 +4768,31 @@ function llamaView(health) {
   const fails = Number(svc.fail_count || load.fail_count || 0);
   const alive = !!svc.process_alive;
   const stopped = !!(svc.stopped || svc.result === "start-limit-hit");
-  // While NInfer Load is in flight, stickllm-llama is intentionally down —
+  // While NInfer / Strata Load is in flight, stickllm-llama is intentionally down —
   // do not treat that as a GPU crash.
   const ninfer = ninferLoadActive() || (!!loadingModelId && state.activeEngine === "ninfer-all");
-  const crashed = !ninfer && !alive && (restarts >= 1 || fails >= 1 || !!svc.error || !!load.error);
-  const giveUp = !ninfer && !alive && (stopped || restarts >= 2 || fails >= 2);
+  const strata = strataLoadActive() || (!!loadingModelId && state.activeEngine === "strata");
+  const expMode = ninfer || strata;
+  const strataErr = strata && (String(health?.llama?.status || "") === "error" || !!svc.error);
+  const crashed = strataErr || (!expMode && !alive && (restarts >= 1 || fails >= 1 || !!svc.error || !!load.error));
+  const giveUp = strataErr || (!expMode && !alive && (stopped || restarts >= 2 || fails >= 2));
   const caption = (stage && stage.caption)
+    || (strata && health?.llama?.caption ? String(health.llama.caption) : "")
     || svc.caption
     || load.caption
+    || (strata && loadingModelId ? "Loading Strata weights…" : "")
     || (ninfer && loadingModelId ? "Loading NInfer weights…" : "");
-  const error = (svc.error || load.error || "").trim();
+  const error = ((strata && health?.llama?.error) || svc.error || load.error || "").trim();
   let pct = 0;
   if (stage && stage.state === "copying" && !crashed) {
     // Real USB→RAM copy % (system monitor USB pegged during this phase is expected).
     pct = stage.pct;
   } else if (!crashed && alive && Number.isFinite(Number(svc.progress_pct))) {
     pct = Math.max(1, Math.min(90, Number(svc.progress_pct) || 1));
-  } else if (ninfer && loadingModelId && !crashed) {
+  } else if (expMode && loadingModelId && !crashed) {
     pct = Math.max(1, Math.min(88, shownLoadPct()));
   }
-  return { crashed, giveUp, alive: alive || (ninfer && !!loadingModelId), caption, error, pct, restarts, fails, ninfer, stage };
+  return { crashed, giveUp, alive: alive || (expMode && !!loadingModelId), caption, error, pct, restarts, fails, ninfer, strata, stage };
 }
 function loadPhaseText(view) {
   if (view.crashed || view.giveUp) {
@@ -4706,6 +4800,7 @@ function loadPhaseText(view) {
     return view.giveUp ? err : err;
   }
   if (view.caption) return view.caption;
+  if (view.strata || strataLoadActive()) return "Loading Strata weights…";
   if (view.ninfer || ninferLoadActive()) return "Loading NInfer weights…";
   if (!view.alive) return "Starting llama…";
   return "Loading weights…";
@@ -4737,6 +4832,13 @@ function loadFinishedOk(j) {
   const envPath = String(j.connect?.model_path || "").trim();
   const gotId = String(j.connect?.model_id || "").trim();
   const wantPath = requestedLoadPath();
+  // Strata: native engine reports health.llama.model / connect.model_id on :8080.
+  if (strataLoadActive() || state.activeEngine === "strata") {
+    const strataMod = String(j.llama?.model || "").trim();
+    if (gotId && gotId === loadingModelId) return true;
+    if (strataMod && strataMod === loadingModelId) return true;
+    if (loadActivateSettled && (gotId || strataMod)) return true;
+  }
   // NInfer: no llama-runtime.env path — model.env id/path + /health is enough.
   if (ninferLoadActive() || state.activeEngine === "ninfer-all") {
     if (gotId && (gotId === loadingModelId || gotId.replace(/[._]/g, "") === String(loadingModelId).replace(/[._]/g, ""))) {
@@ -4784,6 +4886,9 @@ function phaseForRequestedLoad(view, j) {
   if (view.crashed || view.giveUp) return view.error || "GPU load failed";
   const st = stageView(j) || view.stage;
   if (st && st.caption) return st.caption;
+  if (view.strata || strataLoadActive() || state.activeEngine === "strata") {
+    return view.caption || "Loading Strata weights…";
+  }
   if (view.ninfer || ninferLoadActive() || state.activeEngine === "ninfer-all") {
     return view.caption || "Loading NInfer weights…";
   }
@@ -4969,9 +5074,11 @@ function beginModelLoadUi(id, name) {
   loadShownPct = 1;
   loadFailed = false;
   loadTickLabel = loadingModelName;
-  const startPhase = (state.activeEngine === "ninfer-all")
-    ? "Preparing NInfer load…"
-    : "Starting llama…";
+  const startPhase = (state.activeEngine === "strata")
+    ? "Starting Strata model…"
+    : (state.activeEngine === "ninfer-all")
+      ? "Preparing NInfer load…"
+      : "Starting llama…";
   loadTickPhase = startPhase;
   loadStartedAt = Date.now();
   renderModelsList();
@@ -5038,10 +5145,46 @@ async function loadNinferModel(id, name) {
   refreshModelsNow();
 }
 
+async function loadStrataModel(id, name) {
+  beginModelLoadUi(id, name || id);
+  if (!loadPollTimer) startLoadPoll();
+  await paintSoon();
+  try {
+    const ctxSize = Math.max(LLAMA_CTX_FLOOR, Math.round(Number($("#ctx")?.value) || LLAMA_CTX_FLOOR));
+    const r = await control("experimental_strata_model_activate", { id, name: name || id, ctx_size: ctxSize });
+    if (r && r.ok === false) {
+      const detail = [r.error, r.hint].filter(Boolean).join(" — ");
+      throw new Error(detail || "Strata load failed");
+    }
+    loadActivateSettled = true;
+    loadSawNotOk = true;
+    toast((r && r.note) || ("Loading " + (name || id) + " in Strata…"), { ms: 14000 });
+    if (r && r.healthy) {
+      finishLoadSuccess(r.name || name || id);
+    } else {
+      setChipLoad(true, shownLoadPct(), requestedLoadName(), "Loading Strata weights…");
+      if (!loadPollTimer) startLoadPoll();
+    }
+  } catch (err) {
+    loadActivateSettled = true;
+    const msg = plainError(err.message || String(err)) || String(err);
+    loadingModelId = null;
+    loadActivateSettled = false;
+    stopLoadPoll();
+    setChipLoad(false, 0, null);
+    toast(msg, { ms: 16000 });
+  }
+  refreshModelsNow();
+}
+
 $("#activate").onclick = async () => {
   const m = findModel(selectedModelId);
   if (!m) return toast("Select a model");
   const name = m.name || m.id;
+  if (state.activeEngine === "strata") {
+    await loadStrataModel(m.id, name);
+    return;
+  }
   // ISS-058 showed the Load button under NInfer — it must not call llama model_activate
   // (that returns "unknown model" for .ninfer / hf: ids).
   if (state.activeEngine === "ninfer-all") {
@@ -7535,7 +7678,9 @@ function paintExperimental(j) {
             "Set default — " + engId,
             engId === "ninfer-all"
               ? "Continue switches StickLLM chat, health, and Agent Zero onto NInfer on :8080. Then open Models, download a compatible NInfer model into the StickLLM models folder, and Load it — nothing auto-downloads a single default weight. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
-              : "Continue switches StickLLM chat, health, and Agent Zero off llama.cpp onto this Experimental engine on :8080. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
+              : engId === "strata"
+                ? "Continue switches StickLLM chat, health, and Agent Zero onto Strata on :8080. Open Models to download and Load a Strata model (Inkling-2-Mini, Ornith, Qwen3.6, …). You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
+                : "Continue switches StickLLM chat, health, and Agent Zero off llama.cpp onto this Experimental engine on :8080. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
           );
           if (!ok) return;
           try {
@@ -7548,7 +7693,7 @@ function paintExperimental(j) {
             }
             toast((r && (r.note || r.hint)) || ("Default engine: " + engId), { ms: 25000 });
             await refreshExperimental();
-            if (engId === "ninfer-all") refreshModels().catch(() => {});
+            if (engId === "ninfer-all" || engId === "strata") refreshModels().catch(() => {});
           } catch (e) {
             toast(plainError(e.message || String(e)) || (e.message || String(e)));
           }
@@ -9403,12 +9548,25 @@ async function refreshStatus() {
       renderAttach();
       syncAttach();
     }
+    if (j.llama_service && j.llama_service.engine) {
+      state.activeEngine = String(j.llama_service.engine);
+    }
+    const strataSt = state.activeEngine === "strata" ? String(j.llama?.status || "") : "";
     const backend = String(j.backend || j.connect?.backend || "").toUpperCase() || "—";
     if (loadingModelId && !j.llama_ok) loadSawNotOk = true;
     if (loadingModelId) {
       const label = requestedLoadName();
       if ($("#runName")) $("#runName").textContent = label;
-      if (loadFinishedWrong(j)) {
+      if (strataSt === "error") {
+        const errTxt = String(j.llama?.error || "Strata load failed");
+        stopLoadPoll();
+        loadingModelId = null;
+        loadingModelName = "";
+        loadingModelPath = "";
+        loadMismatchText = errTxt;
+        setChipLoad(true, 0, label, errTxt, true);
+        if ($("#popModel")) $("#popModel").textContent = errTxt;
+      } else if (loadFinishedWrong(j)) {
         showLoadMismatch(runningModelLabel(j));
       } else if (loadFinishedOk(j)) {
         finishLoadSuccess(label);
@@ -9454,11 +9612,36 @@ async function refreshStatus() {
       } else {
         setChipLoad(false, 100, readyName);
       }
+    } else if (strataSt === "loading") {
+      const sLabel = String(j.llama?.model || named || "Strata model");
+      const sCap = String(j.llama?.caption || `Loading ${sLabel}…`);
+      setChipLoad(true, Math.max(5, shownLoadPct()), sLabel, sCap, false);
+      if (!loadPollTimer) startLoadPoll();
+    } else if (strataSt === "error") {
+      stopLoadPoll();
+      const sErr = String(j.llama?.error || "Strata load failed");
+      $("#chipModel").textContent = "Load failed";
+      setChipLoad(true, 0, "", sErr, true);
+    } else if (strataSt === "no_model") {
+      stopLoadPoll();
+      if (downloadStillGoing(j)) {
+        const d = j.download || {};
+        const q = (j.download_queue || []).find((x) => x.state === "active");
+        const dlName = d.name || q?.name || d.id || q?.id || "Strata model";
+        const pct = Number(d.percent ?? q?.percent);
+        $("#chipModel").textContent = Number.isFinite(pct)
+          ? `downloading ${dlName} ${Math.round(pct)}%`
+          : `downloading ${dlName}`;
+        setChipLoad(false, 0, null);
+      } else {
+        $("#chipModel").textContent = "none";
+        setChipLoad(false, 0, null);
+      }
     } else if (
       named && named !== "none" && llamaUnitBusy(j)
-      // NInfer default must not paint parked GGUF (Qwen2.5) as "loading …"
-      // while exp-engine activates or a .ninfer download runs (ISS-065).
+      // NInfer / Strata default must not paint parked GGUF as "loading …" (ISS-065 / ISS-092).
       && state.activeEngine !== "ninfer-all"
+      && state.activeEngine !== "strata"
       && !/\.gguf$/i.test(String(modelPath || ""))
     ) {
       // Reload while this unit is actually starting. A saved model name is not a load.
@@ -9523,6 +9706,15 @@ async function refreshStatus() {
         const warming = /^(queued|waiting|running)$/i.test(String(warm));
         pop.textContent = warming ? `Warming up… — ${named || "model"}` : (named || "ready");
         pop.title = modelPath || named || "";
+      } else if (strataSt === "loading") {
+        pop.textContent = String(j.llama?.caption || "Loading Strata model…");
+        pop.title = "";
+      } else if (strataSt === "error") {
+        pop.textContent = String(j.llama?.error || "Strata load failed");
+        pop.title = "";
+      } else if (strataSt === "no_model") {
+        pop.textContent = "No Strata model loaded — Load in Models";
+        pop.title = "";
       } else if (named && named !== "none" && llamaUnitBusy(j)) {
         pop.textContent = `loading — ${named}`;
         pop.title = modelPath || "";
@@ -11213,6 +11405,13 @@ if ($("#mfSearch")) $("#mfSearch").addEventListener("input", (e) => {
   hfTimer = setTimeout(() => runHfSearch(q), 450);
 });
 async function runHfSearch(q) {
+  if (state.activeEngine === "strata") {
+    hfHits = [];
+    hfErr = "";
+    hfBusy = false;
+    renderModelsList();
+    return;
+  }
   const ninfer = state.activeEngine === "ninfer-all";
   try {
     // Typo fix against catalog tokens (lnkling → inkling) before asking HF.
