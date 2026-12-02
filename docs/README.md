@@ -1,7 +1,7 @@
 # StickLLM docs
 
-**Current ship:** **v0.8.8** (`StickLLM-v0.8.8.iso`, [`checksums/v0.8.8.sha256`](../checksums/v0.8.8.sha256) → `c5aa2305…`)  
-**N-1 restore:** **v0.8.7** · **Next bake:** [NEXT-0.8.9.md](NEXT-0.8.9.md)  
+**Current ship:** **v0.8.11** (`StickLLM-v0.8.11.iso`, [`checksums/v0.8.11.sha256`](../checksums/v0.8.11.sha256) → `ca22585b…`)  
+**N-1 restore:** **v0.8.8** · **Next bake:** [NEXT-0.8.9.md](NEXT-0.8.9.md)  
 Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md) · Changelog: [CHANGELOG.md](../CHANGELOG.md)
 
 ## Start here

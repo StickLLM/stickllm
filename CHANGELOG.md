@@ -1,4 +1,6 @@
-## Unreleased (→ v0.8.11)
+## 0.8.11 - hardware-confirmed (first-run setup completed, Agent Zero opened)
+
+Must-bake from [docs/NEXT-0.8.11.md](docs/NEXT-0.8.11.md). **ISO** `ca22585b…` ([checksums/v0.8.11.sha256](checksums/v0.8.11.sha256)). Tag `v0.8.11` on `afd4ee8`.
 - **Public / Vault / Ephemeral hardening (ISS-125 / PM2).** Single status-bar selector; UI shows the backend-confirmed mode; Public starts a fresh chat; cloud key controls only in Public; stick-side control + Agent Zero proxy refuse cloud key / validate / provider changes in Vault and Ephemeral (saved keys preserved).
 - **Remote mode switching over StickLink (ISS-126 / RM1).** Paired phones can read/switch session mode via the mux (/api/session-mode) and receive Noise `stick_event` `session_mode` frames when the mode changes.
 - **Pairing QR opens StickApp (ISS-124 / QR1).** The kiosk QR now encodes `https://stickllm.com/app/?ws=…&qr=sl1:…` (payload intact) instead of the legacy `link.stickllm.com/browser/agent_join.html` page.
