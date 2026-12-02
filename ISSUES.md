@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-111 — Wi‑Fi password Enter should continue setup
+| | |
+|---|---|
+| **ID** | ISS-111 |
+| **Date** | 2026-12-02 |
+| **Mode** | Setup wizard / Settings → Network |
+| **Severity** | LOW (keyboard-only users must mouse to Continue/Join) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | On the Network setup step, pressing Enter in the Wi‑Fi password field did nothing; the user had to click **Continue**. |
+| **Fix** | Enter in the setup wizard SSID/password fields clicks the primary **Continue** button (same path as the mouse). In Settings → Network, Enter in the SSID/password fields clicks **Join Wi‑Fi**. Short id **NM3**. |
+| **Tests** | `tests/test_wifi_enter_continue.py`. |
+
 ### ISS-110 — Setup says “Connected via Ethernet · 172.17.0.1” with no LAN
 | | |
 |---|---|

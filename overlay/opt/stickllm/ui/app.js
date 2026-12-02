@@ -8132,6 +8132,18 @@ $("#wifiBtn").onclick = async () => {
     }
   } catch (e) { $("#wpass").value = ""; showError(e); }
 };
+["#ssid", "#wpass"].forEach((sel) => {
+  const n = $(sel);
+  if (!n || n.dataset.stickEnterWifi) return;
+  n.dataset.stickEnterWifi = "1";
+  n.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.repeat || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const btn = $("#wifiBtn");
+    if (btn && !btn.disabled) btn.click();
+  });
+});
 // 0.6.1: WiFi scan list (tap a network to fill the name).
 if ($("#wifiScan")) $("#wifiScan").onclick = async () => {
   const list = $("#wifiList");
@@ -8941,6 +8953,17 @@ async function openSetupWizard(opts) {
             if (joinBtn) joinBtn.disabled = false;
           }
         };
+        ["#wizSsid", "#wizWpass"].forEach((sel) => {
+          const n = $(sel);
+          if (!n) return;
+          n.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter" || e.shiftKey || e.repeat || e.isComposing) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = $("#setupNext");
+            if (btn && !btn.disabled) btn.click();
+          });
+        });
       };
       (async () => {
         if (step !== STEP_NET) return;

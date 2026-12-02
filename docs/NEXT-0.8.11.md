@@ -17,6 +17,7 @@ the next build.
 | # | Item | Status | Notes |
 |---|------|--------|-------|
 | **NM2** | Docker bridge must not look like a LAN cable (ISS-110) | In tree → bake v0.8.11 | `net_info()` and LAN-IP detection now ignore `docker0` and other virtual interfaces. Ethernet is reported only for a physical interface with carrier (or IP/carrier in the UI). |
+| **NM3** | Enter continues from the Wi‑Fi fields (ISS-111) | In tree → bake v0.8.11 | Enter in the setup wizard SSID/password clicks **Continue**; Enter in Settings → Network SSID/password clicks **Join Wi‑Fi**. |
 
 ## Product rules
 

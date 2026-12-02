@@ -1,6 +1,7 @@
 ## Unreleased (→ v0.8.11)
 
 - **Docker bridge no longer looks like a LAN cable (ISS-110 / NM2).** First-boot setup could say “Connected via Ethernet · 172.17.0.1” when there was no LAN because `docker0` was treated as the first global/Ethernet address. Network and LAN-IP detection now use physical interfaces only; Ethernet requires carrier.
+- **Enter continues from the Wi‑Fi fields (ISS-111 / NM3).** Pressing Enter in the setup wizard Wi‑Fi SSID/password now clicks **Continue**; in Settings → Network it clicks **Join Wi‑Fi**.
 
 ## Unreleased (→ v0.8.10)
 
