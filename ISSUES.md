@@ -16,6 +16,65 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-123 — Hugging Face token pre-filled in the Models box (STI-19)
+| | |
+|---|---|
+| **ID** | ISS-123 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all |
+| **Severity** | HIGH (saved secret echoed into the UI and into every status response) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | `stickllm-control` `status` returned the full saved token as `hf_token` on every poll, and `ui/app.js` wrote it into `#hfToken` whenever the box was not focused. The value comes from the saved `hf-token` file on the USB settings partition (portable secrets dir) or the vault settings dir (legacy), not from browser storage, env vars or any baked file. |
+| **Fix** | `status` returns only `hf_token_saved` (bool). The Models box is never filled from status; it stays empty and the placeholder says “Saved — type a new token to replace” when one is saved. The token is still used for downloads and Test. Short id **HF1**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`. |
+
+### ISS-122 — Strata model (Ornith 1.5) listed under llama.cpp (STI-18)
+| | |
+|---|---|
+| **ID** | ISS-122 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local (llama.cpp) |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. Extends ISS-113 / MS1. |
+| **Summary** | The ISS-113 filter only pruned a directory literally named `strata` / `packs` / `ninfer-models` and the UI only matched a `/strata/` path. An Ornith GGUF saved anywhere else (models root, a model-named folder, a differently cased or suffixed Strata dir) still reached the llama.cpp list. |
+| **Fix** | `is_strata_gguf()` matches any path segment containing a Strata/NInfer token (any case, prefixes/suffixes), the Ornith family name in any path segment or catalog id/name/file, a `.strata`/`.ninfer` file, or GGUF metadata (`general.architecture`/`name`/`basename` = ornith/strata). The GGUF walk and local discovery skip those; `enrich_models` marks rows `strata_only` + `format: strata`; `isStrataModel()` in `app.js` honours that flag and the same patterns, so they are hidden under llama.cpp and shown under Strata. Inkling stays a llama.cpp model (it has a stock GGUF + mmproj). Short id **MS2**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`, `tests/test_llama_cpp_engine_and_load_state.py`. |
+
+### ISS-121 — Vault creation hangs on SSD with no end (STI-17)
+| | |
+|---|---|
+| **ID** | ISS-121 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / vault |
+| **Severity** | HIGH |
+| **Status** | Open — In tree → bake v0.8.11. Extends ISS-098 / ISS-112 (the v0.8.10 stick predates ISS-112). |
+| **Summary** | `stickllm-vault setup` had no deadline on `cryptsetup`, `mkfs.ext4` or the USB-settings helpers, and `stickllm-control` only killed the bash parent on its own timeout, leaving a wedged mkfs and an “active” progress file; a half-built blob could then look like an existing vault on retry. On a non-sparse (exFAT/NTFS-style) SSD the long zero-fill made the stall look endless. |
+| **Fix** | LUKS calls run under `timeout` (600 s), `mkfs.ext4` under a size-scaled timeout (cleanup + clear message on 124), USB-settings helpers under 120 s. `stickllm-control` runs setup in its own process group with a 1740 s deadline (before the gateway's 1800 s), kills the whole group, closes the mapper, removes the half-built blob, and flips progress to a terminal `error`. Short id **VT3**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`, `tests/test_vault_exfat_progress.py`, `tests/test_v0810_vault_gateway_timeout.py`. |
+
+### ISS-120 — Wi‑Fi step needs an extra Continue click (STI-16)
+| | |
+|---|---|
+| **ID** | ISS-120 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local (setup wizard) |
+| **Severity** | LOW |
+| **Status** | Open — In tree → bake v0.8.11. Extends ISS-111. |
+| **Summary** | Enter on the SSID field joined (ISS-111) but a secured network with an empty password still tried to continue, and after a successful Join the wizard stayed on the step waiting for another Continue (which re-joined). |
+| **Fix** | Enter on SSID moves to the password box for a secured network; a successful online Join advances automatically; Continue does not re-join an already-joined SSID/password. Short id **NM4**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`, `tests/test_wifi_enter_continue.py`. |
+
+### ISS-119 — Network still shows a Docker IP from fallback paths (STI-15)
+| | |
+|---|---|
+| **ID** | ISS-119 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. Extends ISS-110. Nink's v0.8.10 stick predates ISS-110 entirely. |
+| **Summary** | Besides `net_info()` (fixed in ISS-110), `stickllm-wifi-setup` and `stickllm-status` fell back to `hostname -I`, `stickllm-bootstatus` used the default-route source regardless of interface, and the monitor skip list lacked podman/cni/lxc/tailscale/stickllm-* bridges, so a container IP could still be shown. |
+| **Fix** | Fallbacks only accept physical prefixes (en/eth/em/wl/wlan/wwan/usb/rndis) and never loopback/link-local; the boot status route fallback ignores virtual interfaces; `_NET_SKIP` extended. Short id **NM5**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`, `tests/test_network_lan_detection.py`. |
 ### ISS-118 — System monitor shows 0 tok/s for running llama.cpp b12617 models (e.g. Bonsai Q2_0)
 | | |
 |---|---|

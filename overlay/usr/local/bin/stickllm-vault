@@ -572,7 +572,22 @@ confirm_phrase() {
 luks_pass() {
   local pass="$1"
   shift
-  printf '%s' "$pass" | cryptsetup "$@" --key-file=-
+  printf '%s' "$pass" | timeout "${STICKLLM_VAULT_LUKS_TIMEOUT:-600}" cryptsetup "$@" --key-file=-
+}
+
+# ISS-120 / VT3: every external step in vault create is bounded so a slow or
+# wedged SSD can never leave the wizard on a spinner forever. Budget stays under
+# the 1800 s control/gateway limit.
+mkfs_timeout_secs() {
+  local gb="${1:-4}" t
+  [[ "$gb" =~ ^[0-9]+$ ]] || gb=4
+  t=$(( 300 + gb * 45 ))
+  (( t > 1500 )) && t=1500
+  printf '%s\n' "${STICKLLM_VAULT_MKFS_TIMEOUT:-$t}"
+}
+
+settings_timeout() {
+  timeout "${STICKLLM_VAULT_SYNC_TIMEOUT:-120}" "$@"
 }
 
 # --- Read-only disk probe (never writes) -----------------------------------
@@ -2470,9 +2485,9 @@ sync_usb_settings() {
   local pass="${1:-}" init="${2:-0}" helper=""
   helper="$(settings_helper)" || return 0
   if [[ "$init" == "1" ]]; then
-    STICKLLM_SETTINGS_INIT=1 STICKLLM_VAULT_PASS="$pass" "$helper" ensure-partition >/dev/null 2>&1 \
+    STICKLLM_SETTINGS_INIT=1 STICKLLM_VAULT_PASS="$pass" settings_timeout "$helper" ensure-partition >/dev/null 2>&1 \
       || echo "stickllm-vault: warning: usb settings ensure-partition failed (rc=$?)" >&2
-    STICKLLM_SETTINGS_INIT=1 STICKLLM_VAULT_PASS="$pass" "$helper" open-or-init >/dev/null 2>&1 \
+    STICKLLM_SETTINGS_INIT=1 STICKLLM_VAULT_PASS="$pass" settings_timeout "$helper" open-or-init >/dev/null 2>&1 \
       || echo "stickllm-vault: warning: usb settings open-or-init failed (rc=$?)" >&2
   elif [[ -n "$pass" ]]; then
     # Pre-unlock open: only needed to read a saved per-computer location.
@@ -2485,7 +2500,7 @@ sync_usb_settings() {
       echo "stickllm-vault: note: usb settings not opened before vault unlock (rc=$rc); retried after unlock" >&2
     fi
   fi
-  "$helper" write-computer --from "$LOCATION_FILE" >/dev/null 2>&1 \
+  settings_timeout "$helper" write-computer --from "$LOCATION_FILE" >/dev/null 2>&1 \
     || echo "stickllm-vault: warning: usb settings write-computer failed (rc=$?)" >&2
   return 0
 }
@@ -2956,9 +2971,15 @@ cmd_setup() {
     || { rm -f "$blob"; die "cryptsetup open failed"; }
   SETUP_FMT_START_SECTORS="$(disk_write_sectors "$SETUP_CUR_DISK")"
   write_setup_progress 1 "formatting" "Formatting encrypted vault (${size_gb} GiB)"
-  if ! mkfs.ext4 -F -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 -L STICKVAULT "$MAPPER"; then
+  local mkfs_rc=0
+  timeout "$(mkfs_timeout_secs "$size_gb")" \
+    mkfs.ext4 -F -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 -L STICKVAULT "$MAPPER" || mkfs_rc=$?
+  if (( mkfs_rc != 0 )); then
     cryptsetup close "$MAPPER_NAME" 2>/dev/null || true
     rm -f "$blob" 2>/dev/null || true
+    if (( mkfs_rc == 124 )); then
+      die "mkfs.ext4 timed out on mapper after $(mkfs_timeout_secs "$size_gb")s — drive too slow or stalled (blob file removed)"
+    fi
     die "mkfs.ext4 failed on mapper (blob file removed)"
   fi
   write_setup_progress 1 "mounting" "Mounting encrypted vault"

@@ -1333,7 +1333,8 @@ def status_line(model: dict, gpu: dict, live: dict) -> str:
     return " · ".join(bits)
 
 
-_NET_SKIP = ("lo", "docker", "veth", "br-", "virbr", "tun", "tap", "dummy", "sit", "ifb", "bond", "vmnet", "wg", "zt")
+_NET_SKIP = ("lo", "docker", "veth", "br-", "virbr", "tun", "tap", "dummy", "sit", "ifb", "bond", "vmnet", "wg", "zt",
+             "podman", "cni", "lxc", "tailscale", "stickllm-")
 _LAST_NET: dict[str, tuple] = {}
 _SSID_CACHE: dict[str, tuple] = {}
 

@@ -285,7 +285,13 @@ lan_ip() {
   ip="$(ip -4 -o addr show scope global 2>/dev/null \
     | awk '$2 ~ /^(en|eth|em|wl|wlan|wwan|usb|rndis)/ && $4 !~ /^(127\.|169\.254\.)/ {print $4; exit}' | cut -d/ -f1)"
   if [[ -z "$ip" ]]; then
-    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '
+      /src/ {
+        dev = ""; src = ""
+        for (i = 1; i <= NF; i++) { if ($i == "dev") dev = $(i + 1); if ($i == "src") src = $(i + 1) }
+        if (dev !~ /^(lo|docker|veth|br-|virbr|podman|cni|lxc|tun|tap|dummy|sit|ifb|bond|vmnet|wg|zt|tailscale|stickllm-)/) print src
+        exit
+      }')"
     case "${ip:-}" in
       127.*|169.254.*) ip="" ;;
     esac

@@ -3430,7 +3430,11 @@ function isStrataModel(m) {
   if (!m) return false;
   if (String(m.format || "").toLowerCase() === "strata") return true;
   if (m.engine === "strata" || m.source === "strata") return true;
-  if (/(^|\/)strata(\/|$)/i.test(String(m.path || m.local_path || ""))) return true;
+  if (m.strata_only) return true;
+  const where = String(m.path || m.local_path || "").replace(/\\/g, "/");
+  if (/(^|\/)[^/]*strata[^/]*\//i.test(where) || /(^|\/)(packs|ninfer-models)\//i.test(where)) return true;
+  if (/\.strata$/i.test(where)) return true;
+  if (/ornith/i.test([m.id, m.name, m.file, m.arch, where, ...(m.hf_files || [])].join(" "))) return true;
   return false;
 }
 function fitOf(m) {
@@ -4387,8 +4391,10 @@ async function refreshModelsNow(opts) {
     $("#modelDir").textContent = st.models_dir_preferred || st.download_dir || (st.models_dirs && st.models_dirs[0]) || "…";
   }
   const tok = $("#hfToken");
-  if (tok && !hfDirty && document.activeElement !== tok && typeof st.hf_token === "string") {
-    tok.value = st.hf_token;
+  if (tok && !hfDirty && document.activeElement !== tok) {
+    // ISS-123: the saved token is never echoed back into the page.
+    tok.value = "";
+    tok.placeholder = st.hf_token_saved ? "Saved — type a new token to replace" : "hf_…";
   }
   hfHint(st);
   applyDownloadView(st);
@@ -9056,6 +9062,9 @@ async function openSetupWizard(opts) {
     pass2: "",
     ssid: "",
     wpass: "",
+    joinedSsid: "",
+    joinedPass: "",
+    secureSsids: {},
     vaultMode: "create", // or "unlock" when stickllm-vault.img already exists
     vaultDone: false,
     // Create must show recovery once; poll/rescue must not skip it.
@@ -9134,6 +9143,8 @@ async function openSetupWizard(opts) {
     if (!ssid) return { ok: true, skipped: true };
     const res = await control("wifi_connect", { ssid, password: password || "" });
     if (res && res.ok === false) throw new Error(res.error || res.message || "Wi‑Fi join failed");
+    wiz.joinedSsid = ssid;
+    wiz.joinedPass = password || "";
     return res || { ok: true };
   }
 
@@ -9150,6 +9161,7 @@ async function openSetupWizard(opts) {
       return;
     }
     nets.forEach((n) => {
+      wiz.secureSsids[n.ssid] = !!n.secure;
       const b = document.createElement("button");
       b.type = "button";
       b.setAttribute("role", "option");
@@ -9259,6 +9271,12 @@ async function openSetupWizard(opts) {
               true
             );
             toast(res.online ? "Online via Wi‑Fi" : "Wi‑Fi profile saved — waiting for uplink");
+            if (res.online && step === STEP_NET) {
+              setTimeout(() => {
+                const nb = $("#setupNext");
+                if (step === STEP_NET && nb && !nb.disabled) nb.click();
+              }, 600);
+            }
           } catch (e) {
             setStatus("", false);
             if (wiz.ethernetOk) {
@@ -9279,6 +9297,11 @@ async function openSetupWizard(opts) {
             if (e.key !== "Enter" || e.shiftKey || e.repeat || e.isComposing) return;
             e.preventDefault();
             e.stopPropagation();
+            if (sel === "#wizSsid") {
+              const typed = ($("#wizSsid")?.value || "").trim();
+              const pw = $("#wizWpass");
+              if (typed && pw && !pw.value && wiz.secureSsids[typed]) { pw.focus(); return; }
+            }
             const btn = $("#setupNext");
             if (btn && !btn.disabled) btn.click();
           });
@@ -9698,7 +9721,9 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
         const ethOk = !!(wiz.ethernetOk || nNow.ethernet_ok
           || (nNow.type === "Ethernet" && (nNow.ip || nNow.ethernet_carrier)));
         wiz.ethernetOk = ethOk;
-        if (wiz.ssid) {
+        if (wiz.ssid && wiz.ssid === wiz.joinedSsid && wiz.wpass === wiz.joinedPass) {
+          toast("Wi‑Fi already joined");
+        } else if (wiz.ssid) {
           try {
             const res = await joinWifi(wiz.ssid, wiz.wpass);
             toast(res.online ? "Online via Wi‑Fi" : "Wi‑Fi profile saved");

@@ -887,6 +887,32 @@ _GGUF_PRUNE = {
     "strata", "packs", "ninfer-models",
 }
 _GGUF_HIDDEN_OK = {".lmstudio", ".cache", "huggingface", ".ollama"}
+
+# ISS-119 / STI-18: Strata-only payloads that must never appear in the llama.cpp
+# list. Path-segment pruning alone missed Ornith files Strata saved under a model
+# folder or the models root, so also match the family name and GGUF metadata.
+_STRATA_SEGMENT_RE = re.compile(r"(^|[-_. ])(strata|ninfer)([-_. ]|$)|^packs$", re.I)
+_STRATA_ONLY_NAME_RE = re.compile(r"ornith", re.I)
+_STRATA_META_KEYS = ("general.architecture", "general.name", "general.basename", "general.finetune", "general.source.repo_url")
+
+
+def is_strata_gguf(path_or_name: str = "", meta: dict | None = None) -> bool:
+    """True for Strata-only models (path segment, family name, or GGUF metadata)."""
+    raw = str(path_or_name or "").replace("\\", "/")
+    parts = [p for p in raw.split("/") if p]
+    for seg in parts[:-1]:
+        if _STRATA_SEGMENT_RE.search(seg) or seg.lower() == "ninfer-models":
+            return True
+    if any(_STRATA_ONLY_NAME_RE.search(seg) for seg in parts):
+        return True
+    if parts and re.search(r"\.(strata|ninfer)$", parts[-1], re.I):
+        return True
+    if isinstance(meta, dict):
+        for key in _STRATA_META_KEYS:
+            val = str(meta.get(key) or "")
+            if val and (_STRATA_ONLY_NAME_RE.search(val) or re.fullmatch(r"strata|ninfer", val.strip(), re.I)):
+                return True
+    return False
 _gguf_index_lock = threading.Lock()
 _gguf_index_cache: dict[str, tuple[float, list[Path]]] = {}
 _last_dl_terminal_sig: tuple[str, str, str] | None = None
@@ -932,7 +958,7 @@ def _walk_ggufs(root: Path) -> list[Path]:
                         if ent.is_dir(follow_symlinks=False):
                             if depth + 1 >= GGUF_MAX_DEPTH:
                                 continue
-                            if name in _GGUF_PRUNE:
+                            if name in _GGUF_PRUNE or name.lower() in _GGUF_PRUNE or _STRATA_SEGMENT_RE.search(name):
                                 continue
                             if name.startswith(".") and name not in _GGUF_HIDDEN_OK:
                                 continue
@@ -1090,6 +1116,8 @@ def discover_local_ggufs() -> list[dict]:
                 if any(seg.lower() in ("strata", "packs", "ninfer-models") for seg in rel.parts[:-1]):
                     continue
                 if any(seg.lower() == "strata" for seg in p.parts):
+                    continue
+                if is_strata_gguf(str(p)):
                     continue
                 name = p.name
                 # Skip projector / mmproj helpers as standalone "models"
@@ -8502,6 +8530,12 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
         }
         if is_active and loaded_ctx is not None:
             entry["ctx_loaded"] = loaded_ctx
+        if is_strata_gguf(first or str(m.get("local_path") or ""), meta) or any(
+            _STRATA_ONLY_NAME_RE.search(str(x or ""))
+            for x in (m.get("id"), m.get("name"), *(m.get("hf_files") or []))
+        ):
+            entry["strata_only"] = True
+            entry["format"] = "strata"
         m.update(entry)
     return models
 
@@ -10944,7 +10978,6 @@ def handle(action: str, params: dict) -> dict:
             "gpu": inv.get("name") or "",
             "gpus": inv.get("gpus") or [],
             "hw_warnings": hardware_warnings(round(vram, 1), int(inv.get("count") or 0), inv.get("backend") or ""),
-            "hf_token": read_hf_token(),
             "hf_token_saved": bool(read_hf_token()),
             "settings_mounted": portable_secrets_dir() is not None,
             "vault_unlocked": vault_settings_dir() is not None,
@@ -11271,6 +11304,87 @@ def _looks_like_block_device(path: str) -> bool:
     if p.startswith("\\\\.\\PhysicalDrive") or p.startswith("//./PhysicalDrive"):
         return True
     return False
+
+
+def _mark_vault_setup_failed(message: str) -> None:
+    """Flip an active vault-setup progress file to a terminal error state."""
+    try:
+        doc = json.loads(VAULT_SETUP_PROGRESS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            doc = {}
+    except (OSError, ValueError, TypeError):
+        doc = {}
+    doc.update({
+        "active": False,
+        "stage": "error",
+        "stage_label": "Vault creation failed",
+        "error": message,
+        "updated_at": int(time.time()),
+    })
+    try:
+        VAULT_SETUP_PROGRESS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        VAULT_SETUP_PROGRESS_FILE.write_text(json.dumps(doc), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _cleanup_partial_vault_blob() -> None:
+    """After a killed create, drop the half-built blob so a retry does not hit
+    "already exists" and the wizard does not mistake it for a finished vault."""
+    try:
+        doc = json.loads(VAULT_SETUP_PROGRESS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(doc, dict):
+        return
+    stage = str(doc.get("stage") or "").lower()
+    blob = str(doc.get("blob") or "").replace("\\", "/")
+    if stage not in ("encrypting", "keys", "formatting", "mounting") or not blob.endswith("/stickllm-vault.img"):
+        return
+    mapper = os.environ.get("STICKLLM_VAULT_MAPPER", "stickllm-vault")
+    try:
+        subprocess.run(["cryptsetup", "close", mapper], capture_output=True, timeout=20, check=False)
+    except Exception:
+        pass
+    try:
+        Path(blob).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _run_vault_setup_bounded(cmd: list, env: dict, timeout: int) -> "subprocess.CompletedProcess":
+    """Run `stickllm-vault setup` in its own process group with a hard deadline.
+
+    A wedged mkfs/cryptsetup on a slow SSD used to survive subprocess.run's
+    timeout (only the bash parent was killed) and leave the UI waiting.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError, AttributeError):
+            proc.kill()
+        try:
+            out, err = proc.communicate(timeout=15)
+        except Exception:
+            out, err = "", ""
+        _cleanup_partial_vault_blob()
+        msg = (
+            f"Vault creation timed out after {timeout}s — the drive is too slow or stalled. "
+            "Nothing was formatted outside the vault file; retry with a smaller size."
+        )
+        _mark_vault_setup_failed(msg)
+        return subprocess.CompletedProcess(cmd, 124, out or "", ((err or "") + "\n" + msg).strip())
+    return subprocess.CompletedProcess(cmd, proc.returncode, out or "", err or "")
 
 
 def vault_action(cmd: str, params: dict) -> dict:
@@ -11704,16 +11818,10 @@ def vault_action(cmd: str, params: dict) -> dict:
         except OSError:
             pass
         try:
-            p = subprocess.run(
-                [script, "setup", path, size_gb],
-                capture_output=True,
-                text=True,
-                # ISS-098: align with gateway vault_setup budget (1800s). Lab 16 GiB
-                # create on host SSD took ~337s; 32 GiB + argon2id can exceed 600s.
-                timeout=1800,
-                check=False,
-                env=env,
-            )
+            # ISS-098: gateway vault_setup budget is 1800s. ISS-120: timeout kills the
+            # whole process group and reports an error instead of leaving the
+            # progress file active forever.
+            p = _run_vault_setup_bounded([script, "setup", path, size_gb], env, 1740)
             out = (p.stdout or "")
             recovery = ""
             size_actual = size_gb

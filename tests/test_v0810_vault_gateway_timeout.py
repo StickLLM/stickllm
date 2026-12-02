@@ -32,4 +32,5 @@ def test_gateway_vault_unlock_shares_long_budget():
 def test_control_setup_timeout_aligned():
     ctl = (ROOT / "overlay/usr/local/bin/stickllm-control").read_text(encoding="utf-8")
     setup = ctl.split('if cmd == "setup":', 1)[1].split('if cmd == "grow":', 1)[0]
-    assert "timeout=1800" in setup.replace(" ", "")
+    # ISS-120: control kills the setup process group at 1740 s, before the gateway's 1800 s.
+    assert "_run_vault_setup_bounded([script,\"setup\",path,size_gb],env,1740)" in setup.replace(" ", "")
