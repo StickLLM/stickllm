@@ -90,11 +90,11 @@ write_env() {
       printf 'LD_PRELOAD=\n'
     else
       printf 'GGML_BACKEND_DIR=%s\n' "$LIB"
-      if [[ "$2" == "cuda" && -f "$REGISTER_SO" ]]; then
-        printf 'LD_PRELOAD=%s\n' "$REGISTER_SO"
-      else
-        printf 'LD_PRELOAD=\n'
-      fi
+      # Never put the CUDA register shim in cuda.env: stickllm-llama.service loads it
+      # via EnvironmentFile, so every ExecStartPre child (sed, bash, touch...) would
+      # preload libcuda (~12 s total). stickllm-llama-start exports it for the final
+      # llama-server exec only.
+      printf 'LD_PRELOAD=\n'
     fi
   } >"$tmp"; then
     echo "stickllm-pick-gpus: ERROR writing $tmp" >&2

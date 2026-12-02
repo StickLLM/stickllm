@@ -12,8 +12,530 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-**Source of truth for next bake:** [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).
+**Source of truth for next bake:** [docs/NEXT-0.8.10.md](docs/NEXT-0.8.10.md) (post–v0.8.9 lab flash).  
+v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
+
+### ISS-126 — Remote (StickLink) mode read/switch + mode-change push to paired phones
+| | |
+|---|---|
+| **ID** | ISS-126 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. Stick side only; StickApp is not edited. |
+| **Summary** | A paired phone could not read or change the stick's Public / Vault / Ephemeral mode, and was not told when the kiosk changed it. |
+| **Fix** | `app_mux_bridge.ALLOWED_PREFIXES` gains `/api/session-mode` (GET read, POST switch; `/api/cloud-config` is deliberately NOT routable, so keys cannot be entered or read over the phone). `set_session_mode` now returns the backend-confirmed `mode`, `cloud_allowed`, `provider`, and a fresh `chat_id` when entering Public (`fresh_chat`); Vault while locked returns 409 `vault_locked`. The gateway publishes `session_mode` on the kiosk SSE bus; `methodc_peer.SessionModeWatcher` watches `/run/stickllm/session-mode.json` and sends a Noise `stick_event` frame `{event:"session_mode", mode, fresh_chat, chat_id, cloud_allowed, provider}` to the live paired client (the mux buffers whole HTTP responses, so SSE cannot carry it). Short id **RM1**. |
+| **Tests** | `tests/test_iss091_public_mode.py` (set_session_mode result shape, mux allowlist, `SessionModeWatcher` frames). |
+
+### ISS-125 — Public / Vault / Ephemeral: one selector, backend-confirmed, cloud hard-blocked outside Public (ISS-091 hardening)
+| | |
+|---|---|
+| **ID** | ISS-125 |
+| **Date** | 2026-12-02 |
+| **Mode** | all |
+| **Severity** | HIGH (privacy) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | Mode switching was duplicated across the status bar and two Settings segmented controls, the UI applied the requested mode optimistically rather than the backend's, cloud-key controls were visible in every mode, and the block on cloud keys / validation / inference was enforced only by the local engine path. |
+| **Fix** | `ui/desktop.js` tray is the single Public / Vault / Ephemeral selector (Settings `modeSeg2/3` replaced by read-only badges). `setSessionMode` applies the backend `mode` and toasts if it differs; entering Public starts a fresh chat. Cloud key panel (`#cloudForm`) is enabled only in Public and loads via new `/api/cloud-config` (never returns the key; 403 `cloud_blocked_in_mode` outside Public). `stickllm-control` `cloud_config_get/set/validate` actions refuse outside Public (key file is 0600 and preserved across switches). `stickllm_agent.agent_cloud_denied()` blocks Agent Zero validate / settings writes that carry cloud keys, cloud `*_provider` or non-local `*_api_base` unless Public (including when the session-mode file is missing), even if the local engine is down. Direct Chat `/api/chat` stays local-only. Short id **PM2**. |
+| **Tests** | `tests/test_iss091_public_mode.py` (agent deny matrix, control gating + key preservation, gateway mode transitions, UI source assertions). |
+### ISS-124 — Pairing QR should open StickApp (https://stickllm.com/app/)
+| | |
+|---|---|
+| **ID** | ISS-124 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / pairing |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. Stick side only; StickApp is not edited (its `join-parse.js` already accepts the URL). |
+| **Summary** | The kiosk QR encoded `https://link.stickllm.com/browser/agent_join.html?ws=…&qr=sl1:…`, so a phone camera landed on the legacy join page instead of StickApp. |
+| **Fix** | `methodc_peer.kiosk_join_url()` builds `https://stickllm.com/app/?ws=<wss relay>&qr=<sl1 payload>` from new `SL_APP_JOIN_URL` (default that URL; set in `methodc-peer.env` + service). `SL_JOIN_PUBLIC_BASE` (relay origin in `agent_ready`, legacy `resume.put` offer, durable `?mode=sess` URL) is unchanged. Short id **QR1**. |
+| **Tests** | `tests/test_iss124_pairing_qr_app_url.py` (URL shape + StickApp `parseJoinInput` round trip when the StickApp checkout is present). |
+### ISS-123 — Hugging Face token pre-filled in the Models box (STI-19)
+| | |
+|---|---|
+| **ID** | ISS-123 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all |
+| **Severity** | HIGH (saved secret echoed into the UI and into every status response) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | `stickllm-control` `status` returned the full saved token as `hf_token` on every poll, and `ui/app.js` wrote it into `#hfToken` whenever the box was not focused. The value comes from the saved `hf-token` file on the USB settings partition (portable secrets dir) or the vault settings dir (legacy), not from browser storage, env vars or any baked file. |
+| **Fix** | `status` returns only `hf_token_saved` (bool). The Models box is never filled from status; it stays empty and the placeholder says “Saved — type a new token to replace” when one is saved. The token is still used for downloads and Test. Short id **HF1**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`. |
+
+### ISS-122 — Strata model (Ornith 1.5) listed under llama.cpp (STI-18)
+| | |
+|---|---|
+| **ID** | ISS-122 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local (llama.cpp) |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. Extends ISS-113 / MS1. |
+| **Summary** | The ISS-113 filter only pruned a directory literally named `strata` / `packs` / `ninfer-models` and the UI only matched a `/strata/` path. An Ornith GGUF saved anywhere else (models root, a model-named folder, a differently cased or suffixed Strata dir) still reached the llama.cpp list. |
+| **Fix** | `is_strata_gguf()` matches any path segment containing a Strata/NInfer token (any case, prefixes/suffixes), the Ornith family name in any path segment or catalog id/name/file, a `.strata`/`.ninfer` file, or GGUF metadata (`general.architecture`/`name`/`basename` = ornith/strata). The GGUF walk and local discovery skip those; `enrich_models` marks rows `strata_only` + `format: strata`; `isStrataModel()` in `app.js` honours that flag and the same patterns, so they are hidden under llama.cpp and shown under Strata. Inkling stays a llama.cpp model (it has a stock GGUF + mmproj). Short id **MS2**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`, `tests/test_llama_cpp_engine_and_load_state.py`. |
+
+### ISS-121 — Vault creation hangs on SSD with no end (STI-17)
+| | |
+|---|---|
+| **ID** | ISS-121 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / vault |
+| **Severity** | HIGH |
+| **Status** | Open — In tree → bake v0.8.11. Extends ISS-098 / ISS-112 (the v0.8.10 stick predates ISS-112). |
+| **Summary** | `stickllm-vault setup` had no deadline on `cryptsetup`, `mkfs.ext4` or the USB-settings helpers, and `stickllm-control` only killed the bash parent on its own timeout, leaving a wedged mkfs and an “active” progress file; a half-built blob could then look like an existing vault on retry. On a non-sparse (exFAT/NTFS-style) SSD the long zero-fill made the stall look endless. |
+| **Fix** | LUKS calls run under `timeout` (600 s), `mkfs.ext4` under a size-scaled timeout (cleanup + clear message on 124), USB-settings helpers under 120 s. `stickllm-control` runs setup in its own process group with a 1740 s deadline (before the gateway's 1800 s), kills the whole group, closes the mapper, removes the half-built blob, and flips progress to a terminal `error`. Short id **VT3**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`, `tests/test_vault_exfat_progress.py`, `tests/test_v0810_vault_gateway_timeout.py`. |
+
+### ISS-120 — Wi‑Fi step needs an extra Continue click (STI-16)
+| | |
+|---|---|
+| **ID** | ISS-120 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local (setup wizard) |
+| **Severity** | LOW |
+| **Status** | Open — In tree → bake v0.8.11. Extends ISS-111. |
+| **Summary** | Enter on the SSID field joined (ISS-111) but a secured network with an empty password still tried to continue, and after a successful Join the wizard stayed on the step waiting for another Continue (which re-joined). |
+| **Fix** | Enter on SSID moves to the password box for a secured network; a successful online Join advances automatically; Continue does not re-join an already-joined SSID/password. Short id **NM4**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`, `tests/test_wifi_enter_continue.py`. |
+
+### ISS-119 — Network still shows a Docker IP from fallback paths (STI-15)
+| | |
+|---|---|
+| **ID** | ISS-119 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. Extends ISS-110. Nink's v0.8.10 stick predates ISS-110 entirely. |
+| **Summary** | Besides `net_info()` (fixed in ISS-110), `stickllm-wifi-setup` and `stickllm-status` fell back to `hostname -I`, `stickllm-bootstatus` used the default-route source regardless of interface, and the monitor skip list lacked podman/cni/lxc/tailscale/stickllm-* bridges, so a container IP could still be shown. |
+| **Fix** | Fallbacks only accept physical prefixes (en/eth/em/wl/wlan/wwan/usb/rndis) and never loopback/link-local; the boot status route fallback ignores virtual interfaces; `_NET_SKIP` extended. Short id **NM5**. |
+| **Tests** | `tests/test_sti15_19_nink_issues.py`, `tests/test_network_lan_detection.py`. |
+### ISS-118 — System monitor shows 0 tok/s for running llama.cpp b12617 models (e.g. Bonsai Q2_0)
+| | |
+|---|---|
+| **ID** | ISS-118 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (System monitor + llama.cpp b12617+) |
+| **Severity** | MEDIUM (Model card displays `0 tok/s gen` and flat `peak 0 tok/s` sparkline while healthy/generating) |
+| **Status** | Open — In tree + lab stick → bake v0.8.11. Lab-hotfixed on Nink's v0.8.10 stick (10.0.0.165) 2026-12-02 only: `stickllm_system.py` + `monitor.js` installed via `stickllm-hotfix`, `stickllm-ui` (gateway) and `stickllm-kiosk` restarted; `/api/system` `llama` returns `phase`, `slots_busy`, `last_gen_tok_s`. Not in any ISO. |
+| **Summary** | In llama.cpp `b12617` (`tools/server/server-context.cpp`), `/metrics` resets its `predict_bucket`/`prompt_bucket` gauges on every scrape (`metrics_reset_bucket = true`), only flushes `predicted_tokens_seconds` on `slot.callback_on_reset` (after generation ends, never during generation), and excludes single-token warmup from decode steps. Polling `/metrics` every 2 s therefore read `0` throughout active generation and on every idle poll; `monitor.js` treated `0` as a live rate (`0 tok/s gen`). `b12617` also replaced `/slots` `n_past` with `n_prompt_tokens`. |
+| **Fix** | `stickllm_system.llama_live()` now derives live generation/prompt tok/s from active `/slots` `next_token[0].n_decoded` (and `n_prompt_tokens_processed`) deltas across polls while generating (with `n_decode_total` delta fallback if `/slots` is disabled), reads `/metrics` gauges and cumulative counter deltas on completion, falls back to `/slots` `n_prompt_tokens` for `ctx_used`, omits `0` rates when idle while remembering `last_gen_tok_s` (reset on server restart/stop), and `cached_snapshot()` waits a short grace window (≤0.25 s) when triggering a refresh so normal polls have zero 1-tick lag. `ui/apps/monitor/monitor.js` only displays positive live rates, shows `Generating…` while starting, and shows `Idle · last X tok/s` or `Idle · — tok/s` when idle without drawing a flat 0 sparkline. Short id **SM4**. |
+| **Tests** | `tests/test_download_refresh_and_monitor_responsiveness.py`, `tests/starter_logic.test.js`. |
+
+### ISS-117 — System monitor times out while a model is downloading
+| | |
+|---|---|
+| **ID** | ISS-117 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (System monitor) |
+| **Severity** | MEDIUM (System monitor blanks to "The status request timed out." while downloading models even though Wi-Fi is up) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | `GET /api/system` ran `stickllm_system.snapshot()` synchronously on every 2 s poll with unbounded `shutil.disk_usage()` (`statvfs()`) across all mounts and 4–5 sequential subprocesses (`systemctl show` ×2, `nvidia-smi` ×2, `iwgetid`, plus sequential `:8080` HTTP calls). Under heavy download writeback/USB fsync, `statvfs()` and fork/exec stalled past 8 s, and `monitor.js`'s overlapping `setInterval(tick, 2000)` piled up concurrent `/api/system` requests until `AbortError` wiped the board. |
+| **Fix** | Added non-blocking `cached_snapshot()` in `stickllm_system.py` (single-flight background sampler with fast in-memory `/proc`+`/sys` cold fallback), TTL-cached bounded-timeout `_disk_usage_cached()` (1.5 s timeout, 10 s TTL, single-flight per mount), combined `systemctl show` + concurrent collectors, and wired `stickllm-gateway` `/api/system` to `cached_snapshot()` with `daemon_threads=True` / `request_queue_size=64`. `ui/apps/monitor/monitor.js` switched to single-flight chained `setTimeout` polling with 12 s timeout and transient-error tolerance (keeps rendered cards visible for 1–2 delayed ticks). `stickllm-download-model` runs `curl` under `ionice -c 2 -n 7` when available. Short id **SM3**. |
+| **Tests** | `tests/test_download_refresh_and_monitor_responsiveness.py`, `tests/starter_logic.test.js`. |
+
+### ISS-116 — Models app does not show newly downloaded model until manual refresh
+| | |
+|---|---|
+| **ID** | ISS-116 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (Models app) |
+| **Severity** | MEDIUM (completed downloads stay showing Download until manual refresh) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | `stickllm-control` cached `gguf_index()` for 20 s (`GGUF_INDEX_TTL`) and ran `enrich_models_cached()` before `pump_download_queue()`, so `refreshCatalogAfterDownload()`'s ~3.7 s retries kept hitting the stale index after `.partial` → `.gguf` rename. In addition, `"moving"` was omitted from active download states (both control and `app.js`), `startDlPoll()` used overlapping `setInterval`, failed/multi-queue completions did not consistently force a fresh refresh, and HF Browse hits did not match newly discovered `local-*` catalog rows by filename. |
+| **Fix** | `stickllm-control` runs `pump_download_queue()` before catalog enrichment, invalidates `gguf_index` when `_drop_finished()` completes/fails a job, when `download_progress()` observes a new `done`/`failed` state, or when `status` receives `refresh: true`, and preserves `"moving"`/`"persisting"`. `overlay/opt/stickllm/ui/app.js` and `ui/app.js` (identical) include `"moving"` in active states, switch `startDlPoll()` to single-flight chained `setTimeout`, force `refreshModelsNow({ fresh: true })` + `renderModelsList()` on every download finish (success or failure, single or queued), and match HF search rows against installed catalog rows by filename basename. Short id **DL1**. |
+| **Tests** | `tests/test_download_refresh_and_monitor_responsiveness.py`. |
+
+### ISS-115 — Stale model-load error stays after clicking a different model
+| | |
+|---|---|
+| **ID** | ISS-115 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (llama.cpp) |
+| **Severity** | HIGH (taskbar "GPU load failed" + toast stay on while the next model is healthy) |
+| **Status** | Open — In tree → bake v0.8.11. Seen live after PQ2_0 failed and Qwen2.5-7B Instruct Q4_K_M loaded fine: `/api/health` still reported `llama_load.error = "ggml_cuda_init: found 1 CUDA devices…"` with `fail_count=4`. Backend + UI fix is not on any stick or ISO yet. |
+| **Summary** | `llama-fail.txt` / `llama-fail-count` / systemd `NRestarts` / the UI `lastLlama` snapshot carried model A's failure and were shown for model B. The failure text could also be the `ggml_cuda_init: found …` info banner, because the journal grep treated any `cuda` line as an error. |
+| **Fix** | `model_activate` first clears the previous failure (`llama-fail*.txt`, fail count, `systemctl reset-failed stickllm-llama`, journal lookups bounded by `llama-load-since`, NRestarts baseline). Failures are attributed to the model file that failed (`llama-fail-model`); a failure for another model is dropped by `llama_service_snapshot` and the gateway `llama_load_info`; a healthy llama (`llama_ok`) clears failure state. Info banners (`ggml_cuda_init`, `Device N:`, `Total VRAM`) are never picked as errors (control, `stickllm-llama-start --capture-fail`, gateway, app.js). `beginModelLoadUi` drops `lastLlama`, the fewer-layers banner and the failed pill; `llamaView` ignores failure state until `model_activate` returns and ignores errors recorded for another model. New control action `llama_clear_error`. Short id **LE1**. |
+| **Tests** | `tests/test_llama_cpp_engine_and_load_state.py`. |
+
+### ISS-114 — Experimental tab: llama.cpp row with Update and Set default (no Delete)
+| | |
+|---|---|
+| **ID** | ISS-114 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (llama.cpp) |
+| **Severity** | MEDIUM (llama.cpp cannot be updated without a new ISO) |
+| **Status** | Open — In tree → bake v0.8.11 (live Update on a stick not yet exercised). |
+| **Summary** | Strata and NInfer have Update/Set default in Experimental; llama.cpp had none, and the baked build pin (b12617, commit 44c20b1c0, published 2026-11-21) was not visible. |
+| **Fix** | Experimental llama.cpp row shows the current build (tag, commit, published, baked vs updated, previous) and the latest release, with **Update** and **Set default** only (no Delete; the baked build is the rollback). Update downloads the latest ggml-org/llama.cpp Linux x64 archives (CUDA for the detected GPU, plus the CPU fallback `llama-server-cpu` when available), verifies the GitHub sha256 digest, extracts safely, probes `llama-server --version` for each build, then writes `llama-engine.env` (read by `stickllm-llama.service`) and `llama-cpp-version.json` and restarts `stickllm-llama`. Nothing switches unless every build probes OK. Set default writes `active-engine.json` = `{"engine":"llama.cpp"}`. Strata / ninfer behaviour unchanged. Short id **LC1**. |
+| **Tests** | `tests/test_llama_cpp_engine_and_load_state.py`. |
+
+### ISS-113 — Models list: false Load, hidden unfit, Strata under llama.cpp, slow starts (STI-8)
+| | |
+|---|---|
+| **ID** | ISS-113 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (llama.cpp) |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | (1) Strata packs listed under llama.cpp. (2) VRAM baseline used live free MiB, so 15.9 GB / 13.5 GB models showed unfit on a 24 GB card. (3) Dense partial offload was overwritten to unfit so Activate refused. (4) UI KV default f16 vs backend q8_0. (5) PQ2_0 (file_type 141) and dflash GGUFs showed Load but cannot run on stock llama.cpp. (6) 4K/8K native-context models showed Load but blamed VRAM. (7) `LD_PRELOAD` in `cuda.env` added ~12 s to ExecStartPre. (8) Baked USB models were not RAM-staged (73–104 s random-read stalls). |
+| **Fix** | Strata/packs/ninfer-models pruned from llama.cpp discovery and hidden in the UI; fit uses total VRAM; dense partial path kept (Activate refuses only with a RAM warning); KV default q8_0; **PQ2_0 stays cant_load: "PQ2_0 needs the Prism llama.cpp fork"**; **dflash (DFlash2 TQ8_0, segfaults in libggml-base even on b12617) stays cant_load**; native context < 32K is cant_load with that reason; `stickllm-pick-gpus` no longer writes `LD_PRELOAD` into `cuda.env`; RAM staging enabled for baked USB models. Short id **MS1**. |
+| **Tests** | `tests/test_llama_cpp_engine_and_load_state.py`. |
+
+### ISS-112 — Vault creation on exFAT SSD stalls 12–30+ min with no stage or progress
+| | |
+|---|---|
+| **ID** | ISS-112 |
+| **Date** | 2026-12-02 |
+| **Mode** | Setup wizard / Settings → Storage / `stickllm-vault` |
+| **Severity** | HIGH (creating a vault on an exFAT SSD appears hung for 12–30+ minutes and consumes 32 GiB immediately) |
+| **Status** | Open — In tree → bake v0.8.11. Seen on v0.8.10 Lexar boot creating a 32 GiB vault on `/dev/sda2` (`exfat`): `mkfs.ext4` forced a full 32 GiB physical zero-fill (~12m 10s), while UI polling stopped at 5 min with no stage or progress. |
+| **Summary** | `exfat` (and `vfat`) does not support sparse files. Allocating a 32 GiB logical blob causes `mkfs.ext4` to synchronously zero-fill the entire 32 GiB on disk, stalling setup for 12–30+ minutes with only a static spinner and no stage/progress or failure feedback. |
+| **Fix** | Detect target filesystem and sparse capability before vault creation (`stickllm-vault`, `stickllm-control` `storage_targets` + `vault_fs_info`, and UI). Offer **4–8 GiB** initial size on exFAT (4 GiB recommended default; 3 GiB max on FAT32; 32 GiB sparse kept on ext4/xfs/btrfs/sparse NTFS; no expansion promised until growth is tested). Pass `-E nodiscard,lazy_itable_init=1,lazy_journal_init=1` to `mkfs.ext4` and clean up mapper/blob on failure. Emit live structured stage + disk-write progress in `/run/stickllm/vault-setup-progress.json`, read non-blockingly in `setup_status` so the kiosk stays responsive, extend UI polling to 1800 s, show size/stage/progress bar, and show a clear error on failure. Short id **VT2**. |
+| **Tests** | `tests/test_vault_exfat_progress.py` (+ `tests/test_v0810_vault_size_a0_ssd.py`). |
+
+### ISS-111 — Wi‑Fi password Enter should continue setup
+| | |
+|---|---|
+| **ID** | ISS-111 |
+| **Date** | 2026-12-02 |
+| **Mode** | Setup wizard / Settings → Network |
+| **Severity** | LOW (keyboard-only users must mouse to Continue/Join) |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | On the Network setup step, pressing Enter in the Wi‑Fi password field did nothing; the user had to click **Continue**. |
+| **Fix** | Enter in the setup wizard SSID/password fields clicks the primary **Continue** button (same path as the mouse). In Settings → Network, Enter in the SSID/password fields clicks **Join Wi‑Fi**. Short id **NM3**. |
+| **Tests** | `tests/test_wifi_enter_continue.py`. |
+
+### ISS-110 — Setup says “Connected via Ethernet · 172.17.0.1” with no LAN
+| | |
+|---|---|
+| **ID** | ISS-110 |
+| **Date** | 2026-12-02 |
+| **Mode** | Setup wizard / Network |
+| **Severity** | MED (first boot claims a cable/LAN address the user does not have; user can proceed as if online) |
+| **Status** | Open — In tree → bake v0.8.11. Seen on the v0.8.10 Lexar boot: Network showed `Connected via Ethernet · 172.17.0.1` while boot status still said no LAN IP. |
+| **Summary** | `172.17.0.1` is Docker’s `docker0` bridge. Network detection fell back to the first global IPv4 and called anything non-Wi‑Fi “Ethernet”, so the first-boot wizard treated the internal bridge as a LAN cable. |
+| **Fix** | Ignore `lo`, `docker`, `veth`, `br-`, `virbr`, and other virtual interfaces in `net_info()` and LAN-IP detection; only a physical Ethernet interface with carrier (or IP + carrier) is `Ethernet`. Wi‑Fi scanning also carries `ethernet_ok`/`wifi_optional`, and Settings only calls Ethernet connected with an IP or carrier. Short id **NM2**. |
+| **Tests** | `tests/test_network_lan_detection.py` (Docker-only is not LAN; cable wins over Docker; disconnected cable with a stale address is not connected). |
+
+### ISS-109 — Failed Inkling download stays in the queue and Delete does not remove it
+| | |
+|---|---|
+| **ID** | ISS-109 |
+| **Date** | 2026-12-01 |
+| **Mode** | Models / Downloads / Strata |
+| **Severity** | MED (a finished failed download cannot be cleared) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01. Delete cleared Inkling-2-Mini SQ-20. Queue empty. Ornith stayed ready. |
+| **Summary** | After Inkling-2-Mini SQ-20 failed, the row stayed in the download queue. Delete did not remove it. Strata keeps the finished error job, and every status refresh put that job back. Cancel only works while a job is still running. |
+| **Fix** | Delete records that finished job id and the queue stops showing it. A download that is still running is cancelled. Short id **SG5**. |
+
+### ISS-108 — Inkling download unloads the loaded model, then fails with no engine
+| | |
+|---|---|
+| **ID** | ISS-108 |
+| **Date** | 2026-12-01 |
+| **Mode** | Models / Strata / Inkling-2-Mini |
+| **Severity** | HIGH (a download stopped the model that was already on the GPU) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01. A retry of Inkling-2-Mini SQ-20 was refused; Ornith stayed ready. |
+| **Summary** | Download of Inkling-2-Mini SQ-20 called Strata install. That installer unloads every loaded model first. The unload returned `server_stop_failed`, so Ornith dropped. The install then failed: the update feed has no Inkling engine for this computer, and nothing was downloaded. |
+| **Fix** | StickLLM refuses an Inkling (or HY4) download when `components/shapes/<shape>/` has no engine pack, and does not call Strata install. The loaded model stays up. Short id **SG4**. |
+
+### ISS-107 — System monitor peak stays 0 tok/s while Strata is generating
+| | |
+|---|---|
+| **ID** | ISS-107 |
+| **Date** | 2026-12-01 |
+| **Mode** | Desktop / System monitor / Strata |
+| **Severity** | MED (speed graph reads 0 while the model is answering) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01. Live read: gen 27.0 tok/s, prompt 761.6, context 29061/32768. |
+| **Summary** | The 60 s spark says “peak 0 tok/s” during Strata generation. Strata’s `/metrics` is JSON (`live.tok_s`, about 28 while Ornith answers). The monitor only parsed llama.cpp Prometheus gauges. |
+| **Fix** | Read Strata JSON metrics into the same gen tok/s, prompt tok/s, and context fields. Do not draw a 0 spark when no rate was reported. NInfer-all build `2026-12-01.4` on the lab stick publishes Prometheus `llamacpp:predicted_tokens_seconds` and `llamacpp:prompt_tokens_seconds`; the existing llama.cpp parser reads those. Not switched live (Strata holds :8080; the NInfer archive is downloaded, not extracted). Short id **SM2**. |
+
+### ISS-106 — System monitor says Strata service is inactive while the model is running
+| | |
+|---|---|
+| **ID** | ISS-106 |
+| **Date** | 2026-12-01 |
+| **Mode** | Desktop / System monitor / Strata |
+| **Severity** | MED (monitor reports the parked llama.cpp unit) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01. Live check: engine strata, service active, model ornith-1.5-35b-a3b-q4_k_m. |
+| **Summary** | With Strata loaded, System monitor shows “Service inactive” because it reads `stickllm-llama.service`. That unit is stopped on purpose; Strata is served by `stickllm-strata-openai.service`. |
+| **Fix** | Monitor follows the active engine (`model.env` / `active-engine.json`): Strata → strata OpenAI bridge, NInfer → exp-engine, llama.cpp → llama. The model card says `Service active · strata` while Ornith (or any loaded Strata model) is up. Short id **SM1**. |
+
+### ISS-105 — Experimental engines: Delete and Update beside Download and Set default
+| | |
+|---|---|
+| **ID** | ISS-105 |
+| **Date** | 2026-12-01 |
+| **Mode** | Experimental / Strata / NInfer |
+| **Severity** | MED (installed engines could only be re-downloaded or set as default; no delete or version check) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01 (UI + control restarted). |
+| **Summary** | Each Experimental engine row (Strata, NInfer, and later engines) needs Delete and Update directly under Download and Set default. |
+| **Fix** | Four-button block: Download, Set default, Update, Delete. Delete asks the user to type `DELETE_ENGINE`, then removes that engine’s install folder and switches back to llama.cpp if it was active (downloaded models stay). Update checks GitHub `releases/latest` and starts a download only when the tag is newer. Short id **EU1**. |
+
+### ISS-104 — Strata Models list shows only Strata models (machine + Hugging Face)
+| | |
+|---|---|
+| **ID** | ISS-104 |
+| **Date** | 2026-12-01 |
+| **Mode** | Experimental / Strata / Models |
+| **Severity** | MED (GGUF and NInfer rows appear while Strata is the active engine; Hugging Face search was skipped) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01 (`/opt/stickllm/ui/app.js` + `stickllm-control`; ui and control restarted). |
+| **Summary** | With Strata active, Models still fell back to the llama.cpp catalog when the Strata catalog was empty, and Browse did not search Hugging Face. NInfer already limits the machine list and Hugging Face to `.ninfer` and says so in the banner. |
+| **Fix** | While Strata is active, the machine list is only `strata_catalog` (never the GGUF catalog). Browse searches Hugging Face with `format=strata` and keeps Ornith, Inkling, and Qwen3.6 files; other GGUF hits are dropped. Banner matches the NInfer shape: only Strata models on this machine and on Hugging Face; other GGUF stays under llama.cpp. Short id **SG3**. |
+
+### ISS-103 — System monitor: add network monitor block (Wi-Fi / Ethernet)
+| | |
+|---|---|
+| **ID** | ISS-103 |
+| **Date** | 2026-12-01 |
+| **Mode** | Local / Term / Server / all |
+| **Severity** | MEDIUM (diagnosability: Wi-Fi/Ethernet drops and stalls were invisible in the monitor while debugging ISS-102) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed on @ 10.0.0.165 2026-12-01 (`/api/system` `network` verified: wlp41s0 up, -54 dBm, 80% quality; enp42s0 no carrier). Reboot resets the lab copy. |
+| **Summary** | System monitor showed CPU / memory / GPU / disk / model but nothing about the network, so link drops, weak Wi-Fi, or a dead Ethernet port could not be seen. |
+| **Fix** | `stickllm_system.network_block()` adds a `network` section to `/api/system`: per interface (skips lo/docker/veth/virtual) kind (Wi-Fi/Ethernet), operstate/carrier, default-route flag, IPv4, SSID (if `iwgetid`), Wi-Fi link quality + dBm from `/proc/net/wireless`, Ethernet speed, rx/tx throughput (bytes/s from `/sys/class/net/*/statistics` deltas), totals, errors, drops. `ui/apps/monitor/monitor.js` renders one tile per interface (signal gauge, state, IP, down/up rate, errors/dropped, 60 s throughput sparkline). Tests: `tests/test_monitor_network_103.py`. |
+| **Notes** | Read-only; never touches NetworkManager or radios. First sample has no rate (shows —). |
+
+### ISS-102 — PCIe ASPM / mt7921e hard lockup under sustained download (MediaTek RZ608)
+| | |
+|---|---|
+| **ID** | ISS-102 |
+| **Date** | 2026-12-01 |
+| **Mode** | Local / Term / Server / all |
+| **Severity** | HIGH (kiosk + network freeze under sustained ~30 MB/s Strata model download; user must power-cycle) |
+| **Status** | Open — In tree → bake v0.8.10, **but NOT proven to fix the freeze**. 4th hard lockup on 2026-12-01 (~21:25 ET, ~60 s after resuming the Ornith download) happened with ASPM disabled and `power/control=on` already applied live. Root cause now points at the RX 570 (see Notes): with it disabled, the same download completed with no freeze. |
+| **Summary** | On lab box (AMD 500-series chipset), MediaTek MT7921K / RZ608 Wi-Fi 6E (`mt7921e`, `disable_aspm=N`), ASM1064 SATA SSD, RX 570 GPU, and RTL8168 Ethernet all share one PCIe switch. Sustain ~30 MB/s (Strata Ornith 21.7 GB download) hangs `mt7921e` and takes down Wi-Fi, the kiosk desktop (RX 570 `AMD-Vi IOTLB_INV_TIMEOUT`), and the SSD. Caused 3× hard lockups on 2026-12-01. |
+| **Fix** | (1) `boot/grub.cfg` + `boot/isolinux/live.cfg`: add `pcie_aspm=off` to all boot entries. (2) New `overlay/usr/local/bin/stickllm-pcie-pm` + `stickllm-pcie-pm.service` (early boot, before NetworkManager): sets `pcie_aspm policy=performance`, `mt7921e disable_aspm=Y`, and `power/control=on` for all `/sys/bus/pci/devices/*` and net devices. (3) `overlay/etc/modprobe.d/stickllm-pcie-pm.conf`: `options pcie_aspm policy=performance`, `options mt7921e disable_aspm=1`. Best-effort; never blocks boot. |
+| **Verified on lab stick @ 10.0.0.165** | Live set `power/control=on` for Wi-Fi/SATA/RX 570/Ethernet; `lspci -vv` shows ASPM Disabled on `29:00.0` and `21:00.0`; gateway ping 0% loss. Ornith partial (351/648 chunks, ~54%) left intact. |
+| **Notes** | Lab-only runtime change before bake; reboot resets rootfs overlay. **Soak test FAILED (RX 570 present):** resuming the Ornith download (~12.5/21.7 GB) with the live settings froze the whole box again within ~1 min (no ping, no SSH), so ASPM / runtime PM is not the (sole) cause. Next: bisect after reboot with network-only (curl to /dev/null) vs disk-only (dd to the SSD) load, and check for a persisted journal. **Finding (2026-12-01 21:31-21:37 ET):** user disabled the RX 570 (it sits on a 1x PCIe riser) and rebooted; the same Ornith resume then ran 12.5 → 21.7 GB over Wi-Fi at 30-60 MB/s for ~4 min with no freeze (4 prior freezes, each ~1 min in, all with the RX 570 present), and the E2E load/chat/unload also ran clean. Strong evidence the lockup is the AMD GPU on the riser (consistent with its `AMD-Vi IOTLB_INV_TIMEOUT` logs), not Wi-Fi ASPM; one clean run, not a soak. Keep PM1 as harmless hardening but do not claim it fixes the lockup. Follow-up to decide: how the product should treat a display GPU on a x1 riser (e.g. `amd_iommu=off` / `iommu=pt` test, or boot option to skip the AMD card). Users who can disable ASPM in BIOS get the same effect. |
+
+### ISS-101 — Strata Models tab: Download / Load / Unload / Delete wired to Strata host (:47831)
+| | |
+|---|---|
+| **ID** | ISS-101 |
+| **Date** | 2026-12-01 |
+| **Mode** | Experimental / Strata / Local |
+| **Severity** | HIGH (Strata worked in its own UI but StickLLM Models could not download, load, unload or delete; `:8080` health was misleading) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Live Download/Load/chat/Unload E2E **passed** on the lab stick 2026-12-01 (Ornith-1.5-35B-A3B Q4_K_M, 21.7 GB). |
+| **Summary** | ISS-092/ISS-081 only bridged a model loaded in the Strata UI. Models › Download/Load/Unload/Delete under Strata did not drive Strata, and `/health` could report stale llama state. |
+| **Fix** | Strata control host runs on `:47831`; StickLLM control drives it through `/api/native` (`install`, `load`, `remove`, cancel, instance unload). Download dir redirected from tmpfs to the SSD `models/strata`. Catalog rows from the live Strata catalog (Ornith first, Inkling last). `models_status` merges Strata downloads/status. `:8080` bridge tries all candidates and returns an honest 503 (`no_model` / `loading` / `error`). Gateway has no stale-GGUF fallback for ninfer/strata. UI wiring in `ui/app.js` (identical to the overlay copy). |
+| **Verified on lab stick @ 10.0.0.165** | `no_model` health; 40-row catalog; download-dir redirect; Ornith-1.5-35B-A3B Q4_K_M install started and resumed through StickLLM control (progress 4% → 41%+ before link loss); `local/preview` on 19 SSD GGUFs. 26/26 unit tests pass. |
+| **Verified live @ 10.0.0.165 (21:37-21:38 ET)** | Download finished 7/7 to SSD `models/strata`. Load: VRAM 142 MiB → 23.5 GiB of 24 GiB (RTX 3090), `:8080/health` 503 while loading then 200 in ~25 s, `/api/health` llama `ok`. `/v1/chat/completions` on `:8080` answered (reasoning model; 24-token cap ended mid-thought, `finish_reason: length`). Unload: VRAM back to 141 MiB, `:8080` 503. |
+| **Notes** | (1) **Strata does not load generic llama.cpp GGUFs.** `local/preview` rejects all 19 non-mmproj SSD GGUFs (llama, gemma, glm4, qwen2vl, qwen3vl, qwen35, dflash) with “not supported by the Strata engine — add as Custom model API (llama-server)”; GLM-4.7-Flash is rejected as DeepSeek. Only Strata catalog models work; use **Use llama.cpp** for the GGUFs. (2) Inkling-2-Mini install fails: update feed has no engine for this computer. (3) A reboot resets on-stick overlay hotfixes and the ISS-099 BOM returns until baked. (4) Lab stick Wi-Fi (`wlp41s0`) drops repeatedly; Ethernet `enp42s0` was unplugged. Short id **SG2**. |
+
+### ISS-100 — StickApp Open browser page from vault/Programs (open_file)
+| | |
+|---|---|
+| **ID** | ISS-100 |
+| **Date** | 2026-12-01 |
+| **Mode** | StickApp / Agent Zero open_file / vault Programs |
+| **Severity** | MEDIUM (kiosk URL works; phone chat cannot open the generated page) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 (StickLLM) + StickApp client build |
+| **Summary** | “Write Hello World and display it in a browser” returns a kiosk-only `http://127.0.0.1/browser-pages/<token>/` URL. StickLLM already saves the same HTML under `vault/Programs` when unlocked, and StickApp can fetch files over StickLink `/api/files`, but chat never carries the **exact** saved path (including ` 2` duplicate suffixes) into an Open browser page control. |
+| **Fix** | (1) Kiosk keeps `http://127.0.0.1:80/browser-pages/<token>/` via UI open_url. (2) `save_browser_page` exposes exact `files_href`; `open_file` echoes `[Open browser page](…)`. (3) Programs saves chown to `stickllm` so `/api/files` can read (was root:root 750 → StickApp 500). (4) No double `.html` on titles already ending in `.html`. (5) StickApp sandboxed preview via StickLink files only. |
+| **Notes** | StickApp in `C:\Users\peter\stickapp`. Short id **BP1**. Lab Lexar @ 10.0.0.165: gateway + files + agent hotfixed; animated Hello World dual-path verified (kiosk bytes == files bytes). Combined **test** preview only: https://test-stickapp-bp1-integrated.stickllm-com.pages.dev/app/ (**no production** promote in this pass). |
+
+### ISS-099 — UTF-8 BOM on stickllm-agent breaks systemd ExecCondition → A0 never starts
+| | |
+|---|---|
+| **ID** | ISS-099 |
+| **Date** | 2026-12-01 |
+| **Mode** | Agent Zero start (all) |
+| **Severity** | HIGH (A0 unit never leaves `inactive (Result: exec-condition)`; no dockerd / `:5099`) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 |
+| **Summary** | Agent Zero does not start: `stickllm-agent.service` stays dead with `Result=exec-condition` because `ExecCondition=/usr/local/bin/stickllm-agent image-ready` cannot exec. |
+| **Cause** | (1) `/usr/local/bin/stickllm-agent` began with a **UTF-8 BOM** (`EF BB BF`). Linux shebang requires `#` as byte 0; with BOM the kernel does not honor `#!/bin/bash`, so systemd’s ExecCondition fails before AZ1/AZ2/AZ3 paths run. (2) After BOM strip, health poller subshell used `local ready=0` under `set -e` → subshell exited immediately → status stuck on step 6 even when `:5099` returned 200. |
+| **Fix** | Strip BOM from overlay `stickllm-agent`; `stickllm-hotfix` strips `EF BB BF` from staged `usr/local/bin/stickllm-*` before install; health subshell must not use `local` (plain `ready=0`). Hardened build & release gates so BOM/CRLF/syntax/A0 regressions cannot enter future ISOs: `scripts/lib/docker-build-live.sh` strips BOM+CRLF across all overlay bins/units/sudoers/libs and fails the build on any BOM, CRLF shebang, missing byte-0 `#!`, `bash -n`, `py_compile`, or A0 startup contract failure; `scripts/lib/smoke-iso-verify.sh` verifies all `/usr/local/bin/stickllm-*` + `stickllm-agent.service` + A0 seed inside the built squashfs; `tests/test_overlay_integrity_099.py` + `.gitattributes` lock these checks in git; normalized existing CRLF in overlay sticklink scripts/units/libs. |
+| **Notes** | Lab Lexar @ 10.0.0.165 (v0.8.9): vault left unlocked/mounted intact. Distinct from AZ1 (corrupt graph), AZ2 (initialize soft-fail), AZ3 (step 6 arming/timeout) — AZ3 assumed the poller runs; BOM + `local`-in-subshell prevented start / status flip. |
+
+### ISS-098 — Vault create UI times out while setup still succeeds
+| | |
+|---|---|
+| **ID** | ISS-098 |
+| **Date** | 2026-12-01 |
+| **Mode** | Setup / Settings → Create vault |
+| **Severity** | MED (false failure UI; vault often finishes OK; risk of operator/agent “cleanup” wiping a good blob) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 |
+| **Summary** | Creating a large Host-SSD vault (`stickllm-vault.img` ~16 GiB+) shows **Control error timed out** while `stickllm-vault setup` + LUKS format + `mkfs.ext4` are still running; create then completes unlocked/mounted (recovery phrase may never reach UI). |
+| **Cause** | Gateway `/api/control` only extended timeout for download/activate/lock/delete; **`vault_setup` / `vault_create_file` / `vault_unlock` fell through to default `timeout = 180`** while control allows **600s**. Real create on SSD can take many minutes (lab ~5 min / 16 GiB ~337s). Gateway closes early → control **BrokenPipeError** writing success JSON. Free space was a red herring. |
+| **Fix** | Gateway: `vault_setup` / `vault_create_file` / `vault_grow` / `vault_unlock` / `vault_attach` / `vault_use` → **1800s** (≥ control 600s). Control: setup + grow subprocess timeouts → **1800s**. Do **not** treat client timeout alone as license to destroy/recreate. |
+| **Notes** | Lab Lexar @ 10.0.0.165 (v0.8.9): create finished unlocked/mounted; blob intact — **do not delete**. Hotfixed gateway+control 2026-12-01 (`gw_ok`/`ctl_setup_1800`; vault still unlocked+mounted). |
+
+### ISS-097 — Vault create size shrink + A0 Move-to-SSD free-space refuse
+| | |
+|---|---|
+| **ID** | ISS-097 |
+| **Date** | 2026-12-01 |
+| **Mode** | Setup / Settings → Storage & Vault / Agent Zero |
+| **Severity** | HIGH (create can “succeed” sparse over a shortage; Move to SSD can fill disk) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 |
+| **Summary** | Wizard/Settings default vault create is **32 GiB** and UI/control auto-`SPACE-OK` past free-space shortage (weak preflight). Move Agent Zero to SSD must not start a full seed copy without enough free space. |
+| **Fix** | (1) **VS1:** If free on target &lt; requested/default 32 GiB, **shrink** create size to fit free − reserve; hard refuse only when free is too small for a usable vault (min size + reserve). Do **not** auto SPACE-OK past a real shortage. (2) **AZS1:** Before Move Agent Zero to SSD, measure free vs seed need (+ headroom); refuse with a clear UI error when short. |
+| **Notes** | Product rules agreed 2026-12-01 for **v0.8.10**. In tree: `stickllm-vault` setup shrink; control no auto SPACE-OK; UI suggest size + omit SPACE-OK; `move_ssd_space_check` gates Move to SSD + drive_status. Lab hotfixed Lexar @ 10.0.0.165 2026-12-01 (with ISS-098). |
+
+### ISS-096 — Cannot delete corrupt / present-locked SSD vault (find hides non-LUKS; Settings destroy refuses)
+| | |
+|---|---|
+| **ID** | ISS-096 |
+| **Date** | 2026-12-01 |
+| **Mode** | Setup / Settings → Storage & Vault |
+| **Severity** | HIGH (setup stuck when vault header corrupt or path only via present-locked) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 |
+| **Summary** | User cannot delete a vault that “won’t open” (corrupt LUKS header / truncated `stickllm-vault.img`) or when health is `absent` + `usb_settings: present-locked` after reflash. Setup **Delete vault and start fresh** and Settings **Delete vault** look broken or missing the blob. |
+| **Cause** | (1) `stickllm-vault find-vault` `cand()` **dropped** any file that failed `cryptsetup isLuks` → Delete picker “No vault file found”, setup erase often had **empty path**. (2) Settings `destroy` **refused** non-LUKS with `not a LUKS vault blob` and required passcode (impossible on dead header). (3) Setup `erase-setup` can wipe non-LUKS, but only if a path was passed — present-locked without DATA pointer/meta left “no vault configured”. |
+| **Fix** | (1) find-vault lists non-LUKS `stickllm-vault.img` with `luks: false` + lower score. (2) `destroy` wipes non-LUKS after `DELETE_VAULT` without passphrase test; LUKS still needs passcode. (3) `erase-setup` auto-`find-vault` when path omitted; UI erase resolves path via find; Settings picker labels “(damaged header)” and skips passcode for those rows. |
+| **Not** | Dual-USB DU1 `settings_missing` (ISS-074) — different symptom after successful unlock. |
+| **Notes** | Lab @ 10.0.0.165 (v0.8.9 Lexar): on attach, vault blob was already **absent** (empty Host SSD `…/vault/` + sibling `models/`); `usb_settings: present-locked`; setup passcode + DATA `vault.key` both **wrong passphrase** for `sdb4` (not “not LUKS”). Hotfixed ISS-096 CLI/UI onto stick 2026-12-01; planted truncated non-LUKS `stickllm-vault.img` → find listed `luks:false` → `destroy` / `erase-setup` wiped blob only; sibling `models/` kept. Bake still required for ISO. |
+
+### ISS-095 — StickApp secure file downloads via StickLink (`/api/files`)
+| | |
+|---|---|
+| **ID** | ISS-095 |
+| **Date** | 2026-11-30 |
+| **Mode** | StickApp / StickLink / Agent Zero / Files |
+| **Severity** | HIGH (A0 PPTX/DOCX/PDF links render as dead text on phone) |
+| **Status** | Open — In tree → bake v0.8.9 (StickLLM mux) + StickApp client build |
+| **Summary** | A0 returns Markdown like `[StickLLM.pptx](/api/files/read?root=a0work&path=documents/StickLLM.pptx)` but StickApp does not make the link clickable, and StickLink mux **does not allowlist** `/api/files` (Vault Files review gap). Need authenticated downloads of original binaries (PPTX, DOCX, XLSX, PDF, ZIP, CSV, TXT, images) over encrypted StickLink only — no public URLs, no traversal, no auto-download. |
+| **Relation** | Extends **ISS-064** (Closed — shipped v0.8.7: mux identity/gzip skip for A0 `download_work_dir_file`). Do **not** reopen ISS-064; this covers StickLLM `/api/files/read` + StickApp chat UI. |
+| **Fix** | (1) Mux `ALLOWED_PREFIXES` + `/api/files/read` identity body / long timeout. (2) StickApp markdown recognises stick file links → download chips; images stay inline via mux blob URLs. (3) Save to Files app (iOS) / normal download (Android/desktop); progress/error/retry. Previews/open-in-app nice-to-have. |
+| **Notes** | Gateway already proxies `/api/files` after pair auth to loopback `stickllm-files` (roots + resolve_inside). StickApp lives in `C:\Users\peter\stickapp` (not this tree). |
+
+### ISS-094 — RAM download/cache opt-in (default off) + Clear RAM cache
+| | |
+|---|---|
+| **ID** | ISS-094 |
+| **Date** | 2026-11-30 |
+| **Mode** | Models / NInfer / HF / Local |
+| **Severity** | MEDIUM (USB flash needed RAM staging; SSD hosts waste RAM + complexity when always-on) |
+| **Status** | Open — In tree → bake v0.8.9 |
+| **Summary** | Models download/Load still prefer **ram+usb** / USB→RAM stage when MemAvailable allows. Under SSD that staging is unnecessary. Default **off**; user can opt in via Models settings checkbox; **Clear RAM cache** frees unused `/dev/shm`/`/tmp` stage without tearing down an actively loaded staged model. |
+| **Fix** | Persist `ram-stage.json` (`enabled` default false). Gate `can_land_download` / `should_stage` / Load stage / post-download stage. UI checkbox + Clear button. Keep ISS-090 drain reclaim when RAM mode is enabled. |
+| **Notes** | Related to ISS-070/071/073/086/089/090 land path — this is UX default + controls, not a re-open of those fixes. |
+
+### ISS-093 — A0 open_file HTML: inline JS blocked by dual CSP
+| | |
+|---|---|
+| **ID** | ISS-093 |
+| **Date** | 2026-11-30 |
+| **Mode** | all |
+| **Status** | Open — bake in v0.8.9 (In tree + lab stick) |
+| **Summary** | Agent Zero `open_file` / `open_url` HTML (e.g. Space Invaders) opens in kiosk Browser at `http://127.0.0.1/browser-pages/<token>/` but **inline JavaScript does not run**. Same game via Strata client at `:47831` runs JS fine — kiosk Chromium is OK; StickLLM serve path is not. |
+| **Cause** | `/browser-pages/` set `BROWSER_PAGE_CSP` (`script-src 'unsafe-inline'`) then `end_headers()` appended StickLLM’s default CSP (`script-src 'self'`). Browsers **intersect** multiple CSP headers → inline scripts blocked. HTML still paints; JS silent. |
+| **Fix** | Serve browser-pages with `_skip_stick_headers` so only `BROWSER_PAGE_CSP` is sent; handle HEAD the same way. Lab: hotfixed gateway on 192.168.72.50; user verified Space Invaders JS works (2026-11-30). |
+| **How to open** | Ask A0 to `open_file` the HTML (not Files app download — `.html` is still octet-stream there). Page must open via stick Browser on loopback `/browser-pages/…`. |
+
+### ISS-092 — Strata Set default: install CUDA engine into components + :8080 (glue)
+| | |
+|---|---|
+| **ID** | ISS-092 |
+| **Date** | 2026-11-30 |
+| **Mode** | Experimental / Strata / Local |
+| **Severity** | HIGH (Set default looks OK; “No Strata engine for this PC”; nothing useful on `:8080`) |
+| **Status** | Open — In tree + lab stick → bake v0.8.9 |
+| **Summary** | After Experimental **Strata → Set default**, StickLLM extracted `strata-engine-…-cuda12` under `…/engines/strata/…/extracted/` but never registered it where Strata Control looks (`/root/.local/share/strata/components/engine/…`). Host reported no engine for this PC; inference stayed stopped. Even after components + a model loaded in the Strata UI, **Agent Zero still saw no local model** because Strata desktop serves OpenAI on a **private port (18500+)** with a **per-instance API key**, while A0 dials `172.30.0.1:8080` with `api_key=dummy`. Models GGUF Load under Strata still hits llama Activate refuse (full catalog/Load parity remains **ISS-081**). |
+| **Cause** | (1) `ensure_strata_extracted` only AppImage-extracted + tar’d the CUDA pack beside squashfs-root; Strata resolves engines only from the components folder (local packs must be pinned). (2) Strata desktop `#6475` defaults model port to **18500+** and **skips 8080** unless Settings → General sets modelPort; `STRATA_MODEL_PORT=8080` alone does not rebind UI loads. (3) Native instances require Bearer auth; StickLLM/A0 never received that key. |
+| **Fix** | After extract, install/link pack into `STRATA_COMPONENTS_DIR` with `engine-component.json` + pin; serve sets `STRATA_COMPONENTS_DIR` + `STRATA_MODEL_PORT=8080`; **`stickllm-strata-openai`** discovers the loaded native instance and publishes OpenAI on `127.0.0.1:8080` (injects Strata API key; kicks `sync-model`); gate via `strata-openai.enabled`; honest Models Load refuse under Strata. |
+| **Lab (2026-11-30)** | Stick 192.168.72.50: engine `0.1.70` installed + pinned; Ornith loaded on `:18500` with API key; host `:8080` empty until bridge. After hotfix: `:8080/v1/models` lists Strata model; A0 preset syncable. User must still **Load a model in the Strata UI**. |
+
+### ISS-091 — Public mode + BYO keys: cloud only when Public; Vault/Ephemeral local-only
+| | |
+|---|---|
+| **ID** | ISS-091 |
+| **Date** | 2026-11-28 |
+| **Mode** | Session mode / Agent Zero / direct chat / all |
+| **Severity** | CRITICAL (accidental cloud leak while user believes offline/protected) |
+| **Status** | Open — In tree → bake v0.8.9 |
+| **Summary** | Agent Zero already supports BYO API keys / cloud providers. StickLLM must not let users accidentally talk to a public cloud while Session Mode is **Vault** or **Ephemeral** (today’s local/privacy modes). Add a distinct **Public** session mode for cloud/BYO inference; keep Vault and Ephemeral on **local models only**. |
+| **Notes** | Align with product words: Session Mode **Ephemeral** / **Vault** (`session_mode` in VAULT.md / WEB-MODE); new **Public**. Enforce for Agent Zero **and** StickLLM direct chat (`/api/chat`), including A0 **chat**, **utility**, **embedding**, **browser**, and **custom** model endpoints / providers — not UI-only. If local inference fails: keep the chat local and surface the error — **no silent cloud fallback**. Switching into Public starts a **fresh chat** (no private history/attachments carried over) and, before the first send, warns that messages go to a **public cloud provider**. |
+| **Fix** | Restrict cloud/BYO inference to **Public** mode only; backend-block cloud API calls in Vault/Ephemeral for A0 + direct chat (chat/utility/embedding/browser/custom); no silent cloud fallback on local failure; Public switch = fresh chat + pre-send cloud-provider disclosure. **In tree:** session mode `public`; `enforce_session_providers` + egress cloud-LLM host block outside Public; keys snapshotted to sidecar; UI Public tab + disclosure. |
+
+### ISS-090 — Orphan usb-drain “Saving to USB” blocks Load after cancel/delete
+| | |
+|---|---|
+| **ID** | ISS-090 |
+| **Date** | 2026-11-25 |
+| **Mode** | Models / NInfer / HF community / Local |
+| **Severity** | CRITICAL (finished model cannot Load while spool looks busy) |
+| **Status** | Open — In tree + lab stick → bake v0.8.9 |
+| **Summary** | Lab: two models in queue; one finished (Inkling-2-Mini); Load refused with wait-until-Saving-to-USB. Stop/delete of the second download did not clear the block. |
+| **Cause** | ISS-073 `usb-drain.json` left `state=draining` with **dead** `usb-drain.pid` after stop/delete. `_ninfer_usb_persist_busy` trusted starting/draining without checking the worker was alive. `stop_async_usb_drain` only wrote STOP + SIGTERM — never wrote a terminal state. Drain worker could also exit the loop without rewriting state, and on finalize could promote an incomplete `*.partial` to the final name. |
+| **Fix** | `reclaim_stale_usb_drain` when pid gone; `usb_drain_status`/`Load` reclaim first; Stop/delete force-cancel drain state; worker writes `cancelled` on stop/exit and does not rename incomplete partials to final. |
+| **Lab (2026-11-25)** | Stick 192.168.72.50: cleared orphan drain + Qwen3.8 partials; Inkling 17 GiB intact on EXT + `/dev/shm`; `experimental_ninfer_model_activate` returned `ok` (no `usb-persist` guard). |
+
+### ISS-089 — HF/community .ninfer ram+usb: stuck “RAM busy with download” + Ternary fail
+| | |
+|---|---|
+| **ID** | ISS-089 |
+| **Date** | 2026-11-25 |
+| **Mode** | Models / NInfer / HF community / Local |
+| **Severity** | HIGH (Load blocked after failed download; community `.ninfer` ram+usb broken) |
+| **Status** | Open — In tree + lab stick → bake v0.8.9 |
+| **Summary** | Lab: `ternary-bonsai-2-27B-ninfer-v3` (HF `WaveCut/Ternary-Bonsai-2-27B-NInfer-v3`) continual fail; `BONSAI2-27B-V1` (`bonsai2_27b_vl`) downloaded but Load refused with **“RAM busy with download.”** User saw whole ISS-070 ram+usb path as buggy. |
+| **Cause** | (1) HF/GGUF queue chose `land=ram+usb` → `--dest /tmp/stickllm/model-stage`, but `stickllm-download-model` **refused any dest outside `/mnt` or `/var/lib/stickllm`** and `exit 1` **before** the success-path `release_ram_busy`. (2) Soft lock left held with no downloader (`ram-busy.json` owner `gguf-dl:hf:…`). (3) ISS-071 `fallocate` of `{file}.partial` + drain `pick_src` treated `*.ninfer.stickllm.json` as a candidate (``.ninfer.`` in name) → USB got a **368-byte fake** `.ninfer`. (4) Stop/pause did not force-release the lock. |
+| **Fix** | Allow StickLLM ram stage dirs as download dest; EXIT-trap always releases ram-busy; reclaim stale download locks when pid gone; no HF fallocate stub; drain ignores `*.stickllm.json` / prefers `final_name`; Stop releases lock + drain; sidecar written to USB dest. |
+| **Lab (2026-11-25)** | Stick 192.168.72.50: cleared stuck lock + Ternary stub/fake USB; `bonsai2_27b_vl` intact on vault + `/dev/shm`. Hotfix overlay scripts on stick for bake-ahead retry. After lock clear, activate no longer hits ram-busy; `ninfer-serve` 2026-11-24.7 still fails this pack with `Qwen3.5 config: unknown member prism_hadamard` (engine/pack skew — separate from ISS-089 lock). |
+
+### ISS-088 — A0 UI hangs forever on step 6 of 6 when container never answers
+| | |
+|---|---|
+| **ID** | ISS-088 |
+| **Date** | 2026-11-24 |
+| **Mode** | Agent Zero / Local / StickLink |
+| **Severity** | HIGH (desk stuck “Waiting for Agent Zero to answer”; looks like endless install) |
+| **Status** | Open — In tree → bake v0.8.9 |
+| **Summary** | After phone pair / hello world (and other starts), UI stays on **step 6 of 6** forever when A0 cannot become healthy — corrupt overlay/`/bin/bash`, create-shim failures, or init that never binds `:5099`. |
+| **Cause** | (1) Background status writer armed **before** `docker run` overwrote a real `error` with “waiting…”. (2) Health poller stopped updating after ~4 min but left `state=starting` / step 6 — never flipped to `error`. (3) Stacked with **ISS-075** (tagged image present while graph cannot exec). |
+| **Fix** | Arm step 6 only after successful `docker run`; health wait ends in honest `error` if `:5099` never answers; stop painting step 6 once status is already `error`/`running`; cap in-place restart loops. Pair with ISS-075 auto-reseed. |
+| **Lab (2026-11-24)** | Stick 192.168.72.50: UI stuck step 6; `docker run` saw `stat /bin/bash`; later container Up but no `:5099` for minutes. Not a bad shipping ISO — lab DATA graph + status UX. |
+
+### ISS-087 — A0 first-start slow: soft-fail wiped by initialize.sh + DATA full delay
+| | |
+|---|---|
+| **ID** | ISS-087 |
+| **Date** | 2026-11-24 |
+| **Mode** | Agent Zero / Local |
+| **Severity** | HIGH (abnormal multi-minute first-start; desk stuck ~94%) |
+| **Status** | Open — In tree + lab stick → bake v0.8.9 |
+| **Summary** | Lab stick @ 192.168.72.50: A0 felt “never that slow.” Not RAM/OOM and not numpy this boot. |
+| **Cause** | (1) **DATA nearly full** from ISS-086 stubs → `stickllm-agent` looped “2.3 GB free; need ~8 GB” / “Mount a drive” for ~5 min until stubs cleaned. (2) Entrypoint soft-fail for `_05_framework_dependencies` (ISS-038) patches **only `/a0`**, then `initialize.sh` **copies `/git/agent-zero` → `/a0`** and restores stock migration → `uv pip install` **TimeoutExpired 60s**, restart, then Local TTS `en-core-web-sm` GitHub wheel another **60s**. First `:5099` / gateway 200 ≈ **19:31:10 → 19:34:54** after container init. Numpy repair did **not** run. Model usb-to-ram stage started **after** A0 was already 200 — not the delay. No dmesg OOM; MemAvailable stayed tens of GiB. |
+| **Fix** | Patch framework + Local TTS soft-fails on **both** `/a0` and `/git/agent-zero` before `initialize.sh`; stub Local TTS network prep (not just RuntimeError) so uv cannot burn 60s. Soft-fail **marker must be a `#` comment**; never rewrite `plugins/*/hooks.py` (bare marker → SyntaxError crash-loop on `_kokoro_tts/hooks.py`). Keep ISS-086 bake so DATA is not full at A0 start. |
+| **Lab (2026-11-24)** | a0-init.log: framework TimeoutExpired then TTS timeout; journal: low-space then csrf 503 until 19:34:54 200. agent-status can remain `starting`/94% after 200 (status lag). **Lab hotfix same evening:** dual-tree entrypoint on stick; after ISS-075 reseed, bare TTS marker SyntaxError fixed + run_ui restarted → `:5099` 200 / `running`. |
+
+### ISS-086 — NInfer ram+usb download: 99% then “32 GB of 16 GB”, ENOSPC, USB retry
+| | |
+|---|---|
+| **ID** | ISS-086 |
+| **Date** | 2026-11-24 |
+| **Mode** | Models / NInfer / Local |
+| **Severity** | HIGH (download fails; USB 100% on retry) |
+| **Status** | Open — In tree → bake v0.8.9 |
+| **Summary** | On v0.8.8 ram+usb: progress hits **99%** near catalog size, then climbs to **~32 GB of ~16 GB**, fails; Retry resumes on USB at 100%. |
+| **Cause** | ISS-071 `fallocate`’d a StickLLM `{id}.ninfer.partial` at full expect size, while NInfer `download-model.sh` writes a **second** artifact (e.g. `qwen3_6_27b.ninfer`). Progress **summed** all `.ninfer`/`.partial` sizes → ~2×; tmpfs fills; drain `pick_src` could prefer the stub (largest). Leftover partial ≥256 MB forces usb-only retry. |
+| **Fix** | Stop pre-fallocate of StickLLM-named stub (soft-lock only); delete leftover id stubs; progress = **max** matching file (not sum); `bytes_total = max(expect, done)`; drain prefers finished `.ninfer` over stubby `.ninfer.partial`. |
+
+
+### ISS-085 — Remote App store catalog (add / remove / update without rebake)
+| | |
+|---|---|
+| **ID** | ISS-085 |
+| **Date** | 2026-11-24 |
+| **Mode** | Apps / all |
+| **Severity** | PRODUCT (architecture; future) |
+| **Status** | Open — Agreed → future (post-0.8.9) |
+| **Summary** | Apps page today is a **local** list: hard-coded `stickllm_apps.CATALOG`, static HTML rows, baked `*.pin` / `verified.json`, hard `blocked-apps.list`. Adding or removing an installable app needs a new ISO. Want a **remote App store** so the published catalog can change without rebake. |
+| **Notes** | Today: no remote catalog. Design direction: ISO seeds a fail-closed catalog + blocklist + installer code; stick fetches a **signed** overlay (e.g. stickllm.com) for rows / pins / remove; offline keeps seed; blocklist and sandbox never overridden by the network. Parallel to the signed OTA model-catalog idea in [docs/MODELS.md](docs/MODELS.md). Not a v0.8.9 must-bake. Related: ISS-022 (companion catalog planning). |
+
+
+### ISS-084 — Models: Info popup (model card) before Download / Load
+| | |
+|---|---|
+| **ID** | ISS-084 |
+| **Date** | 2026-11-24 |
+| **Mode** | Models / Local |
+| **Severity** | LOW (UX; read catalog/HF notes before acting) |
+| **Status** | Open — In tree → bake v0.8.9 |
+| **Summary** | Need a way to read about a model before Download or Load. |
+| **Fix** | Per-card **Info** opens a model card modal: name, format, size, fit, trust, vision, ctx ceiling, catalog `notes` / NInfer `note`, HF repo link when present; primary Download or Load. Enrich official NInfer pin blurbs. |
+
 
 ### ISS-083 — Settings → About hardcodes “llama.cpp” (ignore active engine)
 | | |
@@ -41,18 +563,20 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Lab** | 3090 24 GB; `qwen36-27b` Partial @ 32K UI; Load 96K ≈ 22.54 GB VRAM OK; 128K still VRAM-fails (separate). |
 
 
-### ISS-081 — Experimental: finish Strata (NInfer first; Strata next)
+### ISS-081 — Strata: Models › Load works when Strata is active
 | | |
 |---|---|
 | **ID** | ISS-081 |
 | **Date** | 2026-11-24 |
 | **Mode** | Experimental / Models |
-| **Severity** | MED (product completeness; not blocking v0.8.9 must-bake unless pulled) |
-| **Status** | Open — agreed order: **NInfer first** (largely done through v0.8.8), **Strata next**, Maya (ISS-080) later |
-| **Summary** | Experimental **Strata** can download + Set default on `:8080` (since v0.8.2), but **Models / Activate / catalog parity** still lags NInfer. Agreed: keep focusing polish on NInfer; then **configure Strata** the same way (compatible models list, download/Load path, honest copy, A0 on `:8080`). |
-| **Already wired** | Engine download helper `strata`; Set default / Use llama.cpp; AppImage extract + CUDA pack notes in [DEBIAN13-EXPERIMENTAL.md](docs/DEBIAN13-EXPERIMENTAL.md). |
-| **Still to do** | Strata-scoped Models catalog + filters; download/Load (or Activate) for Strata weights; queue/status parity with NInfer; lab confirm on 3090; docs walkthrough like [NINFER.md](docs/NINFER.md). Carry-forward from ISS-041 (“Strata same pattern later”) and ISS-044/045 notes. |
-| **Not this ISS** | Maya + Inkling (ISS-080); sfnx 3× V100. |
+| **Severity** | MED (product completeness; Models Load under Strata — not the Set-default engine-missing bug) |
+| **Status** | Open — In tree → bake v0.8.9 |
+| **Summary** | Experimental **Strata** can download + Set default (since v0.8.2). **ISS-092** (SG1) covers engine-pack → components + `:8080` bridge (In tree + lab stick). **v0.8.9 must-bake scope:** normal StickLLM **Models › Load** / catalog activate must work while Strata is the active engine — not only Load via the Strata UI. |
+| **Fix** | When Strata is active, Models Load / catalog activate → Strata load API (native instance), then existing **`stickllm-strata-openai`** `:8080` bridge so A0 lists/chats the model. Honest status while loading; no silent llama Activate. Broader Strata-scoped catalog/filters/queue/docs can follow the Load path. |
+| **Already wired** | Engine download helper `strata`; Set default / Use llama.cpp; AppImage extract; **ISS-092** components install + pin + `:8080` OpenAI bridge. **ISS-081:** `experimental_strata_model_activate` + serve `--model-path` from Models Load / activate. |
+| **Still to do** | Lab confirm on 3090 after bake; broader catalog/filter parity later. |
+| **Later / nice** | Full Strata-scoped catalog + filters; queue/status parity with NInfer; docs walkthrough like [NINFER.md](docs/NINFER.md). Carry-forward from ISS-041 (“Strata same pattern later”) and ISS-044/045 notes. |
+| **Not this ISS** | Maya + Inkling (ISS-080); sfnx 3× V100; narrow components glue (**ISS-092**). |
 
 
 ### ISS-080 — Experimental: Project Maya + Inkling-2-Mini on RTX 3090 (~125 plain / ~200 with DSpark)
@@ -123,11 +647,10 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-11-23 |
 | **Mode** | Local / Agent Zero / StickLink / all |
 | **Severity** | HIGH (product design; hard-gates A0 + dockerd on vault mount) |
-| **Status** | Open — bake in v0.8.9 |
+| **Status** | Open — In tree → bake v0.8.9 |
 | **Summary** | **Agreed product rule:** StickLLM and Agent Zero must work when the vault is locked. Vault lock only means no durable chat/secrets persistence (ephemeral). Unlock enables save to vault / HF in settings / durable A0 chats — **not** a hard gate that blocks A0 or core StickLLM. |
-| **Docs vs code** | Session mode already documents ephemeral A0 chats on `/run/stickllm/a0-chats` (tmpfs). Older Lock / ARCHITECTURE text said A0 stops until vault mounts — that hard-gate reading is **superseded** by this rule (see [docs/VAULT.md](docs/VAULT.md)). Tree still implements the old gate. |
-| **Tree blocks today (Y)** | (1) `stickllm_agent.docker_may_start` = vault mounted only (`Vault locked => docker must not start`). (2) `stickllm-agent` `ensure_dockerd` / `cmd_run_container` / `cmd_gate` → `refuse_locked` / state `locked`. (3) systemd `ConditionPathIsMountPoint=/var/lib/stickllm/vault` on `stickllm-agent.service` (+ install unit). (4) `status_document`: `state=locked`, message “Unlock vault to use Agent”; `running` requires `vault_open`. (5) UI: `ensureAgentZeroStarted` skips start when `!vault_unlocked`; Agent link detail “Unlock vault on this page”. |
-| **Fix** | Remove vault-mount hard gate for A0/dockerd/core StickLLM. Locked → ephemeral A0 (tmpfs chats; no vault memory/secrets writes; no HF save to settings). Unlocked → durable vault store / HF in settings / durable A0 chats. Keep intentional Lock teardown of vault-backed add-ons, but allow (re)start A0 in ephemeral mode after lock without requiring unlock. Update ARCHITECTURE “skipped until vault mounted” accordingly. |
+| **Docs vs code** | Session mode already documents ephemeral A0 chats on `/run/stickllm/a0-chats` (tmpfs). Older Lock / ARCHITECTURE text said A0 stops until vault mounts — that hard-gate reading is **superseded** by this rule (see [docs/VAULT.md](docs/VAULT.md)). |
+| **Fix (in tree)** | Removed vault-mount hard gate for A0/dockerd/core StickLLM. `docker_may_start` = DATA/SSD graph available; systemd ConditionPath removed from agent/dockerd/install; locked → `/run/stickllm/a0-ephemeral` binds; `status_document` no longer `state=locked`; UI starts A0 while locked. Settings still required when vault is unlocked (ISS-074). |
 | **Not this ISS** | (a) Ephemeral A0 path itself — already partially in tree via session mode / `a0-chats-dir`. (b) Dual-USB settings discovery — **ISS-074**. (c) Corrupt USB docker graph — **ISS-075**. |
 
 
@@ -138,11 +661,11 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-11-23 |
 | **Mode** | Local / Agent Zero / StickLink |
 | **Severity** | HIGH (dockerd up; container never starts; StickLink 503) |
-| **Status** | Open — bake in v0.8.9 |
+| **Status** | Open — In tree → bake v0.8.9 |
 | **Summary** | On a dual-USB lab stick (boot ISO + second-slot `STICKLLM-DATA`), `stickllm-dockerd` and image tag `stickllm/agent-zero:v2.15` look present, but `docker run … /bin/bash` fails with `stat /bin/bash: no such file or directory`. `stickllm-agent` restart-loops; gateway `/agent-zero/` returns `agent_not_running`. System `docker.service` masked is normal — StickLLM uses `stickllm-dockerd` + `/run/stickllm/agent-docker.sock`. |
 | **Root cause (lab)** | Writable docker data-root at `/mnt/stickllm-data/stickllm-docker` held a broken overlay2 graph (corrupt/incomplete layer diffs or lost bind mounts / exec bits from prior USB use). `image-ready` / `image_present` stayed true so install was skipped; runtime only failed at runc. |
-| **Fix** | (1) Detect broken graph (smoke `/bin/bash` or layer exec check on the **active** data-root, not only seed). (2) Auto-reseed from `/opt/stickllm/docker` via `ensure-seeded` / materialize when smoke fails — do not trust a tagged image that cannot exec. (3) Surface honest UI: “Agent image on DATA is damaged — repairing…” instead of endless starting. (4) Dual-USB: reclaiming old DATA must re-verify A0 graph, not assume old `stickllm-docker` is healthy. |
-| **Lab (2026-11-23)** | v0.8.8 Lexar boot + old DATA @ 192.168.72.50. Moved corrupt `stickllm-docker` aside → `ensure-seeded` from `/opt/stickllm/docker` → bash smoke OK → A0 **running**, `/agent-zero/` **HTTP 200**. Product auto-detect/reseed still → bake v0.8.9. Related: ISS-074. |
+| **Fix** | (1) `graph_corrupt_reason` on active data-root (missing/non-exec bash, dangling overlay2/l links, empty repos). (2) `reseed_corrupt_graph` quarantines broken tree → `ensure-seeded` from ISO seed. (3) `stickllm-agent` smokes bash before run; on corrupt docker/runc errors reseed once and retry; UI “Agent image on DATA is damaged — repairing…”. (4) Honest `error` instead of endless starting — see **ISS-088**. |
+| **Lab (2026-11-23 / 24)** | v0.8.8 Lexar boot + old DATA @ 192.168.72.50. Manual move-aside + ensure-seeded → A0 200. Later: ensure-seeded alone still left flaky bash/create-shim; force quarantine needed. Product path → bake v0.8.9. Related: ISS-074, ISS-088. |
 
 
 ### ISS-074 — Dual-USB: vault unlocks on second stick; A0 stuck `settings_missing` / `agent_not_running`
@@ -152,11 +675,11 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-11-23 |
 | **Mode** | Local / StickLink / Agent Zero |
 | **Severity** | HIGH (UI looks unlocked; StickLink pairs then 503) |
-| **Status** | Open — bake in v0.8.9 |
+| **Status** | Open — In tree → bake v0.8.9 |
 | **Summary** | Boot from a **new** StickLLM USB (iso only) with the **old** vault/DATA USB in a second slot: `STICKLLM-DATA` mounts from the second stick, vault unlock succeeds, Terminal/session UI looks ready, StickLink pairs (`noise ok`, `agent_ready`) then `A0 ui/index HTTP 503 agent_not_running`. Control says `vault_unlocked: true` but `state: settings_missing` — “Unlock the USB settings partition to use Agent”. |
 | **Root cause** | `stickllm-usb-settings find_settings_part` only accepts `STICKLLM-SETTINGS` on the **boot** disk. Lab: boot=`sda` (no DATA/settings), DATA+LUKS settings on `sdb3`/`sdb4`. Labeled `sdb4` is rejected (`pk != boot_disk`) → status `usb_settings: absent`. Vault unlock’s `sync_usb_settings` therefore never opens settings even though the passcode was just accepted. Stale `stickllm-settings-part.json` can still point at `/dev/sda4` (missing). Agent loops “USB settings partition is not mounted” → `start-limit-hit`. `vault.key` alone does **not** open settings LUKS (needs vault passcode / matching keyslot). |
-| **Fix** | (1) When mounted `STICKLLM-DATA` is off-boot, still discover/open `STICKLLM-SETTINGS` on that same DATA disk (or create settings on boot free space — do not exit early after mounting foreign DATA). (2) On vault unlock, if settings open fails as “absent” while a labeled settings LUKS exists on the DATA disk, open that partition with the same passcode and refresh the pointer. (3) UI: vault unlocked + `settings_missing` must not read as “A0 ready” (honest copy / gate). (4) Docs: preferred boot+DATA+settings on one stick; dual-USB reclaim is supported only if settings can open from the DATA stick. |
-| **Lab (2026-11-23)** | v0.8.8 Lexar boot + old DATA stick @ 192.168.72.50. `vault.key` alone cannot open settings; vault passcode opens `sdb4` → real `/mnt/stickllm-settings` (HF token present). Product still boot-disk-only for `find_settings_part` → bake v0.8.9. Stacked with ISS-075 corrupt A0 graph; after manual settings open + reseed, A0 **running**. |
+| **Fix (in tree)** | (1) `classify_settings_partition` / `find_settings_part` accept settings on boot **or** DATA disk. (2) Vault unlock `open-or-init` opens labeled settings on DATA. (3) UI: vault unlocked + `settings_missing` honest copy / gate (not A0-ready). (4) Docs updated. |
+| **Lab (2026-11-23)** | v0.8.8 Lexar boot + old DATA stick @ 192.168.72.50. `vault.key` alone cannot open settings; vault passcode opens `sdb4` → real `/mnt/stickllm-settings` (HF token present). Stacked with ISS-075 corrupt A0 graph; after manual settings open + reseed, A0 **running**. Product path for DATA-disk settings discovery → bake v0.8.9. |
 
 
 ### ISS-036 — Peer reconnect still requires a WebRTC DataChannel; durable `?rt=` WSS resume deadlocks

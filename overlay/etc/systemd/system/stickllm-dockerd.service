@@ -1,8 +1,8 @@
 [Unit]
 Description=StickLLM shared dockerd for vault add-ons (host SSD image store only)
 After=local-fs.target
-# Never without the vault. Add-ons keep their data in the vault, not here.
-ConditionPathIsMountPoint=/var/lib/stickllm/vault
+# ISS-076: dockerd graph lives on DATA/SSD, not inside the LUKS vault. Do not
+# require the vault mount — Agent Zero may run ephemeral while locked.
 
 [Service]
 Type=simple

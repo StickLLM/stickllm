@@ -6,6 +6,8 @@ Wants=network.target
 # Only when Experimental Set default selected NInfer/Strata (not llama.cpp).
 ConditionPathExists=/var/lib/stickllm/experimental/exp-engine.enabled
 Conflicts=stickllm-llama.service
+# Strata desktop serves OpenAI on a private port; bridge publishes :8080 for A0.
+Wants=stickllm-strata-openai.service
 
 [Service]
 Type=simple

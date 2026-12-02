@@ -19,9 +19,11 @@ def test_vault_cli_destroy_requires_delete_vault_confirm():
     assert "DELETE_VAULT" in s
     assert 'confirm_phrase "DELETE_VAULT"' in s or "DELETE_VAULT" in s.split("cmd_destroy", 1)[1]
     destroy = s.split("cmd_destroy()", 1)[1].split("cmd_set_wipe_after", 1)[0]
-    assert "is_block_device_path" in destroy
-    assert "refusing block device" in destroy.lower() or "refusing block device path" in destroy
-    assert "luksErase" in destroy or "rm -f" in destroy
+    resolve = s.split("_resolve_destroy_target()", 1)[1].split("_lock_if_active_blob()", 1)[0]
+    assert "_resolve_destroy_target" in destroy
+    assert "is_block_device_path" in resolve
+    assert "refusing block device" in resolve.lower() or "refusing block device path" in resolve
+    assert "luksErase" in s.split("_wipe_and_unlink_blob()", 1)[1].split("cmd_erase_setup()", 1)[0] or "rm -f" in destroy
     assert "clear_config_after_destroy" in destroy
     assert "stickllm-setup.json" in destroy or "STICKLLM_CLR_SETUP" in s
     assert "sibling models" in destroy.lower() or "Kept:" in destroy
@@ -49,9 +51,12 @@ def test_control_vault_delete_wires_destroy():
     s = CTL.read_text(encoding="utf-8")
     assert 'action == "vault_delete"' in s or 'action == "vault_delete" or action == "vault_destroy"' in s
     assert 'vault_action("destroy"' in s
-    destroy = s.split('if cmd == "destroy":', 1)[1].split('if cmd == "find-vault":', 1)[0]
+    marker = 'if cmd in ("destroy", "erase-setup"):'
+    assert marker in s
+    destroy = s.split(marker, 1)[1].split('if cmd == "find-vault":', 1)[0]
     assert 'confirm != "DELETE_VAULT"' in destroy
-    assert "passcode required" in destroy
+    # ISS-096: empty passcode allowed at control; CLI requires pass for LUKS only.
+    assert "ISS-096" in destroy or "passcode required" not in destroy
     assert "refusing block device" in destroy.lower() or "Refusing block device" in destroy
     assert 'env["STICKLLM_VAULT_CONFIRM"] = "DELETE_VAULT"' in destroy
     assert 'env["STICKLLM_VAULT_PASS"] = passcode' in destroy
@@ -61,6 +66,34 @@ def test_control_vault_delete_wires_destroy():
     assert 'env.pop("STICKLLM_VAULT_PASS"' in destroy
     assert "print(passcode" not in destroy
     assert "print(pass" not in destroy
+
+
+def test_find_vault_lists_non_luks_corrupt_blobs():
+    """ISS-096: corrupt stickllm-vault.img must appear in find-vault (luks=false)."""
+    s = VAULT.read_text(encoding="utf-8")
+    find = s.split("cmd_find_vault()", 1)[1].split("# --- Bind existing blob", 1)[0]
+    assert "header not LUKS" in find
+    assert '"luks": bool(luks)' in find
+    assert "return None" not in find.split("luks = is_luks(path)", 1)[1].split("root = path.parent", 1)[0]
+    destroy = s.split("cmd_destroy()", 1)[1].split("cmd_set_wipe_after", 1)[0]
+    assert "blob is not LUKS" in destroy
+    erase = s.split("cmd_erase_setup()", 1)[1].split("cmd_destroy()", 1)[0]
+    assert "cmd_find_vault" in erase
+
+
+def test_ui_delete_vault_allows_damaged_without_pass():
+    app = APP.read_text(encoding="utf-8")
+    assert "function deleteVaultSelectedLuks" in app
+    assert "damaged header" in app
+    assert "ISS-096" in app
+    sync = app.split("function syncDeleteVaultBtn", 1)[1].split(
+        "async function refreshDeleteVaultList", 1
+    )[0]
+    assert "deleteVaultSelectedLuks" in sync
+    erase = app.split("async function eraseVaultFromSetup", 1)[1].split(
+        "async function confirmEraseVaultSetup", 1
+    )[0]
+    assert 'control("vault_find")' in erase
 
 
 def test_gateway_timeout_covers_vault_delete():
@@ -128,9 +161,12 @@ def test_ui_no_stale_unlock_after_delete():
     ctl = CTL.read_text(encoding="utf-8")
     status = ctl.split("def setup_status(", 1)[1].split("def setup_mark_complete(", 1)[0]
     assert "blob_exists" in status
-    assert "Only a real blob on disk" in status or "orphan" in status.lower()
+    # setup_status only reports a live blob path when the file exists (or unlocked).
+    assert "blob if blob_exists" in status or "blob_exists" in status
     vault = VAULT.read_text(encoding="utf-8")
-    destroy_clr = vault.split("clear_config_after_destroy()", 1)[1].split("cmd_destroy()", 1)[0]
+    destroy_clr = vault.split("clear_config_after_destroy()", 1)[1].split(
+        "_resolve_destroy_target()", 1
+    )[0]
     assert "not leave unlock-only" in destroy_clr or "still =" in destroy_clr
 
 

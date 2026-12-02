@@ -28,13 +28,13 @@ What works today:
 - Vault unlock with the passcode can open the vault blob on Stick B’s DATA.
 - StickLink may pair.
 
-What breaks on v0.8.8 (**ISS-074**):
+What broke on v0.8.8 (**ISS-074**):
 
-- Settings discovery only accepts `STICKLLM-SETTINGS` on the **boot** disk.
-- Status can show vault unlocked but Agent stuck `settings_missing` / `agent_not_running`.
+- Settings discovery only accepted `STICKLLM-SETTINGS` on the **boot** disk.
+- Status could show vault unlocked but Agent stuck `settings_missing` / `agent_not_running`.
 - `vault.key` alone does **not** open settings LUKS — you need the vault passcode (or matching keyslot).
 
-**Planned v0.8.9:** open settings on the same disk as mounted DATA when boot has none. Until then, prefer one stick, or manually ensure settings can open on the DATA stick after unlock.
+**v0.8.9:** vault unlock opens `STICKLLM-SETTINGS` on the same disk as mounted DATA when boot has none. UI must not read as A0-ready while `settings_missing`. Prefer one stick when you can.
 
 Corrupt Agent Zero docker graph on DATA (`/bin/bash` missing inside the image) is separate (**ISS-075**) — reseed/repair is planned for v0.8.9; lab fix is move bad `stickllm-docker` aside and reseed from `/opt/stickllm/docker`.
 

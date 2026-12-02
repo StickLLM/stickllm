@@ -24,6 +24,115 @@ RAM_BUSY = RUN / "ram-busy.json"
 USB_DRAIN = RUN / "usb-drain.json"
 USB_DRAIN_PID = RUN / "usb-drain.pid"
 USB_DRAIN_STOP = RUN / "usb-drain.stop"
+# ISS-094: live flag for ram+usb download + USB→RAM Load stage (default off).
+RAM_STAGE_PREFS = RUN / "ram-stage.json"
+
+
+def _read_ram_stage_prefs(path: Path | None = None) -> dict:
+    p = path or RAM_STAGE_PREFS
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return {}
+
+
+def _ram_cache_explicit() -> bool | None:
+    """True/False when the user or environment chose; None when unset."""
+    env = str(os.environ.get("STICKLLM_RAM_CACHE", "") or "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    doc = _read_ram_stage_prefs()
+    if "enabled" in doc:
+        return bool(doc.get("enabled"))
+    return None
+
+
+def ram_cache_enabled() -> bool:
+    """ISS-094: opt-in RAM download land + Load stage. Default False (SSD-friendly)."""
+    return bool(_ram_cache_explicit())
+
+
+BAKED_MODEL_ROOT = "/opt/stickllm/models"
+
+
+def ram_cache_enabled_for(path: str | Path | None) -> bool:
+    """Load-stage gate: honours an explicit choice, else on for baked USB models.
+
+    Baked models sit on the USB stick; random reads there stall Load for
+    minutes, so staging into RAM is the default for them (not for SSD models).
+    """
+    explicit = _ram_cache_explicit()
+    if explicit is not None:
+        return explicit
+    if path is None:
+        return False
+    try:
+        p = str(path)
+    except Exception:
+        return False
+    return p == BAKED_MODEL_ROOT or p.startswith(BAKED_MODEL_ROOT + "/")
+
+
+def set_ram_cache_enabled(enabled: bool, *, persist_path: Path | None = None) -> dict:
+    """Write live RUN flag; optionally also persist beside vault settings."""
+    enabled = bool(enabled)
+    doc = {"enabled": enabled, "updated": int(time.time())}
+    payload = json.dumps(doc, indent=2) + "\n"
+    written: list[str] = []
+    for path in (RAM_STAGE_PREFS, persist_path):
+        if path is None:
+            continue
+        try:
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, path)
+            try:
+                os.chmod(path, 0o666)
+            except OSError:
+                pass
+            written.append(str(path))
+        except OSError as e:
+            return {
+                "ok": False,
+                "error": str(e),
+                "enabled": enabled,
+                "written": written,
+            }
+    return {"ok": True, "enabled": enabled, "written": written}
+
+
+def ram_cache_status() -> dict:
+    """Prefs + occupancy for UI / Clear RAM cache."""
+    keep = active_stage_keep_names()
+    staged = stage_dir_bytes()
+    return {
+        "ok": True,
+        "enabled": ram_cache_enabled(),
+        "staged_bytes": staged,
+        "active_names": sorted(keep),
+        "active_loaded_from_ram": bool(keep),
+        "dirs": [str(d) for d in _all_stage_dirs() if d.is_dir()],
+    }
+
+
+def clear_ram_cache(*, force_active: bool = False) -> dict:
+    """Free unused RAM stage copies. Keeps actively loaded staged basenames unless force_active."""
+    keep = set() if force_active else active_stage_keep_names()
+    out = free_stage(keep=keep, reason="clear-all" if force_active else "clear-unused")
+    out["enabled"] = ram_cache_enabled()
+    out["kept"] = sorted(keep)
+    out["active_kept"] = bool(keep)
+    out["staged_bytes_after"] = stage_dir_bytes()
+    if keep and not force_active:
+        out["warning"] = (
+            "Active model is loaded from RAM cache — unload it first to clear that copy too."
+        )
+    return out
 
 
 def _mem_available() -> int:
@@ -279,6 +388,8 @@ def path_on_usb(path: Path) -> bool:
     s = str(resolved)
     if "/mnt/stickllm-data" in s or "/mnt/stickllm-host" in s or "/run/live/" in s:
         return True
+    if s == BAKED_MODEL_ROOT or s.startswith(BAKED_MODEL_ROOT + "/") or str(path).startswith(BAKED_MODEL_ROOT + "/"):
+        return True
     try:
         import subprocess
 
@@ -322,7 +433,11 @@ def can_land_download(need_bytes: int) -> tuple[bool, Path | None, str]:
     When True, caller should write the primary download into the returned dir and
     mirror a durable copy onto the USB models folder — avoiding USB-at-100% on
     download and again on a later USB→RAM stage.
+
+    ISS-094: gated by ram_cache_enabled() (default off).
     """
+    if not ram_cache_enabled():
+        return False, None, "ram-cache-disabled"
     # ISS-071: soft-lock — another ram+usb / stage Load owns the headroom window.
     busy = ram_busy_status()
     if busy.get("held"):
@@ -343,8 +458,81 @@ def can_land_download(need_bytes: int) -> tuple[bool, Path | None, str]:
     return True, d, f"ok need={need} avail={avail} dir={d}"
 
 
-def ram_busy_status() -> dict:
+def _download_owner_alive(owner: str) -> bool:
+    """True if a download process still owns this ISS-071 lock."""
+    owner = str(owner or "")
+    # Live pid files from GGUF/HF or NInfer download wrappers.
+    for name in ("download.pid", "ninfer-model-download.pid"):
+        try:
+            pid = int((RUN / name).read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        if pid > 1:
+            try:
+                os.kill(pid, 0)
+                return True
+            except OSError:
+                pass
+    # Fallback: matching downloader still in the process table.
+    needles = []
+    if owner.startswith("gguf-dl:"):
+        needles.append("stickllm-download-model")
+    if owner.startswith("ninfer-dl:"):
+        needles.extend(("download-model.sh", "ninfer-model-download"))
+    if not needles and ("download" in owner or owner.startswith("gguf-dl") or owner.startswith("ninfer-dl")):
+        needles.extend(("stickllm-download-model", "download-model.sh", "ninfer-model-download"))
+    if not needles:
+        return False
+    try:
+        import subprocess
+
+        for needle in needles:
+            r = subprocess.run(
+                ["pgrep", "-f", needle],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if (r.stdout or "").strip():
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def reclaim_stale_ram_busy(*, force: bool = False) -> dict:
+    """ISS-089: drop leftover ram-busy when the download/Load owner is gone."""
+    cur = ram_busy_status(reclaim=False)
+    if not cur.get("held"):
+        return {"ok": True, "reclaimed": False, "reason": "not-held"}
+    reason = str(cur.get("reason") or "")
+    owner = str(cur.get("owner") or "")
+    # Stage-load owners are short-lived; only auto-reclaim download locks unless forced.
+    is_download = "download" in reason.lower() or owner.startswith(("gguf-dl:", "ninfer-dl:"))
+    if not force and not is_download:
+        return {"ok": True, "reclaimed": False, "reason": "not-download"}
+    if not force and _download_owner_alive(owner):
+        return {"ok": True, "reclaimed": False, "reason": "owner-alive", "owner": owner}
+    # Also stop a finished/orphan USB drain so Load is not blocked on stale persist.
+    try:
+        stop_async_usb_drain()
+    except Exception:
+        pass
+    out = release_ram_busy(owner=owner, force=True)
+    out["reclaimed"] = bool(out.get("released"))
+    out["stale_owner"] = owner
+    out["stale_reason"] = reason
+    return out
+
+
+def ram_busy_status(*, reclaim: bool = True) -> dict:
     """ISS-071 soft RAM-busy lock status."""
+    if reclaim:
+        try:
+            reclaim_stale_ram_busy()
+        except Exception:
+            pass
     try:
         raw = json.loads(RAM_BUSY.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and raw.get("held"):
@@ -357,7 +545,8 @@ def ram_busy_status() -> dict:
 def acquire_ram_busy(reason: str, *, owner: str = "") -> tuple[bool, str]:
     """Acquire soft lock for ram+usb download / stage Load. Same owner may re-enter."""
     RUN.mkdir(parents=True, exist_ok=True)
-    cur = ram_busy_status()
+    reclaim_stale_ram_busy()
+    cur = ram_busy_status(reclaim=False)
     if cur.get("held"):
         if owner and str(cur.get("owner") or "") == owner:
             return True, "reentrant"
@@ -387,7 +576,7 @@ def acquire_ram_busy(reason: str, *, owner: str = "") -> tuple[bool, str]:
 
 def release_ram_busy(*, owner: str = "", force: bool = False) -> dict:
     """Release soft RAM-busy lock (ISS-071)."""
-    cur = ram_busy_status()
+    cur = ram_busy_status(reclaim=False)
     if not cur.get("held"):
         try:
             RAM_BUSY.unlink(missing_ok=True)
@@ -457,8 +646,88 @@ def reserve_stage_file(path: Path, size: int) -> dict:
             pass
 
 
-def usb_drain_status() -> dict:
+def _usb_drain_pid() -> int:
+    try:
+        return int(USB_DRAIN_PID.read_text(encoding="utf-8").strip())
+    except Exception:
+        return 0
+
+
+def _usb_drain_pid_alive(pid: int | None = None) -> bool:
+    p = int(pid if pid is not None else _usb_drain_pid())
+    if p <= 1:
+        return False
+    try:
+        os.kill(p, 0)
+        return True
+    except OSError:
+        return False
+
+
+def reclaim_stale_usb_drain(*, force: bool = False) -> dict:
+    """ISS-090: clear leftover usb-drain starting/draining when the worker is gone.
+
+    Stop/delete previously only signaled STOP + SIGTERM. If the worker died
+    before writing a terminal state, ``usb-drain.json`` stayed ``draining`` and
+    Load refused with “wait until Saving to USB finishes.”
+    """
+    cur = {}
+    try:
+        raw = json.loads(USB_DRAIN.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            cur = raw
+    except Exception:
+        cur = {}
+    st = str(cur.get("state") or "")
+    if st not in ("starting", "draining") and not force:
+        # Drop orphan pid/stop markers even when state is already terminal.
+        if not _usb_drain_pid_alive():
+            try:
+                USB_DRAIN_PID.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                USB_DRAIN_STOP.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return {"ok": True, "reclaimed": False, "reason": "not-active", "state": st or ""}
+    if not force and _usb_drain_pid_alive():
+        return {
+            "ok": True,
+            "reclaimed": False,
+            "reason": "pid-alive",
+            "pid": _usb_drain_pid(),
+            "state": st,
+        }
+    _write_usb_drain(
+        {
+            "state": "cancelled",
+            "note": "reclaimed: orphan usb-drain (pid gone after stop/delete)",
+            "was_state": st,
+            "src": cur.get("src") or "",
+            "usb_dir": cur.get("usb_dir") or "",
+            "final_name": cur.get("final_name") or "",
+            "bytes_done": cur.get("bytes_done") or 0,
+        }
+    )
+    try:
+        USB_DRAIN_PID.unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        USB_DRAIN_STOP.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return {"ok": True, "reclaimed": True, "was_state": st}
+
+
+def usb_drain_status(*, reclaim: bool = True) -> dict:
     """ISS-073 background USB mirror status."""
+    if reclaim:
+        try:
+            reclaim_stale_usb_drain()
+        except Exception:
+            pass
     try:
         raw = json.loads(USB_DRAIN.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
@@ -488,22 +757,43 @@ def _write_usb_drain(doc: dict) -> None:
         pass
 
 
-def stop_async_usb_drain() -> None:
-    """Signal the drain worker to exit (best-effort)."""
+def stop_async_usb_drain(*, cancel_state: bool = True) -> None:
+    """Signal the drain worker to exit; clear stale draining state (ISS-090)."""
     try:
         RUN.mkdir(parents=True, exist_ok=True)
         USB_DRAIN_STOP.write_text(str(int(time.time())) + "\n", encoding="utf-8")
     except OSError:
         pass
-    try:
-        pid = int(USB_DRAIN_PID.read_text(encoding="utf-8").strip())
-    except Exception:
-        pid = 0
+    pid = _usb_drain_pid()
     if pid > 1:
         try:
             os.kill(pid, 15)
         except OSError:
             pass
+    # If the worker is already gone (or never started), do not leave
+    # state=draining forever — that blocks Load via usb-persist guard.
+    if cancel_state and not _usb_drain_pid_alive(pid):
+        try:
+            reclaim_stale_usb_drain(force=True)
+        except Exception:
+            # force write cancelled even if read failed
+            try:
+                _write_usb_drain(
+                    {
+                        "state": "cancelled",
+                        "note": "stopped: usb-drain cancelled (no live worker)",
+                    }
+                )
+            except Exception:
+                pass
+            try:
+                USB_DRAIN_PID.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                USB_DRAIN_STOP.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def start_async_usb_drain(
@@ -572,31 +862,51 @@ def start_async_usb_drain(
 
         def pick_src():
             if SRC.is_file():
+                # Never drain metadata sidecars (ISS-089).
+                nl = SRC.name.lower()
+                if nl.endswith(".stickllm.json") or nl.endswith(".json"):
+                    return None
                 return SRC
             if not SRC.is_dir():
                 return None
-            best = None
-            best_sz = -1
+            # Prefer FINAL_NAME / growing partial; never *.stickllm.json (``.ninfer.``
+            # appears inside sidecar names and used to win over fallocate stubs).
+            want = (FINAL_NAME or "").lower()
+            cands = []
             for p in SRC.iterdir():
                 if not p.is_file():
                     continue
                 n = p.name.lower()
+                if n.endswith(".stickllm.json") or n.endswith(".json"):
+                    continue
                 if not (
                     n.endswith(".ninfer")
+                    or n.endswith(".ninfer.partial")
                     or n.endswith(".partial")
                     or n.endswith(".part")
                     or n.endswith(".gguf")
-                    or ".ninfer." in n
+                    or n.endswith(".gguf.partial")
                 ):
                     continue
                 try:
-                    sz = p.stat().st_size
+                    st = p.stat()
+                    sz = int(st.st_size)
+                    mt = float(st.st_mtime)
                 except OSError:
                     continue
-                if sz > best_sz:
-                    best = p
-                    best_sz = sz
-            return best
+                finished = n.endswith(".ninfer") and not n.endswith(".ninfer.partial")
+                finished = finished or (n.endswith(".gguf") and not n.endswith(".gguf.partial"))
+                # demote pure ``.ninfer.partial`` stubs vs real ``.part`` / growing names
+                stubby = n.endswith(".ninfer.partial") or n.endswith(".gguf.partial")
+                name_match = 0
+                if want:
+                    if n == want or n == want + ".partial" or n.startswith(want + "."):
+                        name_match = 1
+                cands.append((name_match, finished, not stubby, sz, mt, p))
+            if not cands:
+                return None
+            cands.sort(key=lambda t: (t[0], t[1], t[2], t[3], t[4]))
+            return cands[-1][5]
 
         def final_for(src_path: Path) -> Path:
             name = FINAL_NAME
@@ -681,9 +991,10 @@ def start_async_usb_drain(
                            "src": str(src_path), "usb_dir": str(USB)})
                     time.sleep(1.0)
                     continue
-            # Finalize when source is complete (not a partial name) and sizes match.
+            # Finalize only when source is complete (not a partial name) and sizes match.
+            # ISS-090: stop/cancel must NOT promote an incomplete *.partial to the final name.
             src_done = not src_path.name.endswith((".partial", ".part"))
-            if (finalize or src_done) and src_sz > 0 and copied >= src_sz:
+            if src_done and src_sz > 0 and copied >= src_sz:
                 try:
                     with dest_partial.open("rb+") as out:
                         out.flush()
@@ -705,10 +1016,28 @@ def start_async_usb_drain(
                            "src": str(src_path), "usb_dir": str(USB)})
                     if finalize:
                         break
-            if finalize and src_sz > 0 and copied >= src_sz:
+            if finalize:
+                write({"state": "cancelled", "src": str(src_path), "usb_dir": str(USB),
+                       "partial": str(dest_partial) if dest_partial else "",
+                       "bytes_done": copied, "src_bytes": src_sz,
+                       "expect_bytes": EXPECT, "final_name": dest_final.name,
+                       "note": "stopped before source complete"})
                 break
             time.sleep(0.75)
 
+        # ISS-090: never exit while state is still starting/draining (Load guard).
+        try:
+            cur = json.loads(STATE.read_text(encoding="utf-8"))
+            if isinstance(cur, dict) and str(cur.get("state") or "") in ("starting", "draining"):
+                write({"state": "cancelled", "note": "drain worker exit",
+                       "src": cur.get("src") or str(SRC), "usb_dir": cur.get("usb_dir") or str(USB),
+                       "bytes_done": cur.get("bytes_done") or 0,
+                       "final_name": cur.get("final_name") or FINAL_NAME})
+        except Exception:
+            try:
+                write({"state": "cancelled", "note": "drain worker exit"})
+            except Exception:
+                pass
         try:
             STOP.unlink(missing_ok=True)
         except OSError:
@@ -836,6 +1165,9 @@ def persist_staged_to_usb(staged: Path, usb_dir: Path) -> dict:
 
 
 def should_stage(path: Path) -> tuple[bool, str]:
+    # ISS-094: USB→RAM Load stage is opt-in (default off for SSD).
+    if not ram_cache_enabled_for(path):
+        return False, "ram-cache-disabled"
     busy = ram_busy_status()
     if busy.get("held") and "load" not in str(busy.get("reason") or "").lower():
         # Allow Load that already owns the lock; refuse competing stage.
@@ -985,33 +1317,35 @@ def stage_model_to_ram(path: str | Path) -> dict:
         return result
 
     # Prefer an already-complete RAM copy in any tmpfs (download stage or prior Load).
-    existing = find_existing_staged(parts)
-    if existing is not None:
-        STAGE_DIR = existing.parent
-        _dedupe_staged(parts, STAGE_DIR)
-        _drop_partials(parts)
-        free_stage(keep={p.name for p in parts}, reason="reuse-staged")
-        _write_progress(
-            {
-                "state": "done",
-                "phase": "staged",
-                "percent": 100,
-                "bytes_done": total,
-                "bytes_total": total,
-                "src": str(src),
-                "dest": str(existing),
-                "caption": "Already in RAM — loading…",
-            }
-        )
-        result.update(
-            {
-                "staged": True,
-                "path": str(existing),
-                "reused": True,
-                "reason": f"reused {existing}",
-            }
-        )
-        return result
+    # ISS-094: skip reuse when RAM cache is disabled — Load from USB/SSD path instead.
+    if ram_cache_enabled_for(src):
+        existing = find_existing_staged(parts)
+        if existing is not None:
+            STAGE_DIR = existing.parent
+            _dedupe_staged(parts, STAGE_DIR)
+            _drop_partials(parts)
+            free_stage(keep={p.name for p in parts}, reason="reuse-staged")
+            _write_progress(
+                {
+                    "state": "done",
+                    "phase": "staged",
+                    "percent": 100,
+                    "bytes_done": total,
+                    "bytes_total": total,
+                    "src": str(src),
+                    "dest": str(existing),
+                    "caption": "Already in RAM — loading…",
+                }
+            )
+            result.update(
+                {
+                    "staged": True,
+                    "path": str(existing),
+                    "reused": True,
+                    "reason": f"reused {existing}",
+                }
+            )
+            return result
 
     ok, reason = should_stage(src)
     result["reason"] = reason

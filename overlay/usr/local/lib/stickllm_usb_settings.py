@@ -1,7 +1,9 @@
 """USB stick settings partition — planner and record helpers.
 
-The settings area is a ~256 MiB partition on the StickLLM boot USB, beside
-the live image. It is not a file inside the ISO and it is not the SSD vault.
+The settings area is a ~256 MiB LUKS partition labeled STICKLLM-SETTINGS,
+usually on the StickLLM boot USB beside the live image. On dual-USB reclaim
+(boot ISO + second-slot DATA) it may live on the same disk as STICKLLM-DATA
+(ISS-074). It is not a file inside the ISO and it is not the SSD vault.
 
 Encryption uses the SSD vault's existing LUKS2 passphrase (and, when those
 already exist, the same stick keyfile and recovery digest). There is no
@@ -190,19 +192,26 @@ def classify_settings_partition(
     label: str = "",
     mountpoint: str = "",
     live_source: str = "",
+    data_disk: str = "",
 ) -> tuple[bool, str]:
-    """True only for the boot USB's ~256 MiB settings slot. Host disks fail closed."""
+    """True for a ~256 MiB settings slot on the boot USB or DATA disk (ISS-074).
+
+    Host internal disks fail closed. Dual-USB reclaim: when STICKLLM-DATA is on a
+    second stick, STICKLLM-SETTINGS on that same disk is accepted.
+    """
     part = str(part or "")
     if not part.startswith("/dev/"):
         return False, "path is not a device node"
     if str(part_type or "") != "part":
         return False, "not a partition"
     boot_disk = str(boot_disk or "")
+    data_disk = str(data_disk or "").strip()
     pkname = str(pkname or "")
-    if not boot_disk or pkname != boot_disk:
-        return False, "not on the StickLLM boot USB"
+    allowed = {d for d in (boot_disk, data_disk) if d}
+    if not allowed or pkname not in allowed:
+        return False, "not on the StickLLM boot USB or DATA disk"
     base = part.rsplit("/", 1)[-1]
-    if base == pkname or base == boot_disk:
+    if base == pkname or base in allowed:
         return False, "refusing whole disk"
     live_source = str(live_source or "")
     if live_source and part == live_source:
@@ -270,6 +279,7 @@ def choose_settings_partition(
     *,
     preferred: str = "",
     live_source: str = "",
+    data_disk: str = "",
 ) -> tuple[dict | None, str]:
     ok: list[dict] = []
     for row in rows:
@@ -283,6 +293,7 @@ def choose_settings_partition(
             label=str(row.get("label") or ""),
             mountpoint=str(row.get("mountpoint") or ""),
             live_source=live_source,
+            data_disk=data_disk,
         )
         if good:
             ok.append(row)
@@ -537,6 +548,7 @@ def _cmd_choose() -> int:
         _arg("--boot-disk"),
         preferred=_arg("--preferred"),
         live_source=_arg("--live-source"),
+        data_disk=_arg("--data-disk"),
     )
     if row is None:
         print(note, file=sys.stderr)
@@ -556,6 +568,7 @@ def _cmd_assert_part() -> int:
         label=_arg("--label"),
         mountpoint=_arg("--mountpoint"),
         live_source=_arg("--live-source"),
+        data_disk=_arg("--data-disk"),
     )
     if not ok:
         print(why, file=sys.stderr)

@@ -93,6 +93,114 @@ rsync -a /stickllm/overlay/ config/includes.chroot/
 find config/includes.chroot/etc/systemd -type f \( -name '*.service' -o -name '*.conf' -o -name '*.timer' -o -name '*.socket' -o -name '*.target' \) -exec chmod 644 {} +
 find config/includes.chroot/usr/local/bin -type f -exec chmod 755 {} +
 find config/includes.chroot/etc/sudoers.d -type f -exec chmod 440 {} +
+
+# ISS-099 build gate: strip UTF-8 BOM and CRLF from all overlay scripts/units/libs
+# and fail the build loudly on any broken shebang, bash syntax error, Python syntax
+# error, or Agent Zero startup regression before lb build starts.
+python3 - <<'PY'
+import os, py_compile, subprocess, sys
+from pathlib import Path
+
+root = Path("config/includes.chroot")
+BOM = b"\xef\xbb\xbf"
+ELF = b"\x7fELF"
+
+def clean_text_file(p: Path) -> bytes:
+    raw = p.read_bytes()
+    if raw.startswith(ELF):
+        return raw
+    fixed = raw
+    if fixed.startswith(BOM):
+        fixed = fixed[3:]
+    if b"\r" in fixed:
+        fixed = fixed.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if fixed != raw:
+        p.write_bytes(fixed)
+    return fixed
+
+# Sanitize scripts, systemd units, sudoers, modprobe/modules-load, and python/shell libs.
+for rel in ("usr/local/bin", "etc/systemd", "etc/sudoers.d", "etc/modprobe.d", "etc/modules-load.d"):
+    d = root / rel
+    if not d.is_dir():
+        continue
+    for p in sorted(d.rglob("*")):
+        if "__pycache__" in p.parts or p.suffix == ".pyc":
+            continue
+        if p.is_file() and not p.is_symlink():
+            clean_text_file(p)
+
+lib_dir = root / "usr/local/lib"
+if lib_dir.is_dir():
+    for p in sorted(lib_dir.rglob("*")):
+        if "__pycache__" in p.parts:
+            continue
+        if p.is_file() and not p.is_symlink() and p.suffix in (".py", ".sh"):
+            clean_text_file(p)
+
+errors = []
+bin_dir = root / "usr/local/bin"
+for p in sorted(bin_dir.iterdir()):
+    if not p.is_file() or p.is_symlink():
+        continue
+    raw = p.read_bytes()
+    if raw.startswith(ELF):
+        continue
+    if raw.startswith(BOM):
+        errors.append(f"{p}: starts with UTF-8 BOM")
+    first = raw.splitlines()[0] if raw else b""
+    if not first.startswith(b"#!"):
+        errors.append(f"{p}: missing byte-0 shebang (#!)")
+    if b"\r" in first:
+        errors.append(f"{p}: CRLF on shebang line")
+    if not os.access(p, os.X_OK):
+        errors.append(f"{p}: not executable (+x)")
+    shebang = first.decode("utf-8", "replace")
+    if "bash" in shebang or shebang.endswith("/sh"):
+        r = subprocess.run(["bash", "-n", str(p)], capture_output=True, text=True)
+        if r.returncode != 0:
+            errors.append(f"{p}: bash -n failed: {r.stderr.strip()}")
+    elif "python" in shebang:
+        try:
+            py_compile.compile(str(p), doraise=True)
+        except py_compile.PyCompileError as exc:
+            errors.append(f"{p}: py_compile failed: {exc}")
+
+if lib_dir.is_dir():
+    for p in sorted(lib_dir.rglob("*.py")):
+        if p.is_file() and not p.is_symlink():
+            try:
+                py_compile.compile(str(p), doraise=True)
+            except py_compile.PyCompileError as exc:
+                errors.append(f"{p}: py_compile failed: {exc}")
+
+# Agent Zero startup contract checks (ISS-076 / ISS-088 / ISS-099).
+a0_bin = bin_dir / "stickllm-agent"
+a0_text = a0_bin.read_text(encoding="utf-8")
+if not a0_bin.read_bytes().startswith(b"#!/bin/bash\n"):
+    errors.append("stickllm-agent: must start with exact LF #!/bin/bash at byte 0")
+marker = "start_step health 6"
+if marker in a0_text:
+    sub = a0_text.split(marker, 1)[1].split(") 9>&- &", 1)[0]
+    for line in sub.splitlines():
+        if line.lstrip().startswith("local "):
+            errors.append(f"stickllm-agent: forbidden `local` in health subshell: {line.strip()}")
+
+a0_unit = (root / "etc/systemd/system/stickllm-agent.service").read_text(encoding="utf-8")
+if "ExecCondition=/usr/local/bin/stickllm-agent image-ready" not in a0_unit:
+    errors.append("stickllm-agent.service: missing ExecCondition image-ready")
+if "ExecStart=/usr/local/bin/stickllm-agent run" not in a0_unit:
+    errors.append("stickllm-agent.service: missing ExecStart run")
+if "ConditionPathIsMountPoint=/var/lib/stickllm/vault" in a0_unit:
+    errors.append("stickllm-agent.service: forbidden vault mount gate (ISS-076)")
+
+if errors:
+    print("ERROR: overlay pre-bake gate failed:", file=sys.stderr)
+    for e in errors:
+        print("  -", e, file=sys.stderr)
+    sys.exit(1)
+print("[stickllm] overlay BOM/CRLF/syntax + Agent Zero gate: OK")
+PY
+
 # 0.8.0: sudoers aliases for StickLink helpers must have matching binaries.
 for _slbin in stickllm-sticklink-enable stickllm-sticklink-stop stickllm-pair-force stickllm-methodc-peer; do
   test -x "config/includes.chroot/usr/local/bin/${_slbin}" \

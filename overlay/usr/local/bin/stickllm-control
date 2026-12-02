@@ -42,7 +42,7 @@ BAKED_BASE_ID = "qwen25-7b-q4km"
 # Legacy limp path (may be absent; 0.6.7 no longer bakes the 4B).
 BAKED_4B = Path("/opt/stickllm/models/appagent/Qwen3.5-4B-Q4_K_M.gguf")
 BAKED_4B_ID = "qwen35-4b-q4km"
-SESSION_MODES = frozenset({"ephemeral", "vault"})
+SESSION_MODES = frozenset({"ephemeral", "vault", "public"})
 # One download runs at a time. Extra clicks wait, then earlier partials resume.
 QUEUE_PATH = RUN / "download-queue.json"
 QUEUE_LOCK = threading.Lock()
@@ -65,13 +65,133 @@ def _data_mounted() -> bool:
         return False
 
 
+_NONSPARSE_FSTYPES = frozenset({"exfat", "vfat", "msdos", "fat", "fat32", "fuse.exfat", "fuse.vfat"})
+VAULT_SETUP_PROGRESS_FILE = RUN / "vault-setup-progress.json"
+
+
+def _fstype_is_sparse(fstype: str) -> bool:
+    ft = str(fstype or "").strip().lower()
+    if not ft:
+        return True
+    return ft not in _NONSPARSE_FSTYPES
+
+
+def _mount_fstype(mount_path: Path | str) -> str:
+    try:
+        p = subprocess.run(
+            ["findmnt", "-n", "-o", "FSTYPE", "--target", str(mount_path)],
+            capture_output=True, text=True, timeout=4, check=False,
+        )
+        lines = (p.stdout or "").strip().splitlines()
+        if lines and lines[0].strip():
+            return lines[0].strip().lower()
+    except Exception:
+        pass
+    return ""
+
+
+def _read_disk_write_sectors(disk: str) -> int | None:
+    d = str(disk or "").strip()
+    if not d or "/" in d or d.startswith("."):
+        return None
+    stat_path = Path("/sys/block") / d / "stat"
+    try:
+        fields = stat_path.read_text(encoding="utf-8").split()
+        if len(fields) >= 7:
+            return int(fields[6])
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _vault_setup_progress() -> dict:
+    """Read live vault creation stage and byte-level progress without blocking."""
+    empty = {"active": False, "stage": "", "stage_label": "", "percent": None}
+    if not VAULT_SETUP_PROGRESS_FILE.is_file():
+        return empty
+    try:
+        doc = json.loads(VAULT_SETUP_PROGRESS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            return empty
+    except (OSError, ValueError, TypeError):
+        return empty
+    now = int(time.time())
+    started = int(doc.get("started_at") or 0)
+    updated = int(doc.get("updated_at") or started or now)
+    active = bool(doc.get("active"))
+    stage = str(doc.get("stage") or "").strip().lower()
+    # Expire abandoned progress files older than 45 minutes.
+    if active and updated > 0 and (now - updated) > 2700:
+        active = False
+    size_gb = int(doc.get("size_gb") or 0)
+    size_bytes = int(doc.get("size_bytes") or (size_gb * (1024**3)))
+    sparse = bool(doc.get("sparse", True))
+    fstype = str(doc.get("fstype") or "").strip().lower()
+    elapsed_sec = max(0, now - started) if started > 0 else 0
+    written_bytes = None
+    percent = None
+    stage_pct = {
+        "preparing": 3.0,
+        "encrypting": 8.0,
+        "keys": 15.0,
+        "formatting": 55.0 if sparse else 18.0,
+        "mounting": 97.0,
+        "syncing": 99.0,
+        "done": 100.0,
+    }
+    percent = stage_pct.get(stage)
+    if active and stage == "formatting" and not sparse and size_bytes > 0:
+        disk = str(doc.get("disk") or "").strip()
+        start_sec = int(doc.get("format_start_sectors") or 0)
+        cur_sec = _read_disk_write_sectors(disk)
+        if cur_sec is not None and start_sec > 0 and cur_sec >= start_sec:
+            written_bytes = min(size_bytes, (cur_sec - start_sec) * 512)
+            # Map formatting I/O across 15%..96% of total progress.
+            frac = max(0.0, min(1.0, written_bytes / float(size_bytes)))
+            percent = round(15.0 + frac * 81.0, 1)
+    return {
+        "active": active,
+        "stage": stage,
+        "stage_label": str(doc.get("stage_label") or ""),
+        "error": str(doc.get("error") or ""),
+        "size_gb": size_gb,
+        "size_bytes": size_bytes,
+        "written_bytes": written_bytes,
+        "fstype": fstype,
+        "sparse": sparse,
+        "percent": percent,
+        "elapsed_sec": elapsed_sec,
+        "started_at": started,
+        "updated_at": updated,
+    }
+
+
+def _vault_status_fast_file() -> dict:
+    """Read /run/stickllm/vault.json directly when vault setup is active."""
+    p = RUN / "vault.json"
+    if p.is_file():
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                return doc
+        except (OSError, ValueError, TypeError):
+            pass
+    return {}
+
+
 def setup_status() -> dict:
     """0.6.6: did this stick already finish first-boot (survives reboot)?
 
     Sources (no secrets): stickllm-setup.json on STICKLLM-DATA, vault location
     pointer, vault-meta container path, or a live unlocked vault.
     """
-    vault = _vault_status_cached(force=False)
+    setup_prog = _vault_setup_progress()
+    if setup_prog.get("active"):
+        # Avoid spawning stickllm-vault status subprocesses while setup holds
+        # I/O so kiosk polling stays instant and responsive.
+        vault = _vault_status_fast_file()
+    else:
+        vault = _vault_status_cached(force=False)
     unlocked = str(vault.get("status") or "").lower() in ("unlocked", "open", "mounted")
     if vault.get("mounted") is True:
         unlocked = True
@@ -140,6 +260,7 @@ def setup_status() -> dict:
         "vault_unlocked": unlocked,
         "vault_skipped": vault_skipped,
         "vault_path": vault_path,
+        "vault_setup_progress": setup_prog,
         "blob": blob if blob_exists else "",
         "blob_exists": blob_exists,
         "data_mounted": _data_mounted(),
@@ -198,7 +319,7 @@ def setup_mark_complete(params: dict | None = None) -> dict:
 
 
 def session_mode() -> str:
-    """UI header mode: ephemeral (default) or vault. Gates SSD/vault writes."""
+    """UI header mode: ephemeral (default), vault, or public (ISS-091)."""
     doc = read_json(SESSION_MODE_PATH)
     mode = str(doc.get("mode") or "ephemeral").strip().lower()
     return mode if mode in SESSION_MODES else "ephemeral"
@@ -207,26 +328,30 @@ def session_mode() -> str:
 def set_session_mode(mode: str) -> dict:
     mode = str(mode or "").strip().lower()
     if mode not in SESSION_MODES:
-        return {"ok": False, "error": "mode must be ephemeral or vault"}
+        return {"ok": False, "error": "mode must be ephemeral, vault, or public"}
     prev = session_mode()
     RUN.mkdir(parents=True, exist_ok=True)
     # Idempotent: same mode must not re-lock or re-fire side effects.
     if prev == mode:
         return {"ok": True, "mode": mode, "unchanged": True, "vault_locked": False}
+    notes = {
+        "vault": "Vault mode: chats/settings in LUKS blob; local models only.",
+        "ephemeral": "Ephemeral: new chats stay in memory; local models only.",
+        "public": "Public: BYO cloud keys allowed; starts a fresh chat.",
+    }
     doc = {
         "ok": True,
         "mode": mode,
         "updated": int(time.time()),
-        "note": (
-            "Vault mode: chats/settings in LUKS blob."
-            if mode == "vault"
-            else "Ephemeral: new chats stay in memory; vault may stay unlocked."
-        ),
+        "note": notes.get(mode, ""),
+        "fresh_chat": mode == "public" or prev == "public",
+        "cloud_allowed": mode == "public",
     }
     # 0.6.0 (B3) / v069f: Ephemeral only changes where chats go. Never lock the
     # vault here (old control path locked on ephemeral and fought the UI toggle).
     # Explicit Lock vault uses vault_lock. Matches stickllm-gateway set_session_mode.
     # 0.6.12: remount A0 chats (tmpfs ↔ vault store) without stopping other add-ons.
+    # ISS-091: entering/leaving Public also forces A0 provider enforcement.
     doc["vault_locked"] = False
     doc["agent_chats_remount"] = False
     SESSION_MODE_PATH.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
@@ -235,14 +360,296 @@ def set_session_mode(mode: str) -> dict:
         doc["agent_chats_remount"] = r.get("code", 1) == 0
     except Exception:
         pass
-    # Re-open Browser after Ephemeral↔Vault so Incognito / normal matches mode.
+    # Re-open Browser after mode switch so Incognito / normal matches mode.
     try:
         sh(["pkill", "-f", "--", "--user-data-dir=/run/stickllm/browser/"], timeout=10)
         doc["browsers_closed"] = True
     except Exception:
         doc["browsers_closed"] = False
+    # ISS-091: re-apply local vs cloud providers on the settings partition.
+    try:
+        doc["providers"] = enforce_session_providers(mode)
+    except Exception as exc:
+        doc["providers"] = {"ok": False, "error": str(exc)[:200]}
     return doc
 
+
+# Cloud / BYO providers Agent Zero may use only in Public session mode (ISS-091).
+CLOUD_PROVIDERS = frozenset(
+    {
+        "openai",
+        "anthropic",
+        "azure",
+        "azure_openai",
+        "google",
+        "gemini",
+        "groq",
+        "mistral",
+        "cohere",
+        "openrouter",
+        "together_ai",
+        "together",
+        "fireworks",
+        "perplexity",
+        "xai",
+        "deepseek",
+        "huggingface",  # remote HF Inference — local MiniLM uses device=cpu kwargs
+        "ollama",
+        "grok",
+        "bedrock",
+        "vertex_ai",
+        "claude",
+    }
+)
+LOCAL_A0_PROVIDERS = frozenset({"llama_cpp", "hosted_vllm", "other", "lm_studio"})
+CLOUD_KEYS_SIDECAR = Path(
+    os.environ.get("STICKLLM_CLOUD_KEYS", "/run/stickllm/cloud-keys.json")
+)
+
+
+def _is_cloud_provider(name: str) -> bool:
+    n = str(name or "").strip().lower()
+    if not n:
+        return False
+    if n in LOCAL_A0_PROVIDERS or n == "llama.cpp":
+        return False
+    if n in CLOUD_PROVIDERS:
+        return True
+    # Heuristic: anything pointing at a public API host.
+    return False
+
+
+def enforce_session_providers(mode: str | None = None) -> dict:
+    """ISS-091: Vault/Ephemeral force local A0 providers; Public may use BYO cloud.
+
+    Saved cloud keys are preserved in a sidecar and restored when entering Public.
+    Never logs key values.
+    """
+    mode = (mode or session_mode()).strip().lower()
+    cloud_ok = mode == "public"
+    root = None
+    try:
+        import stickllm_agent as ag  # type: ignore
+
+        root = ag.portable_root() if hasattr(ag, "portable_root") else Path("/mnt/stickllm-settings/agent-zero")
+    except Exception:
+        root = Path("/mnt/stickllm-settings/agent-zero")
+    settings = Path(root) / "settings.json"
+    if not settings.is_file():
+        return {"ok": True, "skipped": "no_settings", "cloud_allowed": cloud_ok, "mode": mode}
+    try:
+        doc = json.loads(settings.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"ok": False, "error": "settings_unreadable", "mode": mode}
+    if not isinstance(doc, dict):
+        return {"ok": False, "error": "settings_invalid", "mode": mode}
+
+    slots = (
+        "chat_model_provider",
+        "util_model_provider",
+        "utility_model_provider",
+        "embed_model_provider",
+        "embedding_model_provider",
+        "browser_model_provider",
+        "browser_model_vision_provider",
+        "custom_model_provider",
+    )
+    key_fields = (
+        "chat_model_api_key",
+        "util_model_api_key",
+        "utility_model_api_key",
+        "embed_model_api_key",
+        "embedding_model_api_key",
+        "browser_model_api_key",
+        "custom_model_api_key",
+        "api_key",
+        "openai_api_key",
+        "anthropic_api_key",
+        "groq_api_key",
+        "openrouter_api_key",
+    )
+
+    changed = False
+    saved_keys: dict = {}
+    try:
+        if CLOUD_KEYS_SIDECAR.is_file():
+            saved_keys = json.loads(CLOUD_KEYS_SIDECAR.read_text(encoding="utf-8"))
+            if not isinstance(saved_keys, dict):
+                saved_keys = {}
+    except (OSError, ValueError):
+        saved_keys = {}
+
+    if cloud_ok:
+        # Restore preserved keys into settings without inventing providers.
+        for k, v in list(saved_keys.items()):
+            if k in key_fields and v and not doc.get(k):
+                doc[k] = v
+                changed = True
+    else:
+        # Snapshot any cloud keys before clearing active cloud use.
+        snap = dict(saved_keys)
+        for k in key_fields:
+            val = doc.get(k)
+            if isinstance(val, str) and val.strip():
+                snap[k] = val
+        # Also scan nested kwargs / providers dicts for api_key.
+        for k, v in list(doc.items()):
+            if isinstance(v, dict) and isinstance(v.get("api_key"), str) and v.get("api_key").strip():
+                snap[f"nested:{k}"] = v.get("api_key")
+        try:
+            RUN.mkdir(parents=True, exist_ok=True)
+            tmp = CLOUD_KEYS_SIDECAR.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"updated": int(time.time()), **{kk: vv for kk, vv in snap.items() if not str(kk).startswith("_")}}, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, CLOUD_KEYS_SIDECAR)
+            try:
+                os.chmod(CLOUD_KEYS_SIDECAR, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            pass
+        # Force local providers for chat / utility / embedding / browser / custom.
+        for slot in slots:
+            cur = str(doc.get(slot) or "").strip()
+            if cur and _is_cloud_provider(cur):
+                # Embedding stays huggingface+cpu device when already local MiniLM;
+                # remote HF Inference counts as cloud — pin to local llama for chat slots,
+                # keep embedding as huggingface with device=cpu (no API key).
+                if "embed" in slot:
+                    doc[slot] = "huggingface"
+                else:
+                    doc[slot] = "llama_cpp"
+                changed = True
+        # Clear active cloud API keys from live settings (kept in sidecar).
+        for k in key_fields:
+            if doc.get(k):
+                doc[k] = ""
+                changed = True
+        # Force local api_base for chat/util when present.
+        for base_key in (
+            "chat_model_api_base",
+            "util_model_api_base",
+            "utility_model_api_base",
+            "browser_model_api_base",
+            "custom_model_api_base",
+        ):
+            if base_key in doc:
+                doc[base_key] = "http://172.30.0.1:8080/v1"
+                changed = True
+
+    if changed:
+        try:
+            tmp = settings.with_suffix(".tmp")
+            tmp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, settings)
+            try:
+                os.chmod(settings, 0o600)
+            except OSError:
+                pass
+        except OSError as exc:
+            return {"ok": False, "error": f"write_failed:{exc}", "mode": mode}
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "cloud_allowed": cloud_ok,
+        "changed": changed,
+        "keys_preserved": bool(saved_keys) or (not cloud_ok),
+    }
+
+
+CLOUD_CONFIG_ERROR = "cloud_blocked_in_mode"
+CLOUD_CONFIG_PROVIDERS = (
+    "openai", "anthropic", "openrouter", "groq", "google", "mistral",
+    "deepseek", "xai", "together_ai", "fireworks", "perplexity",
+)
+
+
+def _cloud_config_path() -> Path:
+    override = os.environ.get("STICKLLM_CLOUD_CONFIG", "").strip()
+    if override:
+        return Path(override)
+    try:
+        import stickllm_agent as ag  # type: ignore
+
+        root = ag.portable_root() if hasattr(ag, "portable_root") else Path("/mnt/stickllm-settings/agent-zero")
+    except Exception:
+        root = Path("/mnt/stickllm-settings/agent-zero")
+    return Path(root) / "cloud-config.json"
+
+
+def _cloud_config_blocked() -> dict | None:
+    mode = session_mode()
+    if mode == "public":
+        return None
+    return {
+        "ok": False,
+        "error": CLOUD_CONFIG_ERROR,
+        "mode": mode,
+        "message": "Cloud keys can only be viewed or changed in Public mode.",
+    }
+
+
+def cloud_config_get() -> dict:
+    """Provider / model / key_present for the Public panel. Never returns the key."""
+    mode = session_mode()
+    cfg = read_json(_cloud_config_path())
+    return {
+        "ok": True,
+        "mode": mode,
+        "allowed": mode == "public",
+        "provider": str(cfg.get("provider") or "") if mode == "public" else "",
+        "model": str(cfg.get("model") or "") if mode == "public" else "",
+        "key_present": bool(cfg.get("api_key")),
+        "providers_supported": list(CLOUD_CONFIG_PROVIDERS),
+    }
+
+
+def cloud_config_set(params: dict) -> dict:
+    blocked = _cloud_config_blocked()
+    if blocked:
+        return blocked
+    path = _cloud_config_path()
+    cfg = read_json(path)
+    provider = str(params.get("provider") or cfg.get("provider") or "").strip().lower()
+    if provider and provider not in CLOUD_CONFIG_PROVIDERS:
+        return {"ok": False, "error": "unknown_provider", "providers_supported": list(CLOUD_CONFIG_PROVIDERS)}
+    model = str(params.get("model") if params.get("model") is not None else cfg.get("model") or "").strip()[:200]
+    key = params.get("api_key")
+    if isinstance(key, str) and key.strip():
+        cfg["api_key"] = key.strip()
+    elif params.get("clear_key"):
+        cfg.pop("api_key", None)
+    cfg["provider"] = provider
+    cfg["model"] = model
+    cfg["updated"] = int(time.time())
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        return {"ok": False, "error": f"write_failed:{exc.__class__.__name__}"}
+    return {"ok": True, "mode": "public", "provider": provider, "model": model, "key_present": bool(cfg.get("api_key"))}
+
+
+def cloud_config_validate() -> dict:
+    """Format check only (no network call from the control daemon)."""
+    blocked = _cloud_config_blocked()
+    if blocked:
+        return blocked
+    cfg = read_json(_cloud_config_path())
+    provider = str(cfg.get("provider") or "")
+    key = str(cfg.get("api_key") or "")
+    problems = []
+    if provider not in CLOUD_CONFIG_PROVIDERS:
+        problems.append("provider")
+    if len(key) < 8:
+        problems.append("api_key")
+    return {"ok": not problems, "mode": "public", "provider": provider, "problems": problems, "network_checked": False}
 
 def vault_host_root() -> str:
     """Vault setup folder on the host SSD (may hold stickllm-vault.img)."""
@@ -570,10 +977,56 @@ _GGUF_PRUNE = {
     "Windows", "$Recycle.Bin", "System Volume Information", "Program Files",
     "Program Files (x86)", "ProgramData", "AppData", "lost+found", "venv",
     ".venv", ".git",
+    # Strata / NInfer payloads are not llama.cpp-loadable GGUFs.
+    "strata", "packs", "ninfer-models",
 }
 _GGUF_HIDDEN_OK = {".lmstudio", ".cache", "huggingface", ".ollama"}
+
+# ISS-119 / STI-18: Strata-only payloads that must never appear in the llama.cpp
+# list. Path-segment pruning alone missed Ornith files Strata saved under a model
+# folder or the models root, so also match the family name and GGUF metadata.
+_STRATA_SEGMENT_RE = re.compile(r"(^|[-_. ])(strata|ninfer)([-_. ]|$)|^packs$", re.I)
+_STRATA_ONLY_NAME_RE = re.compile(r"ornith", re.I)
+_STRATA_META_KEYS = ("general.architecture", "general.name", "general.basename", "general.finetune", "general.source.repo_url")
+
+
+def is_strata_gguf(path_or_name: str = "", meta: dict | None = None) -> bool:
+    """True for Strata-only models (path segment, family name, or GGUF metadata)."""
+    raw = str(path_or_name or "").replace("\\", "/")
+    parts = [p for p in raw.split("/") if p]
+    for seg in parts[:-1]:
+        if _STRATA_SEGMENT_RE.search(seg) or seg.lower() == "ninfer-models":
+            return True
+    if any(_STRATA_ONLY_NAME_RE.search(seg) for seg in parts):
+        return True
+    if parts and re.search(r"\.(strata|ninfer)$", parts[-1], re.I):
+        return True
+    if isinstance(meta, dict):
+        for key in _STRATA_META_KEYS:
+            val = str(meta.get(key) or "")
+            if val and (_STRATA_ONLY_NAME_RE.search(val) or re.fullmatch(r"strata|ninfer", val.strip(), re.I)):
+                return True
+    return False
 _gguf_index_lock = threading.Lock()
 _gguf_index_cache: dict[str, tuple[float, list[Path]]] = {}
+_last_dl_terminal_sig: tuple[str, str, str] | None = None
+
+
+def _invalidate_on_new_terminal_download(prog: dict | None) -> bool:
+    """Invalidate the cached GGUF index once per newly-observed done/failed download."""
+    global _last_dl_terminal_sig
+    if not isinstance(prog, dict):
+        return False
+    st = str(prog.get("state") or "")
+    if st not in ("done", "failed"):
+        return False
+    sig = (st, str(prog.get("id") or ""), str(prog.get("updated") or ""))
+    with _gguf_index_lock:
+        if sig == _last_dl_terminal_sig:
+            return False
+        _last_dl_terminal_sig = sig
+        _gguf_index_cache.clear()
+        return True
 
 
 def _walk_ggufs(root: Path) -> list[Path]:
@@ -599,7 +1052,7 @@ def _walk_ggufs(root: Path) -> list[Path]:
                         if ent.is_dir(follow_symlinks=False):
                             if depth + 1 >= GGUF_MAX_DEPTH:
                                 continue
-                            if name in _GGUF_PRUNE:
+                            if name in _GGUF_PRUNE or name.lower() in _GGUF_PRUNE or _STRATA_SEGMENT_RE.search(name):
                                 continue
                             if name.startswith(".") and name not in _GGUF_HIDDEN_OK:
                                 continue
@@ -661,10 +1114,36 @@ def find_file(name: str) -> Path | None:
 
 
 
-def classify_gguf_loadability(name: str, size_gb: float, arch: str = "") -> dict:
+def _meta_int(v) -> int | None:
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def classify_gguf_loadability(
+    name: str,
+    size_gb: float,
+    arch: str = "",
+    *,
+    file_type: int | None = None,
+    native_ctx: int = 0,
+) -> dict:
     """0.6.3: flag files that cannot usefully load on this StickLLM build."""
     low = (name or "").lower()
     reasons = []
+    if (arch or "").strip().lower() == "dflash":
+        reasons.append(
+            "dflash architecture is not a standalone llama.cpp model "
+            "(llama-server segfaults in libggml-base even on b12617)")
+    if file_type in UNSUPPORTED_GGUF_FILE_TYPES:
+        reasons.append(UNSUPPORTED_GGUF_FILE_TYPES[file_type])
+    elif re.search(r"(^|[^a-z0-9])pq2[_\-\s]?0([^a-z0-9]|$)", low):
+        reasons.append(UNSUPPORTED_GGUF_FILE_TYPES[141])
+    if native_ctx and 0 < int(native_ctx) < LLAMA_CTX_FLOOR:
+        reasons.append(
+            f"native context {int(native_ctx) // 1024}K is below the {LLAMA_CTX_FLOOR // 1024}K "
+            "minimum StickLLM loads")
     if size_gb > 0 and size_gb < 0.1:
         reasons.append("tiny file (<0.1 GB)")
     if any(x in low for x in ("vocab", "tokenizer", "mmproj")) and not low.endswith(".gguf"):
@@ -673,7 +1152,7 @@ def classify_gguf_loadability(name: str, size_gb: float, arch: str = "") -> dict
         reasons.append("vocab / tokenizer GGUF")
     if re.search(r"(^|[^a-z])(mtp|nextn|expert)([^a-z]|$)", low) or "qwen4exp" in low:
         reasons.append("MTP / expert shard")
-    if arch and EXPERIMENTAL_ARCH_RE.search(arch):
+    if arch and EXPERIMENTAL_ARCH_RE.search(arch) and arch.strip().lower() != "dflash":
         reasons.append(f"unsupported architecture ({arch})")
     if "deepseek" in low and "flash" in low and ("v4" in low or "4.1" in low):
         reasons.append("unsupported DeepSeek Flash variant")
@@ -727,6 +1206,12 @@ def discover_local_ggufs() -> list[dict]:
                 except (OSError, ValueError):
                     continue
                 if len(rel.parts) > 4:
+                    continue
+                if any(seg.lower() in ("strata", "packs", "ninfer-models") for seg in rel.parts[:-1]):
+                    continue
+                if any(seg.lower() == "strata" for seg in p.parts):
+                    continue
+                if is_strata_gguf(str(p)):
                     continue
                 name = p.name
                 # Skip projector / mmproj helpers as standalone "models"
@@ -967,7 +1452,10 @@ def read_gguf_meta(path: str | Path, max_keys: int = 256) -> dict:
 
 # 0.6.2: llama.cpp stays pinned at fcac190. Architectures it may not load
 # (experimental / multi-token-prediction variants) are labelled, not blocked.
-EXPERIMENTAL_ARCH_RE = re.compile(r"(exp|mtp|qwen4)", re.I)
+EXPERIMENTAL_ARCH_RE = re.compile(r"(exp|mtp|qwen4|dflash)", re.I)
+# general.file_type values stock llama.cpp cannot load, even after an Experimental Update
+# (141 = PQ2_0, PrismML ggml type 142 tensors).
+UNSUPPORTED_GGUF_FILE_TYPES = {141: "PQ2_0 needs the Prism llama.cpp fork"}
 
 
 def gguf_arch_warning(arch: str) -> str:
@@ -1062,6 +1550,31 @@ _CUDA_ERR_LINE = re.compile(
     r"unable to allocate|allocation failed|ggml_backend",
     re.I,
 )
+# Informational CUDA / loader lines that are not failures (ggml_cuda_init banner etc.).
+_LLAMA_INFO_LINE = re.compile(
+    r"ggml_cuda_init:\s*(found|GGML_CUDA)|CUDA devices|Total VRAM|^\s*Device\s+\d+:|"
+    r"backend registered|stickllm-cuda-register|ggml_vulkan:\s*Found|load_backend:|"
+    r"STICKLLM_BACKEND=|using device|found \d+ (CUDA|Vulkan) devices",
+    re.I,
+)
+# Lines that actually say something broke.
+_LLAMA_REAL_ERR_LINE = re.compile(
+    r"out of memory|outofmemory|failed to allocate|unable to allocate|allocation failed|"
+    r"cudamalloc failed|cuda error|cublas[^ ]* (error|fail)|cudagetdevice|"
+    r"segfault|segmentation fault|core.dump|dumped core|status=11|sigsegv|"
+    r"unknown model architecture|failed to load|error loading|failed to open|unable to open|"
+    r"permission denied|fatal|\berror\b|exited \(code|llama-server exited|"
+    r"stickllm-llama-start:.*(fail|error|no usable|cannot)",
+    re.I,
+)
+
+
+def is_llama_error_line(line: str) -> bool:
+    """True for a real failure line; False for ggml_cuda_init-style info output."""
+    s = str(line or "").strip()
+    if not s or _SECRET_LINE.search(s) or _LLAMA_INFO_LINE.search(s):
+        return False
+    return bool(_LLAMA_REAL_ERR_LINE.search(s))
 
 
 def nvidia_gpu_rows() -> list[dict]:
@@ -1391,7 +1904,12 @@ def plan_gpu_fit(
             kv = kv_bpt * ctx
             cards = small
         elif fit_ctx < floor_ctx:
-            ctx_unfit = True
+            # Dense weights exceed VRAM even at the floor context: partial
+            # GPU+RAM offload at the floor context instead of refusing.
+            if ctx > floor_ctx:
+                ctx_shrunk_from = ctx
+                ctx = floor_ctx
+                kv = kv_bpt * ctx
 
     gpu_count = len(cards)
     devices = ",".join(str(g.get("device") or g["index"]) for g in cards)
@@ -1466,6 +1984,8 @@ def plan_gpu_fit(
         ngl = min(layers_that_fit(budget), n_layer)
         fit = "partial"
         offload_frac = min(1.0, ngl / full_ngl)
+        if ngl < 1:
+            ctx_unfit = True
 
     if ngl_override is not None and gpu_count > 0:
         ngl = max(1, min(int(ngl), int(ngl_override)))
@@ -1477,10 +1997,16 @@ def plan_gpu_fit(
     if ctx_unfit or (ctx_max > 0 and ctx_max < LLAMA_CTX_FLOOR) or ctx < LLAMA_CTX_FLOOR:
         ctx_unfit = True
         fit = "unfit"
-        caption = (
-            f"needs ≥{LLAMA_CTX_FLOOR} context; not enough VRAM for KV + usable offload "
-            f"(need more VRAM, q8/q4 KV, or a smaller model)"
-        )
+        if ctx_max > 0 and ctx_max < LLAMA_CTX_FLOOR:
+            caption = (
+                f"native context {ctx_max // 1024}K is below the {LLAMA_CTX_FLOOR // 1024}K "
+                f"minimum StickLLM loads (not a VRAM limit)"
+            )
+        else:
+            caption = (
+                f"needs ≥{LLAMA_CTX_FLOOR} context; not enough VRAM for KV + usable offload "
+                f"(need more VRAM, q8/q4 KV, or a smaller model)"
+            )
     elif gpu_count == 0:
         caption = "CPU"
     elif fit == "full":
@@ -1502,7 +2028,10 @@ def plan_gpu_fit(
             else f"1 GPU, partial offload, about {tok_s} tok/s"
         )
     if ctx_shrunk_from and not ctx_unfit:
-        caption = caption + f"; context reduced to {ctx} to keep the model on the GPU"
+        if fit == "partial":
+            caption = caption + f"; context reduced to {ctx}, remaining layers run from system RAM"
+        else:
+            caption = caption + f"; context reduced to {ctx} to keep the model on the GPU"
     gpu_bytes = 0
     if gpu_count and ngl > 0 and fit not in ("cpu", "unfit"):
         if fit == "full":
@@ -1658,11 +2187,78 @@ def emit_offload_plan() -> int:
     return 0
 
 
-def llama_journal_error() -> str:
-    """Short CUDA/llama error from the unit journal. Never a password line."""
+LLAMA_FAIL_STATE_FILES = ("llama-fail.txt", "llama-fail-model", "llama-restarts-base")
+
+
+def _model_file_key(path: str) -> str:
+    return str(path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def same_model_file(a: str, b: str) -> bool:
+    ka, kb = _model_file_key(a), _model_file_key(b)
+    return bool(ka) and ka == kb
+
+
+def _read_run_text(name: str) -> str:
+    try:
+        return (RUN / name).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def clear_llama_load_state(*, reset_unit: bool = True) -> dict:
+    """Forget the previous model's failed-load state (error text, fail count, systemd failure).
+
+    Called at the start of every model_activate so a crash of model A is never
+    shown for model B. ``llama-load-since`` bounds journal lookups to the new
+    attempt; ``llama-restarts-base`` is written after the restart.
+    """
+    removed: list[str] = []
+    for name in LLAMA_FAIL_STATE_FILES:
+        try:
+            (RUN / name).unlink()
+            removed.append(name)
+        except OSError:
+            pass
+    try:
+        RUN.mkdir(parents=True, exist_ok=True)
+        (RUN / "llama-fail-count").write_text("0\n", encoding="utf-8")
+        (RUN / "llama-load-since").write_text(f"{int(time.time())}\n", encoding="utf-8")
+        os.chmod(RUN / "llama-fail-count", 0o644)
+    except OSError:
+        pass
+    if reset_unit:
+        sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
+    return {"ok": True, "cleared": removed}
+
+
+def record_llama_restart_base(model_path: str) -> None:
+    """Remember systemd NRestarts after a fresh Activate so old restarts are not counted."""
     try:
         p = subprocess.run(
-            ["journalctl", "-u", "stickllm-llama", "-n", "160", "--no-pager", "-o", "cat"],
+            ["systemctl", "show", "stickllm-llama.service", "-p", "NRestarts", "--value"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        n = int((p.stdout or "0").strip() or 0)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return
+    try:
+        (RUN / "llama-restarts-base").write_text(
+            json.dumps({"model": model_path, "n": n}) + "\n", encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
+def llama_journal_error() -> str:
+    """Short CUDA/llama error from the unit journal. Never a password line."""
+    since = re.sub(r"[^0-9]", "", _read_run_text("llama-load-since"))
+    cmd = ["journalctl", "-u", "stickllm-llama", "-n", "160", "--no-pager", "-o", "cat"]
+    if since:
+        cmd += ["--since", f"@{since}"]
+    try:
+        p = subprocess.run(
+            cmd,
             capture_output=True,
             text=True,
             timeout=8,
@@ -1670,15 +2266,7 @@ def llama_journal_error() -> str:
         )
     except (OSError, subprocess.SubprocessError):
         return ""
-    picked: list[str] = []
-    for line in (p.stdout or "").splitlines():
-        s = line.strip()
-        if not s or _SECRET_LINE.search(s):
-            continue
-        if re.search(r"backend registered|stickllm-cuda-register", s, re.I):
-            continue
-        if _CUDA_ERR_LINE.search(s) or "stickllm-llama-start:" in s:
-            picked.append(s)
+    picked = [ln.strip() for ln in (p.stdout or "").splitlines() if is_llama_error_line(ln)]
     if not picked:
         return ""
     for s in reversed(picked):
@@ -1740,6 +2328,14 @@ def llama_service_snapshot(*, stop_loop: bool = True) -> dict:
                 k, v = line.split("=", 1)
                 vals[k] = v.strip()
         snap["n_restarts"] = int(vals.get("NRestarts") or 0)
+        try:
+            base = json.loads(_read_run_text("llama-restarts-base") or "{}")
+        except ValueError:
+            base = {}
+        if isinstance(base, dict) and base.get("model") and same_model_file(
+            str(base.get("model")), active_model_path()
+        ):
+            snap["n_restarts"] = max(0, snap["n_restarts"] - int(base.get("n") or 0))
         snap["active_state"] = vals.get("ActiveState") or ""
         snap["sub_state"] = vals.get("SubState") or ""
         snap["result"] = vals.get("Result") or ""
@@ -1754,18 +2350,38 @@ def llama_service_snapshot(*, stop_loop: bool = True) -> dict:
     fail_path = RUN / "llama-fail.txt"
     if fail_path.is_file():
         try:
-            err = fail_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1][:220]
+            lines = [ln.strip() for ln in fail_path.read_text(encoding="utf-8", errors="replace").splitlines()]
+            real = [ln for ln in lines if is_llama_error_line(ln)]
+            err = (real[-1] if real else "")[:220]
         except OSError:
             err = ""
     if _SECRET_LINE.search(err):
         err = ""
-    if not alive and (snap["n_restarts"] or snap["result"] not in ("", "success")):
+    cur_model = active_model_path()
+    fail_model = _read_run_text("llama-fail-model")
+    snap["error_model"] = fail_model
+    if (err or snap["fail_count"]) and fail_model and cur_model and not same_model_file(fail_model, cur_model):
+        # Failure belongs to a previously loaded model: never attribute it to the current one.
+        clear_llama_load_state(reset_unit=False)
+        err = ""
+        snap["fail_count"] = 0
+        snap["error_model"] = ""
+    if alive and (err or snap["fail_count"]) and llama_health_ok()[0]:
+        # The current model is serving: a successful load fully resets the error state.
+        clear_llama_load_state(reset_unit=False)
+        err = ""
+        snap["fail_count"] = 0
+        snap["error_model"] = ""
+    if not alive and not err and (snap["n_restarts"] or snap["result"] not in ("", "success")):
         journal = llama_journal_error()
         if journal:
             err = journal
             try:
                 RUN.mkdir(parents=True, exist_ok=True)
                 fail_path.write_text(err + "\n", encoding="utf-8")
+                if cur_model:
+                    (RUN / "llama-fail-model").write_text(cur_model + "\n", encoding="utf-8")
+                    snap["error_model"] = cur_model
             except OSError:
                 pass
     snap["error"] = err
@@ -1825,7 +2441,28 @@ def model_unload() -> dict:
         if mod is not None and hasattr(mod, "read_active_engine"):
             doc = mod.read_active_engine() or {}
             engine = str(doc.get("engine") or "llama.cpp")
-            if engine in ("ninfer-all", "strata"):
+            if engine == "strata":
+                # Keep Strata control host (:47831) alive; unload active GPU
+                # instances cleanly so Models stays responsive and VRAM frees.
+                doc["model_key"] = ""
+                doc["model_path"] = ""
+                try:
+                    mod.write_active_engine(doc)
+                except Exception:
+                    pass
+                unloaded_any = False
+                if hasattr(mod, "strata_host_native") and hasattr(mod, "strata_host_request"):
+                    nat = mod.strata_host_native(timeout=5.0)
+                    if isinstance(nat, dict):
+                        for inst in nat.get("instances") or []:
+                            iid = str((inst or {}).get("id") or "").strip()
+                            if iid:
+                                mod.strata_host_request(
+                                    "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                                )
+                                unloaded_any = True
+                r = {"ok": True, "unloaded_instances": unloaded_any}
+            elif engine == "ninfer-all":
                 # Keep engine as default, but clear the selected weight (Load again).
                 doc["model_key"] = ""
                 try:
@@ -2241,31 +2878,132 @@ def appagent_set(on: bool, autoload: bool = False) -> dict:
     return st
 
 
+_IGNORED_NETWORK_IFACES = (
+    "lo", "docker", "veth", "br-", "virbr", "podman", "cni", "lxc",
+    "tun", "tap", "dummy", "sit", "ifb", "bond", "vmnet", "wg", "zt",
+    "tailscale", "stickllm-",
+)
+
+
+def _ignored_network_iface(name: str) -> bool:
+    n = (name or "").strip()
+    return bool(n) and (n == "lo" or n.startswith(_IGNORED_NETWORK_IFACES))
+
+
+def _is_wifi_iface(name: str) -> bool:
+    return (Path("/sys/class/net") / name / "wireless").exists() or name.startswith(
+        ("wl", "wlan")
+    )
+
+
+def _is_ethernet_iface(name: str) -> bool:
+    return bool(re.match(r"^(en|eth|em)", name or "")) or bool(
+        re.match(r"^p\d+p\d+$", name or "")
+    )
+
+
+def _network_iface_kind(name: str) -> str:
+    name = (name or "").strip()
+    if not name or _ignored_network_iface(name):
+        return ""
+    if _is_wifi_iface(name):
+        return "WiFi"
+    if name.startswith(("usb", "rndis")):
+        return "USB tethering"
+    if _is_ethernet_iface(name):
+        return "Ethernet"
+    return ""
+
+
+def _ethernet_carrier(name: str, state: str = "") -> bool:
+    try:
+        carrier = (Path("/sys/class/net") / name / "carrier").read_text(
+            encoding="utf-8", errors="ignore"
+        ).strip()
+        if carrier in ("1", "0"):
+            return carrier == "1"
+    except Exception:
+        pass
+    return state == "UP"
+
+
+def ethernet_status() -> dict:
+    """Physical wired link state only.
+
+    Docker bridges and other virtual interfaces (docker0, veth, br-*, ...)
+    are never a cable. A cable with no DHCP address yet still has carrier;
+    a disconnected cable is not connected even if DHCP left a stale address.
+    """
+    link_states: dict[str, str] = {}
+    try:
+        r = sh(["ip", "-o", "link", "show"], timeout=5)
+        for line in (r.get("stdout") or "").splitlines():
+            m = re.search(r"^\s*\d+:\s+([^:\s@]+)(?:@[^:\s]+)?:\s+.*\bstate\s+([A-Z]+)", line)
+            if m:
+                link_states[m.group(1)] = m.group(2)
+    except Exception:
+        link_states = {}
+
+    addrs: dict[str, str] = {}
+    try:
+        r = sh(["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=5)
+        for line in (r.get("stdout") or "").splitlines():
+            parts = line.split()
+            if len(parts) > 3 and parts[2] == "inet" and parts[1] not in addrs:
+                addrs[parts[1]] = parts[3].split("/")[0]
+    except Exception:
+        addrs = {}
+
+    candidates = sorted(
+        name for name in set(link_states) | set(addrs)
+        if _is_ethernet_iface(name) and not _ignored_network_iface(name)
+    )
+    best = None
+    for name in candidates:
+        state = link_states.get(name, "")
+        carrier = _ethernet_carrier(name, state)
+        ip = addrs.get(name, "")
+        rank = (not carrier, not ip, name)
+        if best is None or rank < best[0]:
+            best = (rank, name, state, carrier, ip)
+    if best is None:
+        return {"ok": False, "carrier": False, "up": False, "iface": "", "ip": ""}
+    _, name, state, carrier, ip = best
+    up = state == "UP" or carrier
+    return {"ok": bool(carrier), "carrier": bool(carrier), "up": bool(up), "iface": name, "ip": ip}
+
+
 def net_info() -> dict:
-    """Settings > Network (0.5.9): real address, interface type, saved SSID."""
+    """Settings > Network (0.5.9): real LAN address, interface type, saved SSID."""
     iface, ip = "", ""
+    route_iface = ""
     r = sh(["ip", "-4", "route", "show", "default"], timeout=5)
     for line in (r.get("stdout") or "").splitlines():
         parts = line.split()
         if "dev" in parts:
-            iface = parts[parts.index("dev") + 1]
+            route_iface = parts[parts.index("dev") + 1]
             break
+    addrs: list[tuple[str, str]] = []
     r = sh(["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=5)
     for line in (r.get("stdout") or "").splitlines():
         parts = line.split()
-        if len(parts) > 3 and parts[2] == "inet":
-            if not iface or parts[1] == iface:
-                iface = iface or parts[1]
-                ip = parts[3].split("/")[0]
+        if len(parts) > 3 and parts[2] == "inet" and not _ignored_network_iface(parts[1]):
+            addrs.append((parts[1], parts[3].split("/")[0]))
+
+    eth = ethernet_status()
+    if eth.get("ok"):
+        iface = eth.get("iface", "")
+        ip = eth.get("ip", "")
+    elif route_iface and _network_iface_kind(route_iface):
+        iface = route_iface
+        ip = next((addr for name, addr in addrs if name == iface), "")
+    else:
+        for name, addr in addrs:
+            if _network_iface_kind(name):
+                iface, ip = name, addr
                 break
-    kind = ""
-    if iface:
-        if (Path("/sys/class/net") / iface / "wireless").exists():
-            kind = "WiFi"
-        elif iface.startswith(("usb", "rndis")):
-            kind = "USB tethering"
-        else:
-            kind = "Ethernet"
+
+    kind = _network_iface_kind(iface)
     ssid = ""
     try:
         for line in (RUN / "wifi.json").read_text(encoding="utf-8").splitlines():
@@ -2273,12 +3011,17 @@ def net_info() -> dict:
                 ssid = line.split("=", 1)[1].strip()
     except Exception:
         pass
+    ethernet_ok = bool(eth.get("ok"))
     return {
         "iface": iface,
         "type": kind,
         "ip": ip,
         "url": f"http://{ip}/" if ip else "",
         "ssid": ssid,
+        "ethernet_ok": ethernet_ok,
+        "wifi_optional": ethernet_ok,
+        "ethernet_iface": eth.get("iface", "") if ethernet_ok else "",
+        "ethernet_carrier": bool(eth.get("carrier")),
     }
 
 
@@ -2745,6 +3488,12 @@ _VISION_RE = re.compile(
     r"|glm-?4v|kimi-?vl|idefics|inkling",
     re.I,
 )
+# Families Strata's local/preview accepts. Generic llama.cpp GGUFs (Qwen2.5,
+# Qwen3.5, Gemma, …) are rejected by the engine.
+_STRATA_HF_RE = re.compile(
+    r"ornith|inkling|qwen3[.\-_]?6|qwen36",
+    re.I,
+)
 
 
 def _pick_mmproj(files: list[tuple[str, int]]) -> tuple[str, int] | None:
@@ -2872,8 +3621,11 @@ def hf_search(query: str, abl: str = "include", vision: str = "any", fmt: str = 
     fmt = str(fmt or "gguf").lower().strip()
     if fmt in ("ninfer", "ninfer-all", ".ninfer"):
         fmt = "ninfer"
+    elif fmt in ("strata",):
+        fmt = "strata"
     else:
         fmt = "gguf"
+    # Strata loads its own MoE/sparse GGUF families, not generic llama.cpp GGUFs.
     want_ext = ".ninfer" if fmt == "ninfer" else ".gguf"
     search_q = q
     if fmt == "ninfer" and "ninfer" not in q.lower():
@@ -2959,6 +3711,11 @@ def hf_search(query: str, abl: str = "include", vision: str = "any", fmt: str = 
             if re.fullmatch(r"[0-9a-f]{64}", oid):
                 lfs_sha[name] = oid
             files.append((name, size))
+        if fmt == "strata":
+            files = [
+                pair for pair in files
+                if _STRATA_HF_RE.search(repo) or _STRATA_HF_RE.search(pair[0])
+            ]
         if not files:
             continue
 
@@ -3053,8 +3810,8 @@ def hf_search(query: str, abl: str = "include", vision: str = "any", fmt: str = 
                 "catalog_id": cat_id or "",
                 "hf_id": mid,
                 "source": "huggingface",
-                "format": "ninfer" if fmt == "ninfer" else "GGUF",
-                "engine": "ninfer-all" if fmt == "ninfer" else "llama.cpp",
+                "format": "strata" if fmt == "strata" else ("ninfer" if fmt == "ninfer" else "GGUF"),
+                "engine": "strata" if fmt == "strata" else ("ninfer-all" if fmt == "ninfer" else "llama.cpp"),
                 "hf": True,
                 "pinned": bool(sha),
                 "abliterated": ablit,
@@ -3270,6 +4027,7 @@ def _stage_mod():
 
 def stage_model_path(path: str | Path) -> dict:
     """Best-effort USB→RAM stage. Returns {path, staged, ...}; never blocks Load on failure."""
+    _sync_ram_stage_prefs_from_vault()
     sm = _stage_mod()
     if sm is None or not hasattr(sm, "stage_model_to_ram"):
         return {"ok": True, "staged": False, "path": str(path), "reason": "no-helper"}
@@ -3314,6 +4072,85 @@ def reclaim_stage_if_needed(**kwargs) -> dict:
         return {"ok": False, "error": str(e)}
 
 
+def _ram_stage_persist_path() -> Path | None:
+    """Durable prefs beside vault settings when unlocked; else None (RUN only)."""
+    d = vault_settings_dir()
+    return (d / "ram-stage.json") if d is not None else None
+
+
+def _sync_ram_stage_prefs_from_vault() -> None:
+    """Copy vault ram-stage.json into /run so stickllm_stage sees the opt-in flag."""
+    persist = _ram_stage_persist_path()
+    if persist is None or not persist.is_file():
+        return
+    sm = _stage_mod()
+    if sm is None or not hasattr(sm, "set_ram_cache_enabled"):
+        return
+    try:
+        doc = read_json(persist)
+        sm.set_ram_cache_enabled(bool(doc.get("enabled")), persist_path=None)
+    except Exception:
+        pass
+
+
+def ram_stage_prefs_get() -> dict:
+    """ISS-094: Models settings — RAM download + cache Load opt-in (default off)."""
+    _sync_ram_stage_prefs_from_vault()
+    sm = _stage_mod()
+    if sm is None:
+        return {
+            "ok": True,
+            "enabled": False,
+            "staged_bytes": 0,
+            "active_names": [],
+            "active_loaded_from_ram": False,
+            "note": "stage helper missing",
+        }
+    if hasattr(sm, "ram_cache_status"):
+        try:
+            return sm.ram_cache_status()
+        except Exception as e:
+            return {"ok": False, "error": str(e), "enabled": False}
+    return {"ok": True, "enabled": False}
+
+
+def ram_stage_prefs_set(params: dict | None = None) -> dict:
+    params = params or {}
+    enabled = bool(params.get("enabled"))
+    sm = _stage_mod()
+    if sm is None or not hasattr(sm, "set_ram_cache_enabled"):
+        return {"ok": False, "error": "stage helper missing"}
+    try:
+        out = sm.set_ram_cache_enabled(enabled, persist_path=_ram_stage_persist_path())
+        out["saved_in"] = "vault" if vault_settings_dir() is not None else "session"
+        return out
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def ram_stage_clear(params: dict | None = None) -> dict:
+    """ISS-094: Clear unused RAM model cache; keep actively loaded staged file unless force."""
+    params = params or {}
+    force_active = bool(params.get("force_active") or params.get("force"))
+    sm = _stage_mod()
+    if sm is None:
+        return {"ok": True, "freed_bytes": 0, "removed": [], "reason": "no-helper"}
+    try:
+        if hasattr(sm, "clear_ram_cache"):
+            return sm.clear_ram_cache(force_active=force_active)
+        if hasattr(sm, "free_stage"):
+            keep = set()
+            if not force_active and hasattr(sm, "active_stage_keep_names"):
+                keep = set(sm.active_stage_keep_names() or ())
+            return sm.free_stage(
+                keep=keep,
+                reason="clear-all" if force_active else "clear-unused",
+            )
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "freed_bytes": 0, "removed": []}
+
+
 # After a successful download, stage into RAM in the background — downloading
 # usually means the user is about to Load. Freed again on Unload / low RAM.
 _STAGED_AFTER_DL: set[str] = set()
@@ -3323,6 +4160,18 @@ _STAGE_DL_LOCK = threading.Lock()
 def maybe_stage_after_download(path: str | Path) -> None:
     p = Path(str(path or ""))
     if not p.is_file():
+        return
+    # ISS-094: do not background USB→RAM stage when opt-in is off.
+    sm0 = _stage_mod()
+    if sm0 is not None and hasattr(sm0, "ram_cache_enabled") and not sm0.ram_cache_enabled():
+        # Still persist if the download itself already landed in tmpfs (legacy/opt-in job).
+        if hasattr(sm0, "_path_is_staged") and sm0._path_is_staged(p):
+            usb = vault_download_models_dir() or get_preferred_models_dir()
+            if usb is not None and hasattr(sm0, "persist_staged_to_usb"):
+                try:
+                    sm0.persist_staged_to_usb(p, Path(usb))
+                except Exception:
+                    pass
         return
     key = str(p.resolve()) if p.exists() else str(p)
     with _STAGE_DL_LOCK:
@@ -3647,14 +4496,16 @@ def experimental_engine_download(params: dict | None = None) -> dict:
     engine = str(params.get("engine") or "").strip().lower()
     if engine in ("ninfer", "ninfer_all"):
         engine = "ninfer-all"
+    if engine in ("llama", "llamacpp", "llama-cpp"):
+        engine = "llama.cpp"
     # Allow future engine ids through to the helper; known ones are validated there.
     if not engine:
         return {"ok": False, "error": "engine required"}
-    if engine not in ("strata", "ninfer-all"):
+    if engine not in ("strata", "ninfer-all", "llama.cpp"):
         return {
             "ok": False,
             "error": f"unknown engine {engine!r}",
-            "hint": "Supported now: strata, ninfer-all. Progress UI is shared for future engines.",
+            "hint": "Supported now: strata, ninfer-all, llama.cpp. Progress UI is shared for future engines.",
         }
     bin_path = Path("/usr/local/bin/stickllm-experimental-engine")
     if not bin_path.is_file():
@@ -3688,6 +4539,14 @@ def experimental_engine_download(params: dict | None = None) -> dict:
             cuda = "cuda12"
     if cuda:
         cmd.extend(["--cuda", cuda])
+    if engine == "llama.cpp":
+        backends = params.get("backends")
+        if not isinstance(backends, (list, tuple)) or not backends:
+            primary = detect_backend()
+            backends = [primary] + (["cpu"] if primary != "cpu" else [])
+        cmd.extend(["--backend", ",".join(str(b) for b in backends)])
+        if params.get("restart_llama", True):
+            cmd.append("--restart-llama")
 
     # Synchronous path for lab verify / dry tooling.
     if params.get("wait"):
@@ -3902,6 +4761,8 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
                 env_gguf_bak.replace(env_path)
             except OSError:
                 pass
+        sh(["systemctl", "stop", "stickllm-strata-openai.service"], timeout=30)
+        sh(["systemctl", "reset-failed", "stickllm-strata-openai.service"], timeout=15)
         sh(["systemctl", "stop", "stickllm-exp-engine.service"], timeout=60)
         sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
         # Resume llama only when a model is already selected.
@@ -3976,12 +4837,17 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
             "Set default → llama.cpp to restore."
         )
     else:
-        model_dir = str(getattr(mod, "STRATA_DATA_DIR", Path("/mnt/stickllm-data/experimental/strata")))
+        pref = vault_download_models_dir() or get_preferred_models_dir()
+        if pref is not None:
+            model_dir = str(Path(pref) / "strata")
+        else:
+            model_dir = str(getattr(mod, "STRATA_DATA_DIR", Path("/mnt/stickllm-data/experimental/strata")))
         Path(model_dir).mkdir(parents=True, exist_ok=True)
         note = (
-            "Strata is now StickLLM default on :8080. May use a local GGUF or download "
-            "a Strata model on first start. Driver <580 uses the CUDA 12 engine pack. "
-            "Set default → llama.cpp restores llama-server."
+            "Strata is now StickLLM default on :8080. CUDA engine pack is registered "
+            "for this PC. Open Models to download and load a Strata model "
+            "(Inkling-2-Mini, Ornith, Qwen3.6, …) — StickLLM bridges OpenAI onto "
+            ":8080 for chat and Agent Zero."
         )
 
     doc = mod.write_active_engine(
@@ -3996,14 +4862,14 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
         }
     )
 
-    # Park GGUF model.env when switching to NInfer without a selected profile so
-    # tray/health stop saying "loading Qwen2.5…" during engine activate / downloads.
+    # Park GGUF model.env when switching to NInfer or Strata without a selected
+    # model so tray/health stop saying "loading <old GGUF>…".
     env_path = RUN / "model.env"
     env_gguf_bak = RUN / "model.env.gguf-prev"
-    if engine == "ninfer-all" and not model_key and env_path.is_file():
+    if engine in ("ninfer-all", "strata") and not model_key and env_path.is_file():
         try:
             text = env_path.read_text(encoding="utf-8", errors="replace")
-            if ".gguf" in text.lower() or "qwen2.5" in text.lower():
+            if ".gguf" in text.lower() or "qwen2.5" in text.lower() or "stickllm_engine=" not in text.lower():
                 try:
                     env_gguf_bak.unlink(missing_ok=True)
                 except TypeError:
@@ -4012,6 +4878,14 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
                 env_path.replace(env_gguf_bak)
         except OSError:
             pass
+    if engine in ("ninfer-all", "strata"):
+        for stale_name in ("llama-fit.json", "llama-plan.env", "llama-fail.txt"):
+            try:
+                sf = RUN / stale_name
+                if sf.is_file():
+                    sf.unlink()
+            except OSError:
+                pass
 
     # Free GPU from llama.cpp, then start Experimental engine on the same port.
     sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
@@ -4025,6 +4899,17 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
         st = sh(["systemctl", "is-active", "stickllm-exp-engine.service"], timeout=15)
         active = ((st.get("stdout") or "") if isinstance(st, dict) else "").strip()
         started = active in ("active", "activating")
+    if engine == "strata":
+        sh(["systemctl", "reset-failed", "stickllm-strata-openai.service"], timeout=15)
+        sh(["systemctl", "restart", "stickllm-strata-openai.service"], timeout=30)
+        # Point Strata's download directory at StickLLM's preferred models drive
+        # once the host (:47831) responds.
+        if hasattr(mod, "strata_set_download_dir"):
+            for _ in range(8):
+                if mod.strata_host_native(timeout=1.5) is not None:
+                    mod.strata_set_download_dir(model_dir, timeout=5.0)
+                    break
+                time.sleep(0.75)
     return {
         "ok": True,
         "engine": engine,
@@ -4041,6 +4926,209 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
         "detail": doc,
         "extract": ready,
     }
+
+
+def _experimental_engine_id(mod, raw: str) -> str:
+    engine = mod.normalize_engine_id(str(raw or "").strip())
+    if engine in ("", "llama.cpp"):
+        return ""
+    if any(ch in engine for ch in ("/", "\\", "..")):
+        return ""
+    return engine
+
+
+def experimental_engine_delete(params: dict | None = None) -> dict:
+    """Remove an installed Experimental engine after the user types DELETE_ENGINE.
+
+    If that engine is active, StickLLM switches back to llama.cpp first.
+    Downloaded models stay in the models folder.
+    """
+    params = params or {}
+    phrase = str(params.get("confirm") or params.get("phrase") or "").strip()
+    if phrase != "DELETE_ENGINE":
+        return {
+            "ok": False,
+            "error": "type DELETE_ENGINE to confirm",
+            "need_confirm": True,
+            "hint": "The warning box must contain DELETE_ENGINE",
+        }
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    engine = _experimental_engine_id(mod, str(params.get("engine") or ""))
+    if not engine:
+        return {"ok": False, "error": "engine required", "hint": "llama.cpp cannot be deleted"}
+    try:
+        installed = mod.scan_installed_engines() or {}
+    except Exception:
+        installed = {}
+    info = installed.get(engine) if isinstance(installed, dict) else None
+    if not info:
+        return {"ok": False, "error": "engine not installed", "engine": engine}
+    try:
+        active = mod.read_active_engine() or {}
+    except Exception:
+        active = {}
+    if str(active.get("engine") or "") == engine:
+        restored = experimental_engine_set_default({"engine": "llama.cpp", "confirmed": True})
+        if not isinstance(restored, dict) or restored.get("ok") is False:
+            return {
+                "ok": False,
+                "error": (restored or {}).get("error") or "could not switch back to llama.cpp",
+                "engine": engine,
+                "hint": "Stop the engine, then delete again.",
+            }
+    root = Path(getattr(mod, "ENGINES_ROOT", "/var/lib/stickllm/experimental/engines"))
+    dest = (root / engine).resolve()
+    base = root.resolve()
+    if dest.parent != base:
+        return {"ok": False, "error": "refusing to delete outside the engines folder", "engine": engine}
+    if not dest.is_dir():
+        return {"ok": False, "error": "engine folder missing", "engine": engine, "dest": str(dest)}
+    try:
+        shutil.rmtree(dest)
+    except OSError as exc:
+        return {"ok": False, "error": f"delete failed: {exc}", "engine": engine, "dest": str(dest)}
+    return {
+        "ok": True,
+        "engine": engine,
+        "removed": str(dest),
+        "active_engine": "llama.cpp",
+        "note": f"Deleted {engine}. Chat uses llama.cpp. Downloaded models were kept.",
+    }
+
+
+def _llama_cpp_latest(mod) -> tuple[dict, str, str]:
+    """(release, latest tag, published date); refreshes the /run cache."""
+    rel = mod.fetch_github_latest(mod.LLAMA_CPP_API)
+    latest = mod.normalize_llama_tag(str(rel.get("tag_name") or "")) or str(rel.get("tag_name") or "")
+    published = str(rel.get("published_at") or "")[:10]
+    mod.write_llama_latest_cache(latest, str(rel.get("html_url") or ""), published=published)
+    return rel, latest, published
+
+
+def experimental_llama_cpp_check(params: dict | None = None) -> dict:
+    """Latest upstream llama.cpp release vs the running build (no download)."""
+    mod = _experimental_mod()
+    if mod is None or not hasattr(mod, "llama_cpp_snapshot"):
+        return {"ok": False, "error": "experimental lib missing"}
+    try:
+        _llama_cpp_latest(mod)
+    except Exception as exc:
+        snap = mod.llama_cpp_snapshot()
+        return {"ok": False, "error": f"could not check latest version: {exc}", "llama_cpp": snap}
+    return {"ok": True, "llama_cpp": mod.llama_cpp_snapshot()}
+
+
+def experimental_llama_cpp_update(params: dict | None = None) -> dict:
+    """Download the newest llama.cpp Linux release, probe it, then switch the service to it.
+
+    The baked build stays on the ISO; deleting llama-engine.env rolls back. No
+    delete action exists for llama.cpp.
+    """
+    params = params or {}
+    mod = _experimental_mod()
+    if mod is None or not hasattr(mod, "llama_cpp_snapshot"):
+        return {"ok": False, "error": "experimental lib missing"}
+    try:
+        _rel, latest, published = _llama_cpp_latest(mod)
+    except Exception as exc:
+        return {"ok": False, "error": f"could not check latest version: {exc}", "engine": "llama.cpp"}
+    current = mod.llama_cpp_current_tag()
+    if latest and mod.llama_tag_number(latest) <= mod.llama_tag_number(current):
+        return {
+            "ok": True,
+            "up_to_date": True,
+            "engine": "llama.cpp",
+            "tag": current,
+            "latest": latest,
+            "llama_cpp": mod.llama_cpp_snapshot(),
+            "note": f"llama.cpp is already {current} (latest {latest})",
+        }
+    started = experimental_engine_download(
+        {
+            "engine": "llama.cpp",
+            "confirmed": True,
+            "backends": params.get("backends"),
+            "restart_llama": params.get("restart_llama", True),
+        }
+    )
+    if isinstance(started, dict):
+        started["latest"] = latest
+        started["previous"] = current
+        started["llama_cpp"] = mod.llama_cpp_snapshot()
+        if started.get("ok") and not started.get("already_running"):
+            started["note"] = (
+                f"Updating llama.cpp from {current} to {latest}"
+                + (f" (published {published})" if published else "")
+                + " — stickllm-llama restarts when the install is verified"
+            )
+        return started
+    return {"ok": False, "error": "update did not start", "engine": "llama.cpp", "latest": latest}
+
+
+def experimental_engine_update(params: dict | None = None) -> dict:
+    """Check GitHub releases/latest and download when the installed tag differs."""
+    params = params or {}
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    if mod.normalize_engine_id(str(params.get("engine") or "")) == "llama.cpp":
+        return experimental_llama_cpp_update(params)
+    engine = _experimental_engine_id(mod, str(params.get("engine") or ""))
+    if not engine:
+        return {"ok": False, "error": "engine required"}
+    try:
+        api = mod.engine_api_for(engine)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+            "engine": engine,
+            "hint": "This engine has no update feed yet.",
+        }
+    try:
+        rel = mod.fetch_github_latest(api)
+    except Exception as exc:
+        return {"ok": False, "error": f"could not check latest version: {exc}", "engine": engine}
+    latest = str(rel.get("tag_name") or "").strip()
+    try:
+        installed = mod.scan_installed_engines() or {}
+    except Exception:
+        installed = {}
+    info = installed.get(engine) if isinstance(installed, dict) else None
+    if not info:
+        return {
+            "ok": False,
+            "error": "engine not installed",
+            "engine": engine,
+            "latest": latest,
+            "hint": "Download the engine first, then Update.",
+        }
+    current = str(info.get("tag") or "").strip()
+
+    def _tag(value: str) -> str:
+        return value.strip().lstrip("vV")
+
+    if latest and _tag(current) == _tag(latest):
+        return {
+            "ok": True,
+            "up_to_date": True,
+            "engine": engine,
+            "tag": current,
+            "latest": latest,
+            "note": f"{engine} is already {latest or current}",
+        }
+    started = experimental_engine_download({"engine": engine, "confirmed": True})
+    if isinstance(started, dict):
+        started["latest"] = latest
+        started["previous"] = current
+        if started.get("ok"):
+            started["note"] = (
+                f"Updating {engine} from {current or 'installed'} to {latest or 'latest'}"
+            )
+        return started
+    return {"ok": False, "error": "update did not start", "engine": engine, "latest": latest}
 
 
 def experimental_ninfer_model_download(params: dict | None = None) -> dict:
@@ -4131,6 +5219,7 @@ def experimental_ninfer_model_download(params: dict | None = None) -> dict:
     except OSError:
         existing_partial = 0
     sm = _stage_mod()
+    _sync_ram_stage_prefs_from_vault()
     if existing_partial >= 256 * 1024 * 1024:
         land = "usb-only"
         land_note = f"keep USB partial ({existing_partial} bytes) — do not restart into RAM"
@@ -4141,7 +5230,11 @@ def experimental_ninfer_model_download(params: dict | None = None) -> dict:
             model_dir = Path(ram_dir)
             model_dir.mkdir(parents=True, exist_ok=True)
             land = "ram+usb"
-    # ISS-071: soft-lock + fallocate reserve for ram+usb landing.
+    # ISS-071: soft-lock for ram+usb landing.
+    # Do NOT fallocate a StickLLM-named ``{id}.ninfer.partial`` here (ISS-086).
+    # NInfer's download-model.sh writes its own artifact name (e.g. qwen3_6_27b.ninfer);
+    # a pre-sized stub is a second full-size file → progress sums to ~2×, tmpfs ENOSPC
+    # around 32 GiB of a ~16 GiB pack, and the USB drain may copy the empty stub first.
     if land == "ram+usb" and sm is not None:
         if hasattr(sm, "acquire_ram_busy"):
             got, why = sm.acquire_ram_busy(f"ram+usb-download:{mid}", owner=f"ninfer-dl:{mid}")
@@ -4149,13 +5242,15 @@ def experimental_ninfer_model_download(params: dict | None = None) -> dict:
                 land = "usb-only"
                 model_dir = usb_dir
                 land_note = f"ram-busy-fallback:{why}"
-            elif hasattr(sm, "reserve_stage_file") and need > 0:
-                # Reserve expected bytes under a stable partial name (download grows into it).
-                reserve_path = Path(model_dir) / f"{mid.replace('/', '_')}.ninfer.partial"
-                try:
-                    sm.reserve_stage_file(reserve_path, need)
-                except Exception:
-                    pass
+        # Drop leftover StickLLM reserve stubs from a prior broken attempt so they
+        # cannot inflate progress or win drain pick_src (largest file).
+        try:
+            stub = Path(model_dir) / f"{mid.replace('/', '_')}.ninfer.partial"
+            if stub.is_file() and stub.name.lower().endswith(".ninfer.partial"):
+                # Only remove if it looks like our id stub (exact name), not NInfer's own partial.
+                stub.unlink(missing_ok=True)
+        except OSError:
+            pass
     log = Path("/run/stickllm/ninfer-model-download.log")
     state = Path("/run/stickllm/ninfer-model-download.json")
     try:
@@ -4422,18 +5517,32 @@ def ninfer_download_progress() -> dict:
                 name = str(e.get("name") or mid)
                 break
     expect = int(expect_gb * (1024**3))
+    # ISS-086: take the largest matching artifact, never sum. A fallocate stub
+    # plus the real NInfer write used to report ~32 GiB of a ~16 GiB pack.
     done = 0
     if model_dir.is_dir():
         try:
+            mid_key = mid.lower().replace(".", "").replace("-", "").replace("_", "")
             for p in model_dir.iterdir():
                 if not p.is_file():
                     continue
                 n = p.name.lower()
-                if n.endswith(".ninfer") or n.endswith(".partial") or ".ninfer." in n or n.endswith(".tmp"):
-                    try:
-                        done += p.stat().st_size
-                    except OSError:
-                        pass
+                if not (
+                    n.endswith(".ninfer")
+                    or n.endswith(".partial")
+                    or ".ninfer." in n
+                    or n.endswith(".tmp")
+                    or n.endswith(".part")
+                ):
+                    continue
+                # Prefer files that look like this profile; still allow a sole artifact.
+                nk = n.replace(".", "").replace("-", "").replace("_", "")
+                if mid_key and mid_key[:6] not in nk and "qwen" not in nk and mid.lower() not in n:
+                    continue
+                try:
+                    done = max(done, int(p.stat().st_size))
+                except OSError:
+                    pass
         except OSError:
             pass
     # Parse last % from NInfer log if present.
@@ -4449,13 +5558,24 @@ def ninfer_download_progress() -> dict:
         pct = 100.0
         done = max(done, expect)
     elif pct_log is not None:
+        # Prefer byte progress when we have a real growing file; log % can sit at 99
+        # while a second stub still makes bytes look finished.
         pct = max(0.0, min(99.0, pct_log))
+        if expect > 0 and done > 0:
+            pct_bytes = max(1.0, min(99.0, 100.0 * done / max(expect, done)))
+            # When bytes already exceed catalog expect (under-sized pin), use bytes/max.
+            if done > expect:
+                pct = pct_bytes
+            else:
+                pct = max(pct, min(pct_bytes, 99.0)) if done < expect * 0.95 else pct_bytes
     elif expect > 0 and done > 0:
-        pct = max(1.0, min(99.0, 100.0 * done / expect))
+        pct = max(1.0, min(99.0, 100.0 * done / max(expect, done)))
     elif st == "downloading" or running:
         pct = 2.0
     else:
         pct = 0.0
+    # bytes_total must never be smaller than bytes_done (UI "32GB of 16GB").
+    total_show = max(expect, done) if done > 0 else expect
     note = "NInfer profile (same Downloads queue as GGUF)"
     out_state = st
     # ISS-073: async drain may be Saving to USB while HF→RAM still runs.
@@ -4507,7 +5627,7 @@ def ninfer_download_progress() -> dict:
         except OSError:
             usb_done = 0
         if expect > 0 and usb_done > 0:
-            pct = max(1.0, min(99.0, 100.0 * usb_done / expect))
+            pct = max(1.0, min(99.0, 100.0 * usb_done / max(expect, usb_done)))
         done = usb_done
         note = "Saving to USB (download already in RAM) — Load works now"
     elif st == "done":
@@ -4516,18 +5636,21 @@ def ninfer_download_progress() -> dict:
         note = "Stopped — Resume keeps the partial download"
     if (st == "downloading" or running) and st not in ("done", "paused", "failed"):
         out_state = "downloading"
+    total_show = max(expect, done) if done > 0 else expect
     return {
         "id": mid,
         "name": name,
         "state": out_state,
         "percent": round(pct, 1),
         "bytes_done": done,
-        "bytes_total": expect,
-        "bytes": expect,
+        "bytes_total": total_show,
+        "bytes": total_show,
         "engine": "ninfer-all",
         "format": "ninfer",
         "note": note,
         "model_dir": str(model_dir) if model_dir else "",
+        "land": str(raw.get("land") or ""),
+        "land_note": str(raw.get("land_note") or ""),
         "queueable": True,
         "paused": st == "paused",
     }
@@ -4541,13 +5664,19 @@ def _ninfer_usb_persist_busy() -> tuple[bool, str]:
         prog = {}
     if str(prog.get("state") or "") == "persisting":
         return True, "USB persist still running — wait until Saving to USB finishes before Load"
-    # ISS-073 async drain still copying.
+    # ISS-073 async drain still copying. ISS-090: reclaim orphan draining first.
     sm = _stage_mod()
     try:
-        if sm is not None and hasattr(sm, "usb_drain_status"):
-            dr = sm.usb_drain_status() or {}
-            if str(dr.get("state") or "") in ("starting", "draining"):
-                return True, "USB persist still running — wait until Saving to USB finishes before Load"
+        if sm is not None:
+            if hasattr(sm, "reclaim_stale_usb_drain"):
+                try:
+                    sm.reclaim_stale_usb_drain()
+                except Exception:
+                    pass
+            if hasattr(sm, "usb_drain_status"):
+                dr = sm.usb_drain_status() or {}
+                if str(dr.get("state") or "") in ("starting", "draining"):
+                    return True, "USB persist still running — wait until Saving to USB finishes before Load"
     except Exception:
         pass
     # Wrapper alive + partial under usb_dir even if state file already says done.
@@ -4623,6 +5752,61 @@ def _ninfer_resolve_ram_artifact(art: Path) -> tuple[Path, bool]:
     return Path(art), already_ram
 
 
+def _ninfer_vram_estimate_gb(file_bytes: int, ctx_size: int) -> float:
+    """ISS-082 / TU3: NInfer VRAM estimate (pack + KV), not dense GGUF math.
+
+    Calibrated to lab qwen36-27b @ 96K ≈ 22.5 GB on a 24 GB 3090.
+    """
+    pack_gb = max(1.0, (max(int(file_bytes), 1) / (1024**3)) * 1.05)
+    kv_gb = max(0.5, (max(int(ctx_size), LLAMA_CTX_FLOOR) / 32768.0) * 1.8)
+    return pack_gb + kv_gb + 0.5
+
+
+def _ninfer_vram_ceiling_warn(art: Path, ctx_size: int) -> dict:
+    """TU3: optional warn when requested ctx is near / over GPU VRAM capacity.
+
+    Host MemAvailable can still pass 128K while a 3090/27B Load fails on VRAM.
+    Never refuse here — only surface an honest Advanced warning.
+    """
+    try:
+        file_bytes = int(art.stat().st_size) if art.is_file() else 0
+    except OSError:
+        file_bytes = 0
+    need_gb = _ninfer_vram_estimate_gb(file_bytes, ctx_size)
+    try:
+        vram_gb = float(detect_vram_gb() or 0.0)
+    except Exception:
+        vram_gb = 0.0
+    ctx_i = int(ctx_size)
+    if ctx_i >= 1024 and ctx_i % 1024 == 0:
+        ctx_label = f"{ctx_i // 1024}K"
+    else:
+        ctx_label = str(ctx_i)
+    out = {
+        "vram_gb": vram_gb,
+        "need_gb": round(need_gb, 2),
+        "ctx_size": ctx_i,
+        "warn": False,
+        "message": "",
+    }
+    if vram_gb <= 0.5:
+        return out
+    # Warn when estimate exceeds ~92% of VRAM (near ceiling) or goes over.
+    if need_gb >= vram_gb * 0.92:
+        out["warn"] = True
+        over = need_gb > vram_gb
+        out["message"] = (
+            f"Context {ctx_label} looks tight for this GPU "
+            f"(~{need_gb:.1f} GiB estimated vs {vram_gb:.0f} GiB VRAM). "
+            + (
+                "Load may fail even when free RAM looks fine — try 96K or 64K."
+                if over
+                else "Host RAM can still pass while VRAM is near full — lower Context if Load fails."
+            )
+        )
+    return out
+
+
 def _ninfer_load_ram_guard(art: Path, ctx_size: int) -> tuple[bool, str, dict]:
     """ISS-072/071 minimum: refuse Load when MemAvailable cannot cover KV + headroom.
 
@@ -4663,6 +5847,7 @@ def _ninfer_load_ram_guard(art: Path, ctx_size: int) -> tuple[bool, str, dict]:
         "art": str(art),
         "ctx_size": int(ctx_size),
     }
+    info["vram"] = _ninfer_vram_ceiling_warn(Path(art), int(ctx_size))
     if avail > 0 and avail < need:
         need_gb = need / (1024**3)
         avail_gb = avail / (1024**3)
@@ -4685,6 +5870,505 @@ def _ninfer_load_ram_guard(art: Path, ctx_size: int) -> tuple[bool, str, dict]:
             info,
         )
     return True, "", info
+
+
+def _strata_models_dir(mod, doc: dict | None = None) -> str:
+    """Pick a spacious disk directory for Strata downloads (never /root tmpfs)."""
+    pref = vault_download_models_dir() or get_preferred_models_dir()
+    if pref is not None:
+        mdir = Path(pref) / "strata"
+    elif isinstance(doc, dict) and doc.get("model_dir"):
+        mdir = Path(str(doc.get("model_dir")))
+    else:
+        mdir = Path(str(getattr(mod, "STRATA_DATA_DIR", "/mnt/stickllm-data/experimental/strata")))
+    try:
+        mdir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return str(mdir)
+
+
+def _strata_ensure_host(mod, wait_s: float = 8.0) -> dict | None:
+    """Ensure Strata local control host (:47831) + :8080 bridge are running."""
+    nat = mod.strata_host_native(timeout=2.0) if hasattr(mod, "strata_host_native") else None
+    if isinstance(nat, dict):
+        # Ensure :8080 bridge is active without disturbing the host.
+        st = sh(["systemctl", "is-active", "stickllm-strata-openai.service"], timeout=10)
+        if ((st.get("stdout") or "") if isinstance(st, dict) else "").strip() != "active":
+            sh(["systemctl", "start", "stickllm-strata-openai.service"], timeout=20)
+        return nat
+    sh(["systemctl", "start", "stickllm-exp-engine.service"], timeout=30)
+    sh(["systemctl", "start", "stickllm-strata-openai.service"], timeout=20)
+    deadline = time.time() + max(1.0, float(wait_s))
+    while time.time() < deadline:
+        nat = mod.strata_host_native(timeout=2.0)
+        if isinstance(nat, dict):
+            return nat
+        time.sleep(0.5)
+    return None
+
+
+def _strata_sync_download_dir(mod, nat: dict | None, doc: dict | None = None) -> str:
+    """Point Strata's downloadDirectory off /root tmpfs onto StickLLM's models drive."""
+    mdir = _strata_models_dir(mod, doc)
+    cur = str((nat or {}).get("downloadDirectory") or "").strip()
+    if (not cur or cur.startswith("/root/")) and mdir and hasattr(mod, "strata_set_download_dir"):
+        res = mod.strata_set_download_dir(mdir, timeout=5.0)
+        if isinstance(res, dict) and res.get("ok"):
+            return mdir
+    return cur or mdir
+
+
+def experimental_strata_model_download(params: dict | None = None) -> dict:
+    """ISS-092: Models › Download under Strata via Strata local host (:47831)."""
+    params = params or {}
+    mid = str(params.get("id") or "").strip()
+    fam = str(params.get("family") or "").strip()
+    quant = str(params.get("model") or params.get("quant") or "").strip()
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    doc = mod.read_active_engine() or {}
+    if str(doc.get("engine") or "") != "strata":
+        return {
+            "ok": False,
+            "error": "Strata is not the active engine",
+            "hint": "Settings → Experimental → Set default (Strata) first.",
+        }
+    nat = _strata_ensure_host(mod, wait_s=8.0)
+    if not isinstance(nat, dict):
+        return {
+            "ok": False,
+            "error": "Strata host (:47831) is not responding",
+            "hint": "Wait a few seconds or re-apply Settings → Experimental → Set default (Strata).",
+        }
+    # Resolve (family, quant, display) from live Strata catalog (fallback static catalog).
+    display = str(params.get("name") or mid or "").strip()
+    if not (fam and quant):
+        for fobj in ((nat.get("catalog") or {}).get("families") or []):
+            if not isinstance(fobj, dict):
+                continue
+            fname = str(fobj.get("family") or "")
+            ftitle = str(fobj.get("title") or fname)
+            for s in (fobj.get("sizes") or []):
+                if not isinstance(s, dict):
+                    continue
+                sid = str(s.get("id") or "")
+                smod = str(s.get("model") or "")
+                if mid and (sid == mid or sid.lower() == mid.lower()):
+                    fam = fname
+                    quant = smod
+                    display = display or f"{ftitle} ({smod})"
+                    break
+            if fam and quant:
+                break
+    if not (fam and quant):
+        for e in list(getattr(mod, "STRATA_MODEL_CATALOG", []) or []):
+            if str(e.get("id") or "") == mid:
+                fam = str(e.get("family") or "")
+                quant = str(e.get("model") or "")
+                display = display or str(e.get("name") or mid)
+                break
+    if not (fam and quant):
+        return {"ok": False, "error": f"unknown Strata model: {mid or '(empty)'}"}
+    # Strata's installer unloads every loaded model before setup. Inkling needs
+    # a separate engine the update feed does not have, so refuse before that
+    # unload (ISS-108). The model that is already on the GPU stays loaded.
+    shape = mod.strata_shape_for_family(fam) if hasattr(mod, "strata_shape_for_family") else ""
+    if shape and not mod.strata_shape_engine_installed(shape):
+        held = ""
+        for inst in nat.get("instances") or []:
+            if not isinstance(inst, dict):
+                continue
+            if str(inst.get("status") or "").lower() in ("ready", "loading", "starting"):
+                held = str(inst.get("label") or inst.get("model") or "").strip()
+                break
+        title = display if display and display != mid else (
+            "Inkling-2-Mini" if shape == "inkling2" else (fam or "This model")
+        )
+        extra = f" {held} stays loaded." if held else ""
+        return {
+            "ok": False,
+            "error": (
+                f"{title} needs its own engine. The update feed has no engine for it "
+                f"on this computer, so the download was not started.{extra} "
+                "Nothing was downloaded."
+            ),
+            "engine_missing": True,
+            "family": fam,
+            "shape": shape,
+            "kept_model": held,
+        }
+    try:
+        ctx_size = int(params.get("ctx_size") or params.get("ctx") or 32768)
+    except (TypeError, ValueError):
+        ctx_size = 32768
+    if ctx_size < 4096:
+        ctx_size = 32768
+    mdir = _strata_sync_download_dir(mod, nat, doc)
+    if mdir and mdir != doc.get("model_dir"):
+        doc["model_dir"] = mdir
+        try:
+            mod.write_active_engine(doc)
+        except Exception:
+            pass
+    res = mod.strata_host_request(
+        "POST",
+        "/api/native/operations",
+        {
+            "kind": "install",
+            "args": {
+                "family": fam,
+                "model": quant,
+                "context": ctx_size,
+                "loadAfter": False,
+            },
+        },
+        timeout=20.0,
+    )
+    if not isinstance(res, dict) or not res.get("ok"):
+        err = (res.get("error") if isinstance(res, dict) else "") or "Strata host request failed"
+        return {"ok": False, "error": str(err)}
+    resp = res.get("data") if isinstance(res.get("data"), dict) else {}
+    job = resp.get("job") if isinstance(resp.get("job"), dict) else resp
+    job_id = str((job or {}).get("id") or "")
+    return {
+        "ok": True,
+        "id": mid or f"{fam}-{quant.lower()}",
+        "name": display or mid,
+        "family": fam,
+        "model": quant,
+        "job_id": job_id,
+        "model_dir": mdir,
+        "engine": "strata",
+        "note": f"Downloading {display or mid} into {mdir} — progress in Models / Downloads queue.",
+    }
+
+
+def experimental_strata_download_cancel(params: dict | None = None) -> dict:
+    """Cancel an in-progress Strata install/load job on :47831."""
+    params = params or {}
+    job_id = str(params.get("job_id") or "").strip()
+    mid = str(params.get("id") or "").strip()
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    nat = mod.strata_host_native(timeout=3.0) if hasattr(mod, "strata_host_native") else None
+    if not job_id and isinstance(nat, dict):
+        for j in reversed(nat.get("jobs") or []):
+            if not isinstance(j, dict) or j.get("state") != "running":
+                continue
+            if not mid:
+                job_id = str(j.get("id") or "")
+                break
+            jfam = str(j.get("family") or "").lower()
+            jmod = str(j.get("model") or "").lower()
+            if mid.lower() in (jmod, f"{jfam}-{jmod}") or (jfam and jfam in mid.lower()):
+                job_id = str(j.get("id") or "")
+                break
+    if not job_id:
+        return {"ok": False, "error": "no active Strata download job found"}
+    res = mod.strata_host_request(
+        "POST", f"/api/native/operations/{job_id}/cancel", {}, timeout=15.0
+    )
+    if not isinstance(res, dict) or not res.get("ok"):
+        err = (res.get("error") if isinstance(res, dict) else "") or "Strata host request failed"
+        return {"ok": False, "error": str(err)}
+    return {"ok": True, "job_id": job_id, "note": "Cancelled Strata download."}
+
+
+def experimental_strata_model_delete(params: dict | None = None) -> dict:
+    """ISS-092: Delete an installed Strata model via Strata local host (:47831)."""
+    params = params or {}
+    mid = str(params.get("id") or params.get("model") or "").strip()
+    if not mid:
+        return {"ok": False, "error": "id required"}
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    nat = _strata_ensure_host(mod, wait_s=5.0)
+    if not isinstance(nat, dict):
+        return {"ok": False, "error": "Strata host (:47831) is not responding"}
+    # Unload first if currently loaded so file handles & VRAM release cleanly.
+    for inst in nat.get("instances") or []:
+        if not isinstance(inst, dict):
+            continue
+        if str(inst.get("model") or "") == mid:
+            iid = str(inst.get("id") or "").strip()
+            if iid:
+                mod.strata_host_request(
+                    "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                )
+    res = mod.strata_host_request(
+        "POST",
+        "/api/native/operations",
+        {"kind": "remove", "args": {"model": mid}},
+        timeout=30.0,
+    )
+    if not isinstance(res, dict) or not res.get("ok"):
+        err = (res.get("error") if isinstance(res, dict) else "") or "Strata host request failed"
+        return {"ok": False, "error": str(err)}
+    # Clear model.env + active-engine model_key if this was the active model.
+    doc = mod.read_active_engine() or {}
+    if str(doc.get("model_key") or "") == mid:
+        doc["model_key"] = ""
+        doc["model_path"] = ""
+        try:
+            mod.write_active_engine(doc)
+        except Exception:
+            pass
+        try:
+            (RUN / "model.env").unlink()
+        except OSError:
+            pass
+    return {"ok": True, "id": mid, "removed": [mid], "note": f"Removed Strata model {mid}."}
+
+
+def experimental_strata_model_activate(params: dict | None = None) -> dict:
+    """ISS-092: Models › Load under Strata via Strata local control host (:47831).
+
+    Loads an installed Strata model (by id) through POST /api/native/operations
+    without restarting stickllm-exp-engine.service. For a local GGUF path, asks
+    Strata's /api/native/local/preview first so unsupported dense GGUFs return
+    an immediate, clear error instead of hanging.
+    """
+    params = params or {}
+    mid = str(params.get("id") or params.get("model") or "").strip()
+    display = str(params.get("name") or mid or "model").strip() or mid
+    path = split_first_part(str(params.get("path") or params.get("local_path") or ""))
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    doc = mod.read_active_engine() or {}
+    if str(doc.get("engine") or "") != "strata":
+        return {
+            "ok": False,
+            "error": "Strata is not the active engine",
+            "hint": "Settings → Experimental → Set default (Strata) first.",
+        }
+    nat = _strata_ensure_host(mod, wait_s=8.0)
+    if not isinstance(nat, dict):
+        return {
+            "ok": False,
+            "error": "Strata host (:47831) is not responding",
+            "hint": "Wait a few seconds or re-apply Settings → Experimental → Set default (Strata).",
+        }
+    try:
+        ctx_size = int(params.get("ctx_size") or params.get("ctx") or params.get("n_ctx") or 32768)
+    except (TypeError, ValueError):
+        ctx_size = 32768
+    if ctx_size < 4096:
+        ctx_size = 32768
+
+    # Check if mid is an installed Strata model (refresh once to catch new downloads).
+    nat_fresh = mod.strata_host_native(refresh=True, timeout=5.0) or nat
+    installed_models = (nat_fresh.get("installed") or {}).get("models") or []
+    inst_entry = next(
+        (
+            m
+            for m in installed_models
+            if isinstance(m, dict)
+            and (
+                str(m.get("model") or "") == mid
+                or str(m.get("model") or "").lower() == mid.lower()
+            )
+        ),
+        None,
+    )
+
+    if inst_entry is not None:
+        target_id = str(inst_entry.get("model") or mid)
+        display = str(inst_entry.get("display_name") or display or target_id)
+        # Unload any OTHER active Strata instance first so VRAM doesn't OOM.
+        already_ready = False
+        for inst in nat_fresh.get("instances") or []:
+            if not isinstance(inst, dict):
+                continue
+            iid = str(inst.get("id") or "").strip()
+            imod = str(inst.get("model") or "").strip()
+            ist = str(inst.get("status") or "").lower()
+            if imod == target_id and ist == "ready":
+                already_ready = True
+            elif iid and imod != target_id:
+                mod.strata_host_request(
+                    "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                )
+        job_id = ""
+        if not already_ready:
+            res = mod.strata_host_request(
+                "POST",
+                "/api/native/operations",
+                {"kind": "load", "args": {"model": target_id}},
+                timeout=25.0,
+            )
+            if not isinstance(res, dict) or not res.get("ok"):
+                err = (res.get("error") if isinstance(res, dict) else "") or "Strata host request failed"
+                return {"ok": False, "error": str(err)}
+            resp = res.get("data") if isinstance(res.get("data"), dict) else {}
+            job = resp.get("job") if isinstance(resp.get("job"), dict) else resp
+            job_id = str((job or {}).get("id") or "")
+        doc["model_key"] = target_id
+        doc["model_path"] = str(inst_entry.get("configPath") or "")
+        doc["max_context"] = ctx_size
+        doc["model_dir"] = _strata_sync_download_dir(mod, nat_fresh, doc)
+        doc["note"] = (
+            f"Strata serving {display} on :8080."
+            if already_ready
+            else f"Strata loading {display} — StickLLM bridges OpenAI onto :8080 for chat / Agent Zero."
+        )
+        mod.write_active_engine(doc)
+        try:
+            env_txt = (
+                f"STICKLLM_MODEL={doc['model_path'] or target_id}\n"
+                f"STICKLLM_MODEL_ID={target_id}\n"
+                f"STICKLLM_MODEL_NAME={display}\n"
+                f"STICKLLM_ENGINE=strata\n"
+                f"STICKLLM_CTX={ctx_size}\n"
+            )
+            (RUN / "model.env").write_text(env_txt, encoding="utf-8")
+            try:
+                os.chmod(RUN / "model.env", 0o644)
+            except OSError:
+                pass
+        except OSError as e:
+            return {"ok": False, "error": f"cannot write model.env: {e}"}
+        # Make sure the :8080 bridge is running (do NOT restart exp-engine!).
+        st = sh(["systemctl", "is-active", "stickllm-strata-openai.service"], timeout=10)
+        if ((st.get("stdout") or "") if isinstance(st, dict) else "").strip() != "active":
+            sh(["systemctl", "reset-failed", "stickllm-strata-openai.service"], timeout=15)
+            sh(["systemctl", "start", "stickllm-strata-openai.service"], timeout=30)
+        try:
+            subprocess.Popen(
+                ["/usr/local/bin/stickllm-agent", "sync-model", "600", target_id],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            pass
+        healthy = False
+        health_msg = "loading"
+        for _ in range(6):
+            time.sleep(0.5)
+            healthy, health_msg = llama_health_ok()
+            if healthy:
+                break
+        note = (
+            f"Strata serving {display} on :8080."
+            if healthy
+            else f"Strata loading {display} — Agent Zero uses :8080 via the StickLLM bridge."
+        )
+        return {
+            "ok": True,
+            "id": target_id,
+            "model_key": target_id,
+            "name": display,
+            "engine": "strata",
+            "active_engine": "strata",
+            "job_id": job_id,
+            "started": True,
+            "healthy": healthy,
+            "loading": not healthy,
+            "health": health_msg,
+            "ctx_size": ctx_size,
+            "note": note,
+        }
+
+    # Not installed in Strata: check if it's a Strata catalog id (not downloaded yet).
+    for fobj in ((nat_fresh.get("catalog") or {}).get("families") or []):
+        if not isinstance(fobj, dict):
+            continue
+        for s in (fobj.get("sizes") or []):
+            if isinstance(s, dict) and str(s.get("id") or "").lower() == mid.lower():
+                return {
+                    "ok": False,
+                    "error": f"{display or mid} is not downloaded yet",
+                    "hint": "Download it from Models first, then click Load.",
+                }
+
+    # Local GGUF / .strata path fallback: validate with Strata's /api/native/local/preview first.
+    if not path or not Path(path).is_file():
+        try:
+            models = enrich_models()
+            row = next((x for x in models if x.get("id") == mid), None)
+            if row:
+                path = split_first_part(str(row.get("path") or row.get("local_path") or ""))
+                display = str(row.get("name") or display)
+        except Exception:
+            pass
+    if not path or not Path(path).is_file():
+        return {
+            "ok": False,
+            "error": f"{mid or 'model'} is not downloaded yet",
+            "hint": "Download a Strata model from Models first, then Load.",
+        }
+    pres = mod.strata_host_request(
+        "POST", "/api/native/local/preview", {"path": path}, timeout=15.0
+    )
+    preview = pres.get("data") if isinstance(pres, dict) and isinstance(pres.get("data"), dict) else {}
+    usable = bool(isinstance(pres, dict) and pres.get("ok") and preview.get("usable"))
+    if not usable:
+        reason = ""
+        if isinstance(preview, dict):
+            reason = str(
+                preview.get("error")
+                or preview.get("reason")
+                or preview.get("detail")
+                or preview.get("message")
+                or ""
+            ).strip()
+        if not reason and isinstance(pres, dict):
+            reason = str(pres.get("error") or "").strip()
+        return {
+            "ok": False,
+            "error": reason or f"Strata does not support local file {Path(path).name}",
+            "hint": (
+                "Strata supports its native MoE / sparse families (Ornith, Qwen3.6, "
+                "Qwen, …). Download a Strata model from Models, or switch back to "
+                "llama.cpp in Settings → Experimental to load this GGUF."
+            ),
+            "path": path,
+        }
+    p_fam = str(preview.get("family") or "").strip()
+    p_mod = str(preview.get("model") or preview.get("quant") or "").strip()
+    gguf_dir = str(Path(path).parent)
+    res2 = mod.strata_host_request(
+        "POST",
+        "/api/native/operations",
+        {
+            "kind": "install",
+            "args": {
+                "family": p_fam,
+                "model": p_mod,
+                "gguf_dir": gguf_dir,
+                "custom_label": display,
+                "context": ctx_size,
+                "loadAfter": True,
+            },
+        },
+        timeout=25.0,
+    )
+    if not isinstance(res2, dict) or not res2.get("ok"):
+        err = (res2.get("error") if isinstance(res2, dict) else "") or "Strata host request failed"
+        return {"ok": False, "error": str(err)}
+    resp2 = res2.get("data") if isinstance(res2.get("data"), dict) else {}
+    job = resp2.get("job") if isinstance(resp2.get("job"), dict) else resp2
+    return {
+        "ok": True,
+        "id": mid or Path(path).stem,
+        "model_key": mid or Path(path).stem,
+        "name": display,
+        "path": path,
+        "engine": "strata",
+        "active_engine": "strata",
+        "job_id": str((job or {}).get("id") or ""),
+        "started": True,
+        "healthy": False,
+        "loading": True,
+        "health": "loading",
+        "ctx_size": ctx_size,
+        "note": f"Strata registering and loading {display} — Agent Zero uses :8080 via the StickLLM bridge.",
+    }
 
 
 def experimental_ninfer_model_activate(params: dict | None = None) -> dict:
@@ -4729,15 +6413,22 @@ def experimental_ninfer_model_activate(params: dict | None = None) -> dict:
         }
     sm_busy = _stage_mod()
     try:
-        if sm_busy is not None and hasattr(sm_busy, "ram_busy_status"):
-            rb = sm_busy.ram_busy_status() or {}
-            if rb.get("held") and "download" in str(rb.get("reason") or "").lower():
-                return {
-                    "ok": False,
-                    "error": "RAM busy with a download — wait until Saving to USB finishes before Load",
-                    "hint": "Another ram+usb download holds the soft lock (ISS-071).",
-                    "guard": "ram-busy",
-                }
+        if sm_busy is not None:
+            # ISS-089: drop leftover lock when the downloader is already dead.
+            if hasattr(sm_busy, "reclaim_stale_ram_busy"):
+                try:
+                    sm_busy.reclaim_stale_ram_busy()
+                except Exception:
+                    pass
+            if hasattr(sm_busy, "ram_busy_status"):
+                rb = sm_busy.ram_busy_status() or {}
+                if rb.get("held") and "download" in str(rb.get("reason") or "").lower():
+                    return {
+                        "ok": False,
+                        "error": "RAM busy with a download — wait until Saving to USB finishes before Load",
+                        "hint": "Another ram+usb download holds the soft lock (ISS-071).",
+                        "guard": "ram-busy",
+                    }
     except Exception:
         pass
     ok_ram, ram_msg, ram_info = _ninfer_load_ram_guard(Path(art), ctx_size)
@@ -4831,6 +6522,9 @@ def experimental_ninfer_model_activate(params: dict | None = None) -> dict:
             note = f"Not enough RAM to stage — loading {display} from USB on :8080…"
         else:
             note = f"Loading {display} on :8080…"
+    vram_warn = (ram_info or {}).get("vram") if isinstance(ram_info, dict) else None
+    if isinstance(vram_warn, dict) and vram_warn.get("warn") and vram_warn.get("message"):
+        note = f"{note} {vram_warn['message']}".strip()
     return {
         "ok": True,
         "id": mid,
@@ -4854,6 +6548,7 @@ def experimental_ninfer_model_activate(params: dict | None = None) -> dict:
         "health": health_msg,
         "ctx_size": ctx_size,
         "note": note,
+        "vram_warn": vram_warn if isinstance(vram_warn, dict) else None,
     }
 
 
@@ -5267,14 +6962,17 @@ def _drop_finished(items: list[dict]) -> list[dict]:
     prog_id = str(prog.get("id") or "")
     prog_state = str(prog.get("state") or "")
     kept = []
+    changed = False
     for j in items:
         if _job_complete(j):
+            changed = True
             try:
                 maybe_stage_after_download(_final_path(j))
             except Exception:
                 pass
             continue
         if prog_id and _same_job(j, {"id": prog_id, "file": prog.get("file") or ""}) and prog_state == "done":
+            changed = True
             try:
                 maybe_stage_after_download(_final_path(j))
             except Exception:
@@ -5283,7 +6981,10 @@ def _drop_finished(items: list[dict]) -> list[dict]:
         if j.get("state") == "active" and prog_state == "failed" and prog_id and str(j.get("id") or "") == prog_id:
             j["state"] = "failed"
             j["error"] = str(prog.get("note") or "download failed")
+            changed = True
         kept.append(j)
+    if changed:
+        gguf_index_invalidate()
     return kept
 
 
@@ -5455,7 +7156,6 @@ def _mark_active(items: list[dict]) -> None:
 
 
 def _start_download_job(job: dict) -> None:
-    write_download_sidecar(job)
     dest = str(job.get("dest") or "")
     usb_dest = str(job.get("usb_dest") or dest or "")
     # ISS-070: land in free RAM when it fits; persist durable copy to USB.
@@ -5464,6 +7164,7 @@ def _start_download_job(job: dict) -> None:
     except (TypeError, ValueError):
         need = 0
     sm = _stage_mod()
+    _sync_ram_stage_prefs_from_vault()
     if sm is not None and hasattr(sm, "can_land_download") and usb_dest:
         ok_land, ram_dir, why = sm.can_land_download(need if need > 0 else 4 * (1024**3))
         if ok_land and ram_dir is not None:
@@ -5479,6 +7180,10 @@ def _start_download_job(job: dict) -> None:
         else:
             job["land"] = "usb-only"
             job["land_note"] = why
+    # Durable sidecar on USB (or final dest) — never only on volatile tmpfs (ISS-089).
+    side_job = dict(job)
+    side_job["dest"] = str(job.get("usb_dest") or job.get("dest") or dest or "")
+    write_download_sidecar(side_job)
     cmd = ["/usr/local/bin/stickllm-download-model", "--i-understand"]
     repo = str(job.get("repo") or "")
     hf_file = str(job.get("file") or "")
@@ -5507,7 +7212,7 @@ def _start_download_job(job: dict) -> None:
     mirror = str(job.get("usb_dest") or "")
     if mirror and mirror != dest:
         env["STICKLLM_DOWNLOAD_MIRROR"] = mirror
-        # ISS-073: drain USB in parallel while GGUF lands in RAM.
+        # ISS-073: drain USB in parallel while GGUF/HF .ninfer lands in RAM.
         if str(job.get("land") or "") == "ram+usb" and sm is not None and hasattr(
             sm, "start_async_usb_drain"
         ):
@@ -5521,15 +7226,9 @@ def _start_download_job(job: dict) -> None:
                 )
             except Exception:
                 pass
-        if str(job.get("land") or "") == "ram+usb" and sm is not None and hasattr(
-            sm, "reserve_stage_file"
-        ):
-            try:
-                fname = str(job.get("file") or job.get("name") or "model.gguf")
-                base = Path(fname).name
-                sm.reserve_stage_file(Path(dest) / (base + ".partial"), int(job.get("bytes") or 0))
-            except Exception:
-                pass
+        # ISS-086/089: do NOT fallocate ``{file}.partial`` for HF/curl downloads.
+        # A pre-sized stub looks complete to ``curl -C -``, wins drain pick_src, and
+        # left ram-busy held when stickllm-download-model refused /tmp (pre-ISS-089).
     token = read_hf_token()
     if token:
         env["STICKLLM_HF_TOKEN"] = token
@@ -5945,6 +7644,24 @@ def _stop_download_processes() -> None:
             (RUN / name).unlink()
         except OSError:
             pass
+    # ISS-089/090: Stop/pause must release soft lock + USB drain state (not just signal STOP).
+    sm = _stage_mod()
+    if sm is not None:
+        try:
+            if hasattr(sm, "stop_async_usb_drain"):
+                sm.stop_async_usb_drain()
+        except Exception:
+            pass
+        try:
+            if hasattr(sm, "reclaim_stale_usb_drain"):
+                sm.reclaim_stale_usb_drain(force=True)
+        except Exception:
+            pass
+        try:
+            if hasattr(sm, "release_ram_busy"):
+                sm.release_ram_busy(force=True)
+        except Exception:
+            pass
     now = int(time.time())
     try:
         (RUN / "download-progress.json").write_text(
@@ -6137,6 +7854,19 @@ def _stop_ninfer_download_processes() -> None:
         (RUN / "ninfer-model-download.pid").unlink()
     except OSError:
         pass
+    # ISS-090: stop/delete must clear orphan usb-drain so Load is not blocked.
+    sm = _stage_mod()
+    if sm is not None:
+        try:
+            if hasattr(sm, "stop_async_usb_drain"):
+                sm.stop_async_usb_drain()
+        except Exception:
+            pass
+        try:
+            if hasattr(sm, "reclaim_stale_usb_drain"):
+                sm.reclaim_stale_usb_drain(force=True)
+        except Exception:
+            pass
 
 
 def _ninfer_queue_public() -> list[dict]:
@@ -6267,12 +7997,36 @@ def _ninfer_queue_remove(mid: str) -> dict:
     }
 
 
+def _strata_queue_id_match(mid: str) -> bool:
+    """True when mid matches an active Strata download job on :47831."""
+    if not str(mid or "").strip():
+        return False
+    mod = _experimental_mod()
+    if mod is None or not hasattr(mod, "strata_host_native"):
+        return False
+    doc = mod.read_active_engine() or {}
+    if str(doc.get("engine") or "") != "strata":
+        return False
+    nat = mod.strata_host_native(timeout=2.0)
+    if not isinstance(nat, dict):
+        return False
+    sdl = mod.strata_download_progress(nat)
+    if isinstance(sdl, dict) and str(sdl.get("id") or "") == str(mid):
+        return True
+    for j in nat.get("jobs") or []:
+        if isinstance(j, dict) and str(j.get("id") or "") == str(mid):
+            return True
+    return False
+
+
 def queue_stop(mid: str) -> dict:
     if not str(mid or "").strip():
         return {"ok": False, "error": "id required"}
     if _ninfer_queue_id_match(mid):
         with QUEUE_LOCK:
             return _ninfer_queue_stop(mid)
+    if _strata_queue_id_match(mid):
+        return experimental_strata_download_cancel({"id": mid})
     with QUEUE_LOCK:
         return _queue_stop(mid)
 
@@ -6287,12 +8041,80 @@ def queue_start(mid: str) -> dict:
         return _queue_start(mid)
 
 
+def _strata_dismissed_job_ids() -> set[str]:
+    raw = read_json(RUN / "strata-queue-dismissed.json")
+    ids = raw.get("ids") if isinstance(raw, dict) else []
+    if not isinstance(ids, list):
+        return set()
+    return {str(x) for x in ids if x}
+
+
+def _strata_dismiss_jobs(job_ids: list[str]) -> None:
+    cur = _strata_dismissed_job_ids()
+    cur.update(str(x) for x in job_ids if x)
+    if not cur:
+        return
+    kept = sorted(cur)[-40:]
+    try:
+        (RUN / "strata-queue-dismissed.json").write_text(
+            json.dumps({"ids": kept}) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _strata_queue_remove(mid: str) -> dict:
+    """Cancel a running Strata download, or dismiss a finished failed one.
+
+    Failed installs stay in the host job list, so status kept putting Inkling
+    back in the queue after Delete (ISS-109).
+    """
+    mid = str(mid or "").strip()
+    mod = _experimental_mod()
+    job_ids: list[str] = []
+    running = ""
+    if mod is not None and hasattr(mod, "strata_host_native"):
+        nat = mod.strata_host_native(timeout=3.0)
+        if isinstance(nat, dict) and hasattr(mod, "strata_download_progress"):
+            sdl = mod.strata_download_progress(nat) or {}
+            if str(sdl.get("id") or "") == mid and sdl.get("job_id"):
+                job_ids.append(str(sdl["job_id"]))
+                if str(sdl.get("state") or "") == "downloading":
+                    running = str(sdl["job_id"])
+            for job in nat.get("jobs") or []:
+                if not isinstance(job, dict) or str(job.get("kind") or "") != "install":
+                    continue
+                jid = str(job.get("id") or "")
+                fam = str(job.get("family") or "").lower()
+                model = str(job.get("model") or "").lower()
+                derived = f"{fam}-{model}" if fam and model else ""
+                if mid not in (jid, derived) and not (fam and fam in mid.lower() and model and model in mid.lower()):
+                    continue
+                if jid:
+                    job_ids.append(jid)
+                if str(job.get("state") or "") == "running":
+                    running = jid
+    if running:
+        experimental_strata_download_cancel({"id": mid, "job_id": running})
+    if job_ids:
+        _strata_dismiss_jobs(job_ids)
+    return {
+        "ok": True,
+        "note": "Removed from the download queue.",
+        "download": {"state": "idle", "id": "", "name": "", "percent": 0},
+        "download_queue": [],
+    }
+
+
 def queue_remove(mid: str) -> dict:
     if not str(mid or "").strip():
         return {"ok": False, "error": "id required"}
     if _ninfer_queue_id_match(mid):
         with QUEUE_LOCK:
             return _ninfer_queue_remove(mid)
+    if _strata_queue_id_match(mid):
+        return _strata_queue_remove(mid)
     with QUEUE_LOCK:
         return _queue_remove(mid)
 
@@ -6300,6 +8122,9 @@ def queue_remove(mid: str) -> dict:
 def download_progress() -> dict:
     """Best-effort download progress from progress file or *.partial sizes."""
     prog = read_json(RUN / "download-progress.json")
+    if prog.get("state") in ("moving", "persisting"):
+        if download_running() or _live_downloader_pid() is not None:
+            return prog
     if prog.get("state") in ("downloading", "verifying", "starting"):
         mid = prog.get("id") or ""
         still_partial = False
@@ -6311,6 +8136,7 @@ def download_progress() -> dict:
             except OSError:
                 pass
         if not still_partial and mid and not download_running():
+            gguf_index_invalidate()
             for m in parse_catalog():
                 if m.get("id") == mid:
                     files = m.get("hf_files") or []
@@ -6721,11 +8547,20 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
                     mmproj_preview = int(Path(mm_path).stat().st_size)
                 except OSError:
                     mmproj_preview = 0
+            # Capacity baseline = total VRAM; live free_mib is lowered by the
+            # currently loaded model and would mark everything unfit.
+            preview_rows = []
+            for _gr in gpu_rows:
+                _r = dict(_gr)
+                _tot = int(_r.get("total_mib") or 0)
+                if _tot > 0:
+                    _r["free_mib"] = _tot
+                preview_rows.append(_r)
             preview = plan_gpu_fit(
                 file_bytes=nbytes,
                 ctx=preview_ctx,
                 meta=meta if first else {},
-                gpus=gpu_rows,
+                gpus=preview_rows,
                 extra_gpu_bytes=mmproj_preview,
                 kv_type="q8_0",
             )
@@ -6734,6 +8569,15 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
             offload_fit = str(preview.get("fit") or "")
             if preview.get("ctx_unfit") or not preview.get("ok", True):
                 budget["ctx_fits_floor"] = False
+            elif (
+                gpu
+                and offload_fit == "partial"
+                and not ram_warning
+                and (not model_max_ctx or model_max_ctx >= LLAMA_CTX_FLOOR)
+            ):
+                # Dense weights larger than VRAM: GPU+RAM partial offload at the floor.
+                budget["ctx_fits_floor"] = True
+                budget["ctx_max"] = max(int(budget.get("ctx_max") or 0), LLAMA_CTX_FLOOR)
         entry = {
             "installed": installed,
             "runnable": runnable,
@@ -6752,6 +8596,8 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
                 str(m.get("name") or m.get("id") or first or ""),
                 float(size_gb or 0),
                 str(meta.get("general.architecture") or ""),
+                file_type=_meta_int(meta.get("general.file_type")),
+                native_ctx=model_max_ctx,
             )),
             "path": first,
             "vram_gb": round(vram_gb, 1),
@@ -6778,6 +8624,12 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
         }
         if is_active and loaded_ctx is not None:
             entry["ctx_loaded"] = loaded_ctx
+        if is_strata_gguf(first or str(m.get("local_path") or ""), meta) or any(
+            _STRATA_ONLY_NAME_RE.search(str(x or ""))
+            for x in (m.get("id"), m.get("name"), *(m.get("hf_files") or []))
+        ):
+            entry["strata_only"] = True
+            entry["format"] = "strata"
         m.update(entry)
     return models
 
@@ -7045,6 +8897,9 @@ def gpu_power_set(params: dict) -> dict:
 
 
 def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | None = None) -> dict:
+    # Any Load click drops the previous model's failed state before anything else,
+    # so a refusal or a slow restart never leaves model A's error on model B.
+    clear_llama_load_state()
     models = enrich_models()
     m = next((x for x in models if x["id"] == model_id), None)
     if not m:
@@ -7066,15 +8921,26 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         _emod = _experimental_mod()
         if _emod is not None and hasattr(_emod, "read_active_engine"):
             _ae = str((_emod.read_active_engine() or {}).get("engine") or "llama.cpp")
-            if _ae in ("ninfer-all", "strata"):
+            if _ae == "ninfer-all":
                 return {
                     "ok": False,
                     "error": (
-                        f"active engine is {_ae}; StickLLM GGUF Activate applies to llama.cpp only. "
-                        "Settings → Experimental → Use llama.cpp, then Activate."
+                        "active engine is ninfer-all; StickLLM GGUF Activate applies to llama.cpp only. "
+                        "Settings → Experimental → Use llama.cpp, then Activate — "
+                        "or Load a NInfer model from Models."
                     ),
                     "active_engine": _ae,
                 }
+            if _ae == "strata":
+                # ISS-081 / ST1: Models › Load under Strata → Strata load path + :8080 bridge.
+                return experimental_strata_model_activate(
+                    {
+                        "id": model_id,
+                        "path": m.get("path") or m.get("local_path") or "",
+                        "ctx_size": ctx_size,
+                        "name": m.get("name") or model_id,
+                    }
+                )
     except Exception:
         pass
     if not m.get("fits") and m.get("source") != "host_ssd":
@@ -7190,6 +9056,8 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
             "ctx_size": ctx,
             "plan": {k: plan.get(k) for k in ("fit", "n_cpu_moe", "expected_gpu_mib", "ctx", "caption")},
         }
+    if m.get("backend") != "cpu" and plan.get("fit") == "partial" and m.get("ram_warning"):
+        return {"ok": False, "error": str(m.get("ram_warning")), "ctx_size": ctx}
     if plan.get("ctx") and int(plan["ctx"]) >= LLAMA_CTX_FLOOR:
         ctx = int(plan["ctx"])
     RUN.mkdir(parents=True, exist_ok=True)
@@ -7251,6 +9119,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
     # model.env now exists → ConditionPathExists passes; start/restart loads on demand.
     r = sh(["systemctl", "restart", "stickllm-llama.service"], timeout=60)
+    record_llama_restart_base(path)
     remember_last_model(model_id, ctx, kv)
     # 0.6.0 (bug 14): Agent Zero's Default preset follows the loaded model.
     # Runs in the background: waits for llama-server, then rewrites the A0
@@ -7294,6 +9163,19 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
 
 
 def delete_model(model_id: str) -> dict:
+    # When Strata is active, check if model_id is an installed Strata model first.
+    try:
+        _emod = _experimental_mod()
+        if _emod is not None and hasattr(_emod, "read_active_engine"):
+            _adoc = _emod.read_active_engine() or {}
+            if str(_adoc.get("engine") or "") == "strata" and hasattr(_emod, "strata_host_native"):
+                _nat = _emod.strata_host_native(timeout=3.0)
+                if isinstance(_nat, dict):
+                    for _sm in ((_nat.get("installed") or {}).get("models") or []):
+                        if isinstance(_sm, dict) and str(_sm.get("model") or "") == model_id:
+                            return experimental_strata_model_delete({"id": model_id})
+    except Exception:
+        pass
     models = enrich_models()
     m = next((x for x in models if x["id"] == model_id), None)
     if not m:
@@ -7427,13 +9309,22 @@ def stick_data_vault_option(devices: dict | None = None) -> dict | None:
 
 def wifi_scan() -> dict:
     """0.6.1: nearby networks for Settings > Network (strongest first, one row per SSID)."""
+    eth = ethernet_status()
+    eth_fields = {
+        "ethernet_ok": bool(eth.get("ok")),
+        "wifi_optional": bool(eth.get("ok")),
+        "ethernet_iface": eth.get("iface", ""),
+        "ethernet_carrier": bool(eth.get("carrier")),
+    }
     r = sh(["nmcli", "-t", "-e", "yes", "-f", "SSID,SIGNAL,SECURITY,IN-USE",
             "device", "wifi", "list", "--rescan", "auto"], timeout=25)
     if not r.get("ok"):
         msg = (r.get("stderr") or r.get("error") or "").strip()
+        base_error = "No WiFi adapter found or WiFi is off." if not msg or "No Wi-Fi device" in msg or "not found" in msg else msg[:200]
         return {"ok": False, "networks": [],
-                "error": "No WiFi adapter found or WiFi is off." if not msg or "No Wi-Fi device" in msg or "not found" in msg else msg[:200]}
-    return {"ok": True, "networks": parse_wifi_scan(r.get("stdout") or "")}
+                "error": "Wi‑Fi unavailable — Ethernet is connected, so Wi‑Fi is optional." if eth_fields["ethernet_ok"] else base_error,
+                **eth_fields}
+    return {"ok": True, "networks": parse_wifi_scan(r.get("stdout") or ""), **eth_fields}
 
 
 def parse_wifi_scan(text: str) -> list[dict]:
@@ -8783,12 +10674,15 @@ def list_storage_targets() -> dict:
     seen = set()
     # Stick DATA first-class
     if _path_is_dir(MNT):
+        ft_data = _mount_fstype(MNT)
         drives.append({
             "id": "stick-data",
             "label": "StickLLM stick",
             "path": str(MNT),
             "kind": "stick",
             "mounted": True,
+            "fstype": ft_data,
+            "sparse": _fstype_is_sparse(ft_data),
             "free_gb": round(_free_bytes(MNT) / (1024**3), 1),
             "writable": os.access(str(MNT), os.W_OK),
             "suggested_vault": str(MNT / "vault"),
@@ -8809,12 +10703,15 @@ def list_storage_targets() -> dict:
                 seen.add(p)
                 kind = _mount_source_kind(p)
                 kind_label = "USB drive" if kind == "usb" else "Host SSD"
+                ft_host = _mount_fstype(p)
                 drives.append({
                     "id": f"host:{ent.name}",
                     "label": f"{kind_label} — {ent.name}",
                     "path": p,
                     "kind": kind,
                     "mounted": True,
+                    "fstype": ft_host,
+                    "sparse": _fstype_is_sparse(ft_host),
                     "free_gb": round(_free_bytes(ent) / (1024**3), 1),
                     "writable": os.access(p, os.W_OK),
                     "suggested_vault": str(ent / "vault"),
@@ -8881,6 +10778,7 @@ def list_storage_targets() -> dict:
                         "label": " — ".join(bits[:2]) + f" ({', '.join(bits[2:])})",
                         "device": n.get("path") or f"/dev/{name}",
                         "fstype": ft,
+                        "sparse": _fstype_is_sparse(ft),
                         "kind": kind,
                         "mounted": False,
                         "free_gb": None,
@@ -8952,11 +10850,16 @@ def handle(action: str, params: dict) -> dict:
         action = "status"
     if action == "status":
         light = bool(params.get("light") or params.get("cheap") or params.get("monitor"))
+        force_refresh = bool(params.get("refresh") or params.get("force_refresh"))
         inv = gpu_inventory()
         vram = float(inv.get("vram_gb") or 0)
         ram = detect_ram_gb()
-        models = enrich_models_cached(vram, force=not light)
         watchdog = pump_download_queue() if not light else {"ok": True, "skipped": True}
+        dl_prog_pre = download_progress()
+        dl_finished_now = _invalidate_on_new_terminal_download(dl_prog_pre)
+        if force_refresh:
+            gguf_index_invalidate()
+        models = enrich_models_cached(vram, force=(not light or force_refresh or dl_finished_now))
         # Reclaim USB→RAM staging when MemAvailable is tight (never locks RAM).
         if not light:
             try:
@@ -8981,6 +10884,9 @@ def handle(action: str, params: dict) -> dict:
         active_engine = "llama.cpp"
         ninfer_catalog: list = []
         ninfer_dl = {}
+        strata_catalog: list = []
+        strata_dl = {}
+        strata_status: dict = {}
         try:
             _emod = _experimental_mod()
             if _emod is not None and hasattr(_emod, "read_active_engine"):
@@ -8993,6 +10899,44 @@ def handle(action: str, params: dict) -> dict:
                         active_key=str(_adoc.get("model_key") or ""),
                         serving=_healthy,
                     )
+                elif active_engine == "strata" and hasattr(_emod, "strata_catalog_rows"):
+                    _healthy, _ = llama_health_ok()
+                    _snat = _emod.strata_host_native(timeout=2.5) if hasattr(_emod, "strata_host_native") else None
+                    # Ensure Strata downloadDirectory isn't stuck on /root tmpfs.
+                    if isinstance(_snat, dict):
+                        _sdir = _strata_sync_download_dir(_emod, _snat, _adoc)
+                        if _sdir and _sdir != _adoc.get("model_dir"):
+                            _adoc["model_dir"] = _sdir
+                    strata_status = (
+                        _emod.strata_runtime_status(_snat)
+                        if hasattr(_emod, "strata_runtime_status")
+                        else {}
+                    )
+                    strata_dl = (
+                        _emod.strata_download_progress(_snat)
+                        if hasattr(_emod, "strata_download_progress")
+                        else {}
+                    )
+                    if (
+                        isinstance(strata_dl, dict)
+                        and hasattr(_emod, "strata_failed_download_hidden")
+                        and _emod.strata_failed_download_hidden(strata_dl, _strata_dismissed_job_ids())
+                    ):
+                        strata_dl = {"state": "idle"}
+                    strata_catalog = _emod.strata_catalog_rows(
+                        _snat,
+                        active_key=str(_adoc.get("model_key") or ""),
+                        serving=_healthy,
+                    )
+                    if strata_status.get("state") == "ready" and strata_status.get("model"):
+                        loaded = {
+                            "id": str(strata_status.get("model") or ""),
+                            "name": str(strata_status.get("label") or strata_status.get("model") or ""),
+                            "path": str(strata_status.get("model") or ""),
+                            "engine": "strata",
+                        }
+                    elif not _healthy and strata_status.get("state") in ("no_model", "starting", "host_starting"):
+                        loaded = {"id": "", "name": "", "path": "", "engine": "strata"}
         except Exception:
             pass
         # ISS-044: NInfer downloads share the Models Downloads queue UI.
@@ -9004,6 +10948,52 @@ def handle(action: str, params: dict) -> dict:
                     row["downloading"] = True
         dl_prog = download_progress()
         dl_queue = list(watchdog.get("queue") or [])
+        if isinstance(strata_dl, dict) and strata_dl.get("id") and strata_dl.get("state") in (
+            "downloading",
+            "failed",
+            "done",
+        ):
+            sq_state = {
+                "downloading": "active",
+                "failed": "failed",
+                "done": "done",
+            }.get(str(strata_dl.get("state")), "active")
+            gguf_really_running = bool(download_running())
+            strata_live = sq_state == "active"
+            use_strata_bar = (strata_live and not gguf_really_running) or (
+                dl_prog.get("state") not in ("downloading", "verifying", "starting", "persisting")
+            )
+            if use_strata_bar and sq_state != "done":
+                dl_prog = {
+                    "state": "downloading" if sq_state == "active" else strata_dl.get("state"),
+                    "id": strata_dl.get("id"),
+                    "name": strata_dl.get("name") or strata_dl.get("id"),
+                    "percent": strata_dl.get("percent"),
+                    "bytes_done": strata_dl.get("bytes_done") or 0,
+                    "bytes_total": strata_dl.get("bytes_total") or 0,
+                    "note": strata_dl.get("note") or "",
+                    "engine": "strata",
+                    "format": "strata",
+                    "job_id": strata_dl.get("job_id") or "",
+                }
+            dl_queue = [q for q in dl_queue if str(q.get("id") or "") != str(strata_dl.get("id"))]
+            if sq_state != "done":
+                dl_queue.insert(
+                    0,
+                    {
+                        "id": strata_dl.get("id"),
+                        "name": strata_dl.get("name") or strata_dl.get("id"),
+                        "state": sq_state,
+                        "percent": strata_dl.get("percent"),
+                        "bytes": strata_dl.get("bytes_total") or 0,
+                        "bytes_done": strata_dl.get("bytes_done") or 0,
+                        "engine": "strata",
+                        "format": "strata",
+                        "job_id": strata_dl.get("job_id") or "",
+                        "queueable": True,
+                        "error": strata_dl.get("note") if sq_state == "failed" else "",
+                    },
+                )
         if isinstance(ninfer_dl, dict) and ninfer_dl.get("id") and ninfer_dl.get("state") in (
             "downloading",
             "persisting",
@@ -9082,7 +11072,6 @@ def handle(action: str, params: dict) -> dict:
             "gpu": inv.get("name") or "",
             "gpus": inv.get("gpus") or [],
             "hw_warnings": hardware_warnings(round(vram, 1), int(inv.get("count") or 0), inv.get("backend") or ""),
-            "hf_token": read_hf_token(),
             "hf_token_saved": bool(read_hf_token()),
             "settings_mounted": portable_secrets_dir() is not None,
             "vault_unlocked": vault_settings_dir() is not None,
@@ -9096,12 +11085,15 @@ def handle(action: str, params: dict) -> dict:
             "active_engine": active_engine,
             "ninfer_catalog": ninfer_catalog,
             "ninfer_download": ninfer_dl if isinstance(ninfer_dl, dict) else {},
+            "strata_catalog": strata_catalog,
+            "strata_download": strata_dl if isinstance(strata_dl, dict) else {},
+            "strata_status": strata_status if isinstance(strata_status, dict) else {},
             "download": dl_prog,
             "download_queue": dl_queue,
             "watchdog": watchdog,
             "llama_service": llama_service_snapshot(),
             "stage": stage_progress_for_status(),
-            "offload": read_json(RUN / "llama-fit.json"),
+            "offload": {} if active_engine in ("ninfer-all", "strata") else read_json(RUN / "llama-fit.json"),
             "models_dirs": [str(p) for p in model_dirs()],
             "download_dir": str(dl_dir) if dl_dir else (str(preferred) if preferred else ""),
             "models_dir_preferred": str(preferred) if preferred else "",
@@ -9149,6 +11141,14 @@ def handle(action: str, params: dict) -> dict:
         return {"ok": True, "mode": session_mode(), "modes": sorted(SESSION_MODES)}
     if action == "set_session_mode":
         return set_session_mode(str(params.get("mode") or ""))
+    if action == "cloud_config_get":
+        return cloud_config_get()
+    if action == "cloud_config_set":
+        return cloud_config_set(params)
+    if action == "cloud_config_validate":
+        return cloud_config_validate()
+    if action == "enforce_session_providers":
+        return enforce_session_providers(str(params.get("mode") or "") or None)
     if action == "set_models_dir":
         return set_preferred_models_dir(str(params.get("path") or ""))
     if action == "hf_search":
@@ -9206,6 +11206,12 @@ def handle(action: str, params: dict) -> dict:
                 "cache_types": list(LOAD_CACHE_TYPES), "gpu": gpu_prefs()}
     if action == "load_settings_set":
         return save_load_settings(str(params.get("id") or ""), params.get("settings") or {})
+    if action == "ram_stage_prefs_get":
+        return ram_stage_prefs_get()
+    if action == "ram_stage_prefs_set":
+        return ram_stage_prefs_set(params)
+    if action == "ram_stage_clear":
+        return ram_stage_clear(params)
     if action == "gpu_prefs_get":
         return {"ok": True, **gpu_prefs(), "gpus": gpu_power_rows(), "inventory": nvidia_gpu_rows()}
     if action == "gpu_prefs_set":
@@ -9221,10 +11227,28 @@ def handle(action: str, params: dict) -> dict:
         return experimental_action_stub("engine_download", params)
     if action == "experimental_engine_set_default":
         return experimental_action_stub("engine_set_default", params)
+    if action == "experimental_engine_delete":
+        return experimental_engine_delete(params)
+    if action == "experimental_engine_update":
+        return experimental_engine_update(params)
+    if action == "experimental_llama_cpp_check":
+        return experimental_llama_cpp_check(params)
+    if action == "llama_clear_error":
+        out = clear_llama_load_state()
+        out["llama_service"] = llama_service_snapshot(stop_loop=False)
+        return out
     if action == "experimental_ninfer_model_download":
         return experimental_ninfer_model_download(params)
     if action == "experimental_ninfer_model_activate":
         return experimental_ninfer_model_activate(params)
+    if action == "experimental_strata_model_download":
+        return experimental_strata_model_download(params)
+    if action == "experimental_strata_model_activate":
+        return experimental_strata_model_activate(params)
+    if action == "experimental_strata_model_delete":
+        return experimental_strata_model_delete(params)
+    if action == "experimental_strata_download_cancel":
+        return experimental_strata_download_cancel(params)
     if action == "experimental_unlock_apply":
         return experimental_action_stub("unlock_apply", params)
     if action == "experimental_unlock_disable":
@@ -9293,6 +11317,30 @@ def handle(action: str, params: dict) -> dict:
         return vault_action("mkdir", params)
     if action == "vault_mount":
         return vault_action("mount-host", params)
+    if action == "vault_fs_info":
+        raw_p = str(params.get("path") or "").strip()
+        if not raw_p:
+            return {"ok": False, "error": "path required"}
+        probe = Path(raw_p)
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        ft = _mount_fstype(probe)
+        sparse = _fstype_is_sparse(ft)
+        free_gb = round(_free_bytes(probe) / (1024**3), 1) if probe.exists() else None
+        fat32 = ft in ("vfat", "msdos", "fat", "fat32", "fuse.vfat")
+        rec = 3 if fat32 else (4 if not sparse else 32)
+        if free_gb is not None:
+            max_free = max(0, int(free_gb - 1))
+            rec = min(rec, max_free) if max_free >= 1 else 0
+        return {
+            "ok": True,
+            "path": raw_p,
+            "fstype": ft,
+            "sparse": sparse,
+            "free_gb": free_gb,
+            "recommended_gb": rec,
+            "options_gb": ([2, 3] if fat32 else ([4, 8] if not sparse else [32])),
+        }
     if action == "vault_setup":
         res = vault_action("setup", params)
         if res.get("ok"):
@@ -9356,6 +11404,87 @@ def _looks_like_block_device(path: str) -> bool:
     if p.startswith("\\\\.\\PhysicalDrive") or p.startswith("//./PhysicalDrive"):
         return True
     return False
+
+
+def _mark_vault_setup_failed(message: str) -> None:
+    """Flip an active vault-setup progress file to a terminal error state."""
+    try:
+        doc = json.loads(VAULT_SETUP_PROGRESS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            doc = {}
+    except (OSError, ValueError, TypeError):
+        doc = {}
+    doc.update({
+        "active": False,
+        "stage": "error",
+        "stage_label": "Vault creation failed",
+        "error": message,
+        "updated_at": int(time.time()),
+    })
+    try:
+        VAULT_SETUP_PROGRESS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        VAULT_SETUP_PROGRESS_FILE.write_text(json.dumps(doc), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _cleanup_partial_vault_blob() -> None:
+    """After a killed create, drop the half-built blob so a retry does not hit
+    "already exists" and the wizard does not mistake it for a finished vault."""
+    try:
+        doc = json.loads(VAULT_SETUP_PROGRESS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(doc, dict):
+        return
+    stage = str(doc.get("stage") or "").lower()
+    blob = str(doc.get("blob") or "").replace("\\", "/")
+    if stage not in ("encrypting", "keys", "formatting", "mounting") or not blob.endswith("/stickllm-vault.img"):
+        return
+    mapper = os.environ.get("STICKLLM_VAULT_MAPPER", "stickllm-vault")
+    try:
+        subprocess.run(["cryptsetup", "close", mapper], capture_output=True, timeout=20, check=False)
+    except Exception:
+        pass
+    try:
+        Path(blob).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _run_vault_setup_bounded(cmd: list, env: dict, timeout: int) -> "subprocess.CompletedProcess":
+    """Run `stickllm-vault setup` in its own process group with a hard deadline.
+
+    A wedged mkfs/cryptsetup on a slow SSD used to survive subprocess.run's
+    timeout (only the bash parent was killed) and leave the UI waiting.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError, AttributeError):
+            proc.kill()
+        try:
+            out, err = proc.communicate(timeout=15)
+        except Exception:
+            out, err = "", ""
+        _cleanup_partial_vault_blob()
+        msg = (
+            f"Vault creation timed out after {timeout}s — the drive is too slow or stalled. "
+            "Nothing was formatted outside the vault file; retry with a smaller size."
+        )
+        _mark_vault_setup_failed(msg)
+        return subprocess.CompletedProcess(cmd, 124, out or "", ((err or "") + "\n" + msg).strip())
+    return subprocess.CompletedProcess(cmd, proc.returncode, out or "", err or "")
 
 
 def vault_action(cmd: str, params: dict) -> dict:
@@ -9515,8 +11644,9 @@ def vault_action(cmd: str, params: dict) -> dict:
                     "ok": False,
                     "error": "typed confirm must be DELETE_VAULT",
                 }
-            if not passcode:
-                return {"ok": False, "error": "passcode required"}
+            # ISS-096: passcode required for healthy LUKS blobs; corrupt/non-LUKS
+            # blobs are wiped by stickllm-vault destroy without a passphrase test.
+            # Empty passcode is allowed here — CLI refuses LUKS without it.
         if path and _looks_like_block_device(path):
             return {
                 "ok": False,
@@ -9725,12 +11855,15 @@ def vault_action(cmd: str, params: dict) -> dict:
         return merge_vault_run(r)
     if cmd == "setup":
         path = str(params.get("path") or params.get("dir") or "").strip()
-        size_gb = str(params.get("size_gb") or "8").strip()
+        # Wizard / Settings default is 32 GiB (ISS-097). stickllm-vault shrinks
+        # when free < requested; do not invent a smaller API default here.
+        size_gb = str(params.get("size_gb") or "32").strip()
+        size_gb_requested = size_gb
         confirm = str(params.get("confirm") or "")
         saved = str(params.get("saved_confirm") or params.get("recovery_confirm") or "")
         passcode = str(params.get("passcode") or "")
         passcode2 = str(params.get("passcode2") or passcode)
-        space_ok = str(params.get("space_confirm") or "")
+        space_ok = str(params.get("space_confirm") or "").strip()
         if _looks_like_block_device(path):
             return {
                 "ok": False,
@@ -9771,26 +11904,42 @@ def vault_action(cmd: str, params: dict) -> dict:
             env.pop("STICKLLM_VAULT_ALLOW_STICK_DATA", None)
         env["STICKLLM_VAULT_PASS"] = passcode
         env["STICKLLM_VAULT_PASS2"] = passcode2
-        # Sparse logical size may exceed free; UI CREATE-VAULT implies SPACE-OK awareness.
-        env["STICKLLM_VAULT_CONFIRM_SPACE"] = (
-            "SPACE-OK" if space_ok in ("", "SPACE-OK") else space_ok
-        )
+        # ISS-097: never auto-inject SPACE-OK. Vault setup shrinks or refuses;
+        # only pass through an explicit SPACE-OK if a caller still sends one
+        # (legacy / unused after shrink path).
+        if space_ok:
+            env["STICKLLM_VAULT_CONFIRM_SPACE"] = space_ok
+        else:
+            env.pop("STICKLLM_VAULT_CONFIRM_SPACE", None)
         # Wipe stays off unless explicitly requested at setup.
         env.setdefault("STICKLLM_VAULT_WIPE_AFTER", "0")
         try:
-            p = subprocess.run(
-                [script, "setup", path, size_gb],
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
-                env=env,
-            )
+            VAULT_SETUP_PROGRESS_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            # ISS-098: gateway vault_setup budget is 1800s. ISS-120: timeout kills the
+            # whole process group and reports an error instead of leaving the
+            # progress file active forever.
+            p = _run_vault_setup_bounded([script, "setup", path, size_gb], env, 1740)
             out = (p.stdout or "")
             recovery = ""
+            size_actual = size_gb
+            size_req = size_gb_requested
+            target_fstype = ""
+            target_sparse = None
             for line in out.splitlines():
                 if line.startswith("RECOVERY_PHRASE:"):
                     recovery = line.split(":", 1)[1].strip()
+                elif line.startswith("SIZE_GB:"):
+                    size_actual = line.split(":", 1)[1].strip() or size_actual
+                elif line.startswith("SIZE_GB_REQUESTED:"):
+                    size_req = line.split(":", 1)[1].strip() or size_req
+                elif line.startswith("TARGET_FSTYPE:"):
+                    target_fstype = line.split(":", 1)[1].strip()
+                elif line.startswith("TARGET_SPARSE:"):
+                    val = line.split(":", 1)[1].strip()
+                    target_sparse = (val == "1")
             r = {
                 "ok": p.returncode == 0,
                 "code": p.returncode,
@@ -9798,8 +11947,20 @@ def vault_action(cmd: str, params: dict) -> dict:
                 "stderr": (p.stderr or "")[-3000:],
                 "recovery_phrase": recovery if p.returncode == 0 else "",
                 "path": path,
-                "size_gb": size_gb,
+                "fstype": target_fstype,
+                "sparse": target_sparse,
+                "size_gb": size_actual if p.returncode == 0 else size_gb,
+                "size_gb_requested": size_req,
+                "size_shrunk": (
+                    p.returncode == 0
+                    and str(size_actual).isdigit()
+                    and str(size_req).isdigit()
+                    and int(size_actual) < int(size_req)
+                ),
             }
+            if p.returncode != 0:
+                err_txt = (p.stderr or "").strip().splitlines()
+                r["error"] = err_txt[-1] if err_txt else f"vault setup failed (exit {p.returncode})"
         except Exception as e:
             r = {"ok": False, "error": str(e)}
         return merge_vault_run(r)
@@ -9817,7 +11978,7 @@ def vault_action(cmd: str, params: dict) -> dict:
                 [script, "grow", add_gb],
                 capture_output=True,
                 text=True,
-                timeout=600,
+                timeout=1800,  # ISS-098: match gateway vault_grow budget
                 check=False,
                 env=env,
             )

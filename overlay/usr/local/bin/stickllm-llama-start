@@ -11,9 +11,12 @@ if [[ "${1:-}" == "--capture-fail" ]]; then
   mkdir -p "$RUN_CAP" 2>/dev/null || true
   if [[ "${SERVICE_RESULT:-}" == "success" ]]; then
     printf '0\n' >"$RUN_CAP/llama-fail-count" 2>/dev/null || true
-    rm -f "$RUN_CAP/llama-fail.txt" 2>/dev/null || true
+    rm -f "$RUN_CAP/llama-fail.txt" "$RUN_CAP/llama-fail-model" 2>/dev/null || true
     exit 0
   fi
+  JSINCE=()
+  since="$(tr -cd '0-9' <"$RUN_CAP/llama-load-since" 2>/dev/null || true)"
+  [[ -n "${since:-}" ]] && JSINCE=(--since "@${since}")
   n=0
   if [[ -f "$RUN_CAP/llama-fail-count" ]]; then
     n="$(tr -cd '0-9' <"$RUN_CAP/llama-fail-count" 2>/dev/null || true)"
@@ -22,9 +25,9 @@ if [[ "${1:-}" == "--capture-fail" ]]; then
   n=$((n + 1))
   printf '%s\n' "$n" >"$RUN_CAP/llama-fail-count" 2>/dev/null || true
   err="$(
-    journalctl -u stickllm-llama -n 80 --no-pager -o cat 2>/dev/null \
+    journalctl -u stickllm-llama "${JSINCE[@]}" -n 80 --no-pager -o cat 2>/dev/null \
       | grep -Ei 'cuda|cublas|out of memory|ggml_cuda|failed to allocate|unable to allocate|error|fatal|cannot|segfault|segmentation fault|core.dump|dumped core|status=11|SIGSEGV|unknown model architecture|permission denied|failed to open|unable to open' \
-      | grep -Eiv 'password|STICKLLM_SSH_PASS|backend registered|stickllm-cuda-register|ggml_cuda_init: found' \
+      | grep -Eiv 'password|STICKLLM_SSH_PASS|backend registered|stickllm-cuda-register|ggml_cuda_init: (found|GGML_CUDA)|CUDA devices|Total VRAM|^[[:space:]]*Device [0-9]+:|load_backend:|STICKLLM_BACKEND=' \
       | tail -n 1 \
       || true
   )"
@@ -39,7 +42,8 @@ if [[ "${1:-}" == "--capture-fail" ]]; then
   fi
   if [[ -n "${err:-}" ]]; then
     printf '%s\n' "$err" >"$RUN_CAP/llama-fail.txt" 2>/dev/null || true
-    chmod 644 "$RUN_CAP/llama-fail.txt" 2>/dev/null || true
+    printf '%s\n' "${STICKLLM_MODEL:-}" >"$RUN_CAP/llama-fail-model" 2>/dev/null || true
+    chmod 644 "$RUN_CAP/llama-fail.txt" "$RUN_CAP/llama-fail-model" 2>/dev/null || true
   fi
   # StartLimitBurst is the real stop. This file tells the UI how many crashes landed.
   exit 0

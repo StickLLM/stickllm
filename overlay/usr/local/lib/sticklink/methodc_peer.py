@@ -38,6 +38,8 @@ ROOT = Path(os.environ.get("STICKLINK_ROOT", "/var/lib/sticklink"))
 WS_URL = os.environ.get("SL_WS", "wss://link.stickllm.com/v1/ws")
 # Optional public join host (Worker/Pages). Empty → peer stays up and waits.
 JOIN_PUBLIC_BASE = os.environ.get("SL_JOIN_PUBLIC_BASE", "").rstrip("/")
+# ISS-124: camera QR opens StickApp directly; relay/origin stays on JOIN_PUBLIC_BASE.
+APP_JOIN_URL = (os.environ.get("SL_APP_JOIN_URL") or "https://stickllm.com/app/").strip()
 DEV_AUTH = os.environ.get("METHODC_DEV_AUTH", "0") == "1"
 SESSION_RETRY_SEC = int(os.environ.get("METHODC_RETRY_SEC", "5"))
 # Remint-only: cap sess.revoke / resume.clear waits before minting a new join.
@@ -366,6 +368,53 @@ class ReplyQueue:
 
     def resend_after(self, n: int) -> list[tuple[int, bytes]]:
         return sorted((k, v) for k, v in self._frames.items() if k > n)
+
+
+class SessionModeWatcher:
+    """ISS-125: turn session-mode.json changes into Noise `stick_event` frames."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        run = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
+        self.path = path or Path(os.environ.get("STICKLLM_SESSION_MODE_PATH", str(run / "session-mode.json")))
+        self._sig: tuple | None = None
+
+    def _read(self) -> dict | None:
+        try:
+            doc = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def poll(self) -> dict | None:
+        doc = self._read()
+        if doc is None:
+            return None
+        mode = str(doc.get("mode") or "").strip().lower()
+        if mode not in ("ephemeral", "vault", "public"):
+            return None
+        sig = (mode, doc.get("updated"))
+        prev, self._sig = self._sig, sig
+        if prev is None or prev == sig:
+            return None
+        return {
+            "t": "stick_event",
+            "event": "session_mode",
+            "mode": mode,
+            "fresh_chat": bool(doc.get("fresh_chat")),
+            "chat_id": str(doc.get("chat_id") or ""),
+            "cloud_allowed": mode == "public",
+            "provider": str(doc.get("provider") or ""),
+        }
+
+
+def kiosk_join_url(qr: str) -> str:
+    """URL encoded into the kiosk pairing QR (opens StickApp; payload intact)."""
+    base = APP_JOIN_URL or "https://stickllm.com/app/"
+    sep = "&" if "?" in base else "?"
+    return (
+        f"{base}{sep}ws={urllib.parse.quote(WS_URL, safe='')}"
+        f"&qr={urllib.parse.quote(qr, safe='')}"
+    )
 
 
 def sess_resume_join_url() -> str:
@@ -698,8 +747,13 @@ class LocalA0Bridge:
             hdrs["Cookie"] = cookie
         req = urllib.request.Request(url, data=body, method=method.upper(), headers=hdrs)
         try:
-            # Downloads (PDF/Doc from A0 work dir) need a longer read timeout.
-            timeout = 300 if "download_work_dir_file" in path else 60
+            # Downloads (A0 work-dir + StickLLM /api/files/read) need a longer read timeout.
+            path_l = str(path or "").lower()
+            timeout = (
+                300
+                if ("download_work_dir_file" in path_l or "/api/files/read" in path_l)
+                else 60
+            )
             with self.opener.open(req, timeout=timeout) as r:
                 raw, status, resp_headers = r.read(), r.status, r.headers
         except urllib.error.HTTPError as e:
@@ -1389,7 +1443,8 @@ async def run_one_session(a0_https: str) -> None:
         th = pair_qr.transcript_hash(mailbox_id=mbx, home_id=home, stick_static_pub=stick_pub)
         boot = pair_qr.boot_psk(invite, th)
 
-        join_url = (
+        join_url = kiosk_join_url(qr)
+        legacy_join_url = (
             f"{JOIN_PUBLIC_BASE}/browser/agent_join.html"
             f"?ws={urllib.parse.quote(WS_URL, safe='')}"
             f"&qr={urllib.parse.quote(qr, safe='')}"
@@ -1402,7 +1457,7 @@ async def run_one_session(a0_https: str) -> None:
             # Short TTL: legacy silent remint before sess.open binds durable always-on.
             try:
                 await sw.req(
-                    {"t": "resume.put", "id": 12, "token": token, "join": join_url},
+                    {"t": "resume.put", "id": 12, "token": token, "join": legacy_join_url},
                     "ok",
                 )
                 log(f"resume.put legacy offer token={token_hint(token)}")
@@ -2030,8 +2085,18 @@ async def run_one_session(a0_https: str) -> None:
             await ingest_transport_wire(resume_tail)
         dc_task = asyncio.create_task(_dc_to_mux())
         sig_task = asyncio.create_task(_signalling_mux())
+        mode_watch = SessionModeWatcher()
+        mode_watch.poll()
         try:
             while True:
+                if phone_live and (wss_mux or dc.readyState == "open"):
+                    mode_evt = mode_watch.poll()
+                    if mode_evt:
+                        try:
+                            send_pt(mode_evt)
+                            log(f"stick_event session_mode={mode_evt['mode']}")
+                        except Exception as e:
+                            log(f"stick_event send failed: {e}")
                 if remint_requested():
                     force_remint = True
                     publish_remint_status(

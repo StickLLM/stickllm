@@ -234,6 +234,7 @@ Before install, StickLLM checks free host-SSD space and total RAM. Below the min
 - Prefer projects with a clear local/API surface so a human UI and an agent can share the same backend.
 - License column is for awareness when evaluating ship/bake decisions; third-party terms stay with each upstream project.
 - Tracking: [ISSUES.md](../ISSUES.md) **ISS-022**. Roadmap checkboxes: [FEATURES.md](../FEATURES.md).
+- **Future — remote App store (ISS-085):** today the Apps page is local only (HTML rows + baked pins). Agreed direction is a signed remote catalog so apps can be added/removed/updated without a new ISO; baked seed and `blocked-apps.list` stay fail-closed offline. Not a v0.8.9 must-bake.
 
 ## 0.5.2 behaviour
 

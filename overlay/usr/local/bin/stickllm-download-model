@@ -60,7 +60,25 @@ if ! flock -n 9; then
   exit 0
 fi
 echo $$ >"$RUN/download.pid"
-trap 'rm -f "$RUN/download.pid"' EXIT
+
+# ISS-071 / ISS-089: always drop soft RAM-busy on any exit (fail, refuse dest, signal).
+# Success path also releases explicitly; force=True makes double-release harmless.
+release_ram_busy_lock() {
+  STICKLLM_RAM_BUSY_OWNER="${STICKLLM_RAM_BUSY_OWNER:-}" python3 - <<'PY' || true
+import importlib.util, os
+owner = (os.environ.get("STICKLLM_RAM_BUSY_OWNER") or "").strip()
+try:
+    spec = importlib.util.spec_from_file_location("ss", "/usr/local/lib/stickllm_stage.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    if hasattr(m, "release_ram_busy"):
+        m.release_ram_busy(owner=owner, force=True)
+except Exception:
+    pass
+PY
+  rm -f "$RUN/download.pid"
+}
+trap 'release_ram_busy_lock' EXIT
 
 # Session mode (header dropdown): ephemeral = no vault/SSD writes; vault = prefer vault.
 SESSION_MODE="${STICKLLM_SESSION_MODE:-}"
@@ -87,13 +105,14 @@ if [[ -z "$DEST_OVERRIDE" && -f "$RUN/models-dir.json" ]]; then
   DEST_OVERRIDE="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("path") or "")' "$RUN/models-dir.json" 2>/dev/null || true)"
 fi
 if [[ -n "$DEST_OVERRIDE" ]]; then
+  # ISS-070/089: ram+usb lands in tmpfs stage dirs (/tmp or /dev/shm), then mirrors to USB.
   case "$DEST_OVERRIDE" in
-    /mnt/*|/var/lib/stickllm/*)
+    /mnt/*|/var/lib/stickllm/*|/tmp/stickllm/model-stage|/tmp/stickllm/model-stage/*|/dev/shm/stickllm-model-stage|/dev/shm/stickllm-model-stage/*|/run/stickllm/model-stage|/run/stickllm/model-stage/*)
       DEST_DIR="$DEST_OVERRIDE"
       echo "Download target: user-selected models folder ($DEST_DIR)"
       ;;
     *)
-      echo "Refusing dest outside /mnt or /var/lib/stickllm: $DEST_OVERRIDE"
+      echo "Refusing dest outside /mnt, /var/lib/stickllm, or StickLLM ram stage: $DEST_OVERRIDE"
       exit 1
       ;;
   esac
@@ -388,7 +407,11 @@ PY
         if [[ -n "${STICKLLM_HF_TOKEN:-}" ]]; then
           HDR=(-H "Authorization: Bearer ${STICKLLM_HF_TOKEN}")
         fi
-        curl -L --fail --progress-bar \
+        IO_NICE=()
+        if command -v ionice >/dev/null 2>&1; then
+          IO_NICE=(ionice -c 2 -n 7)
+        fi
+        "${IO_NICE[@]}" curl -L --fail --progress-bar \
           -C - \
           --retry 8 \
           --retry-delay 3 \
@@ -507,19 +530,9 @@ if [[ -n "$FIRST" ]]; then
 fi
 
 [[ "$BYTES_BEFORE" -gt 0 ]] || BYTES_BEFORE="$TOTAL_BYTES"
-# ISS-071: release soft RAM-busy lock acquired by control for ram+usb land.
-STICKLLM_RAM_BUSY_OWNER="${STICKLLM_RAM_BUSY_OWNER:-}" python3 - <<'PY' || true
-import importlib.util, os
-owner = (os.environ.get("STICKLLM_RAM_BUSY_OWNER") or "").strip()
-try:
-    spec = importlib.util.spec_from_file_location("ss", "/usr/local/lib/stickllm_stage.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    if hasattr(m, "release_ram_busy"):
-        m.release_ram_busy(owner=owner, force=True)
-except Exception:
-    pass
-PY
+# ISS-071/089: EXIT trap also releases; explicit call keeps success path obvious.
+release_ram_busy_lock
+trap 'rm -f "$RUN/download.pid"' EXIT
 # 0.6.2: "done" stays until the queue/UI has read it (no idle reset).
 write_progress "done" "$FIRST" "$BYTES_BEFORE" "$BYTES_BEFORE" "complete"
 echo "Downloaded and verified. Activate from the Models page to load."

@@ -11,10 +11,82 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RUN_DIR = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
+ACTIVE_ENGINE_FILE = Path(
+    os.environ.get(
+        "STICKLLM_ACTIVE_ENGINE_FILE",
+        "/var/lib/stickllm/experimental/active-engine.json",
+    )
+)
+# The unit that actually serves :8080. llama.cpp stays inactive while Strata
+# or NInfer is the default, so the monitor must not report that unit.
+_ENGINE_UNITS = {
+    "llama.cpp": ("stickllm-llama.service",),
+    "ninfer-all": ("stickllm-exp-engine.service",),
+    "strata": ("stickllm-strata-openai.service", "stickllm-exp-engine.service"),
+}
 _LAST_CPU: tuple[int, int] | None = None
+_STATE_LOCK = threading.Lock()
+
+# Bounded-timeout + TTL-cached statvfs so a busy USB/SSD mount during a large
+# model download never stalls /api/system in uninterruptible D-state wait.
+_DISK_USAGE_TTL = 10.0
+_DISK_USAGE_TIMEOUT = 1.5
+_DISK_USAGE_LOCK = threading.Lock()
+_DISK_USAGE_CACHE: dict[str, tuple[float, object]] = {}
+_DISK_USAGE_INFLIGHT: dict[str, threading.Event] = {}
+
+
+def _disk_usage_cached(
+    path: str | Path,
+    *,
+    timeout: float = _DISK_USAGE_TIMEOUT,
+    ttl: float = _DISK_USAGE_TTL,
+):
+    key = str(path)
+    now = time.monotonic()
+    with _DISK_USAGE_LOCK:
+        hit = _DISK_USAGE_CACHE.get(key)
+        if hit is not None and (now - hit[0]) < ttl:
+            return hit[1]
+        ev = _DISK_USAGE_INFLIGHT.get(key)
+        if ev is not None:
+            if hit is not None:
+                return hit[1]
+            wait_ev = ev
+            started = False
+        else:
+            wait_ev = threading.Event()
+            _DISK_USAGE_INFLIGHT[key] = wait_ev
+            started = True
+
+    if started:
+        def _probe() -> None:
+            try:
+                res = shutil.disk_usage(path)
+            except OSError:
+                res = None
+            with _DISK_USAGE_LOCK:
+                if res is not None:
+                    _DISK_USAGE_CACHE[key] = (time.monotonic(), res)
+                _DISK_USAGE_INFLIGHT.pop(key, None)
+                wait_ev.set()
+
+        threading.Thread(target=_probe, name="stickllm-statvfs", daemon=True).start()
+
+    finished = wait_ev.wait(timeout=max(0.05, float(timeout)))
+    with _DISK_USAGE_LOCK:
+        hit = _DISK_USAGE_CACHE.get(key)
+    if hit is not None:
+        return hit[1]
+    if not finished:
+        raise TimeoutError(f"disk_usage timed out for {key}")
+    raise OSError(f"disk_usage failed for {key}")
 
 
 def _kv(text: str) -> dict[str, str]:
@@ -68,8 +140,9 @@ def cpu_block(stat_text: str | None = None, load_text: str | None = None) -> dic
         if len(nums) >= 4:
             idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
             total = sum(nums)
-            prev = _LAST_CPU
-            _LAST_CPU = (total, idle)
+            with _STATE_LOCK:
+                prev = _LAST_CPU
+                _LAST_CPU = (total, idle)
             if prev is not None:
                 dt = total - prev[0]
                 di = idle - prev[1]
@@ -171,6 +244,7 @@ def gpu_block(runner=None) -> dict:
 
 
 def disk_block(paths: list[tuple[str, str]] | None = None) -> dict:
+    use_cache = paths is None
     if paths is None:
         paths = [("System", "/"), ("Home", "/home/stickllm")]
         vault = os.environ.get("STICKLLM_VAULT_MNT", "/var/lib/stickllm/vault")
@@ -182,7 +256,7 @@ def disk_block(paths: list[tuple[str, str]] | None = None) -> dict:
         if not path.exists():
             continue
         try:
-            usage = shutil.disk_usage(path)
+            usage = _disk_usage_cached(path) if use_cache else shutil.disk_usage(path)
         except OSError:
             rows.append({"label": label, "available": False, "message": "Disk stats are unavailable"})
             continue
@@ -291,7 +365,7 @@ def drives_block(sys_block: Path | None = None, mounts_text: str | None = None,
     if diskstats_text is None:
         diskstats_text = _read(Path("/proc/diskstats"))
     now = time.monotonic() if now is None else now
-    usage = usage or shutil.disk_usage
+    usage = usage or _disk_usage_cached
     vault_mnt = vault_mnt if vault_mnt is not None else os.environ.get("STICKLLM_VAULT_MNT", "/var/lib/stickllm/vault")
     models_path = _models_path() if models_path is None else models_path
     mounts: list[tuple[str, str]] = []
@@ -360,8 +434,9 @@ def drives_block(sys_block: Path | None = None, mounts_text: str | None = None,
     for name, row in disks.items():
         if name in stats:
             rd, wr, ticks = stats[name]
-            prev = _LAST_IO.get(name)
-            _LAST_IO[name] = (now, rd, wr, ticks)
+            with _STATE_LOCK:
+                prev = _LAST_IO.get(name)
+                _LAST_IO[name] = (now, rd, wr, ticks)
             if prev and now > prev[0]:
                 dt = now - prev[0]
                 row["read_mb_s"] = round(max(0, rd - prev[1]) * 512 / dt / 1e6, 1)
@@ -379,7 +454,85 @@ def drives_block(sys_block: Path | None = None, mounts_text: str | None = None,
     return sorted(disks.values(), key=lambda r: (min([order[x] for x in r["roles"]] or [9]), r["name"]))
 
 
-def model_block(run_dir: Path | None = None) -> dict:
+def _normalize_engine(raw: str) -> str:
+    eng = (raw or "").strip().lower()
+    if eng in ("llama", "llamacpp", "llama-cpp", "llama.cpp"):
+        return "llama.cpp"
+    if eng in ("ninfer", "ninfer_all", "ninfer-all"):
+        return "ninfer-all"
+    if eng == "strata":
+        return "strata"
+    return ""
+
+
+def active_engine_id(run: Path | None = None) -> str:
+    """llama.cpp, ninfer-all, or strata. model.env wins, then active-engine.json."""
+    base = RUN_DIR if run is None else Path(run)
+    eng = _normalize_engine(_kv(_read(base / "model.env")).get("STICKLLM_ENGINE") or "")
+    if eng:
+        return eng
+    try:
+        raw = json.loads(ACTIVE_ENGINE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if isinstance(raw, dict):
+        eng = _normalize_engine(str(raw.get("engine") or ""))
+        if eng:
+            return eng
+    return "llama.cpp"
+
+
+def _unit_info(unit: str) -> tuple[str, str, int | None]:
+    try:
+        proc = subprocess.run(
+            ["systemctl", "show", unit, "-p", "ActiveState", "-p", "SubState", "-p", "MainPID", "--no-pager"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "", "", None
+    active = ""
+    sub = ""
+    pid: int | None = None
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("ActiveState="):
+            active = line.split("=", 1)[1].strip()
+        elif line.startswith("SubState="):
+            sub = line.split("=", 1)[1].strip()
+        elif line.startswith("MainPID="):
+            val = _int(line.split("=", 1)[1])
+            pid = val if val else None
+    return active, sub, pid
+
+
+def _unit_state(unit: str) -> tuple[str, str]:
+    active, sub, _pid = _unit_info(unit)
+    return active, sub
+
+
+def serving_unit_state(engine: str) -> tuple[str, str]:
+    """ActiveState of the unit that serves this engine, not a parked llama.cpp unit."""
+    active, sub, _pid = _serving_unit_info(engine)
+    return active, sub
+
+
+def _serving_unit_info(engine: str) -> tuple[str, str, int | None]:
+    units = _ENGINE_UNITS.get(engine) or _ENGINE_UNITS["llama.cpp"]
+    rank = {"active": 3, "activating": 2, "deactivating": 1}
+    best: tuple[str, str, int | None] = ("", "", None)
+    best_rank = -1
+    for unit in units:
+        active, sub, pid = _unit_info(unit)
+        score = rank.get(active, 0)
+        if score > best_rank:
+            best_rank = score
+            best = (active, sub, pid)
+    return best
+
+
+def model_block(run_dir: Path | None = None, *, _out_pid: list[int | None] | None = None) -> dict:
     run = RUN_DIR if run_dir is None else Path(run_dir)
     env = _kv(_read(run / "model.env"))
     runtime = _kv(_read(run / "llama-runtime.env"))
@@ -387,30 +540,19 @@ def model_block(run_dir: Path | None = None) -> dict:
     path = env.get("STICKLLM_MODEL") or runtime.get("model") or runtime.get("STICKLLM_MODEL") or ""
     if not name and path:
         name = Path(path).name
-    active = ""
-    sub = ""
-    try:
-        proc = subprocess.run(
-            ["systemctl", "show", "stickllm-llama.service", "-p", "ActiveState", "-p", "SubState", "--no-pager"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        for line in (proc.stdout or "").splitlines():
-            if line.startswith("ActiveState="):
-                active = line.split("=", 1)[1].strip()
-            elif line.startswith("SubState="):
-                sub = line.split("=", 1)[1].strip()
-    except (OSError, subprocess.SubprocessError):
-        active = ""
+    engine = active_engine_id(run)
+    active, sub, main_pid = _serving_unit_info(engine)
+    if _out_pid is not None:
+        _out_pid[:] = [main_pid if engine == "llama.cpp" else None]
     llama_up = False
     try:
         import urllib.request
 
-        with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=1) as resp:
+        with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=0.8) as resp:
             doc = json.loads(resp.read().decode() or "{}")
-        llama_up = str(doc.get("status") or "").lower() in {"ok", "healthy"}
+        status = str(doc.get("status") or "").lower()
+        loaded = doc.get("loaded")
+        llama_up = status in {"ok", "healthy", "ready"} or loaded is True
     except Exception:
         llama_up = False
     if not name and not path and not active:
@@ -419,6 +561,7 @@ def model_block(run_dir: Path | None = None) -> dict:
         "available": True,
         "name": name,
         "path": path,
+        "engine": engine,
         "service": active or "unknown",
         "sub_state": sub,
         "llama_up": llama_up,
@@ -639,19 +782,29 @@ def _llama_main_pid() -> int | None:
     return None
 
 
-def _llama_bus_ids() -> dict[str, int]:
+def _llama_bus_ids(main_pid: int | None = None, *, pid_known: bool = False) -> dict[str, int]:
     """PCI ids of NVIDIA cards where llama-server holds memory right now (-> MiB)."""
     text = _run(["nvidia-smi", "--query-compute-apps=pid,process_name,gpu_bus_id,used_memory",
-                 "--format=csv,noheader,nounits"])
-    return parse_compute_apps(text, _llama_main_pid())
+                 "--format=csv,noheader,nounits"], timeout=3)
+    pid = main_pid if pid_known else _llama_main_pid()
+    return parse_compute_apps(text, pid)
 
 
-def _nvidia_rows(running: bool = True) -> list[dict]:
+def _nvidia_rows(running: bool = True, *, main_pid: int | None = None, pid_known: bool = False) -> list[dict]:
     if shutil.which("nvidia-smi") is None:
         return []
     names = pci_names()
     # 0.5.9 monitor cleanup: a stopped service never "holds the model".
-    holders = _llama_bus_ids() if running else {}
+    gpu_cmd = ["nvidia-smi", "--query-gpu=" + _NV_FIELDS, "--format=csv,noheader,nounits"]
+    if running:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_hold = pool.submit(_llama_bus_ids, main_pid, pid_known=pid_known)
+            f_gpu = pool.submit(_run, gpu_cmd, 3)
+            holders = f_hold.result()
+            gpu_text = f_gpu.result()
+    else:
+        holders = {}
+        gpu_text = _run(gpu_cmd, timeout=3)
     # No process list (permissions): fall back to the cards the plan used, only while running.
     plan_idx: set[int] = set()
     runtime = _kv(_read(RUN_DIR / "llama-runtime.env"))
@@ -662,7 +815,7 @@ def _nvidia_rows(running: bool = True) -> list[dict]:
             dev = _kv(_read(RUN_DIR / "cuda.env")).get("CUDA_VISIBLE_DEVICES") or dev
         plan_idx = {int(x) for x in dev.split(",") if x.strip().isdigit()}
     rows = []
-    for line in _run(["nvidia-smi", "--query-gpu=" + _NV_FIELDS, "--format=csv,noheader,nounits"]).splitlines():
+    for line in gpu_text.splitlines():
         c = [x.strip() for x in line.split(",")]
         if len(c) < 14:
             continue
@@ -749,8 +902,8 @@ def model_running(model: dict) -> bool:
     return bool(model.get("available")) and (bool(model.get("llama_up")) or model.get("service") in ("active", "activating"))
 
 
-def gpus_block(running: bool = True) -> dict:
-    rows = _nvidia_rows(running)
+def gpus_block(running: bool = True, *, main_pid: int | None = None, pid_known: bool = False) -> dict:
+    rows = _nvidia_rows(running, main_pid=main_pid, pid_known=pid_known)
     rows += _sysfs_rows(skip_nvidia=bool(rows))
     # A Vulkan model has no per-process GPU list: mark the AMD card when it is
     # the only one and llama runs on Vulkan (only while the service runs).
@@ -796,15 +949,108 @@ def server_n_ctx(props, slots) -> int | None:
     return None
 
 
-def llama_live(port: int = 8080) -> dict:
-    """Prompt / gen tok/s and context use from llama-server --metrics and /slots."""
+def strata_metrics_live(doc: dict) -> dict:
+    """Map Strata's JSON /metrics onto the monitor's tok/s and context fields.
+
+    llama.cpp publishes Prometheus gauges. Strata publishes one JSON document
+    with live.tok_s (about 28 while Ornith is answering). Ignoring that made
+    the 60 s spark sit at 0.
+    """
+    live = doc.get("live") if isinstance(doc.get("live"), dict) else {}
+    engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
+    hardware = doc.get("hardware") if isinstance(doc.get("hardware"), dict) else {}
+
+    def metric(raw):
+        if isinstance(raw, bool) or raw is None:
+            return None
+        if isinstance(raw, (int, float)):
+            return float(raw)
+        return _num(str(raw))
+
+    out: dict = {"available": True}
+    tok = metric(live.get("tok_s"))
+    if tok is None:
+        tok = metric(hardware.get("tok_s"))
+    if tok is not None and tok > 0:
+        out["gen_tok_s"] = round(float(tok), 1)
+    prefill = metric(live.get("prefill_tok_s_mean"))
+    if prefill is not None and prefill > 0:
+        out["prompt_tok_s"] = round(float(prefill), 1)
+    state = str(live.get("state") or live.get("phase") or "").lower()
+    running = metric(live.get("running")) or 0
+    out["busy"] = state in {"generating", "answering", "prefill", "decoding"} or running > 0
+    if state == "prefill":
+        out["phase"] = "prefill"
+    elif out["busy"]:
+        out["phase"] = "generating"
+    else:
+        out["phase"] = "idle"
+    n_ctx = _int(engine.get("max_context"))
+    used = _int(live.get("prompt_tokens"))
+    if n_ctx:
+        out["n_ctx"] = n_ctx
+    if used is not None:
+        out["ctx_used"] = used
+    return out
+
+
+_LAST_LLAMA: dict[int, dict] = {}
+
+
+def _slot_next_token(slot: dict) -> dict:
+    nt = slot.get("next_token")
+    if isinstance(nt, list):
+        nt = nt[0] if nt else None
+    return nt if isinstance(nt, dict) else {}
+
+
+def _clear_llama_live_state(port: int = 8080) -> None:
+    with _STATE_LOCK:
+        _LAST_LLAMA.pop(port, None)
+
+
+def llama_live(port: int = 8080, *, now: float | None = None) -> dict:
+    """Prompt / gen tok/s and context use from llama-server --metrics and /slots.
+
+    Strata's /metrics is JSON (live.tok_s), not Prometheus. Read that first.
+
+    llama.cpp b12617+ resets its /metrics rate buckets on every scrape and only
+    flushes predicted_tokens_seconds when a slot resets after generation ends,
+    so polling /metrics during active generation otherwise reads 0. Derive live
+    tok/s from active /slots n_decoded deltas while generating, fall back to
+    /metrics gauges and cumulative counter deltas on completion, and omit 0
+    rates when idle (keeping last_gen_tok_s for display).
+    """
     import urllib.request
     out: dict = {"available": False}
+    proc_start = ""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=1) as resp:
+            hdrs = getattr(resp, "headers", None)
+            if hdrs is not None and hasattr(hdrs, "get"):
+                proc_start = str(hdrs.get("Process-Start-Time-Unix") or "").strip()
             text = resp.read().decode("utf-8", "replace")
     except Exception:
         text = ""
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            doc = json.loads(stripped)
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict) and (isinstance(doc.get("live"), dict) or isinstance(doc.get("engine"), dict)):
+            return strata_metrics_live(doc)
+
+    metric_prompt_tok_s: float | None = None
+    metric_gen_tok_s: float | None = None
+    pred_total: float | None = None
+    pred_secs: float | None = None
+    prompt_total: float | None = None
+    prompt_secs: float | None = None
+    decode_total: float | None = None
+    req_proc: int | None = None
+    req_deferred: int | None = None
+
     for line in text.splitlines():
         if line.startswith("#") or " " not in line:
             continue
@@ -814,13 +1060,26 @@ def llama_live(port: int = 8080) -> dict:
         if n is None:
             continue
         if key == "llamacpp:prompt_tokens_seconds":
-            out["prompt_tok_s"] = round(n, 1)
+            metric_prompt_tok_s = n
         elif key == "llamacpp:predicted_tokens_seconds":
-            out["gen_tok_s"] = round(n, 1)
+            metric_gen_tok_s = n
         elif key == "llamacpp:requests_processing":
+            req_proc = int(n)
             out["busy"] = n > 0
+        elif key == "llamacpp:requests_deferred":
+            req_deferred = int(n)
         elif key == "llamacpp:kv_cache_usage_ratio":
             out["ctx_used_ratio"] = round(n, 3)
+        elif key == "llamacpp:tokens_predicted_total":
+            pred_total = n
+        elif key == "llamacpp:tokens_predicted_seconds_total":
+            pred_secs = n
+        elif key == "llamacpp:prompt_tokens_total":
+            prompt_total = n
+        elif key == "llamacpp:prompt_seconds_total":
+            prompt_secs = n
+        elif key == "llamacpp:n_decode_total":
+            decode_total = n
         out["available"] = True
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=1) as resp:
@@ -836,26 +1095,216 @@ def llama_live(port: int = 8080) -> dict:
     if n_ctx:
         out["available"] = True
         out["n_ctx"] = n_ctx
+
+    active_slots: dict[int, tuple] = {}
+    active_gen_tokens = 0
+    active_prompt_processed = 0
+    active_prompt_cached = 0
     if isinstance(slots, list) and slots:
         out["available"] = True
+        out["slots_total"] = len(slots)
         used = 0
         known = False
-        for s in slots:
+        for idx, s in enumerate(slots):
             if not isinstance(s, dict):
                 continue
+            nt = _slot_next_token(s)
             if s.get("is_processing"):
                 out["busy"] = True
+                sid = _int(s.get("id"))
+                if sid is None:
+                    sid = idx
+                n_dec = _int(nt.get("n_decoded"))
+                n_pp = _int(s.get("n_prompt_tokens_processed"))
+                n_pc = _int(s.get("n_prompt_tokens_cache"))
+                if n_dec and n_dec > 0:
+                    active_gen_tokens += n_dec
+                if n_pp and n_pp > 0:
+                    active_prompt_processed += n_pp
+                if n_pc and n_pc > 0:
+                    active_prompt_cached += n_pc
+                active_slots[sid] = (s.get("id_task"), n_dec, n_pp)
             n_past = s.get("n_past")
-            if n_past is None:
-                nt = s.get("next_token")
-                nt = nt[0] if isinstance(nt, list) and nt else nt
-                if isinstance(nt, dict) and nt.get("n_past") is not None:
-                    n_past = nt.get("n_past")
+            if n_past is None and nt.get("n_past") is not None:
+                n_past = nt.get("n_past")
+            if n_past is None and s.get("n_prompt_tokens") is not None:
+                n_past = s.get("n_prompt_tokens")
             if isinstance(n_past, (int, float)):
                 used += int(n_past)
                 known = True
         if known:
             out["ctx_used"] = used
+        out["slots_busy"] = len(active_slots)
+    elif req_proc is not None:
+        out["slots_busy"] = req_proc
+    if req_deferred is not None and req_deferred > 0:
+        out["requests_deferred"] = req_deferred
+    if active_gen_tokens > 0:
+        out["gen_tokens"] = active_gen_tokens
+    if active_prompt_processed > 0:
+        out["prompt_processed"] = active_prompt_processed
+    if active_prompt_cached > 0:
+        out["prompt_cached"] = active_prompt_cached
+    if pred_total is not None and pred_total > 0:
+        out["session_tokens"] = int(pred_total)
+
+    ts = time.monotonic() if now is None else float(now)
+    with _STATE_LOCK:
+        prev = _LAST_LLAMA.get(port)
+        restarted = False
+        if prev is not None:
+            if proc_start and prev.get("proc_start") and proc_start != prev["proc_start"]:
+                restarted = True
+            elif pred_total is not None and prev.get("pred_total") is not None and pred_total < prev["pred_total"]:
+                restarted = True
+            elif decode_total is not None and prev.get("decode_total") is not None and decode_total < prev["decode_total"]:
+                restarted = True
+        if restarted:
+            prev = None
+
+        prev_slots = (prev or {}).get("slots") or {}
+        next_slots: dict[int, dict] = {}
+        slot_gen_rate = 0.0
+        slot_prompt_rate = 0.0
+        for sid, (id_task, n_dec, n_pp) in active_slots.items():
+            ps = prev_slots.get(sid)
+            same_task = ps is not None and ps.get("task") == id_task
+            prev_pp = ps.get("pp") if same_task else None
+            pp_moved = same_task and n_pp is not None and prev_pp is not None and n_pp > prev_pp
+
+            if same_task and n_dec is not None and ps.get("dec") is not None:
+                if n_dec > ps["dec"]:
+                    # If prefill just ended during this interval (dec jumped from 0 while
+                    # prompt tokens were still processing), anchor the decode baseline here
+                    # so prefill time does not dilute the decode rate.
+                    if ps["dec"] == 0 and pp_moved:
+                        dec_val, dec_ts = n_dec, ts
+                    else:
+                        dt_dec = ts - ps["dec_ts"]
+                        if 0.15 <= dt_dec <= 60.0:
+                            slot_gen_rate += (n_dec - ps["dec"]) / dt_dec
+                        dec_val, dec_ts = n_dec, ts
+                elif n_dec == 0:
+                    dec_val, dec_ts = 0, ts
+                else:
+                    dec_val, dec_ts = ps["dec"], ps["dec_ts"]
+            else:
+                dec_val, dec_ts = n_dec, ts
+
+            if same_task and n_pp is not None and prev_pp is not None:
+                if n_pp > prev_pp:
+                    dt_pp = ts - ps["pp_ts"]
+                    if 0.15 <= dt_pp <= 60.0:
+                        slot_prompt_rate += (n_pp - prev_pp) / dt_pp
+                    pp_val, pp_ts = n_pp, ts
+                else:
+                    pp_val, pp_ts = prev_pp, ps["pp_ts"]
+            else:
+                pp_val, pp_ts = n_pp, ts
+
+            next_slots[sid] = {
+                "task": id_task,
+                "dec": dec_val,
+                "dec_ts": dec_ts,
+                "pp": pp_val,
+                "pp_ts": pp_ts,
+            }
+
+        delta_pred_tok_s: float | None = None
+        delta_prompt_tok_s: float | None = None
+        decode_gen_tok_s: float | None = None
+        if prev is not None:
+            dt = ts - prev["ts"]
+            if (
+                pred_total is not None
+                and pred_secs is not None
+                and prev.get("pred_total") is not None
+                and prev.get("pred_secs") is not None
+            ):
+                dn = pred_total - prev["pred_total"]
+                ds = pred_secs - prev["pred_secs"]
+                if dn > 0 and ds > 0:
+                    delta_pred_tok_s = round(dn / ds, 1)
+            if (
+                prompt_total is not None
+                and prompt_secs is not None
+                and prev.get("prompt_total") is not None
+                and prev.get("prompt_secs") is not None
+            ):
+                dn = prompt_total - prev["prompt_total"]
+                ds = prompt_secs - prev["prompt_secs"]
+                if dn > 0 and ds > 0:
+                    delta_prompt_tok_s = round(dn / ds, 1)
+            if (
+                out.get("busy")
+                and slot_gen_rate <= 0
+                and decode_total is not None
+                and prev.get("decode_total") is not None
+                and 0.15 <= dt <= 30.0
+            ):
+                dd = decode_total - prev["decode_total"]
+                dp = (
+                    prompt_total - prev["prompt_total"]
+                    if (prompt_total is not None and prev.get("prompt_total") is not None)
+                    else 0
+                )
+                if dd > 0 and dp <= 0:
+                    decode_gen_tok_s = round(dd / dt, 1)
+
+        gen_tok_s: float | None = None
+        if slot_gen_rate > 0:
+            gen_tok_s = round(slot_gen_rate, 1)
+        elif metric_gen_tok_s is not None and metric_gen_tok_s > 0:
+            gen_tok_s = round(metric_gen_tok_s, 1)
+        elif delta_pred_tok_s is not None and delta_pred_tok_s > 0:
+            gen_tok_s = delta_pred_tok_s
+        elif decode_gen_tok_s is not None and decode_gen_tok_s > 0:
+            gen_tok_s = decode_gen_tok_s
+
+        prompt_tok_s: float | None = None
+        if metric_prompt_tok_s is not None and metric_prompt_tok_s > 0:
+            prompt_tok_s = round(metric_prompt_tok_s, 1)
+        elif delta_prompt_tok_s is not None and delta_prompt_tok_s > 0:
+            prompt_tok_s = delta_prompt_tok_s
+        elif slot_prompt_rate > 0:
+            prompt_tok_s = round(slot_prompt_rate, 1)
+
+        last_gen = (prev or {}).get("last_gen_tok_s")
+        if gen_tok_s is not None and gen_tok_s > 0:
+            last_gen = gen_tok_s
+        elif last_gen is None and pred_total is not None and pred_secs is not None and pred_total > 1 and pred_secs > 0:
+            last_gen = round(pred_total / pred_secs, 1)
+
+        if gen_tok_s is not None:
+            out["gen_tok_s"] = gen_tok_s
+        if prompt_tok_s is not None:
+            out["prompt_tok_s"] = prompt_tok_s
+        if last_gen is not None and last_gen > 0:
+            out["last_gen_tok_s"] = last_gen
+
+        if out.get("busy"):
+            if active_gen_tokens > 0 or (gen_tok_s is not None and gen_tok_s > 0):
+                out["phase"] = "generating"
+            elif active_slots or active_prompt_processed > 0 or (prompt_tok_s is not None and prompt_tok_s > 0):
+                out["phase"] = "prefill"
+            else:
+                out["phase"] = "busy"
+        elif out.get("available"):
+            out["phase"] = "idle"
+
+        if out.get("available"):
+            _LAST_LLAMA[port] = {
+                "ts": ts,
+                "proc_start": proc_start or (prev or {}).get("proc_start") or "",
+                "slots": next_slots,
+                "pred_total": pred_total,
+                "pred_secs": pred_secs,
+                "prompt_total": prompt_total,
+                "prompt_secs": prompt_secs,
+                "decode_total": decode_total,
+                "last_gen_tok_s": last_gen,
+            }
+
     return out
 
 
@@ -865,7 +1314,15 @@ def status_line(model: dict, gpu: dict, live: dict) -> str:
     elif not model.get("llama_up"):
         state, name = ("loading" if model.get("service") in ("active", "activating") else "stopped"), model.get("name") or ""
     else:
-        state, name = ("generating" if live.get("busy") else "idle"), model.get("name") or ""
+        phase = live.get("phase") or ("generating" if live.get("busy") else "idle")
+        if phase == "prefill":
+            state = "reading prompt"
+        elif phase in ("generating", "busy"):
+            tok = live.get("gen_tok_s")
+            state = f"generating · {tok} tok/s" if isinstance(tok, (int, float)) and tok > 0 else "generating"
+        else:
+            state = "idle"
+        name = model.get("name") or ""
     bits = [state]
     if name:
         bits.append(name[:-5] if name.lower().endswith(".gguf") else name)
@@ -874,6 +1331,168 @@ def status_line(model: dict, gpu: dict, live: dict) -> str:
         label = f"GPU{g['index']}" if g.get("index") is not None else "GPU"
         bits.append(f"{label} {g['temperature_c']}°")
     return " · ".join(bits)
+
+
+_NET_SKIP = ("lo", "docker", "veth", "br-", "virbr", "tun", "tap", "dummy", "sit", "ifb", "bond", "vmnet", "wg", "zt",
+             "podman", "cni", "lxc", "tailscale", "stickllm-")
+_LAST_NET: dict[str, tuple] = {}
+_SSID_CACHE: dict[str, tuple] = {}
+
+
+def parse_proc_wireless(text: str) -> dict[str, dict]:
+    """/proc/net/wireless -> name -> {link, level, noise} (floats; dBm level when negative)."""
+    out: dict[str, dict] = {}
+    for line in (text or "").splitlines():
+        if ":" not in line:
+            continue
+        name, _, rest = line.partition(":")
+        f = rest.split()
+        if len(f) < 4:
+            continue
+        try:
+            link = float(f[1].rstrip("."))
+            level = float(f[2].rstrip("."))
+            noise = float(f[3].rstrip("."))
+        except ValueError:
+            continue
+        out[name.strip()] = {"link": link, "level": level, "noise": noise}
+    return out
+
+
+def default_iface(route_text: str) -> str:
+    """Interface carrying the lowest-metric default route, or ''."""
+    best, name = None, ""
+    for line in (route_text or "").splitlines()[1:]:
+        f = line.split()
+        if len(f) < 7 or f[1] != "00000000":
+            continue
+        try:
+            if not int(f[3], 16) & 1:
+                continue
+            metric = int(f[6])
+        except ValueError:
+            continue
+        if best is None or metric < best:
+            best, name = metric, f[0]
+    return name
+
+
+def _net_ipv4(name: str) -> str:
+    try:
+        import fcntl
+        import socket
+        import struct
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            raw = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", name.encode()[:15]))
+        return socket.inet_ntoa(raw[20:24])
+    except (OSError, ImportError):
+        return ""
+
+
+def _wifi_ssid(name: str, now: float) -> str:
+    with _STATE_LOCK:
+        hit = _SSID_CACHE.get(name)
+    if hit and now - hit[0] < 30:
+        return hit[1]
+    ssid = ""
+    if shutil.which("iwgetid"):
+        ssid = _run(["iwgetid", name, "-r"], timeout=1.5).strip()
+    with _STATE_LOCK:
+        _SSID_CACHE[name] = (now, ssid)
+    return ssid
+
+
+def _net_rate(name: str, now: float, rx: int | None, tx: int | None) -> tuple:
+    """Bytes/s since the previous sample; a sample under 0.5 s old repeats the last rates."""
+    with _STATE_LOCK:
+        prev = _LAST_NET.get(name)
+        rx_bps = tx_bps = None
+        if prev and rx is not None and tx is not None:
+            dt = now - prev[0]
+            if dt < 0.5:
+                return prev[3], prev[4]
+            if dt > 0 and rx >= prev[1] and tx >= prev[2]:
+                rx_bps = (rx - prev[1]) / dt
+                tx_bps = (tx - prev[2]) / dt
+        if not prev or now - prev[0] >= 0.5:
+            _LAST_NET[name] = (now, rx, tx, rx_bps, tx_bps)
+        return rx_bps, tx_bps
+
+
+def network_block(sys_net: Path | None = None, wireless_text: str | None = None,
+                  route_text: str | None = None, now: float | None = None,
+                  ipv4=None, ssid=None) -> dict:
+    """Every real network interface: Wi-Fi or Ethernet, link state, IPv4, Wi-Fi
+    signal, live rx/tx throughput, and error/drop counters. Read-only; Wi-Fi
+    power save and ASPM are fixed at boot by stickllm-pcie-pm, not here."""
+    import time
+    root = sys_net or Path("/sys/class/net")
+    if wireless_text is None:
+        wireless_text = _read(Path("/proc/net/wireless"))
+    if route_text is None:
+        route_text = _read(Path("/proc/net/route"))
+    now = time.monotonic() if now is None else now
+    ipv4 = ipv4 or _net_ipv4
+    ssid = ssid or (lambda n: _wifi_ssid(n, now))
+    wifi = parse_proc_wireless(wireless_text)
+    primary = default_iface(route_text)
+    try:
+        names = sorted(p.name for p in root.iterdir())
+    except OSError:
+        names = []
+    rows: list[dict] = []
+    for name in names:
+        if name.startswith(_NET_SKIP):
+            continue
+        base = root / name
+        try:
+            if "/virtual/" in str(base.resolve()).replace("\\", "/"):
+                continue
+        except OSError:
+            continue
+        is_wifi = (base / "wireless").exists() or (base / "phy80211").exists() or name in wifi
+        state = (_read(base / "operstate").strip() or "unknown")
+        carrier = {"1": True, "0": False}.get(_read(base / "carrier").strip())
+        stat = base / "statistics"
+        rx = _int(_read(stat / "rx_bytes").strip())
+        tx = _int(_read(stat / "tx_bytes").strip())
+        rx_bps, tx_bps = _net_rate(name, now, rx, tx)
+        row = {
+            "name": name,
+            "kind": "wifi" if is_wifi else "ethernet",
+            "state": state,
+            "carrier": carrier,
+            "default": name == primary,
+            "ipv4": ipv4(name) or "",
+            "rx_bytes": rx,
+            "tx_bytes": tx,
+            "rx_bps": round(rx_bps) if rx_bps is not None else None,
+            "tx_bps": round(tx_bps) if tx_bps is not None else None,
+            "rx_errors": _int(_read(stat / "rx_errors").strip()),
+            "tx_errors": _int(_read(stat / "tx_errors").strip()),
+            "rx_dropped": _int(_read(stat / "rx_dropped").strip()),
+            "tx_dropped": _int(_read(stat / "tx_dropped").strip()),
+        }
+        if is_wifi:
+            w = wifi.get(name)
+            if w:
+                row["link_quality"] = max(0, min(100, round(100 * w["link"] / 70)))
+                if w["level"] < 0:
+                    row["signal_dbm"] = round(w["level"])
+                if w["noise"] < 0 and w["noise"] > -256:
+                    row["noise_dbm"] = round(w["noise"])
+            name_ssid = ssid(name) if state == "up" else ""
+            if name_ssid:
+                row["ssid"] = name_ssid
+        else:
+            speed = _int(_read(base / "speed").strip())
+            if speed and speed > 0 and carrier:
+                row["speed_mbps"] = speed
+        rows.append(row)
+    rows.sort(key=lambda r: (not r["default"], r["state"] != "up", r["kind"] != "wifi", r["name"]))
+    if not rows:
+        return {"available": False, "message": "No network interfaces found", "interfaces": []}
+    return {"available": True, "primary": primary, "interfaces": rows[:4]}
 
 
 def _disk_with_drives(disks) -> dict:
@@ -888,6 +1507,13 @@ def _disk_with_drives(disks) -> dict:
     return out
 
 
+def _safe_network() -> dict:
+    try:
+        return network_block()
+    except Exception:
+        return {"available": False, "message": "Network stats are unavailable", "interfaces": []}
+
+
 def snapshot(
     *,
     stat_text: str | None = None,
@@ -900,13 +1526,59 @@ def snapshot(
     include_model: bool = True,
     cpuinfo: str | None = None,
 ) -> dict:
-    model = model_block(run_dir) if include_model else {"available": False, "message": "No model is loaded"}
-    if not include_gpu:
-        gpu = {"available": False, "message": "GPU stats are unavailable"}
-    elif gpu_runner is not None:
-        gpu = gpu_block(gpu_runner)
+    live_default = (
+        stat_text is None
+        and load_text is None
+        and meminfo is None
+        and gpu_runner is None
+        and disks is None
+        and run_dir is None
+        and include_gpu
+        and include_model
+        and cpuinfo is None
+    )
+    if live_default:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_disk = pool.submit(_disk_with_drives, None)
+            f_net = pool.submit(_safe_network)
+            pid_box: list[int | None] = []
+            model = model_block(None, _out_pid=pid_box)
+            main_pid = pid_box[0] if pid_box else None
+            if model.get("llama_up"):
+                f_live = pool.submit(llama_live)
+            else:
+                f_live = None
+                _clear_llama_live_state()
+            gpu = gpus_block(
+                running=model_running(model),
+                main_pid=main_pid,
+                pid_known=bool(pid_box),
+            )
+            live = f_live.result() if f_live is not None else {"available": False}
+            disk = f_disk.result()
+            net = f_net.result()
     else:
-        gpu = gpus_block(running=model_running(model))
+        pid_box = []
+        model = model_block(run_dir, _out_pid=pid_box) if include_model else {"available": False, "message": "No model is loaded"}
+        if not include_gpu:
+            gpu = {"available": False, "message": "GPU stats are unavailable"}
+        elif gpu_runner is not None:
+            gpu = gpu_block(gpu_runner)
+        else:
+            gpu = gpus_block(
+                running=model_running(model),
+                main_pid=pid_box[0] if pid_box else None,
+                pid_known=bool(pid_box),
+            )
+        if include_model and model.get("llama_up"):
+            live = llama_live()
+        else:
+            if include_model:
+                _clear_llama_live_state()
+            live = {"available": False}
+        disk = _disk_with_drives(disks)
+        net = _safe_network()
+
     gpu_count = None
     vram_gb = None
     if include_gpu:
@@ -915,7 +1587,6 @@ def snapshot(
         gpu_count = len(gpus)
         if gpus:
             vram_gb = sum(int(g.get("memory_total_mib") or 0) for g in gpus) / 1024
-    live = llama_live() if include_model and model.get("llama_up") else {"available": False}
     return {
         "ok": True,
         "status_line": status_line(model, gpu, live),
@@ -925,6 +1596,135 @@ def snapshot(
         "cpu": cpu_block(stat_text, load_text),
         "memory": memory_block(meminfo),
         "gpu": gpu,
-        "disk": _disk_with_drives(disks),
+        "disk": disk,
+        "network": net,
         "model": model,
     }
+
+
+# --- Non-blocking cached snapshot for /api/system ----------------------------
+# Heavy model downloads saturate USB/SSD I/O and page-cache writeback, which
+# can stall statvfs() or fork+exec of nvidia-smi/systemctl for several seconds.
+# /api/system must NEVER block on those slow probes; serve the latest snapshot
+# immediately while a single background thread refreshes it.
+_SNAP_LOCK = threading.Lock()
+_SNAP_DATA: dict | None = None
+_SNAP_TS: float = 0.0
+_SNAP_REFRESHING: bool = False
+_SNAP_DONE = threading.Event()
+_SNAP_REFRESH_INTERVAL = 1.5
+_SNAP_COLD_WAIT = 1.5
+
+
+def _fast_fallback_snapshot() -> dict:
+    """In-memory /proc + /sys snapshot with zero subprocesses and zero statvfs."""
+    env = _kv(_read(RUN_DIR / "model.env"))
+    name = env.get("STICKLLM_MODEL_NAME") or ""
+    path = env.get("STICKLLM_MODEL") or ""
+    if not name and path:
+        name = Path(path).name
+    model = (
+        {
+            "available": True,
+            "name": name,
+            "path": path,
+            "engine": active_engine_id(),
+            "service": "unknown",
+            "sub_state": "",
+            "llama_up": False,
+        }
+        if (name or path)
+        else {"available": False, "message": "No model is loaded"}
+    )
+    gpu = {"available": False, "message": "Collecting GPU stats…"}
+    live = {"available": False}
+
+    def _no_statvfs(_p):
+        raise OSError("busy")
+
+    try:
+        drives = drives_block(usage=_no_statvfs)
+    except Exception:
+        drives = []
+    disk = (
+        {"available": True, "volumes": [], "drives": drives}
+        if drives
+        else {"available": False, "message": "Disk stats are updating…", "volumes": [], "drives": []}
+    )
+    try:
+        net = network_block(ssid=lambda _n: "")
+    except Exception:
+        net = {"available": False, "message": "Network stats are unavailable", "interfaces": []}
+    return {
+        "ok": True,
+        "status_line": status_line(model, gpu, live),
+        "host": cpu_info(),
+        "llama": live,
+        "warnings": [],
+        "cpu": cpu_block(),
+        "memory": memory_block(),
+        "gpu": gpu,
+        "disk": disk,
+        "network": net,
+        "model": model,
+        "stale": True,
+    }
+
+
+def cached_snapshot(
+    *,
+    max_wait: float = _SNAP_COLD_WAIT,
+    refresh_interval: float = _SNAP_REFRESH_INTERVAL,
+    refresh_wait: float = 0.25,
+) -> dict:
+    """Return the latest system snapshot without blocking on slow I/O or subprocesses."""
+    global _SNAP_DATA, _SNAP_TS, _SNAP_REFRESHING
+    now = time.monotonic()
+    start_bg = False
+    with _SNAP_LOCK:
+        have = _SNAP_DATA is not None
+        age = (now - _SNAP_TS) if have else float("inf")
+        if (not have or age >= refresh_interval) and not _SNAP_REFRESHING:
+            _SNAP_REFRESHING = True
+            _SNAP_DONE.clear()
+            start_bg = True
+        if have:
+            snap = dict(_SNAP_DATA)
+            if age > 6.0:
+                snap["stale"] = True
+            wait_ev = None
+        else:
+            snap = None
+            wait_ev = _SNAP_DONE
+
+    if start_bg:
+        def _worker() -> None:
+            global _SNAP_DATA, _SNAP_TS, _SNAP_REFRESHING
+            try:
+                fresh = snapshot()
+            except Exception:
+                fresh = None
+            with _SNAP_LOCK:
+                if isinstance(fresh, dict):
+                    _SNAP_DATA = fresh
+                    _SNAP_TS = time.monotonic()
+                _SNAP_REFRESHING = False
+                _SNAP_DONE.set()
+
+        threading.Thread(target=_worker, name="stickllm-sysmon", daemon=True).start()
+
+    if snap is not None:
+        if start_bg:
+            grace = max(0.0, min(float(refresh_wait), float(max_wait)))
+            if grace > 0 and _SNAP_DONE.wait(timeout=grace):
+                with _SNAP_LOCK:
+                    if _SNAP_DATA is not None:
+                        return dict(_SNAP_DATA)
+        return snap
+
+    if wait_ev is not None:
+        wait_ev.wait(timeout=max(0.05, float(max_wait)))
+    with _SNAP_LOCK:
+        if _SNAP_DATA is not None:
+            return dict(_SNAP_DATA)
+    return _fast_fallback_snapshot()

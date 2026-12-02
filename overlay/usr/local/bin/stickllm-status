@@ -45,7 +45,9 @@ echo
 if [[ -x /usr/local/bin/stickllm-lan-ip ]]; then
   IP="$(/usr/local/bin/stickllm-lan-ip 2>/dev/null | tr -d '[:space:]' || true)"
 else
-  IP="$(hostname -I 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i !~ /^127\./){print $i; exit}}')"
+  IP="$(ip -4 -o addr show scope global 2>/dev/null \
+    | awk '$2 ~ /^(en|eth|em|wl|wlan|wwan|usb|rndis)/ && $4 !~ /^(127\.|169\.254\.)/ {print $4; exit}' \
+    | cut -d/ -f1)"
 fi
 if [[ -n "${IP:-}" ]]; then
   echo "LAN IP:   ${IP}"

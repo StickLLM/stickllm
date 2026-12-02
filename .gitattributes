@@ -6,6 +6,8 @@
 *.sh text eol=lf
 *.py text eol=lf
 overlay/usr/local/bin/** text eol=lf
+overlay/usr/local/lib/** text eol=lf
+overlay/etc/systemd/** text eol=lf
 live-build/hooks/** text eol=lf
 overlay/etc/sudoers.d/** text eol=lf
 *.gguf filter=lfs diff=lfs merge=lfs -text

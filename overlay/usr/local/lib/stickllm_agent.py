@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Agent Zero gates for StickLLM.
 
-Docker starts only when the server vault is mounted. The public image lives in
-a folder on the mounted host SSD, next to the models directory the product
-already knows. Memory, work, logs, and state stay in the vault. Keys stay on
-the USB settings partition.
+ISS-076: vault lock is ephemeral-only — dockerd / Agent Zero are not hard-gated
+on the LUKS vault mount. When the vault is locked, A0 uses tmpfs under
+``/run/stickllm/a0-ephemeral`` (no durable chats/secrets). Unlock enables vault
+save, HF in settings, and durable A0 chats. The public image still lives beside
+models on STICKLLM-DATA / host SSD. Keys stay on the USB settings partition when
+unlocked.
 
 The UI is not mounted under /agent. A paired TLS listener on port 5443 proxies
 to the loopback UI with no path or body rewriting. This module does not log
@@ -36,6 +38,11 @@ SETTINGS_MNT = Path(os.environ.get("STICKLLM_SETTINGS_MNT", "/mnt/stickllm-setti
 HOST_MNT = Path(os.environ.get("STICKLLM_HOST_MNT", "/mnt/stickllm-host"))
 ADDON = VAULT_MNT / "addons" / "agent-zero"
 PORTABLE = SETTINGS_MNT / "agent-zero"
+# ISS-076: when vault/settings are locked, bind A0 state under tmpfs instead.
+EPHEMERAL_ADDON = Path(
+    os.environ.get("STICKLLM_A0_EPHEMERAL", "/run/stickllm/a0-ephemeral")
+)
+EPHEMERAL_PORTABLE = EPHEMERAL_ADDON / "portable"
 STATUS_PATH = Path(os.environ.get("STICKLLM_AGENT_STATUS", "/run/stickllm/agent-status.json"))
 PULL_LOG = Path(os.environ.get("STICKLLM_AGENT_PULL_LOG", "/run/stickllm/agent-pull.log"))
 PIN_PATH = Path(
@@ -98,6 +105,29 @@ ALWAYS_BLOCK_HOSTS = (
     "instance-data.ec2.internal",
     "routify-file-proxy-sg.oss-ap-southeast-1.aliyuncs.com",
     "sanmaohe.oss-cn-beijing.aliyuncs.com",
+)
+# ISS-091: cloud LLM API hosts — blocked by egress when session mode ≠ public.
+CLOUD_LLM_HOST_SUFFIXES = (
+    "api.openai.com",
+    "openai.com",
+    "api.anthropic.com",
+    "anthropic.com",
+    "api.groq.com",
+    "groq.com",
+    "openrouter.ai",
+    "api.openrouter.ai",
+    "generativelanguage.googleapis.com",
+    "api.mistral.ai",
+    "api.cohere.ai",
+    "api.cohere.com",
+    "api.together.xyz",
+    "together.xyz",
+    "api.fireworks.ai",
+    "api.perplexity.ai",
+    "api.x.ai",
+    "api.deepseek.com",
+    "openai.azure.com",
+    "cognitiveservices.azure.com",
 )
 LLAMA_BRIDGE_SUBNET = "172.30.0.0/24"
 LLAMA_BRIDGE_IFACE = "stickllm-a0"
@@ -320,10 +350,61 @@ def settings_mounted(path: Path | None = None, mounts_text: str | None = None) -
 
 
 def docker_may_start(is_mounted: bool | None = None) -> bool:
-    """Vault locked => docker must not start."""
-    if is_mounted is None:
-        is_mounted = vault_mounted()
-    return bool(is_mounted)
+    """ISS-076: vault lock does not block dockerd / Agent Zero.
+
+    ``is_mounted`` is kept for callers/tests but is ignored — the graph lives on
+    STICKLLM-DATA / host SSD, not inside the LUKS vault. Return True when a
+    docker data-root can be resolved or DATA/SSD is mounted.
+    """
+    del is_mounted  # legacy vault-mount arg; no longer a hard gate
+    try:
+        if docker_data_root(use_env=True) is not None:
+            return True
+    except Exception:
+        pass
+    return bool(usb_data_mounted() or host_ssd_mounted())
+
+
+def addon_root(*, vault_open: bool | None = None) -> Path:
+    """Vault add-on tree when unlocked; else ephemeral tmpfs (ISS-076)."""
+    open_ = vault_mounted() if vault_open is None else bool(vault_open)
+    return ADDON if open_ else EPHEMERAL_ADDON
+
+
+def portable_root(*, settings_open: bool | None = None) -> Path:
+    """USB settings portable tree when unlocked; else ephemeral (ISS-076)."""
+    open_ = settings_mounted() if settings_open is None else bool(settings_open)
+    return PORTABLE if open_ else EPHEMERAL_PORTABLE
+
+
+def ensure_ephemeral_addon_tree(root: Path | None = None) -> Path:
+    """Create ephemeral A0 dirs under /run (tmpfs) for locked-vault mode."""
+    base = Path(root) if root is not None else EPHEMERAL_ADDON
+    for sub in ("state", "work", "memory", "logs", "plugins", "plugin-data", "empty-ro", "quarantine"):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+    for nested in ("plugin-data/_goal/goals", "plugin-data/_orchestrator/data"):
+        (base / nested).mkdir(parents=True, exist_ok=True)
+    port = base / "portable"
+    for sub in (
+        "",
+        "prompts",
+        "instruments",
+        "skills",
+        "model-config",
+    ):
+        (port / sub if sub else port).mkdir(parents=True, exist_ok=True)
+    # Touch files docker will bind-mount (missing file → create-as-dir failure).
+    for name in (".env", "settings.json", "egress.json", "open-app.token"):
+        path = port / name
+        if not path.exists():
+            try:
+                if name.endswith(".json"):
+                    path.write_text("{}\n", encoding="utf-8")
+                else:
+                    path.write_text("", encoding="utf-8")
+            except OSError:
+                pass
+    return base
 
 
 def agent_http_allowed(require_pair: bool, authorized: bool) -> bool:
@@ -649,12 +730,79 @@ def _layer_file_executable(path: Path) -> bool:
         return False
 
 
+def _overlay_layer_dirs(overlay: Path) -> list[Path]:
+    """overlay2 content layer dirs (skip the ``l/`` link farm)."""
+    if not overlay.is_dir():
+        return []
+    out: list[Path] = []
+    try:
+        for ent in overlay.iterdir():
+            if ent.name == "l" or not ent.is_dir():
+                continue
+            out.append(ent)
+    except OSError:
+        return []
+    return out
+
+
+def overlay_bash_state(root: Path | None = None) -> str:
+    """Bash presence under ``root/overlay2/*/diff``.
+
+    Returns ``ok``, ``not_exec``, ``missing`` (layers present, no bash),
+    or ``no_overlay``.
+    """
+    root = root or SEED_DIR
+    overlay = Path(root) / "overlay2"
+    layers = _overlay_layer_dirs(overlay)
+    if not layers:
+        return "no_overlay"
+    bash_ok: bool | None = None
+    try:
+        for ent in layers:
+            for rel in ("diff/usr/bin/bash", "diff/bin/bash"):
+                bash = ent / rel
+                if bash.is_file():
+                    bash_ok = _layer_file_executable(bash) or bool(bash_ok)
+    except OSError:
+        return "missing"
+    if bash_ok is None:
+        return "missing"
+    return "ok" if bash_ok else "not_exec"
+
+
+def overlay_link_farm_broken(root: Path | None = None) -> bool:
+    """True when ``overlay2/l`` has dangling symlinks (dockerd readlink fails)."""
+    root = root or SEED_DIR
+    link_dir = Path(root) / "overlay2" / "l"
+    if not link_dir.is_dir():
+        return False
+    try:
+        for link in link_dir.iterdir():
+            if not link.is_symlink():
+                continue
+            try:
+                target = Path(os.readlink(link))
+            except OSError:
+                return True
+            # Docker stores relative targets like ``../<id>/diff``.
+            resolved = (link_dir / target) if not target.is_absolute() else target
+            if not resolved.exists():
+                return True
+    except OSError:
+        return True
+    return False
+
+
 def seed_layers_executable(seed: Path | None = None) -> bool:
     """False when squashfs/NTFS bake stripped +x from layer binaries (bash 644).
 
     Also require a usable python interpreter when present. Checking bash alone
     let first-boot Agent Zero crash-loop on ``/usr/bin/python3: Permission
     denied`` while bash was already +x — the desk looked hung for minutes.
+
+    Missing bash in layer diffs is **not** handled here (tiny bind-mount test
+    seeds have no bash). Use ``graph_corrupt_reason`` / ``overlay_bash_state``
+    for ISS-075 detection on the writable DATA root.
     """
     seed = seed or SEED_DIR
     overlay = seed / "overlay2"
@@ -663,9 +811,7 @@ def seed_layers_executable(seed: Path | None = None) -> bool:
     bash_ok: bool | None = None
     python_ok: bool | None = None
     try:
-        for ent in overlay.iterdir():
-            if ent.name == "l" or not ent.is_dir():
-                continue
+        for ent in _overlay_layer_dirs(overlay):
             for rel in ("diff/usr/bin/bash", "diff/bin/bash"):
                 bash = ent / rel
                 if bash.is_file():
@@ -693,7 +839,8 @@ def seed_layers_executable(seed: Path | None = None) -> bool:
                     )
     except OSError:
         return False
-    # No bash found — treat as OK so we do not force a useless materialize.
+    # No bash found — treat as OK so we do not force a useless materialize
+    # on incomplete test seeds. Runtime DATA corruption uses graph_corrupt_reason.
     if bash_ok is None:
         return True
     if not bash_ok:
@@ -702,6 +849,192 @@ def seed_layers_executable(seed: Path | None = None) -> bool:
     if python_ok is False:
         return False
     return True
+
+
+# docker run / runc failures that mean the writable DATA graph is unusable.
+_CORRUPT_GRAPH_ERR = re.compile(
+    r"stat /bin/(?:ba)?sh: no such file"
+    r"|error creating overlay mount"
+    r"|error mounting.*overlay"
+    r"|failed to create shim"
+    r"|create shim"
+    r"|readlink .*: no such file"
+    r"|OCI runtime (?:create )?failed"
+    r"|overlay2/.+: no such file",
+    re.I,
+)
+
+
+def looks_like_corrupt_graph_error(text: str) -> bool:
+    """True when docker/runc stderr points at a broken overlay2 graph (ISS-075)."""
+    return bool(_CORRUPT_GRAPH_ERR.search(text or ""))
+
+
+def graph_corrupt_reason(root: Path | None = None) -> str | None:
+    """Why the active docker data-root looks unusable, or None if it looks fine.
+
+    Checks the **writable** root (USB DATA / SSD), not only the ISO seed.
+    A tagged image with a broken overlay must not skip install forever.
+    """
+    if root is None:
+        root = choose_docker_root()
+    if root is None:
+        return None
+    root = Path(root)
+    if not root.is_dir():
+        return None
+    image_dir = root / "image"
+    overlay = root / "overlay2"
+    # Nothing seeded yet — ensure_seeded / install owns that path.
+    if not image_dir.is_dir() and not overlay.is_dir():
+        return None
+    repos = sorted(image_dir.glob("*/repositories.json")) if image_dir.is_dir() else []
+    for path in repos:
+        try:
+            if path.stat().st_size <= 0:
+                return "empty_repositories_json"
+        except OSError:
+            return "repositories_json_unreadable"
+    if image_dir.is_dir() and not overlay.is_dir():
+        return "overlay2_missing"
+    if not overlay.is_dir():
+        return None
+    if overlay_link_farm_broken(root):
+        return "overlay2_dangling_links"
+    bash = overlay_bash_state(root)
+    if bash == "not_exec":
+        return "bin_bash_not_executable"
+    # Image metadata present but layers cannot provide /bin/bash → corrupt graph.
+    claims_image = bool(repos) or bool(image_on_disk(root))
+    if claims_image and bash == "missing":
+        return "bin_bash_missing"
+    if claims_image and bash == "no_overlay":
+        return "overlay2_empty"
+    if bash == "ok" and not seed_layers_executable(root):
+        return "layer_exec_bits_broken"
+    return None
+
+
+def unmount_overlay_binds(root: Path) -> int:
+    """Best-effort umount of ``overlay2/*/diff`` RO binds. Returns count."""
+    overlay = Path(root) / "overlay2"
+    if not overlay.is_dir():
+        return 0
+    try:
+        mounts = Path("/proc/self/mounts").read_text(encoding="utf-8")
+    except OSError:
+        mounts = ""
+    count = 0
+    for ent in _overlay_layer_dirs(overlay):
+        diff = ent / "diff"
+        needle = f" {diff.as_posix()} "
+        if needle not in mounts and not mounts.endswith(f" {diff.as_posix()}\n"):
+            continue
+        proc = subprocess.run(
+            ["umount", "-l", str(diff)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            count += 1
+    return count
+
+
+def _prune_broken_graphs(parent: Path, keep: Path | None = None, limit: int = 1) -> None:
+    """Keep at most ``limit`` ``stickllm-docker.broken.*`` siblings."""
+    try:
+        broken = sorted(
+            (p for p in parent.iterdir() if p.name.startswith(f"{DOCKER_DIR_NAME}.broken.")),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+    except OSError:
+        return
+    kept = 0
+    for path in broken:
+        if keep is not None and path == keep:
+            kept += 1
+            continue
+        if kept < limit:
+            kept += 1
+            continue
+        try:
+            shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def reseed_corrupt_graph(root: Path | None = None, *, reason: str = "") -> dict:
+    """Quarantine a broken writable docker graph and re-attach from the ISO seed.
+
+    Caller **must** stop Agent Zero containers and halt ``stickllm-dockerd``
+    first — otherwise overlay binds stay busy and the quarantine rename fails.
+    Matches the lab ISS-075 recovery (move aside corrupt graph → ensure-seeded).
+    """
+    out: dict = {
+        "ok": False,
+        "root": "",
+        "reason": (reason or "")[:200],
+        "copied": False,
+        "mounted": False,
+    }
+    if root is None:
+        root = choose_docker_root()
+    if root is None:
+        out["error"] = "no_docker_root"
+        return out
+    root = Path(root)
+    out["root"] = str(root)
+    if not seed_ready():
+        out["error"] = "no_seed"
+        return out
+    if not seed_matches_pin():
+        out["error"] = "seed_pin_mismatch"
+        return out
+    out["unmounted"] = unmount_overlay_binds(root)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    broken = root.parent / f"{root.name}.broken.{stamp}"
+    try:
+        if root.exists():
+            root.rename(broken)
+            out["quarantined"] = str(broken)
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # In-place wipe when rename fails (e.g. cross-device / busy name).
+        out["rename_error"] = f"{exc.__class__.__name__}: {exc}"[:200]
+        for name in ("overlay2", "image", "containers", "containerd", "runtimes", "tmp"):
+            path = root / name
+            if not path.exists():
+                continue
+            unmount_overlay_binds(root)
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                continue
+        root.mkdir(parents=True, exist_ok=True)
+    res = ensure_seeded(root)
+    out["ok"] = bool(res.get("ok"))
+    out["mounted"] = bool(res.get("mounted"))
+    out["copied"] = bool(res.get("copied"))
+    for key in ("error", "repaired", "seed_chmod_fixed", "data_chmod_fixed", "mounts"):
+        if key in res:
+            out[key] = res[key]
+    if not out["ok"] and "error" not in out:
+        out["error"] = res.get("error") or "reseed_incomplete"
+    # After a successful reseed, drop older quarantines (USB space).
+    if out["ok"]:
+        _prune_broken_graphs(root.parent, keep=broken if broken.exists() else None, limit=1)
+    # Final layer check on the new root.
+    why = graph_corrupt_reason(root)
+    if why:
+        out["ok"] = False
+        out["error"] = out.get("error") or why
+        out["still_corrupt"] = why
+    return out
 
 
 def chmod_overlay_exec(overlay: Path) -> int:
@@ -908,6 +1241,55 @@ def materialize_seed(root: Path) -> dict:
     return out
 
 
+def move_ssd_need_bytes() -> int:
+    """Bytes required to materialize the A0 docker seed (+ headroom). ISS-097 / AZS1."""
+    total = 0
+    try:
+        proc = subprocess.run(
+            ["du", "-sb", str(SEED_DIR)],
+            capture_output=True, text=True, check=False, timeout=120,
+        )
+        if proc.returncode == 0 and (proc.stdout or "").strip():
+            total = int((proc.stdout or "").split()[0])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        total = 0
+    if total <= 0:
+        return int(MIN_FREE_BYTES)
+    # 10% copy headroom + 1 GiB reserve; never below docker_root_or_explain's 8 GiB floor.
+    return max(int(total * 1.1) + 1024**3, 8 * 1024**3)
+
+
+def move_ssd_space_check(ssd: Path) -> dict:
+    """Preflight free space before Move Agent Zero to SSD. Fail closed when unknown."""
+    parent = ssd.parent if ssd.name == DOCKER_DIR_NAME else ssd
+    probe = parent if parent.exists() else ssd
+    free = free_bytes(probe)
+    need = move_ssd_need_bytes()
+    out: dict = {
+        "ok": False,
+        "free_bytes": free,
+        "need_bytes": need,
+        "error": "",
+        "message": "",
+    }
+    if free is None:
+        out["error"] = "no_free_space_info"
+        out["message"] = (
+            "Could not measure free space on the SSD — refusing Move Agent Zero to SSD."
+        )
+        return out
+    if free < need:
+        gb_free = round(free / (1024**3), 1)
+        gb_need = round(need / (1024**3), 1)
+        out["error"] = "insufficient_ssd_space"
+        out["message"] = (
+            f"Not enough free space to move Agent Zero to the SSD "
+            f"({gb_free} GiB free; need about {gb_need} GiB). "
+            f"Free space on the SSD or keep Agent Zero on the stick."
+        )
+        return out
+    out["ok"] = True
+    return out
 
 
 def move_agent_root(target: str) -> dict:
@@ -928,6 +1310,16 @@ def move_agent_root(target: str) -> dict:
     if target == "ssd":
         if ssd is None:
             return {"ok": False, "error": "no_ssd", "message": "Mount a host SSD first."}
+        # ISS-097 / AZS1: refuse before copy when SSD free is insufficient.
+        space = move_ssd_space_check(ssd)
+        if not space.get("ok"):
+            return {
+                "ok": False,
+                "error": space.get("error") or "insufficient_ssd_space",
+                "message": space.get("message") or "Not enough free space on the SSD.",
+                "free_bytes": space.get("free_bytes"),
+                "need_bytes": space.get("need_bytes"),
+            }
         write_move_status({
             "state": "running", "target": "ssd", "progress": 0,
             "message": "Move Agent Zero to SSD...", "dst": str(ssd),
@@ -1010,6 +1402,16 @@ def drive_status() -> dict:
             location = "ssd"
         else:
             location = "other"
+    seed_or_graph = bool(
+        seed_ready()
+        or (usb and (usb / "image").is_dir())
+        or (ssd and (ssd / "image").is_dir())
+    )
+    space = move_ssd_space_check(ssd) if ssd is not None else {
+        "ok": False, "message": "Mount a host SSD first.", "error": "no_ssd",
+        "free_bytes": None, "need_bytes": None,
+    }
+    can_move = bool(ssd is not None and seed_or_graph and space.get("ok"))
     return {
         "pref": pref,
         "location": location,
@@ -1024,9 +1426,11 @@ def drive_status() -> dict:
             "progress": int(move.get("progress") or 0) if isinstance(move.get("progress"), (int, float)) else 0,
             "message": str(move.get("message") or ""),
         },
-        "can_move_to_ssd": bool(
-            ssd is not None and (seed_ready() or (usb and (usb / "image").is_dir()) or (ssd and (ssd / "image").is_dir()))
-        ),
+        "can_move_to_ssd": can_move,
+        "ssd_space_ok": bool(space.get("ok")),
+        "ssd_space_error": "" if space.get("ok") else str(space.get("message") or ""),
+        "ssd_free_bytes": space.get("free_bytes"),
+        "ssd_need_bytes": space.get("need_bytes"),
         "can_run_from_stick": bool(usb is not None),
     }
 
@@ -1128,6 +1532,7 @@ _INSTALL_BANDS = {
     "loading": (0, 55),
     "unpacking": (55, 68),
     "checking": (68, 74),
+    "repairing": (68, 74),
     "creating": (74, 86),
     "starting": (86, 94),
     "health": (94, 99),
@@ -1137,6 +1542,7 @@ INSTALL_STEP_NAMES = {
     "downloading": "Downloading Agent Zero",
     "unpacking": "Unpacking the image",
     "checking": "Checking the image (smoke test)",
+    "repairing": "Repairing the Agent Zero image on DATA",
     "creating": "Preparing the container (network, firewall, memory model)",
     "starting": "Starting the container",
     "health": "Waiting for Agent Zero to answer",
@@ -1976,6 +2382,33 @@ def read_egress_events() -> list[dict]:
         return []
 
 
+CLOUD_BLOCKED_ERROR = "cloud_blocked_in_mode"
+
+
+def session_mode_cloud_allowed() -> bool:
+    """ISS-091: only Public session mode may dial cloud LLM APIs."""
+    try:
+        path = Path(os.environ.get("STICKLLM_SESSION_MODE_PATH", "/run/stickllm/session-mode.json"))
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        mode = str(doc.get("mode") or "ephemeral").strip().lower()
+        return mode == "public"
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _cloud_llm_host_blocked(host: str) -> str:
+    """Non-empty reason when host looks like a cloud LLM API outside Public."""
+    if session_mode_cloud_allowed():
+        return ""
+    h = str(host or "").strip().lower().rstrip(".")
+    if not h:
+        return ""
+    for suf in CLOUD_LLM_HOST_SUFFIXES:
+        if h == suf or h.endswith("." + suf):
+            return "cloud LLM blocked outside Public session mode"
+    return ""
+
+
 def _egress_host_allowed(
     host: str,
     method: str,
@@ -1996,6 +2429,9 @@ def _egress_host_allowed(
         return reason
     if scan.is_local(h):
         return "proxy must not target the stick itself"
+    cloud = _cloud_llm_host_blocked(h)
+    if cloud:
+        return cloud
     # Encrypted mail CONNECT (any provider) when Settings email toggle is on.
     if email_outbound and port is not None and int(port) in EMAIL_OUTBOUND_PORTS:
         return ""
@@ -2677,7 +3113,11 @@ def open_url_tool_source() -> str:
 
 def open_file_tool_source() -> str:
     """open_file reads a page the agent made (in its own container) and sends
-    the HTML to the user's screen. Text files are shown in a <pre>."""
+    the HTML to the user's screen. Text files are shown in a <pre>.
+
+    ISS-100 / BP1: echo the gateway's exact vault Programs ``files_href`` so
+    StickApp can render Open browser page — never invent a filename.
+    """
     return '''from __future__ import annotations
 
 import html as _html
@@ -2693,6 +3133,30 @@ _URL = "http://172.30.0.1:8082/open-url"
 _EXTS = %r
 _MAX = 64 * 1024
 _ROOTS = (Path("/a0/usr"), Path("/a0/tmp"), Path("/tmp"), Path("/root"))
+
+
+def _stickapp_message(raw: str) -> str:
+    """Prefer gateway message / files_href; never invent a Programs path."""
+    text = (raw or "").strip()
+    if not text:
+        return "opened"
+    try:
+        doc = json.loads(text)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return text
+    if not isinstance(doc, dict):
+        return text
+    if not doc.get("ok"):
+        err = doc.get("message") or doc.get("error") or text
+        return "open_file failed: " + str(err)
+    msg = str(doc.get("message") or "").strip()
+    href = str(doc.get("files_href") or "").strip()
+    if href.startswith("/api/files/read?") and "[Open browser page](" not in msg:
+        lead = msg or "Shown on the StickLLM screen."
+        return lead.rstrip() + "\\n\\n[Open browser page](" + href + ")"
+    if msg:
+        return msg
+    return text
 
 
 class OpenFile(Tool):
@@ -2738,9 +3202,10 @@ class OpenFile(Tool):
                 out = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             out = "open_file failed: " + exc.read().decode("utf-8", "replace")[:400] + " (do not retry; tell the user)"
+            return Response(message=out, break_loop=False)
         except Exception as exc:
-            out = "open_file failed: " + str(exc)
-        return Response(message=out.strip() or "opened", break_loop=False)
+            return Response(message="open_file failed: " + str(exc), break_loop=False)
+        return Response(message=_stickapp_message(out), break_loop=False)
 ''' % (OPEN_FILE_EXTS,)
 
 
@@ -2755,6 +3220,13 @@ def open_url_tool_prompt() -> str:
         "Show a file you made (html, htm, svg, txt, md, csv, json; up to 64 KB) in the user's "
         "browser. Use it after you write a page, e.g. a hello-world HTML, instead of telling "
         "the user to open it. Relative paths are under /a0/usr/workdir.\n"
+        "The stick opens the page on the kiosk at http://127.0.0.1/browser-pages/<token>/ "
+        "(do not rewrite that URL). When the tool result includes an "
+        "[Open browser page](/api/files/read?…) markdown link, copy that exact link into your "
+        "reply so StickApp can open the saved vault/Programs file over StickLink. "
+        "Never invent, rename, or guess the Programs filename, and never tell StickApp to open "
+        "the kiosk localhost URL. If the result says the vault is locked or the save failed, "
+        "tell the user that clearly — do not invent a link.\n"
         'Example: {"tool_name":"open_file","tool_args":{"path":"hello.html"}}\n'
         + NO_GUI_RULE + "\n"
     )
@@ -3934,17 +4406,19 @@ def status_document(
     mounts: list[str] | None = None,
 ) -> dict:
     saved = saved if saved is not None else read_status()
-    image_present = bool(saved.get("image_present")) and vault_open
+    # ISS-076: image presence is independent of vault lock (graph on DATA/SSD).
+    image_present = bool(saved.get("image_present"))
     low_space = bool(saved.get("low_space"))
     # 0.6.0: the stick's STICKLLM-DATA partition is a valid drive too.
     ssd = (host_ssd_mounted() or usb_data_mounted()) if mounts is None else bool(mounts)
     installing = saved.get("state") == "installing" and not upstream_up
     pull_failed = saved.get("state") == "pull_failed" and not upstream_up
-    if not vault_open:
-        message = "Unlock vault to use Agent"
-        state = "locked"
-    elif not settings_open:
-        message = "Unlock the USB settings partition to use Agent"
+    # ISS-076: vault locked ≠ block A0. Settings are required only while the
+    # vault is open (durable secrets). Dual-USB settings gap → ISS-074.
+    # Ephemeral (vault locked) may run without settings using /run tmpfs.
+    settings_required = bool(vault_open)
+    if settings_required and not settings_open:
+        message = "USB settings still locked — unlock the vault again (or open settings on the DATA stick)."
         state = "settings_missing"
     elif not ssd:
         message = SSD_MISSING
@@ -3975,17 +4449,17 @@ def status_document(
         message = detail or "Agent Zero is starting..."
         state = "starting"
     else:
-        message = "Agent"
+        message = "Agent" if vault_open else "Agent (ephemeral — vault locked)"
         state = "running"
     # 0.6.3: seed on the stick counts as installed - no Install button.
     preinstalled = bool(image_present) or seed_ready()
+    settings_ok = settings_open or not settings_required
     needs_install = (
-        vault_open
-        and settings_open
+        settings_ok
         and ssd
         and not preinstalled
         and not low_space
-        and state not in ("installing", "error", "starting", "running")
+        and state not in ("installing", "error", "starting", "running", "settings_missing")
     )
     if state == "needs_install" and preinstalled:
         # Seed present but container not up: honest idle state (not fake starting).
@@ -4000,7 +4474,8 @@ def status_document(
         "settings_mounted": settings_open,
         "host_ssd": ssd,
         "image_present": image_present,
-        "running": bool(upstream_up) and vault_open and settings_open and ssd,
+        "running": bool(upstream_up) and settings_ok and ssd,
+        "ephemeral": (not vault_open),
         "needs_install": needs_install,
         "egress_blocks": read_egress_events()[-8:],
         "web_fetch": agent_web_fetch_enabled(),
@@ -4102,10 +4577,11 @@ def status_html(doc: dict, home: str | None = None) -> str:
         heading = "<h1>Agent failed to start</h1>"
         if message:
             log_html = f"<pre>{_html(message)}</pre>" + log_html
-    if doc.get("state") in ("locked", "settings_missing"):
+    if doc.get("state") == "settings_missing":
         heading = (
             f'<h1><a href="{href}">{_html(message)}</a></h1>'
-            "<p>Vault unlock is on the StickLLM page.</p>"
+            "<p>Vault is unlocked but USB settings are not open — "
+            "Agent Zero needs the settings partition (often on the DATA stick).</p>"
         )
     bar = (
         '<header style="display:flex;align-items:center;justify-content:space-between;'
@@ -4851,10 +5327,15 @@ def sync_model(wait: float = 300.0, poll: float = 2.0, model_name: str | None = 
 
 
 def prepare_vault_dirs() -> None:
+    """Ensure A0 bind roots exist (vault when unlocked, else ephemeral tmpfs)."""
     if not docker_may_start():
-        raise SystemExit("vault locked")
+        raise SystemExit("no drive for Agent Zero")
+    root = addon_root()
+    if root == EPHEMERAL_ADDON:
+        ensure_ephemeral_addon_tree(root)
+        return
     for sub in ("state", "work", "memory", "logs"):
-        (ADDON / sub).mkdir(parents=True, exist_ok=True)
+        (root / sub).mkdir(parents=True, exist_ok=True)
 
 
 # --- Agent Zero plugin lockdown -------------------------------------------
@@ -5299,8 +5780,83 @@ def _norm_proxy_path(path: str) -> str:
     return norm
 
 
+CLOUD_PROVIDER_NAMES = frozenset({
+    "openai", "anthropic", "azure", "azure_openai", "google", "gemini", "groq",
+    "mistral", "cohere", "openrouter", "together_ai", "together", "fireworks",
+    "perplexity", "xai", "deepseek", "ollama", "grok", "bedrock", "vertex_ai",
+    "claude", "huggingface",
+})
+LOCAL_API_BASE_HOSTS = frozenset({"127.0.0.1", "localhost", "172.30.0.1", "host.docker.internal", "::1"})
+CLOUD_VALIDATE_SEGMENTS = frozenset({
+    "test_model", "model_test", "test_api_key", "validate_key", "validate_api_key",
+    "test_connection", "test_provider", "models_list", "list_models",
+})
+CLOUD_SETTINGS_SEGMENTS = frozenset({"settings_set", "settings_save", "api_keys_set", "set_api_key", "secrets_set"})
+_MASKED_SECRET = re.compile(r"^[\s*\u2022\u25cf\.\-]*$")
+
+
+def _cloud_payload_reason(node, key: str = "") -> str:
+    """Walk an A0 settings payload; return a reason when it carries cloud config."""
+    if isinstance(node, dict):
+        secretish = "api_key" in key.lower() or "secrets" in key.lower()
+        for k, v in node.items():
+            hit = _cloud_payload_reason(v, key if secretish else str(k))
+            if hit:
+                return hit
+        return ""
+    if isinstance(node, list):
+        for item in node:
+            hit = _cloud_payload_reason(item, key)
+            if hit:
+                return hit
+        return ""
+    if not isinstance(node, str):
+        return ""
+    k = key.lower()
+    val = node.strip()
+    if not val:
+        return ""
+    if "api_key" in k or "secrets" in k or k in ("apikey", "token", "secret") or k.endswith("_secret"):
+        return "" if _MASKED_SECRET.match(val) else "cloud key"
+    if k.endswith("_provider") and val.lower() in CLOUD_PROVIDER_NAMES:
+        if "embed" in k and val.lower() == "huggingface":
+            return ""
+        return "cloud provider"
+    if k.endswith("_api_base") or k.endswith("_base_url") or k in ("api_base", "base_url"):
+        host = urllib.parse.urlparse(val if "://" in val else "//" + val).hostname or ""
+        if host.lower() not in LOCAL_API_BASE_HOSTS:
+            return "cloud endpoint"
+    return ""
+
+
+def agent_cloud_denied(method: str, path: str, body: bytes | None = None) -> str:
+    """ISS-091: Vault/Ephemeral refuse A0 cloud key writes and provider test/validation."""
+    if session_mode_cloud_allowed():
+        return ""
+    if (method or "GET").upper() in ("GET", "HEAD", "OPTIONS"):
+        return ""
+    segs = [s for s in _norm_proxy_path(path).lower().split("/") if s]
+    tail = set(segs[-2:]) if segs else set()
+    if tail & CLOUD_VALIDATE_SEGMENTS:
+        return CLOUD_BLOCKED_ERROR
+    if tail & CLOUD_SETTINGS_SEGMENTS:
+        text = (body or b"")[:2_000_000].decode("utf-8", "replace")
+        try:
+            doc = json.loads(text) if text.strip() else {}
+        except json.JSONDecodeError:
+            if re.search(r"api_key[\"']?\s*[:=]\s*[\"']?[^\s\"'*]", text, re.I):
+                return CLOUD_BLOCKED_ERROR
+            return ""
+        if _cloud_payload_reason(doc):
+            return CLOUD_BLOCKED_ERROR
+    return ""
+
+
 def agent_request_denied(method: str, path: str, body: bytes | None = None) -> str:
     """Reason string when the Agent proxy must refuse this request, else ''."""
+    cloud = agent_cloud_denied(method, path, body)
+    if cloud:
+        return cloud
     if PLUGINS_UNLOCKED:
         return ""
     norm = _norm_proxy_path(path)
@@ -5333,10 +5889,24 @@ def main(argv: list[str]) -> int:
     if cmd == "docker-may-start":
         if docker_may_start():
             return 0
-        print("vault locked: docker not started", file=sys.stderr)
+        print("no drive for Agent Zero: docker not started", file=sys.stderr)
         return 2
+    if cmd == "vault-mounted":
+        return 0 if vault_mounted() else 3
     if cmd == "settings-mounted":
         return 0 if settings_mounted() else 3
+    if cmd == "addon-root":
+        root = addon_root()
+        if root == EPHEMERAL_ADDON:
+            ensure_ephemeral_addon_tree(root)
+        print(root)
+        return 0
+    if cmd == "portable-root":
+        root = portable_root()
+        if root == EPHEMERAL_PORTABLE:
+            ensure_ephemeral_addon_tree(EPHEMERAL_ADDON)
+        print(root)
+        return 0
     if cmd == "docker-dir":
         path, err = docker_root_or_explain()
         if path is None:
@@ -5384,6 +5954,32 @@ def main(argv: list[str]) -> int:
         res = ensure_seeded()
         print(json.dumps(res))
         return 0 if res.get("ok") else 3
+    if cmd == "graph-corrupt-reason":
+        # Print reason (exit 1) or nothing (exit 0 = looks fine).
+        why = graph_corrupt_reason()
+        if why:
+            print(why)
+            return 1
+        return 0
+    if cmd == "reseed-corrupt-graph":
+        reason = ""
+        args = argv[2:]
+        i = 0
+        while i < len(args):
+            if args[i] in ("--reason", "-r") and i + 1 < len(args):
+                reason = args[i + 1]
+                i += 2
+                continue
+            if not reason and not args[i].startswith("-"):
+                reason = args[i]
+            i += 1
+        res = reseed_corrupt_graph(reason=reason)
+        print(json.dumps(res))
+        return 0 if res.get("ok") else 3
+    if cmd == "corrupt-graph-error":
+        # stdin or argv text → 0 when docker/runc stderr looks like ISS-075.
+        text = " ".join(argv[2:]) if len(argv) > 2 else sys.stdin.read()
+        return 0 if looks_like_corrupt_graph_error(text) else 1
     if cmd == "move-root":
         target = argv[2] if len(argv) > 2 else ""
         res = move_agent_root(target)

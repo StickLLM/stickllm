@@ -35,6 +35,105 @@ def test_compute_apps_match_by_pid_or_name():
     assert m.parse_compute_apps(text, main_pid=None) == {"0000:81:00.0": 1000}
 
 
+def test_strata_monitor_uses_strata_unit_not_llama(tmp_path, monkeypatch):
+    """Strata leaves stickllm-llama inactive. The card must follow the Strata unit."""
+    m = _load()
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "model.env").write_text(
+        "STICKLLM_ENGINE=strata\nSTICKLLM_MODEL_NAME=ornith-1.5-35b-a3b-q4_k_m\n",
+        encoding="utf-8",
+    )
+
+    def fake_run(argv, **_kw):
+        unit = " ".join(argv)
+        stdout = "ActiveState=inactive\nSubState=dead\n"
+        if "stickllm-strata-openai.service" in unit:
+            stdout = "ActiveState=active\nSubState=running\n"
+        if "stickllm-llama.service" in unit:
+            raise AssertionError("monitor asked llama while Strata is the engine")
+        return type("P", (), {"stdout": stdout, "returncode": 0})()
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return b'{"status":"ok","loaded":true,"service":"strata"}'
+
+    import urllib.request
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Resp())
+    block = m.model_block(run)
+    assert block["engine"] == "strata"
+    assert block["service"] == "active"
+    assert block["llama_up"] is True
+    assert block["name"] == "ornith-1.5-35b-a3b-q4_k_m"
+
+
+def test_strata_metrics_json_feeds_tok_s():
+    m = _load()
+    doc = {
+        "engine": {"model": "ornith", "max_context": 32768},
+        "live": {
+            "state": "generating",
+            "phase": "answering",
+            "prompt_tokens": 29061,
+            "tok_s": 27.8,
+            "prefill_tok_s_mean": 761.6,
+            "running": 1,
+        },
+    }
+    live = m.strata_metrics_live(doc)
+    assert live["gen_tok_s"] == 27.8
+    assert live["prompt_tok_s"] == 761.6
+    assert live["busy"] is True
+    assert live["n_ctx"] == 32768
+    assert live["ctx_used"] == 29061
+
+
+def test_ninfer_prometheus_metrics_report_tok_s(monkeypatch):
+    """ninfer-all /metrics is Prometheus text with llama.cpp gauge names."""
+    m = _load()
+    body = "\n".join([
+        "# HELP llamacpp:predicted_tokens_seconds decoded tokens over decode seconds",
+        "llamacpp:predicted_tokens_seconds 31.4",
+        "llamacpp:prompt_tokens_seconds 640.0",
+        'llamacpp:requests_processing{model="ninfer"} 1',
+        "llamacpp:kv_cache_usage_ratio 0.42",
+    ]) + "\n"
+
+    class Resp:
+        def __init__(self, text):
+            self._raw = text.encode()
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def urlopen(url, timeout=1):
+        if str(url).endswith("/metrics"):
+            return Resp(body)
+        raise OSError("no slots")
+
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    live = m.llama_live()
+    assert live["gen_tok_s"] == 31.4
+    assert live["prompt_tok_s"] == 640.0
+    assert live["busy"] is True
+    assert live["ctx_used_ratio"] == 0.42
+
+
 def test_stopped_service_never_holds_the_model(tmp_path, monkeypatch):
     m = _load()
     run = tmp_path / "run"

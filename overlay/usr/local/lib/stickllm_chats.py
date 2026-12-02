@@ -44,7 +44,7 @@ EPHEMERAL_A0_CHATS = Path(
     os.environ.get("STICKLLM_A0_EPHEMERAL_CHATS", str(RUN_DIR / "a0-chats"))
 )
 STORES = ("ssd", "usb")
-SESSION_MODES = frozenset({"ephemeral", "vault"})
+SESSION_MODES = frozenset({"ephemeral", "vault", "public"})
 A0_SUBDIR = "agent-zero"
 EXPORT_PREFIX = "stickllm-"
 TOMBSTONES = ".deleted"

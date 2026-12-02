@@ -56,6 +56,7 @@ const factory = new Function("env", `
   async function fetch(u, o) { calls.push("fetch:" + u + ":" + (o && o.body)); return { ok: true, json: async () => ({ ok: true }) }; }
   let micState = "idle"; function heroModeLine() { return ""; } function unlockMessage() {}
   function syncHeaderStatus() {}
+  function paintCloudPanel() {}
   function updateVaultBadge() {}
   ${code}
   return { applyModeUi, setVaultChrome, clearOnLock, lockVault, get sessionMode() { return sessionMode; }, set sessionMode(v) { sessionMode = v; }, messages, get activeChatId() { return activeChatId; } };

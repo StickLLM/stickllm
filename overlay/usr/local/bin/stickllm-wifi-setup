@@ -95,12 +95,8 @@ resolve_lan_ip() {
   fi
   # Fallback if helper missing from an older hot-deploy.
   ip="$(ip -4 -o addr show scope global 2>/dev/null \
-    | awk '!/[[:space:]]lo[[:space:]]/ && $4 !~ /^169\.254\./ {print $4; exit}' \
+    | awk '$2 ~ /^(en|eth|em|wl|wlan|wwan|usb|rndis)/ && $4 !~ /^(127\.|169\.254\.)/ {print $4; exit}' \
     | cut -d/ -f1)"
-  if [[ -z "$ip" ]]; then
-    ip="$(hostname -I 2>/dev/null \
-      | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i !~ /^127\./ && $i !~ /^169\.254\./){print $i; exit}}')"
-  fi
   printf '%s' "${ip:-}"
 }
 

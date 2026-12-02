@@ -182,55 +182,62 @@ def _plan(mod) -> dict:
     if eng == "strata":
         data = Path(doc.get("model_dir") or os.environ.get("STRATA_DATA_DIR") or str(mod.STRATA_DATA_DIR))
         data.mkdir(parents=True, exist_ok=True)
+        # ISS-092: register CUDA pack into Strata components before start.
+        dest = Path(str(doc.get("dest") or ""))
+        if dest.is_dir() and hasattr(mod, "install_strata_engine_into_components"):
+            inst = mod.install_strata_engine_into_components(dest)
+            if not inst.get("ok"):
+                return {
+                    "ok": False,
+                    "error": inst.get("error") or "Strata engine components install failed",
+                    "detail": inst,
+                }
+        components = Path(
+            os.environ.get("STRATA_COMPONENTS_DIR")
+            or getattr(mod, "STRATA_COMPONENTS_DIR", "/root/.local/share/strata/components")
+        )
         squash = root / "squashfs-root"
-        # Prefer AppImage-extracted AppRun / strata CLI.
-        candidates = [
-            squash / "AppRun",
-            squash / "usr" / "bin" / "strata",
-            squash / "strata",
-            root / "AppRun",
-        ]
-        bin_path = next((p for p in candidates if p.is_file()), None)
-        gguf = mod.find_gguf_for_strata()
-        argv: list[str]
-        if bin_path is None:
-            return {"ok": False, "error": "Strata binary not found after AppImage extract", "root": str(root)}
-        # strata launch when available; else AppRun.
-        if bin_path.name == "strata" or (squash / "usr" / "bin" / "strata").is_file():
-            strata_bin = str(squash / "usr" / "bin" / "strata") if (squash / "usr" / "bin" / "strata").is_file() else str(bin_path)
-            argv = [
-                strata_bin,
-                "launch",
-                "--access",
-                "local",
-                "--port",
-                str(port),
-                "--no-api-key",
-                "--yes",
-                "--no-tui",
-                "--restart",
-            ]
-            if gguf:
-                argv.extend(["--model-path", gguf])
-            else:
-                argv.extend(["--family", "qwen", "--model", "q2_0"])
+        def _is_file(p: Path) -> bool:
+            try:
+                return p.is_file()
+            except OSError:
+                return False
+
+        # Strata AppImage ships the packaged host daemon (AppRun / strata-desktop)
+        # on 127.0.0.1:47831 which manages model downloads, CUDA engine packs,
+        # and native serving instances on 18500+. stickllm-strata-openai bridges
+        # the live instance onto StickLLM :8080. Running `strata launch --port 8080`
+        # directly would collide with the bridge and exit under systemd Type=simple.
+        apprun = squash / "AppRun"
+        desktop = squash / "usr" / "bin" / "strata-desktop"
+        if not _is_file(apprun):
+            apprun = root / "AppRun"
+        if _is_file(apprun):
+            bin_path = apprun
+        elif _is_file(desktop):
+            bin_path = desktop
         else:
-            argv = [str(bin_path)]
+            return {"ok": False, "error": "Strata binary not found after AppImage extract", "root": str(root)}
+        argv = [str(bin_path)]
         return {
             "ok": True,
             "engine": eng,
             "cwd": str(squash if squash.is_dir() else root),
             "host": host,
             "port": port,
-            "model_path": gguf,
+            "model_dir": str(data),
+            "components_dir": str(components),
             "argv": argv,
             "env": {
+                "HOME": os.environ.get("HOME") or "/root",
                 "STRATA_DATA_DIR": str(data),
+                "STRATA_COMPONENTS_DIR": str(components),
                 "APPIMAGE_EXTRACT_AND_RUN": "1",
             },
             "note": (
-                "Strata serves OpenAI APIs on :8080. Driver <580 uses CUDA 12 engine pack. "
-                "May download a Strata model on first start if no --model-path GGUF works."
+                "Strata control host runs on 127.0.0.1:47831 with CUDA engine registered "
+                f"under {components}. Use StickLLM Models to download and load a Strata "
+                f"model; stickllm-strata-openai publishes it on {host}:{port} for chat / Agent Zero."
             ),
         }
     return {"ok": False, "error": f"unsupported engine {eng}"}

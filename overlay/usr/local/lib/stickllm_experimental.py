@@ -89,21 +89,34 @@ NINFER_MODEL_CATALOG: list[dict[str, Any]] = [
         "name": "Qwen3.8 27B (NInfer)",
         "approx_size_gb": 19.0,
         "ctx_max": NINFER_CTX_MAX_DEFAULT,
-        "note": "DFlash2 profile; ~19 GiB .ninfer",
+        "note": (
+            "Official NInfer-all DFlash2 profile (~19 GiB .ninfer). "
+            "OpenAI-compatible on :8080 after Experimental Set default → NInfer. "
+            "Includes vision in the pack (no separate mmproj). "
+            "Needs a large GPU (24 GB class comfortable). Context floor 32K; product presets up to 128K."
+        ),
     },
     {
         "id": "qwen36-27b",
         "name": "Qwen3.6 27B (NInfer)",
-        "approx_size_gb": 16.0,
+        # Lab measured on-disk ``qwen3_6_27b.ninfer`` = 17495538688 (~16.3 GiB).
+        "approx_size_gb": 16.3,
         "ctx_max": NINFER_CTX_MAX_DEFAULT,
-        "note": "NInfer profile; size varies by pack",
+        "note": (
+            "Official NInfer profile (~16 GiB pack; size varies). "
+            "Lab RTX 3090 (24 GB): Load at 96K ≈ 22.5 GB VRAM; 32K/64K should fit; 128K often VRAM-fails. "
+            "Set default to NInfer, Download, then Load. Not a llama.cpp GGUF."
+        ),
     },
     {
         "id": "qwen36-35b-a3b",
         "name": "Qwen3.6 35B-A3B (NInfer)",
         "approx_size_gb": 22.0,
         "ctx_max": NINFER_CTX_MAX_DEFAULT,
-        "note": "MoE profile; needs ample VRAM",
+        "note": (
+            "Official NInfer MoE profile (~22 GiB). Active params are a fraction of total; "
+            "still needs ample VRAM (24 GB+). Same NInfer Set default → Download → Load path."
+        ),
     },
 ]
 STRATA_DATA_DIR = Path(
@@ -112,8 +125,36 @@ STRATA_DATA_DIR = Path(
         "/mnt/stickllm-data/experimental/strata",
     )
 )
+# Where Strata Control looks for CUDA/HIP engine packs (ISS-092 / SG1).
+STRATA_COMPONENTS_DIR = Path(
+    os.environ.get(
+        "STRATA_COMPONENTS_DIR",
+        os.environ.get(
+            "STICKLLM_STRATA_COMPONENTS",
+            "/root/.local/share/strata/components",
+        ),
+    )
+)
 # Strata CUDA 13 engine needs NVIDIA driver ≥ 580.65; older sticks use cuda12.
 STRATA_CUDA13_MIN_DRIVER = (580, 65)
+_STRATA_ENGINE_LIB_RE = re.compile(
+    r"^(libcuda|libcudart|libcublas|libcublasLt|libnvrtc|libnvidia|"
+    r"libamdhip|libhip|librocm|libmigraphx|libsycl|libOpenCL|"
+    r"libggml|libstrata).*\.(so|dylib)(\.\d+)*$",
+    re.I,
+)
+_STRATA_ENGINE_HELPERS = frozenset(
+    {
+        "BUILD.json",
+        "SYSTEM-LIBS.txt",
+        "NOTICE",
+        "NOTICE.txt",
+        "LICENSE",
+        "LICENSE.txt",
+        "README",
+        "README.txt",
+    }
+)
 _PAYLOAD_SUFFIXES = (
     ".AppImage",
     ".tar.gz",
@@ -733,6 +774,7 @@ def plan_engine_download(
     cuda: str = "",
     debian_major_version: int | None = 13,
     driver_version: str = "",
+    backends: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
     eng = (engine or "").strip().lower()
     if eng in ("strata",):
@@ -747,6 +789,13 @@ def plan_engine_download(
             platform=platform,
             cuda=cuda or "cuda12.9",
             debian_major_version=debian_major_version,
+        )
+    if eng in ("llama.cpp", "llama", "llamacpp", "llama-cpp"):
+        return select_llama_cpp_assets(
+            release,
+            platform=platform,
+            backends=backends or ("cuda",),
+            driver_version=driver_version,
         )
     return {
         "engine": eng,
@@ -804,6 +853,8 @@ def engine_api_for(engine: str) -> str:
         return STRATA_API
     if eng in ("ninfer-all", "ninfer", "ninfer_all"):
         return NINFER_API
+    if eng in ("llama.cpp", "llama", "llamacpp", "llama-cpp"):
+        return LLAMA_CPP_API
     raise ValueError(f"unknown engine {engine}")
 
 
@@ -840,6 +891,8 @@ def scan_installed_engines(root: str | Path | None = None) -> dict[str, Any]:
         return out
     for eng_dir in eng_dirs:
         engine = eng_dir.name
+        if engine == "llama.cpp":
+            continue
         candidates: list[dict[str, Any]] = []
         try:
             tag_dirs = [p for p in eng_dir.iterdir() if p.is_dir()]
@@ -940,6 +993,8 @@ def read_active_engine(path: str | Path | None = None) -> dict[str, Any]:
         "root": str(raw.get("root") or ""),
         "model_dir": str(raw.get("model_dir") or ""),
         "model_key": str(raw.get("model_key") or ""),
+        "model_path": str(raw.get("model_path") or ""),
+        "max_context": int(raw.get("max_context") or 0),
         "note": str(raw.get("note") or ""),
         "updated": int(raw.get("updated") or 0),
     }
@@ -1200,6 +1255,10 @@ def write_active_engine(doc: dict[str, Any], path: str | Path | None = None) -> 
     env_tmp.replace(env_path)
     # Gate stickllm-exp-engine.service (ConditionPathExists).
     enabled = p.parent / "exp-engine.enabled"
+    # Gate stickllm-strata-openai.service — only when Strata is default.
+    # Desktop Strata binds a private port (often 18500+) with an API key;
+    # the OpenAI bridge publishes that on StickLLM :8080 for Agent Zero.
+    strata_bridge = p.parent / "strata-openai.enabled"
     if out["engine"] in ("ninfer-all", "strata"):
         enabled.write_text(out["engine"] + "\n", encoding="utf-8")
     elif enabled.exists():
@@ -1207,7 +1266,771 @@ def write_active_engine(doc: dict[str, Any], path: str | Path | None = None) -> 
             enabled.unlink()
         except OSError:
             pass
+    if out["engine"] == "strata":
+        strata_bridge.write_text("strata\n", encoding="utf-8")
+    elif strata_bridge.exists():
+        try:
+            strata_bridge.unlink()
+        except OSError:
+            pass
     return out
+
+
+# Strata desktop (AppImage host) defaults model OpenAI to 18500+ and requires
+# an API key. StickLLM Agent Zero + direct chat always dial 127.0.0.1:8080
+# (then 172.30.0.1:8080 from the container). Discover the live instance here.
+STRATA_NATIVE_INSTANCES_DIR = Path(
+    os.environ.get(
+        "STICKLLM_STRATA_NATIVE_INSTANCES",
+        "/root/.strata/data/native-instances",
+    )
+)
+STRATA_RUNTIME_DIR = Path(
+    os.environ.get(
+        "STICKLLM_STRATA_RUNTIME",
+        "/root/.local/state/strata/runtime",
+    )
+)
+
+
+def discover_strata_openai_candidates(
+    *,
+    instances_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return newest-first list of candidate Strata OpenAI endpoints.
+
+    Prefers ``*.ready.json`` under the runtime dir, merged with API keys from
+    native-instances JSON. Never logs API keys.
+    """
+    ready_dir = Path(runtime_dir) if runtime_dir else STRATA_RUNTIME_DIR
+    inst_dir = Path(instances_dir) if instances_dir else STRATA_NATIVE_INSTANCES_DIR
+    candidates: list[tuple[float, dict[str, Any]]] = []
+    if ready_dir.is_dir():
+        try:
+            ready_files = list(ready_dir.glob("*.ready.json"))
+        except OSError:
+            ready_files = []
+        for rf in ready_files:
+            try:
+                doc = json.loads(rf.read_text(encoding="utf-8"))
+                mtime = rf.stat().st_mtime
+            except (OSError, ValueError, TypeError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            state = str(doc.get("model_state") or doc.get("api_state") or "").strip().lower()
+            if state and state not in ("ready", "loaded"):
+                continue
+            if not state and not (doc.get("bound_port") or doc.get("api_url")):
+                continue
+            port = 0
+            try:
+                port = int(doc.get("bound_port") or 0)
+            except (TypeError, ValueError):
+                port = 0
+            host = str(doc.get("bound_host") or "127.0.0.1").strip() or "127.0.0.1"
+            if not port:
+                url = str(doc.get("api_url") or "").strip()
+                if url.startswith("http://") or url.startswith("https://"):
+                    try:
+                        from urllib.parse import urlparse
+
+                        u = urlparse(url)
+                        host = u.hostname or host
+                        port = int(u.port or 0)
+                    except (TypeError, ValueError):
+                        port = 0
+            if not (1 <= port <= 65535):
+                continue
+            model = str(doc.get("model_id") or doc.get("model") or "").strip()
+            candidates.append(
+                (
+                    mtime,
+                    {
+                        "host": host,
+                        "port": port,
+                        "model": model,
+                        "api_key": "",
+                        "source": str(rf),
+                        "_mtime": mtime,
+                    },
+                )
+            )
+    by_port: dict[int, dict[str, Any]] = {}
+    for _mt, row in sorted(candidates, key=lambda x: x[0], reverse=True):
+        by_port.setdefault(int(row["port"]), row)
+    if inst_dir.is_dir():
+        try:
+            inst_files = list(inst_dir.glob("*.json"))
+        except OSError:
+            inst_files = []
+        for ip in inst_files:
+            try:
+                doc = json.loads(ip.read_text(encoding="utf-8"))
+                mtime = ip.stat().st_mtime
+            except (OSError, ValueError, TypeError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            try:
+                port = int(doc.get("port") or 0)
+            except (TypeError, ValueError):
+                port = 0
+            if not (1 <= port <= 65535):
+                continue
+            host = str(doc.get("host") or "127.0.0.1").strip() or "127.0.0.1"
+            key = str(doc.get("api_key") or "").strip()
+            model = str(doc.get("model_name") or doc.get("model_id") or "").strip()
+            aliases = doc.get("aliases")
+            if not model and isinstance(aliases, list) and aliases:
+                model = str(aliases[0] or "").strip()
+            row = by_port.get(port)
+            if row is None:
+                by_port[port] = {
+                    "host": host,
+                    "port": port,
+                    "model": model,
+                    "api_key": key,
+                    "source": str(ip),
+                    "_mtime": mtime,
+                }
+            else:
+                if key and not row.get("api_key"):
+                    row["api_key"] = key
+                if model and not row.get("model"):
+                    row["model"] = model
+                row["_mtime"] = max(float(row.get("_mtime") or 0), mtime)
+    if not by_port:
+        return []
+    ranked = sorted(
+        by_port.values(),
+        key=lambda r: float(r.get("_mtime") or 0),
+        reverse=True,
+    )
+    out: list[dict[str, Any]] = []
+    for item in ranked:
+        clean = dict(item)
+        clean.pop("_mtime", None)
+        out.append(clean)
+    return out
+
+
+def discover_strata_openai(
+    *,
+    instances_dir: str | Path | None = None,
+    runtime_dir: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Return host/port/api_key/model for a loaded Strata native instance.
+
+    Prefers ``*.ready.json`` under the runtime dir, then native-instances JSON.
+    Never logs the API key. Returns None when nothing is loaded.
+    """
+    cands = discover_strata_openai_candidates(
+        instances_dir=instances_dir,
+        runtime_dir=runtime_dir,
+    )
+    return cands[0] if cands else None
+
+
+STRATA_HOST_URL = os.environ.get("STICKLLM_STRATA_HOST_URL", "http://127.0.0.1:47831").rstrip("/")
+
+# Fallback catalog shown briefly while Strata host (:47831) is still booting.
+STRATA_MODEL_CATALOG: list[dict[str, Any]] = [
+    {
+        "id": "inkling-2-mini-sq-10",
+        "name": "Inkling-2-Mini SQ-10",
+        "strata_family": "inkling-2-mini",
+        "strata_model": "SQ-10",
+        "approx_size_gb": 11.7,
+        "ctx_max": 131072,
+        "vision": True,
+        "note": "Compact native Strata build (100% GPU on 12+ GiB cards, DFlash 2 drafter).",
+    },
+    {
+        "id": "inkling-2-mini-sq-15",
+        "name": "Inkling-2-Mini SQ-15",
+        "strata_family": "inkling-2-mini",
+        "strata_model": "SQ-15",
+        "approx_size_gb": 15.5,
+        "ctx_max": 131072,
+        "vision": True,
+        "recommended": True,
+        "note": "Flagship native Strata build (100% GPU on 20–24 GiB cards, DFlash 2 drafter).",
+    },
+    {
+        "id": "inkling-2-mini-sq-20",
+        "name": "Inkling-2-Mini SQ-20",
+        "strata_family": "inkling-2-mini",
+        "strata_model": "SQ-20",
+        "approx_size_gb": 20.6,
+        "ctx_max": 131072,
+        "vision": True,
+        "note": "Bit-exact lossless native Strata build (100% GPU on 24 GiB cards).",
+    },
+    {
+        "id": "ornith-1.5-35b-a3b-q4_k_m",
+        "name": "Ornith-1.5-35B-A3B Q4_K_M",
+        "strata_family": "ornith",
+        "strata_model": "Q4_K_M",
+        "approx_size_gb": 21.7,
+        "ctx_max": 131072,
+        "vision": True,
+        "note": "35B MoE (3B active) with MTP drafter — fits 24 GiB GPU + RAM.",
+    },
+    {
+        "id": "qwen36-ud-q4_k_xl",
+        "name": "Qwen3.6-35B-A3B UD-Q4_K_XL",
+        "strata_family": "qwen36",
+        "strata_model": "UD-Q4_K_XL",
+        "approx_size_gb": 22.9,
+        "ctx_max": 262144,
+        "vision": True,
+        "note": "Qwen3.6 35B MoE (3B active, Unsloth Dynamic 4-bit).",
+    },
+]
+
+_STRATA_FAMILY_ORDER = {
+    "ornith": 0,
+    "qwen36": 1,
+    "qwen": 2,
+    "swift": 3,
+    "coder": 4,
+    "gyro": 5,
+    "unsloth": 6,
+    "hy4-flash": 7,
+    "nvfp4": 8,
+    "inkling-2-mini": 9,
+}
+
+
+def strata_shape_for_family(family: str) -> str:
+    """Model families that need their own engine pack, beside the Strata CUDA engine.
+
+    Inkling-2-Mini is shape ``inkling2`` (component ``strata-inkling``). The
+    signed update feed currently has no build of that pack for this PC.
+    """
+    fam = (family or "").strip().lower()
+    if fam.startswith("inkling"):
+        return "inkling2"
+    if fam.startswith("hy4"):
+        return "hy4"
+    return ""
+
+
+def strata_failed_download_hidden(progress: dict[str, Any] | None, dismissed_job_ids) -> bool:
+    """A finished failed install stays in Strata's job list. Hide it after Delete."""
+    if not isinstance(progress, dict) or str(progress.get("state") or "") != "failed":
+        return False
+    job = str(progress.get("job_id") or "")
+    if not job:
+        return False
+    return job in {str(x) for x in (dismissed_job_ids or []) if x}
+
+
+def strata_shape_engine_installed(shape: str, components: str | Path | None = None) -> bool:
+    """True when ``components/shapes/<shape>/`` already holds an engine package."""
+    shape = (shape or "").strip()
+    if not shape or shape in (".", "..") or "/" in shape or "\\" in shape:
+        return False
+    root = Path(components) if components else STRATA_COMPONENTS_DIR
+    base = root / "shapes" / shape
+    try:
+        if not base.is_dir():
+            return False
+        return any(p.is_dir() for p in base.iterdir())
+    except OSError:
+        return False
+
+
+def strata_host_request(
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    base_url: str | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Call Strata's loopback control host (127.0.0.1:47831)."""
+    base = (base_url or os.environ.get("STICKLLM_STRATA_HOST_URL") or STRATA_HOST_URL).rstrip("/")
+    url = f"{base}{path if path.startswith('/') else '/' + path}"
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                body = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                body = {"raw": raw}
+            return {"ok": True, "status": resp.status, "data": body}
+    except urllib.error.HTTPError as exc:
+        raw = ""
+        try:
+            raw = exc.read().decode("utf-8", "replace")
+        except Exception:
+            raw = ""
+        msg = f"HTTP {exc.code}"
+        body: Any = None
+        if raw.strip():
+            try:
+                body = json.loads(raw)
+                if isinstance(body, dict):
+                    msg = str(body.get("error") or body.get("message") or msg)
+            except ValueError:
+                msg = raw.strip()[:240]
+        return {"ok": False, "status": exc.code, "error": msg, "data": body}
+    except Exception as exc:
+        return {"ok": False, "status": 0, "error": str(exc)}
+
+
+def strata_host_native(
+    *,
+    refresh: bool = False,
+    base_url: str | None = None,
+    timeout: float = 8.0,
+) -> dict[str, Any] | None:
+    """Return GET /api/native JSON from the local Strata host, or None if unreachable."""
+    qs = "?refresh=1" if refresh else ""
+    res = strata_host_request("GET", f"/api/native{qs}", base_url=base_url, timeout=timeout)
+    if res.get("ok") and isinstance(res.get("data"), dict):
+        return res["data"]
+    return None
+
+
+def strata_set_download_dir(
+    directory: str | Path,
+    *,
+    base_url: str | None = None,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Point Strata's native download directory at StickLLM's models drive."""
+    target = Path(directory)
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"cannot create strata models dir {target}: {exc}"}
+    return strata_host_request(
+        "POST",
+        "/api/native/directory",
+        {"directory": str(target)},
+        base_url=base_url,
+        timeout=timeout,
+    )
+
+
+def strata_download_progress(native_doc: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Extract live/recent Strata model install (download) job progress."""
+    if not isinstance(native_doc, dict):
+        return {"state": "idle"}
+    jobs = [j for j in (native_doc.get("jobs") or []) if isinstance(j, dict)]
+    install_jobs = [j for j in jobs if str(j.get("kind") or "") == "install"]
+    if not install_jobs:
+        # Also check top-level install snapshot if host resumed a running install.
+        top = native_doc.get("install")
+        if isinstance(top, dict) and top.get("running"):
+            parts = [p for p in (top.get("parts") or []) if isinstance(p, dict)]
+            done_gb = sum(float(p.get("done_gb") or 0) for p in parts)
+            tot_gb = sum(float(p.get("total_gb") or 0) for p in parts)
+            pct = round(100.0 * done_gb / tot_gb, 1) if tot_gb > 0 else 0.0
+            fam = str(top.get("family") or "")
+            mod = str(top.get("model") or "")
+            mid = mod.lower() if fam == "qwen" else (f"{fam}-{mod}".lower() if fam and mod else mod.lower())
+            return {
+                "state": "downloading",
+                "id": mid,
+                "name": f"{fam} {mod}".strip() or mid or "Strata model",
+                "percent": min(99.0, max(0.0, pct)),
+                "bytes_done": int(done_gb * (1024**3)),
+                "bytes_total": int(tot_gb * (1024**3)),
+                "note": str(top.get("step") or "Downloading Strata model…"),
+                "engine": "strata",
+                "format": "strata",
+            }
+        return {"state": "idle"}
+
+    # Prefer a running install job; otherwise inspect the newest finished/failed job.
+    running = [j for j in install_jobs if str(j.get("state") or "") == "running"]
+    job = running[-1] if running else install_jobs[-1]
+    jstate = str(job.get("state") or "").lower()
+    fam = str(job.get("family") or "")
+    qmodel = str(job.get("model") or "")
+    mid = ""
+    if fam and qmodel:
+        mid = qmodel.lower() if fam == "qwen" else f"{fam}-{qmodel}".lower()
+        # Match catalog id for ornith etc. (ornith-1.5-35b-a3b-q4_k_m)
+        for f in (native_doc.get("catalog") or {}).get("families") or []:
+            if not isinstance(f, dict):
+                continue
+            if str(f.get("family") or "") == fam:
+                for s in f.get("sizes") or []:
+                    if isinstance(s, dict) and str(s.get("model") or "").lower() == qmodel.lower():
+                        mid = str(s.get("id") or mid)
+                        break
+    elif qmodel:
+        mid = qmodel.lower()
+
+    name = f"{fam} {qmodel}".strip() or mid or "Strata model"
+    for f in (native_doc.get("catalog") or {}).get("families") or []:
+        if isinstance(f, dict) and str(f.get("family") or "") == fam:
+            title = str(f.get("title") or fam)
+            name = f"{title} {qmodel}".strip()
+            break
+
+    done_bytes = 0
+    total_bytes = 0
+    pct: float | None = None
+    prog = job.get("progress")
+    if isinstance(prog, dict):
+        done_bytes = int(prog.get("done") or prog.get("bytesDone") or prog.get("bytes_done") or 0)
+        total_bytes = int(prog.get("total") or prog.get("bytesTotal") or prog.get("bytes_total") or 0)
+        if prog.get("percent") is not None:
+            try:
+                pct = float(prog.get("percent"))
+            except (TypeError, ValueError):
+                pct = None
+    res = job.get("result")
+    if isinstance(res, dict):
+        inst = res.get("install")
+        if isinstance(inst, dict):
+            parts = [p for p in (inst.get("parts") or []) if isinstance(p, dict)]
+            if parts and total_bytes <= 0:
+                d_gb = sum(float(p.get("done_gb") or 0) for p in parts)
+                t_gb = sum(float(p.get("total_gb") or 0) for p in parts)
+                if t_gb > 0:
+                    done_bytes = int(d_gb * (1024**3))
+                    total_bytes = int(t_gb * (1024**3))
+            if pct is None and inst.get("percent") is not None:
+                try:
+                    pct = float(inst["percent"])
+                except (TypeError, ValueError):
+                    pct = None
+    if pct is None and total_bytes > 0:
+        pct = round(100.0 * done_bytes / total_bytes, 1)
+
+    mapped_state = {
+        "running": "downloading",
+        "done": "done",
+        "error": "failed",
+        "failed": "failed",
+        "cancelled": "paused",
+    }.get(jstate, "idle")
+    note = str(job.get("error") or job.get("summary") or "").strip()
+    if mapped_state == "downloading" and pct is not None:
+        pct = min(99.0, max(0.0, pct))
+    elif mapped_state == "done":
+        pct = 100.0
+    return {
+        "state": mapped_state,
+        "id": mid,
+        "name": name,
+        "job_id": str(job.get("id") or ""),
+        "percent": pct,
+        "bytes_done": done_bytes,
+        "bytes_total": total_bytes,
+        "note": note,
+        "engine": "strata",
+        "format": "strata",
+    }
+
+
+def strata_runtime_status(native_doc: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Summarize Strata host model state: ready | loading | error | no_model | host_starting."""
+    if not isinstance(native_doc, dict):
+        return {
+            "host_up": False,
+            "state": "host_starting",
+            "model": "",
+            "instance_id": "",
+            "caption": "Starting Strata host…",
+            "error": "",
+        }
+    instances = [i for i in (native_doc.get("instances") or []) if isinstance(i, dict)]
+    jobs = [j for j in (native_doc.get("jobs") or []) if isinstance(j, dict)]
+    # 1. Check live ready instance first.
+    for inst in instances:
+        st = str(inst.get("status") or "").lower()
+        if st == "ready":
+            return {
+                "host_up": True,
+                "state": "ready",
+                "model": str(inst.get("model") or ""),
+                "label": str(inst.get("label") or inst.get("model") or ""),
+                "instance_id": str(inst.get("id") or ""),
+                "port": int(inst.get("port") or 0),
+                "caption": "",
+                "error": "",
+            }
+    # 2. Check actively loading instance or running load job.
+    for inst in instances:
+        st = str(inst.get("status") or "").lower()
+        if st in ("loading", "starting"):
+            return {
+                "host_up": True,
+                "state": "loading",
+                "model": str(inst.get("model") or ""),
+                "label": str(inst.get("label") or inst.get("model") or ""),
+                "instance_id": str(inst.get("id") or ""),
+                "port": int(inst.get("port") or 0),
+                "caption": str(inst.get("phase") or "Loading Strata model…"),
+                "error": "",
+            }
+    running_load = [
+        j for j in jobs
+        if str(j.get("kind") or "") == "load" and str(j.get("state") or "") == "running"
+    ]
+    if running_load:
+        j = running_load[-1]
+        return {
+            "host_up": True,
+            "state": "loading",
+            "model": str(j.get("model") or ""),
+            "label": str(j.get("model") or ""),
+            "instance_id": "",
+            "caption": str(j.get("summary") or "Loading Strata model…"),
+            "error": "",
+        }
+    # 3. Check errored instance or recently failed load job.
+    for inst in instances:
+        st = str(inst.get("status") or "").lower()
+        if st == "error":
+            return {
+                "host_up": True,
+                "state": "error",
+                "model": str(inst.get("model") or ""),
+                "label": str(inst.get("label") or inst.get("model") or ""),
+                "instance_id": str(inst.get("id") or ""),
+                "caption": "",
+                "error": str(inst.get("error") or "Strata model load failed"),
+            }
+    load_jobs = [j for j in jobs if str(j.get("kind") or "") == "load"]
+    if load_jobs and str(load_jobs[-1].get("state") or "") in ("error", "failed"):
+        j = load_jobs[-1]
+        return {
+            "host_up": True,
+            "state": "error",
+            "model": str(j.get("model") or ""),
+            "label": str(j.get("model") or ""),
+            "instance_id": "",
+            "caption": "",
+            "error": str(j.get("error") or j.get("summary") or "Strata model load failed"),
+        }
+    return {
+        "host_up": True,
+        "state": "no_model",
+        "model": "",
+        "label": "",
+        "instance_id": "",
+        "caption": "",
+        "error": "",
+    }
+
+
+def strata_catalog_rows(
+    native_doc: dict[str, Any] | None = None,
+    *,
+    active_key: str = "",
+    serving: bool = False,
+) -> list[dict[str, Any]]:
+    """Models-page rows when active engine is Strata (live host catalog + fallback)."""
+    rows: list[dict[str, Any]] = []
+    if not isinstance(native_doc, dict) or not (native_doc.get("catalog") or {}).get("families"):
+        for entry in STRATA_MODEL_CATALOG:
+            mid = str(entry["id"])
+            selected = bool(active_key and active_key == mid)
+            rows.append(
+                {
+                    "id": mid,
+                    "name": entry["name"],
+                    "strata_family": entry["strata_family"],
+                    "strata_model": entry["strata_model"],
+                    "approx_size_gb": float(entry["approx_size_gb"]),
+                    "size_gb": float(entry["approx_size_gb"]),
+                    "installed": False,
+                    "path": "",
+                    "engine": "strata",
+                    "format": "strata",
+                    "quant": entry["strata_model"],
+                    "ctx_max": int(entry.get("ctx_max") or 131072),
+                    "max_context": int(entry.get("ctx_max") or 131072),
+                    "recommended": bool(entry.get("recommended")),
+                    "deletable": False,
+                    "runnable": False,
+                    "running": bool(selected and serving),
+                    "active": selected,
+                    "fits": True,
+                    "trust": "verified",
+                    "note": entry.get("note") or "",
+                    "source": "strata",
+                    "vision": bool(entry.get("vision")),
+                }
+            )
+        return rows
+
+    installed_map: dict[str, dict[str, Any]] = {}
+    for im in (native_doc.get("installed") or {}).get("models") or []:
+        if isinstance(im, dict) and im.get("model"):
+            installed_map[str(im["model"])] = im
+
+    inst_by_model: dict[str, dict[str, Any]] = {}
+    for inst in native_doc.get("instances") or []:
+        if isinstance(inst, dict) and inst.get("model"):
+            inst_by_model[str(inst["model"])] = inst
+
+    dl_prog = strata_download_progress(native_doc)
+    dl_id = str(dl_prog.get("id") or "") if dl_prog.get("state") == "downloading" else ""
+
+    rec = (native_doc.get("catalog") or {}).get("recommendation") or {}
+    rec_fam = str(rec.get("family") or "")
+    rec_mod = str(rec.get("model") or "")
+
+    families = [f for f in ((native_doc.get("catalog") or {}).get("families") or []) if isinstance(f, dict)]
+    families.sort(key=lambda f: _STRATA_FAMILY_ORDER.get(str(f.get("family") or ""), 50))
+
+    seen_ids: set[str] = set()
+    for fam in families:
+        fam_id = str(fam.get("family") or "").strip()
+        fam_title = str(fam.get("title") or fam_id).strip()
+        if not fam_id:
+            continue
+        for s in fam.get("sizes") or []:
+            if not isinstance(s, dict):
+                continue
+            mid = str(s.get("id") or "").strip()
+            qmodel = str(s.get("model") or "").strip()
+            if not mid or not qmodel or mid in seen_ids:
+                continue
+            seen_ids.add(mid)
+            inst_info = installed_map.get(mid)
+            installed = bool(s.get("installed") or (inst_info and inst_info.get("ready")))
+            live = inst_by_model.get(mid)
+            live_st = str((live or {}).get("status") or "").lower()
+            selected = bool(live is not None or (active_key and active_key == mid))
+            running = bool((live_st == "ready") or (selected and serving and installed))
+            loading = bool(live_st in ("loading", "starting"))
+            size_gb = float(
+                (inst_info or {}).get("diskGb")
+                or s.get("download_gb")
+                or s.get("memory_gb")
+                or 0
+            )
+            fit_label = str(s.get("on_this_pc") or "").strip().lower()
+            fits = fit_label in ("fits", "recommended", "") or installed
+            is_rec = bool(
+                (isinstance(s.get("inkling"), dict) and s["inkling"].get("recommended"))
+                or (rec_fam and rec_fam == fam_id and rec_mod.lower() == qmodel.lower())
+            )
+            ctx_max = 262144 if fam_id in ("qwen", "swift", "coder", "unsloth", "gyro", "nvfp4", "qwen36") else 131072
+            note = str(s.get("about") or "").strip()
+            if fit_label and fit_label != "fits" and not installed:
+                note = f"[{fit_label}] {note}".strip()
+            rows.append(
+                {
+                    "id": mid,
+                    "name": f"{fam_title} {qmodel}".strip(),
+                    "family": fam_id,
+                    "model": qmodel,
+                    "strata_family": fam_id,
+                    "strata_model": qmodel,
+                    "on_this_pc": str(s.get("on_this_pc") or "").strip(),
+                    "approx_size_gb": round(size_gb, 1),
+                    "size_gb": round(size_gb, 1),
+                    "installed": installed,
+                    "path": str((inst_info or {}).get("configPath") or ""),
+                    "engine": "strata",
+                    "format": str(s.get("format") or "strata"),
+                    "quant": qmodel,
+                    "ctx_max": ctx_max,
+                    "max_context": ctx_max,
+                    "recommended": is_rec,
+                    "deletable": installed,
+                    "runnable": installed,
+                    "running": running,
+                    "loading": loading,
+                    "downloading": bool(dl_id and dl_id == mid),
+                    "active": selected,
+                    "instance_id": str((live or {}).get("id") or ""),
+                    "fits": fits,
+                    "trust": "verified",
+                    "note": note,
+                    "source": "strata",
+                    "vision": bool(s.get("imagesCapable") or s.get("images")),
+                }
+            )
+
+    # Also include any custom imported models already registered in Strata.
+    for mid, im in installed_map.items():
+        if mid in seen_ids:
+            continue
+        live = inst_by_model.get(mid)
+        live_st = str((live or {}).get("status") or "").lower()
+        size_gb = float(im.get("diskGb") or 0)
+        rows.append(
+            {
+                "id": mid,
+                "name": str(im.get("display_name") or im.get("model_name") or mid),
+                "strata_family": "custom",
+                "strata_model": mid,
+                "approx_size_gb": round(size_gb, 1),
+                "size_gb": round(size_gb, 1),
+                "installed": bool(im.get("ready")),
+                "path": str(im.get("configPath") or ""),
+                "engine": "strata",
+                "format": "strata",
+                "quant": "custom",
+                "ctx_max": int(im.get("context") or 131072),
+                "max_context": int(im.get("context") or 131072),
+                "recommended": False,
+                "deletable": True,
+                "runnable": bool(im.get("ready")),
+                "running": bool(live_st == "ready" or (active_key == mid and serving)),
+                "loading": bool(live_st in ("loading", "starting")),
+                "downloading": False,
+                "active": bool(live is not None or active_key == mid),
+                "instance_id": str((live or {}).get("id") or ""),
+                "fits": True,
+                "trust": "local",
+                "note": "Custom model registered in Strata.",
+                "source": "strata",
+                "vision": False,
+            }
+        )
+
+    # Installed & fitting models first so the Models tab immediately surfaces usable picks.
+    rows.sort(
+        key=lambda r: (
+            0 if r.get("running") else (1 if r.get("installed") else (2 if r.get("fits") else 3)),
+            0 if r.get("recommended") else 1,
+            _STRATA_FAMILY_ORDER.get(str(r.get("strata_family") or ""), 50),
+            float(r.get("approx_size_gb") or 999),
+        )
+    )
+    return rows
+
+
+def inject_strata_auth_headers(request: bytes, api_key: str) -> bytes:
+    """Rewrite an HTTP request to send Strata's Bearer key (A0 uses ``dummy``)."""
+    key = (api_key or "").strip()
+    if not key or not request:
+        return request
+    head, sep, body = request.partition(b"\r\n\r\n")
+    if not sep:
+        return request
+    lines = head.split(b"\r\n")
+    if not lines:
+        return request
+    out_lines = [lines[0]]
+    for raw in lines[1:]:
+        name, _, _rest = raw.partition(b":")
+        if name.strip().lower() == b"authorization":
+            continue
+        out_lines.append(raw)
+    out_lines.append(f"Authorization: Bearer {key}".encode("ascii", "replace"))
+    return b"\r\n".join(out_lines) + b"\r\n\r\n" + body
 
 
 def _multipart_stems(dest: Path) -> list[str]:
@@ -1355,46 +2178,259 @@ def ensure_ninfer_extracted(dest: str | Path) -> dict[str, Any]:
     return {"ok": True, "root": str(out_dir), "engine": "ninfer-all", "already": False}
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def find_strata_engine_pack(extracted_or_dest: str | Path) -> Path | None:
+    """Locate an extracted ``strata-engine-*`` folder (CUDA pack after tar -xzf)."""
+    root = Path(extracted_or_dest)
+    candidates: list[Path] = []
+    search = [root]
+    if (root / "extracted").is_dir():
+        search.append(root / "extracted")
+    for base in search:
+        try:
+            for p in base.iterdir():
+                if p.is_dir() and p.name.startswith("strata-engine"):
+                    if (p / "strata").is_file() or (p / "strata.exe").is_file():
+                        candidates.append(p)
+        except OSError:
+            continue
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    return candidates[0]
+
+
+def install_strata_engine_into_components(
+    dest: str | Path,
+    *,
+    components_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Install/link the downloaded CUDA engine pack where Strata Control looks.
+
+    StickLLM used to tar-extract under ``…/extracted/strata-engine-…`` only.
+    Strata runtime resolves engines from ``$STRATA_COMPONENTS_DIR/engine/<pkg>/``
+    (normally ``/root/.local/share/strata/components``). Without that step the
+    host reports “No Strata engine for this PC” and never binds OpenAI on :8080.
+
+    Mirrors Strata ``local_engine.add_build`` (unsigned local package + pin).
+    """
+    dest_p = Path(dest)
+    extracted = dest_p / "extracted" if (dest_p / "extracted").is_dir() else dest_p
+    pack = find_strata_engine_pack(extracted)
+    if pack is None:
+        # Try extracting any pending tarball once more.
+        for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
+            subprocess.run(
+                ["tar", "-xzf", str(eng_tar), "-C", str(extracted)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        pack = find_strata_engine_pack(extracted)
+    if pack is None:
+        return {
+            "ok": False,
+            "error": "Strata CUDA engine pack not found under extracted/",
+            "dest": str(dest_p),
+        }
+
+    exe = pack / "strata"
+    if not exe.is_file():
+        exe = pack / "strata.exe"
+    if not exe.is_file():
+        return {"ok": False, "error": f"engine binary missing in {pack}"}
+
+    build: dict[str, Any] = {}
+    build_path = pack / "BUILD.json"
+    if build_path.is_file():
+        try:
+            build = json.loads(build_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            build = {}
+    version = str(build.get("version") or "0.0.0").strip() or "0.0.0"
+    backend = str(build.get("backend") or "cuda").strip().lower() or "cuda"
+    archs = build.get("archs") or []
+    if isinstance(archs, str):
+        archs = [a for a in re.split(r"[;,\s]+", archs) if a]
+    if not isinstance(archs, list):
+        archs = []
+    platform = "linux-x86_64"
+    folder_name = f"{version}-{platform}-{backend}-local"
+
+    if components_dir is not None:
+        comp = Path(components_dir)
+    else:
+        comp = Path(
+            os.environ.get("STRATA_COMPONENTS_DIR")
+            or os.environ.get("STICKLLM_STRATA_COMPONENTS")
+            or str(STRATA_COMPONENTS_DIR)
+        )
+    engine_root = comp / "engine"
+    final = engine_root / folder_name
+    engine_root.mkdir(parents=True, exist_ok=True)
+
+    # Refresh local package in place (idempotent re-Set-default).
+    if final.exists():
+        shutil.rmtree(final, ignore_errors=True)
+
+    staging = engine_root / f".stickllm-staging-{os.getpid()}"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        files_meta: list[dict[str, Any]] = []
+        picked: list[Path] = [exe]
+        try:
+            for path in sorted(pack.iterdir()):
+                if path == exe or not path.is_file():
+                    continue
+                if _STRATA_ENGINE_LIB_RE.match(path.name) or path.name in _STRATA_ENGINE_HELPERS:
+                    picked.append(path)
+        except OSError as exc:
+            return {"ok": False, "error": f"cannot read engine pack: {exc}"}
+        for src in picked:
+            dst = staging / src.name
+            shutil.copy2(src, dst)
+            try:
+                if src.name.startswith("strata"):
+                    dst.chmod(dst.stat().st_mode | 0o111)
+            except OSError:
+                pass
+            files_meta.append(
+                {
+                    "path": src.name,
+                    "sha256": _sha256_file(dst),
+                    "bytes": dst.stat().st_size,
+                }
+            )
+        manifest = {
+            "schema_version": 2,
+            "id": "strata-engine",
+            "name": "strata-engine",
+            "version": version,
+            "platform": platform,
+            "backend": backend,
+            "archs": list(archs),
+            "min_driver": {},
+            "build_id": "stickllm:" + str(build.get("commit") or build.get("source") or "pack"),
+            "min_runtime": None,
+            "entrypoint": exe.name,
+            "files": files_meta,
+            "signature": None,
+            "local": True,
+            "notes": "Installed by StickLLM from Experimental download (ISS-092)",
+        }
+        (staging / "engine-component.json").write_text(
+            json.dumps(manifest, indent=1) + "\n", encoding="utf-8"
+        )
+        os.replace(staging, final)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+    # Pin so Strata start picks this local package (locals are never auto-chosen).
+    state_path = comp / ".updates" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state: dict[str, Any] = {}
+    if state_path.is_file():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            state = {}
+    engine_sec = state.setdefault("engine", {})
+    if not isinstance(engine_sec, dict):
+        engine_sec = {}
+        state["engine"] = engine_sec
+    engine_sec["pinned"] = folder_name
+    engine_sec["active"] = folder_name
+    tmp = state_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(state_path)
+
+    return {
+        "ok": True,
+        "components_dir": str(comp),
+        "folder": folder_name,
+        "path": str(final),
+        "version": version,
+        "backend": backend,
+        "files": len(files_meta),
+    }
+
+
 def ensure_strata_extracted(dest: str | Path) -> dict[str, Any]:
-    """Prepare Strata AppImage (+ CUDA engine tarball) under <dest>/extracted."""
+    """Prepare Strata AppImage (+ CUDA engine) and register it in components."""
     dest_p = Path(dest)
     out_dir = dest_p / "extracted"
     marker = out_dir / ".ok"
-    if marker.is_file() and (out_dir / "squashfs-root").is_dir():
-        return {"ok": True, "root": str(out_dir), "engine": "strata", "already": True}
-    apps = sorted(dest_p.glob("*.AppImage"))
-    if not apps:
-        return {"ok": False, "error": "Strata AppImage not found", "dest": str(dest_p)}
-    app = apps[0]
-    try:
-        app.chmod(app.stat().st_mode | 0o111)
-    except OSError:
-        pass
-    out_dir.mkdir(parents=True, exist_ok=True)
-    # Extract without FUSE.
-    proc = subprocess.run(
-        [str(app), "--appimage-extract"],
-        cwd=str(out_dir),
-        capture_output=True,
-        text=True,
-        check=False,
-        env={**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1"},
-    )
-    if proc.returncode != 0 or not (out_dir / "squashfs-root").is_dir():
-        return {
-            "ok": False,
-            "error": (proc.stderr or proc.stdout or "AppImage extract failed")[:400],
-            "rc": proc.returncode,
-        }
-    for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
-        subprocess.run(
-            ["tar", "-xzf", str(eng_tar), "-C", str(out_dir)],
+    already = marker.is_file() and (out_dir / "squashfs-root").is_dir()
+    if not already:
+        apps = sorted(dest_p.glob("*.AppImage"))
+        if not apps:
+            return {"ok": False, "error": "Strata AppImage not found", "dest": str(dest_p)}
+        app = apps[0]
+        try:
+            app.chmod(app.stat().st_mode | 0o111)
+        except OSError:
+            pass
+        out_dir.mkdir(parents=True, exist_ok=True)
+        # Extract without FUSE.
+        proc = subprocess.run(
+            [str(app), "--appimage-extract"],
+            cwd=str(out_dir),
             capture_output=True,
             text=True,
             check=False,
+            env={**os.environ, "APPIMAGE_EXTRACT_AND_RUN": "1"},
         )
-    marker.write_text("ok\n", encoding="utf-8")
-    return {"ok": True, "root": str(out_dir), "engine": "strata", "already": False}
+        if proc.returncode != 0 or not (out_dir / "squashfs-root").is_dir():
+            return {
+                "ok": False,
+                "error": (proc.stderr or proc.stdout or "AppImage extract failed")[:400],
+                "rc": proc.returncode,
+            }
+        for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
+            subprocess.run(
+                ["tar", "-xzf", str(eng_tar), "-C", str(out_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        marker.write_text("ok\n", encoding="utf-8")
+    else:
+        # Re-extract CUDA pack if missing (partial prior extract).
+        if find_strata_engine_pack(out_dir) is None:
+            for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
+                subprocess.run(
+                    ["tar", "-xzf", str(eng_tar), "-C", str(out_dir)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+    installed = install_strata_engine_into_components(dest_p)
+    if not installed.get("ok"):
+        return {
+            "ok": False,
+            "error": installed.get("error") or "Strata engine components install failed",
+            "root": str(out_dir),
+            "engine": "strata",
+            "detail": installed,
+        }
+    return {
+        "ok": True,
+        "root": str(out_dir),
+        "engine": "strata",
+        "already": already,
+        "components": installed,
+    }
 
 
 def ensure_engine_ready(engine: str, dest: str | Path) -> dict[str, Any]:
@@ -1435,6 +2471,453 @@ def find_gguf_for_strata(models_dirs: list[str | Path] | None = None) -> str:
         return ""
     candidates.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
     return str(candidates[0])
+
+
+# --- llama.cpp engine (Experimental Update / Set default) -------------------
+# The ISO bakes llama.cpp (LLAMA_CPP_BAKED_TAG) under /opt/stickllm. Update pulls
+# the newest upstream Linux release into the experimental engines tree and points
+# stickllm-llama.service at it through llama-engine.env (EnvironmentFile=-). The
+# baked build is never modified, so removing the env file is a full rollback.
+LLAMA_CPP_REPO = "ggml-org/llama.cpp"
+LLAMA_CPP_API = f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases/latest"
+LLAMA_CPP_BAKED_TAG = "b12617"
+LLAMA_CPP_BAKED_COMMIT = "44c20b1c0"
+LLAMA_CPP_BAKED_DATE = "2026-11-21"
+LLAMA_CPP_BACKENDS = ("cuda", "vulkan", "cpu")
+LLAMA_ENGINE_ENV_PATH = Path(
+    os.environ.get(
+        "STICKLLM_LLAMA_ENGINE_ENV",
+        "/var/lib/stickllm/experimental/llama-engine.env",
+    )
+)
+LLAMA_VERSION_MARKER = Path(
+    os.environ.get(
+        "STICKLLM_LLAMA_VERSION_MARKER",
+        "/var/lib/stickllm/experimental/llama-cpp-version.json",
+    )
+)
+LLAMA_LATEST_CACHE = Path(
+    os.environ.get("STICKLLM_RUN", "/run/stickllm")
+) / "llama-cpp-latest.json"
+LLAMA_LATEST_TTL = 6 * 3600
+LLAMA_BAKED_LIB = os.environ.get("STICKLLM_LIB", "/opt/stickllm/lib")
+_LLAMA_ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar.xz", ".zip")
+_LLAMA_ASSET_REJECT = (
+    "arm64", "aarch64", "s390x", "ppc64", "riscv", "rocm", "hip", "sycl",
+    "openvino", "musa", "cann", "kompute", "opencl", "win", "macos", "android",
+    "xcframework", "cudart", "ios", "metal",
+)
+
+
+def normalize_llama_tag(tag: str) -> str:
+    """'b12617' / 'B12617' / '12617' -> 'b12617' (empty if unparseable)."""
+    t = str(tag or "").strip().lower()
+    m = re.search(r"b?(\d{3,})", t)
+    return f"b{m.group(1)}" if m else ""
+
+
+def llama_tag_number(tag: str) -> int:
+    m = re.search(r"(\d+)", normalize_llama_tag(tag))
+    return int(m.group(1)) if m else 0
+
+
+def parse_llama_version_output(text: str) -> str:
+    """Tag from `llama-server --version` ('version: 12617 (abc1234)')."""
+    m = re.search(r"version:\s*(\d+)", text or "", re.I)
+    return f"b{m.group(1)}" if m else ""
+
+
+def parse_llama_commit_output(text: str) -> str:
+    m = re.search(r"version:\s*\d+\s*\(([0-9a-f]{6,40})\)", text or "", re.I)
+    return m.group(1).lower() if m else ""
+
+
+def _llama_asset_backend(name: str) -> str:
+    low = name.lower()
+    if "cuda" in low:
+        return "cuda"
+    if "vulkan" in low:
+        return "vulkan"
+    return "cpu"
+
+
+def _llama_cuda_major(name: str) -> int:
+    m = re.search(r"cuda[-_]?(\d+)", name.lower())
+    return int(m.group(1)) if m else 0
+
+
+def select_llama_cpp_assets(
+    release: dict[str, Any],
+    *,
+    platform: str = "linux",
+    backends: tuple[str, ...] | list[str] = ("cuda",),
+    driver_version: str = "",
+) -> dict[str, Any]:
+    """Pick Linux x64 llama.cpp archives (one per wanted backend) from a release JSON.
+
+    Each asset carries ``backend`` and the release ``digest`` (sha256) when GitHub
+    provides it. The first backend is required (blocked when it has no Linux x64
+    asset); later ones (e.g. the CPU fallback) are refreshed only when available.
+    """
+    assets = _asset_map(release)
+    wanted = [b for b in backends if b in LLAMA_CPP_BACKENDS] or ["cuda"]
+    prefer_cuda = 13 if strata_cuda_for_driver(driver_version) == "cuda13" else 12
+    picked: list[dict[str, Any]] = []
+    missing: list[str] = []
+    skipped: list[str] = []
+    for backend in wanted:
+        cands: list[dict[str, Any]] = []
+        for name, meta in assets.items():
+            low = name.lower()
+            if not low.endswith(_LLAMA_ARCHIVE_SUFFIXES):
+                continue
+            if not ("ubuntu" in low or "linux" in low):
+                continue
+            if not ("x64" in low or "x86_64" in low or "amd64" in low):
+                continue
+            if any(tok in low for tok in _LLAMA_ASSET_REJECT):
+                continue
+            if _llama_asset_backend(name) != backend:
+                continue
+            cands.append(meta)
+        if not cands:
+            (missing if backend == wanted[0] else skipped).append(backend)
+            continue
+        if backend == "cuda":
+            cands.sort(
+                key=lambda m: (
+                    abs(_llama_cuda_major(m["name"]) - prefer_cuda),
+                    -_llama_cuda_major(m["name"]),
+                    m["name"],
+                )
+            )
+        else:
+            cands.sort(key=lambda m: m["name"])
+        picked.append({**cands[0], "role": "payload", "backend": backend})
+    blocked = ""
+    if platform.lower() != "linux":
+        blocked = "llama.cpp Update supports the Linux StickLLM image only"
+    elif missing:
+        blocked = (
+            "release has no Linux x64 build for: " + ", ".join(missing)
+            + " — this backend stays on the baked llama.cpp"
+        )
+    return {
+        "engine": "llama.cpp",
+        "tag": release.get("tag_name") or release.get("name") or "",
+        "platform": platform,
+        "backends": [a["backend"] for a in picked],
+        "assets": picked,
+        "blocked": blocked,
+        "skipped_backends": skipped,
+        "repo": LLAMA_CPP_REPO,
+        "release_url": release.get("html_url") or "",
+        "published": str(release.get("published_at") or "")[:10],
+    }
+
+
+def _safe_extract_archive(archive: str | Path, out_dir: str | Path) -> None:
+    """Extract tar.gz/tar.xz/zip with path-traversal and link-escape guards."""
+    import tarfile
+    import zipfile
+
+    arc = Path(archive)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    root = out.resolve()
+
+    def _inside(target: Path) -> bool:
+        try:
+            target.resolve().relative_to(root)
+            return True
+        except ValueError:
+            return False
+
+    low = arc.name.lower()
+    if low.endswith(".zip"):
+        with zipfile.ZipFile(arc) as zf:
+            for info in zf.infolist():
+                if not _inside(out / info.filename):
+                    raise ValueError(f"unsafe path in archive: {info.filename}")
+            zf.extractall(out)
+            for info in zf.infolist():
+                mode = (info.external_attr >> 16) & 0o777
+                if mode and not info.is_dir():
+                    try:
+                        os.chmod(out / info.filename, mode | 0o444)
+                    except OSError:
+                        pass
+        return
+    with tarfile.open(arc) as tf:
+        members = tf.getmembers()
+        for mem in members:
+            if not _inside(out / mem.name):
+                raise ValueError(f"unsafe path in archive: {mem.name}")
+            if mem.issym() or mem.islnk():
+                link = mem.linkname
+                base = out / Path(mem.name).parent
+                target = (base / link) if not link.startswith("/") else Path(link)
+                if link.startswith("/") or not _inside(target):
+                    raise ValueError(f"unsafe link in archive: {mem.name} -> {link}")
+            if mem.isdev():
+                raise ValueError(f"device node in archive: {mem.name}")
+        tf.extractall(out, members=members)
+
+
+def find_llama_server_dir(root: str | Path) -> Path | None:
+    """Directory holding the llama-server binary inside an extracted release."""
+    base = Path(root)
+    best: Path | None = None
+    best_depth = 99
+    try:
+        for p in base.rglob("llama-server"):
+            if not p.is_file():
+                continue
+            depth = len(p.relative_to(base).parts)
+            if depth < best_depth:
+                best, best_depth = p.parent, depth
+    except OSError:
+        return None
+    return best
+
+
+def probe_llama_server(bin_dir: str | Path, *, extra_lib: str = "") -> tuple[bool, str, str]:
+    """Run `llama-server --version`; returns (ok, tag, output-tail)."""
+    d = Path(bin_dir)
+    exe = d / "llama-server"
+    try:
+        os.chmod(exe, 0o755)
+    except OSError:
+        pass
+    libs = [str(d)]
+    if extra_lib:
+        libs.append(extra_lib)
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = ":".join(libs + ([env["LD_LIBRARY_PATH"]] if env.get("LD_LIBRARY_PATH") else []))
+    env["GGML_BACKEND_DIR"] = str(d)
+    env.pop("LD_PRELOAD", None)
+    try:
+        proc = subprocess.run(
+            [str(exe), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "", str(exc)
+    text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    tag = parse_llama_version_output(text)
+    return proc.returncode == 0 and bool(tag), tag, text[-600:]
+
+
+def read_llama_cpp_state(path: str | Path | None = None) -> dict[str, Any]:
+    """Version marker written by Update (empty dict when never updated)."""
+    p = Path(path) if path else LLAMA_VERSION_MARKER
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def llama_cpp_current_tag(marker: str | Path | None = None) -> str:
+    st = read_llama_cpp_state(marker)
+    tag = normalize_llama_tag(str(st.get("tag") or ""))
+    return tag or LLAMA_CPP_BAKED_TAG
+
+
+def write_llama_engine_env(
+    backends: dict[str, str],
+    path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Point stickllm-llama.service at the experimental builds ({backend: dir}).
+
+    The env file only names directories that passed a --version probe. Backends
+    absent from the map keep the baked paths.
+    """
+    p = Path(path) if path else LLAMA_ENGINE_ENV_PATH
+    lines = ["# Written by Experimental llama.cpp Update — delete to return to the baked build"]
+    if backends.get("cuda"):
+        d = backends["cuda"]
+        lines += [f"STICKLLM_LLAMA_CUDA={d}/llama-server", f"STICKLLM_LIB={d}"]
+    if backends.get("vulkan"):
+        d = backends["vulkan"]
+        lines += [f"STICKLLM_LLAMA_VULKAN={d}/llama-server", f"STICKLLM_LIB_VULKAN={d}"]
+    if backends.get("cpu"):
+        d = backends["cpu"]
+        lines += [f"STICKLLM_LLAMA_CPU={d}/llama-server", f"STICKLLM_LIB_CPU={d}"]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tmp.replace(p)
+    return {"path": str(p), "backends": dict(backends)}
+
+
+def clear_llama_engine_env(path: str | Path | None = None) -> bool:
+    p = Path(path) if path else LLAMA_ENGINE_ENV_PATH
+    try:
+        p.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def install_llama_cpp_release(
+    dest: str | Path,
+    saved: list[dict[str, Any]],
+    plan: dict[str, Any],
+    *,
+    env_path: str | Path | None = None,
+    marker_path: str | Path | None = None,
+    prune_archives: bool = True,
+) -> dict[str, Any]:
+    """Extract downloaded archives, probe each build, then switch the env + marker.
+
+    Nothing is switched unless every extracted build runs ``--version``. The
+    previous tag is kept in the marker so the UI can show what was replaced.
+    """
+    dest_p = Path(dest)
+    tag = normalize_llama_tag(str(plan.get("tag") or "")) or str(plan.get("tag") or "")
+    by_name = {str(s.get("name")): s for s in saved}
+    installed: dict[str, str] = {}
+    versions: dict[str, str] = {}
+    commit = ""
+    for asset in plan.get("assets") or []:
+        if asset.get("role") == "checksums":
+            continue
+        backend = str(asset.get("backend") or _llama_asset_backend(str(asset.get("name") or "")))
+        info = by_name.get(str(asset.get("name")))
+        if not info:
+            return {"ok": False, "error": f"missing downloaded archive {asset.get('name')}"}
+        out_dir = dest_p / backend
+        if out_dir.exists():
+            shutil.rmtree(out_dir, ignore_errors=True)
+        try:
+            _safe_extract_archive(info["path"], out_dir)
+        except Exception as exc:
+            return {"ok": False, "error": f"extract failed ({backend}): {exc}", "backend": backend}
+        bin_dir = find_llama_server_dir(out_dir)
+        if bin_dir is None:
+            return {"ok": False, "error": f"llama-server not found in {asset.get('name')}", "backend": backend}
+        extra = LLAMA_BAKED_LIB if backend == "cuda" else ""
+        ok, got, tail = probe_llama_server(bin_dir, extra_lib=extra)
+        if not ok:
+            return {
+                "ok": False,
+                "error": f"{backend} llama-server failed --version: {tail[-160:]}",
+                "backend": backend,
+            }
+        installed[backend] = str(bin_dir)
+        versions[backend] = got
+        commit = commit or parse_llama_commit_output(tail)
+    if not installed:
+        return {"ok": False, "error": "no llama-server builds installed"}
+    prev = read_llama_cpp_state(marker_path)
+    previous = normalize_llama_tag(str(prev.get("tag") or "")) or LLAMA_CPP_BAKED_TAG
+    write_llama_engine_env(installed, env_path)
+    marker = {
+        "engine": "llama.cpp",
+        "tag": tag,
+        "commit": commit,
+        "published": str(plan.get("published") or ""),
+        "previous": previous,
+        "backends": installed,
+        "versions": versions,
+        "dest": str(dest_p),
+        "repo": LLAMA_CPP_REPO,
+        "installed_at": int(time.time()),
+        "baked": LLAMA_CPP_BAKED_TAG,
+    }
+    mp = Path(marker_path) if marker_path else LLAMA_VERSION_MARKER
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = mp.with_suffix(".tmp")
+    tmp.write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(mp)
+    if prune_archives:
+        for s in saved:
+            try:
+                Path(str(s.get("path"))).unlink()
+            except OSError:
+                pass
+    return {
+        "ok": True,
+        "tag": tag,
+        "commit": commit,
+        "previous": previous,
+        "backends": installed,
+        "versions": versions,
+        "skipped_backends": list(plan.get("skipped_backends") or []),
+    }
+
+
+def read_llama_latest_cache(path: str | Path | None = None, *, now: float | None = None) -> dict[str, Any]:
+    p = Path(path) if path else LLAMA_LATEST_CACHE
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    age = (now if now is not None else time.time()) - float(doc.get("checked") or 0)
+    doc["stale"] = age > LLAMA_LATEST_TTL
+    return doc
+
+
+def write_llama_latest_cache(
+    tag: str, url: str = "", path: str | Path | None = None, published: str = ""
+) -> None:
+    p = Path(path) if path else LLAMA_LATEST_CACHE
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "tag": normalize_llama_tag(tag) or tag,
+                    "url": url,
+                    "published": published,
+                    "checked": int(time.time()),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(p)
+    except OSError:
+        return
+
+
+def llama_cpp_snapshot(active_engine: str = "llama.cpp") -> dict[str, Any]:
+    """Experimental tab row data for llama.cpp (no network)."""
+    state = read_llama_cpp_state()
+    current = llama_cpp_current_tag()
+    cache = read_llama_latest_cache()
+    latest = normalize_llama_tag(str(cache.get("tag") or ""))
+    updated = bool(state.get("tag")) and current != LLAMA_CPP_BAKED_TAG
+    is_default = normalize_engine_id(active_engine) == "llama.cpp"
+    return {
+        "engine": "llama.cpp",
+        "installed": True,
+        "tag": current,
+        "commit": str(state.get("commit") or "") if updated else LLAMA_CPP_BAKED_COMMIT,
+        "published": str(state.get("published") or "") if updated else LLAMA_CPP_BAKED_DATE,
+        "baked": LLAMA_CPP_BAKED_TAG,
+        "baked_commit": LLAMA_CPP_BAKED_COMMIT,
+        "baked_published": LLAMA_CPP_BAKED_DATE,
+        "backends": sorted((state.get("backends") or {}).keys()) if updated else [],
+        "source": "experimental" if updated else "baked",
+        "previous": str(state.get("previous") or ""),
+        "latest": latest,
+        "latest_published": str(cache.get("published") or ""),
+        "latest_checked": int(cache.get("checked") or 0),
+        "update_available": bool(latest and llama_tag_number(latest) > llama_tag_number(current)),
+        "default": is_default,
+        "active": is_default,
+        "deletable": False,
+        "repo": LLAMA_CPP_REPO,
+    }
 
 
 def experimental_snapshot(
@@ -1558,6 +3041,7 @@ def experimental_snapshot(
         "actions_require_confirm": True,
         "auto_install": False,
         "engines": installed,
+        "llama_cpp": llama_cpp_snapshot(active_id),
         "engines_root": str(Path(engines_root) if engines_root else ENGINES_ROOT),
         "active_engine": active_id,
         "active_engine_detail": active_doc,
@@ -1572,6 +3056,7 @@ def experimental_snapshot(
         "repos": {
             "strata": STRATA_REPO,
             "ninfer-all": NINFER_REPO,
+            "llama.cpp": LLAMA_CPP_REPO,
             "cmpunlocker": CMPUNLOCKER_GIT,
             "gpu_unlock": GPU_UNLOCK_GIT,
         },

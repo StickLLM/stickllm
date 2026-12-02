@@ -437,10 +437,11 @@
     const mode = el("div", "trayMode");
     mode.id = "trayMode";
     mode.setAttribute("role", "radiogroup");
-    mode.setAttribute("aria-label", "Storage mode");
+    mode.setAttribute("aria-label", "Session mode");
     mode.innerHTML =
       '<button type="button" role="radio" data-tmode="ephemeral"><svg viewBox="0 0 24 24"><path d="M12 3c3 4 6 7 6 11a6 6 0 01-12 0c0-4 3-7 6-11z"/></svg><span>Ephemeral</span></button>' +
-      '<button type="button" role="radio" data-tmode="vault"><span class="tmLock"></span><span>Vault</span></button>';
+      '<button type="button" role="radio" data-tmode="vault"><span class="tmLock"></span><span>Vault</span></button>' +
+      '<button type="button" role="radio" data-tmode="public"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg><span>Public</span></button>';
     mode.addEventListener("click", (e) => {
       const b = e.target.closest("[data-tmode]");
       if (!b) return;
@@ -516,7 +517,7 @@
   // ---------- vault popover (taskbar) ----------
   function curMode() {
     const api = appApi();
-    if (api.sessionMode) return api.sessionMode() === "vault" ? "vault" : "ephemeral";
+    if (api.sessionMode) { const sm = api.sessionMode(); return sm === "vault" || sm === "public" ? sm : "ephemeral"; }
     const b = $(".modeSeg [data-mode].on");
     return b ? b.dataset.mode : "ephemeral";
   }
@@ -738,6 +739,7 @@
       vb.title = v === "open" ? (m === "vault" ? "Vault mode: chats are saved encrypted (click to lock or manage)" : "Vault unlocked \u2014 click to save chats in the vault")
         : v === "none" ? "No vault yet \u2014 click to set one up" : "Vault locked \u2014 click to unlock";
       tm.querySelector('[data-tmode="ephemeral"]').title = "Ephemeral: nothing is written to disk; chats are gone at reboot";
+      tm.querySelector('[data-tmode="public"]').title = m === "public" ? "Public: cloud providers may receive messages you send (fresh chat)" : "Public: switch to a fresh chat that may use your cloud key";
     }
     const tb = $("#trayModel");
     if (tb) {

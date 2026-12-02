@@ -24,6 +24,7 @@ const TOKEN_KEY = "stickllm_pair_token";
 let token = localStorage.getItem(TOKEN_KEY) || "";
 let isLocalMode = false;
 let sessionMode = "ephemeral";
+let cloudCfg = null;
 let mainView = "chat";
 let selectedAppId = "";
 let loadedCtx = 0;
@@ -51,6 +52,7 @@ let loadSawNotOk = false;
 /** Non-empty when the model that came up is not the one that was clicked. Header stays failed. */
 let loadMismatchText = "";
 let dlPollTimer = null;
+let dlPollToken = 0;
 let vaultBrowsePath = "";
 let vaultPickerMount = "";
 let vaultBrowseBlobPath = "";
@@ -74,7 +76,7 @@ const ALL_TRUST = () => new Set(Object.keys(TRUST));
 const state = {
   mode: "ephemeral", vaultOpen: false, web: true, theme: "dark",
   chats: [], ephemeral: [], current: null, attach: [],
-  mtab: "browse", ablAck: false, kv: "f16",
+  mtab: "browse", ablAck: false, kv: "q8",
   // llama.cpp | ninfer-all | strata — Models catalog follows active engine (ISS-041).
   activeEngine: "llama.cpp",
   mf: { target: "this", fits: false, ctx: 32768, trust: ALL_TRUST(), abl: "include", quant: "any", lic: "any", vis: "any", q: "", sort: "fit" },
@@ -465,9 +467,10 @@ async function refreshAgentLink() {
     syncAgentDesktop(installed, href);
     const note = $("#agentLinkState");
     let detail = "Opens in a new tab";
-    if (!s.vault_unlocked) detail = "Unlock vault on this page";
-    else if (!s.settings_mounted) detail = "Unlock settings on this page";
-    else if (s.state === "no_ssd") detail = "Needs a host drive";
+    if (s.state === "settings_missing" || (s.vault_unlocked && !s.settings_mounted)) {
+      detail = "USB settings still locked — unlock vault again (DATA stick)";
+    } else if (s.state === "no_ssd") detail = "Needs a host drive";
+    else if (s.ephemeral && !s.vault_unlocked) detail = "Ephemeral (vault locked)";
     else if (s.needs_install || s.state === "needs_install") detail = "Not installed";
     else if (s.state === "installing") detail = agentProgressLine(s) || "Installing";
     else if (s.state === "pull_failed") detail = "Install failed";
@@ -1187,24 +1190,32 @@ $("#themeBtn").onclick = () => setTheme(state.theme === "dark" ? "light" : "dark
 $$("#themeSeg button").forEach((b) => (b.onclick = () => setTheme(b.dataset.theme)));
 
 function heroModeLine(m) {
-  return m === "vault"
-    ? "Everything runs on this stick. Chats are saved encrypted in your vault."
-    : "Everything runs on this stick. Ephemeral — lost at reboot.";
+  if (m === "vault") return "Everything runs on this stick. Chats are saved encrypted in your vault.";
+  if (m === "public") return "Public mode — messages may go to a cloud provider you configured.";
+  return "Everything runs on this stick. Ephemeral — lost at reboot.";
 }
+let publicCloudDisclosed = false;
 function applyModeUi(m) {
   state.mode = m; sessionMode = m;
   $$("[data-mode]").forEach((b) => {
     const on = b.dataset.mode === m;
     b.classList.toggle("on", on); b.setAttribute("aria-checked", on);
   });
+  const modeLabel = m === "vault" ? "Vault" : m === "public" ? "Public" : "Ephemeral";
+  ["#modeNow", "#modeNow2"].forEach((sel) => { const n = $(sel); if (n) n.textContent = modeLabel; });
+  paintCloudPanel(m);
   $("#modeHint").textContent = m === "vault"
-    ? "Chats are saved in your encrypted vault."
-    : "Nothing is written to disk. Chats are lost at reboot.";
+    ? "Chats are saved in your encrypted vault. Local models only."
+    : m === "public"
+      ? "Public: BYO cloud keys allowed. Local models still work."
+      : "Nothing is written to disk. Local models only. Chats are lost at reboot.";
   $("#chatWhere").textContent = m === "vault"
     ? (state.chatStore === "usb"  // 0.6.0 B9: from /api/chat-store
       ? "Vault: saved encrypted on this USB stick."
       : "Vault: saved encrypted on the host SSD.")
-    : "Ephemeral: in memory only, gone at reboot.";
+    : m === "public"
+      ? "Public: fresh chat; cloud provider may see messages you send."
+      : "Ephemeral: in memory only, gone at reboot.";
   const note = $("#composerNote");
   if (micState === "idle" && note) {
     const cur = String(note.textContent || "");
@@ -1269,8 +1280,72 @@ if ($("#chatSync")) $("#chatSync").onchange = (e) => {
   setChatStore(cur, e.target.checked);
 };
 
+function onRemoteSessionMode(data) {
+  const mode = String((data && data.mode) || "").toLowerCase();
+  if (!["ephemeral", "vault", "public"].includes(mode) || mode === sessionMode || sessionModeBusy) return;
+  if (mode === "vault" && !state.vaultOpen) return;
+  applyModeUi(mode);
+  if (data.fresh_chat) {
+    publicCloudDisclosed = mode !== "public";
+    try { newChat(); } catch (_) {}
+  }
+  renderConvs();
+  toast(mode === "public" ? "Public mode (switched remotely) · fresh chat" : mode === "vault" ? "Vault mode (switched remotely)" : "Ephemeral mode (switched remotely)");
+}
+
+function paintCloudPanel(m) {
+  const form = $("#cloudForm");
+  if (!form) return;
+  const on = m === "public";
+  form.dataset.off = on ? "0" : "1";
+  ["#cloudProvider", "#cloudModel", "#cloudKey", "#cloudSave"].forEach((sel) => { const n = $(sel); if (n) n.disabled = !on; });
+  const hint = $("#cloudHint");
+  if (hint) {
+    hint.textContent = on
+      ? (cloudCfg && cloudCfg.key_present ? "A key is saved on this stick. Type a new one to replace it." : "Messages in Public mode may go to this provider.")
+      : "Available in Public mode only. Your saved key is kept but never used in Vault or Ephemeral.";
+  }
+  if (on && !cloudCfg) loadCloudConfig().catch(() => {});
+}
+async function loadCloudConfig() {
+  const r = await fetch("/api/cloud-config", { cache: "no-store", headers: authHeaders() });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) return null;
+  cloudCfg = j;
+  const sel = $("#cloudProvider");
+  if (sel && !sel.options.length) {
+    (j.providers_supported || []).forEach((p) => { const o = document.createElement("option"); o.value = p; o.textContent = p; sel.appendChild(o); });
+  }
+  if (sel && j.provider) sel.value = j.provider;
+  const mdl = $("#cloudModel");
+  if (mdl && j.model && !mdl.value) mdl.value = j.model;
+  paintCloudPanel(sessionMode);
+  return j;
+}
+async function saveCloudConfig() {
+  if (sessionMode !== "public") { toast("Cloud keys can only be changed in Public mode"); return; }
+  const key = $("#cloudKey");
+  const body = { provider: ($("#cloudProvider") || {}).value || "", model: ($("#cloudModel") || {}).value || "" };
+  if (key && key.value.trim()) body.api_key = key.value.trim();
+  try {
+    const r = await fetch("/api/cloud-config", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.message || j.error || `HTTP ${r.status}`);
+    if (key) key.value = "";
+    cloudCfg = null;
+    await loadCloudConfig();
+    toast("Cloud provider saved");
+  } catch (e) {
+    toast("Cloud settings: " + e.message);
+  }
+}
+if ($("#cloudSave")) $("#cloudSave").onclick = () => saveCloudConfig();
 async function setSessionMode(m, opts) {
-  const next = m === "vault" ? "vault" : "ephemeral";
+  const next = (m === "vault" || m === "public") ? m : "ephemeral";
   const prev = sessionMode;
   const quiet = !!(opts && opts.quiet);
   if (sessionModeBusy) return;
@@ -1313,19 +1388,29 @@ async function setSessionMode(m, opts) {
       body: JSON.stringify({ mode: next }),
     });
     const j = await r.json().catch(() => ({}));
+    if (r.status === 409 && j.error === "vault_locked") throw new Error("Unlock the vault first");
     if (!r.ok || j.ok === false) throw new Error(j.error || j.message || `HTTP ${r.status}`);
-    applyModeUi(next);
-    if (next === "ephemeral") {
-      // 0.6.0 (B3): Ephemeral only changes where chats go. The vault stays
-      // unlocked, the model and add-ons keep running. A saved chat that is on
-      // screen is left alone in the vault; new chats stay in memory.
-      if (state.current && !state.ephemeral.includes(state.current)) newChat();
+    const confirmed = (j.mode === "vault" || j.mode === "public" || j.mode === "ephemeral") ? j.mode : null;
+    if (!confirmed) throw new Error("stick did not confirm the mode");
+    applyModeUi(confirmed);
+    if (confirmed !== next) {
+      if (!quiet) toast(`The stick stayed in ${confirmed} mode`);
+      return;
+    }
+    // ISS-091: Public starts a fresh chat; leaving Public also clears the screen
+    // so private history is not carried into / out of cloud mode silently.
+    if (next === "public" || prev === "public" || next === "ephemeral") {
+      publicCloudDisclosed = next !== "public";
+      try { newChat(); } catch (_) {}
     }
     if (!quiet) {
-      // Mode switch must not restart apps/model (gateway no longer ensure-addons).
-      toast(next === "vault"
-        ? "Vault mode · chats save encrypted"
-        : "Ephemeral mode · new chats stay in memory");
+      if (next === "public") {
+        toast("Public mode · fresh chat — cloud providers may receive messages you send");
+      } else if (next === "vault") {
+        toast("Vault mode · chats save encrypted · local models only");
+      } else {
+        toast("Ephemeral mode · new chats stay in memory · local models only");
+      }
     }
     renderConvs();
     if (next === "vault") loadVaultChats().catch(() => {});
@@ -2714,6 +2799,18 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   a0OpenFull();
 });
+async function ensurePublicCloudDisclosure() {
+  // ISS-091: before first send in Public, warn that messages go to a public cloud provider.
+  if (sessionMode !== "public" || publicCloudDisclosed) return true;
+  const ok = window.confirm(
+    "Public mode: your next message may be sent to a public cloud provider "
+    + "(BYO API key). Vault and Ephemeral stay local-only.\n\n"
+    + "OK = continue and send.\nCancel = stay here (nothing sent)."
+  );
+  if (!ok) return false;
+  publicCloudDisclosed = true;
+  return true;
+}
 async function send() {
   {
     const raw = $("#input").value;
@@ -2723,6 +2820,7 @@ async function send() {
       toast("Opened " + openFastPathId(raw));
       return;
     }
+    if (!(await ensurePublicCloudDisclosure())) return;
     if (state.a0 && raw.trim() && !state.attach.length) {
       $("#input").value = "";
       autosize();
@@ -3171,14 +3269,30 @@ const CF_CHECK = {
   "SAVED": "I have written down the recovery phrase",
   "REMOVE": "",
 };
-function confirmBox({ title, text, word, check, ok = "Delete", extra, cb, noCancel = false, danger = true }) {
+function cfConfirmGate() {
+  const checkOn = !!($("#cfCheckRow") && !$("#cfCheckRow").hidden);
+  const checkOk = !checkOn || !!($("#cfCheck") && $("#cfCheck").checked);
+  const need = ($("#cfType") && $("#cfType").dataset.need) || "";
+  const typeOn = !!($("#cfTypeRow") && !$("#cfTypeRow").hidden);
+  const typeOk = !typeOn || !need || (($("#cfType") && $("#cfType").value.trim()) === need);
+  if ($("#cfOk")) $("#cfOk").disabled = !(checkOk && typeOk);
+}
+function confirmBox({ title, text, word, check, ok = "Delete", extra, cb, noCancel = false, danger = true, typeWord = "" }) {
   $("#cfTitle").textContent = title; $("#cfText").textContent = text;
   const label = check || (word && CF_CHECK[word]) || "";
   const row = $("#cfCheckRow");
   if (row) row.hidden = !label;
   if ($("#cfCheckLabel")) $("#cfCheckLabel").textContent = label;
   if ($("#cfCheck")) $("#cfCheck").checked = false;
-  $("#cfOk").textContent = ok; $("#cfOk").disabled = !!label;
+  const typeRow = $("#cfTypeRow");
+  const typeInp = $("#cfType");
+  if (typeRow) typeRow.hidden = !typeWord;
+  if ($("#cfTypeWord")) $("#cfTypeWord").textContent = typeWord || "";
+  if (typeInp) {
+    typeInp.value = "";
+    typeInp.dataset.need = typeWord || "";
+  }
+  $("#cfOk").textContent = ok; $("#cfOk").disabled = !!(label || typeWord);
   $("#cfOk").className = danger ? "btn danger" : "btn primary";
   if ($("#cfCancel")) $("#cfCancel").hidden = !!noCancel;
   $("#cfExtra").hidden = !extra; $("#cfExtra").textContent = extra || "";
@@ -3189,9 +3303,10 @@ function confirmBox({ title, text, word, check, ok = "Delete", extra, cb, noCanc
     const lift = setupWizardShowing() || document.getElementById("deskRoot") || document.querySelector(".deskLayer");
     $("#confirm").style.zIndex = lift ? "10050" : "";
   } catch (_) {}
-  setTimeout(() => (label ? $("#cfCheck") : $("#cfOk")).focus(), 20);
+  setTimeout(() => (typeWord ? $("#cfType") : label ? $("#cfCheck") : $("#cfOk")).focus(), 20);
 }
-if ($("#cfCheck")) $("#cfCheck").onchange = () => ($("#cfOk").disabled = !$("#cfCheck").checked);
+if ($("#cfCheck")) $("#cfCheck").onchange = () => cfConfirmGate();
+if ($("#cfType")) $("#cfType").oninput = () => cfConfirmGate();
 $("#cfCancel").onclick = () => {
   $("#confirm").hidden = true;
   if ($("#cfCancel")) $("#cfCancel").hidden = false;
@@ -3386,14 +3501,38 @@ function isNinferModel(m) {
   if (/\.ninfer$/i.test(String(m.file || m.path || m.id || ""))) return true;
   return false;
 }
+function isStrataModel(m) {
+  if (!m) return false;
+  if (String(m.format || "").toLowerCase() === "strata") return true;
+  if (m.engine === "strata" || m.source === "strata") return true;
+  if (m.strata_only) return true;
+  const where = String(m.path || m.local_path || "").replace(/\\/g, "/");
+  if (/(^|\/)[^/]*strata[^/]*\//i.test(where) || /(^|\/)(packs|ninfer-models)\//i.test(where)) return true;
+  if (/\.strata$/i.test(where)) return true;
+  if (/ornith/i.test([m.id, m.name, m.file, m.arch, where, ...(m.hf_files || [])].join(" "))) return true;
+  return false;
+}
 function fitOf(m) {
   const hw = hardwarePool();
   const gb = modelGb(m) || Number(m.min_vram_gb || 0) || 4;
   const ninfer = isNinferModel(m);
+  const strata = isStrataModel(m);
+  if (strata && m.on_this_pc) {
+    const pc = String(m.on_this_pc || "").trim();
+    const size = fitGb(gb);
+    if (/100%\s*GPU|Fastest|^fits$/i.test(pc)) {
+      const pretty = /^fits$/i.test(pc) ? "Fits on this PC" : pc;
+      return { k: "gpu", need: gb, kv: 1.5, label: `${pretty} · ${size}`, cls: "fit-ok" };
+    }
+    if (/RAM|Balanced|Hybrid|Partial|Tight|slower/i.test(pc)) {
+      const pretty = pc.charAt(0).toUpperCase() + pc.slice(1);
+      return { k: "offload", need: gb, kv: 1.5, label: `${pretty} · ${size}`, cls: "fit-warn" };
+    }
+  }
   let kv;
   let need;
   let weightForSpill = gb;
-  if (ninfer) {
+  if (ninfer || strata) {
     // ISS-082: NInfer MoE packs are not dense GGUF. The old heuristic
     // need = file_gb + (gb/8)*(ctx/8k) marks qwen36-27b Partial at 32K on a
     // 24 GB 3090 while lab Load at 96K only uses ~22.5 GB VRAM.
@@ -3478,6 +3617,9 @@ function modelVisible(m) {
   const f = state.mf;
   const trust = modelTrust(m);
   if (state.mtab === "local" ? !m.installed : false) return false;
+  // Strata cannot run generic GGUF / NInfer rows (same idea as the NInfer catalog swap).
+  if (state.activeEngine === "strata" && !isStrataModel(m)) return false;
+  if (state.activeEngine === "llama.cpp" && isStrataModel(m)) return false;
   if (state.policy.verifiedOnly && trust !== "verified") return false;
   if (state.policy.hideUnc && isAbliterated(m)) return false;
   if (!f.trust.has(trust)) return false;
@@ -3569,6 +3711,21 @@ function correctedSearchQuery(q) {
 // e.g. the baked base 7B Q4) shows as that catalog row: one card with its
 // installed/running/Delete state, not an hf: duplicate. Also merges local
 // catalog / installed rows that fuzzy-match the query ("search within").
+function modelFileBase(raw) {
+  return String(raw || "").trim().split(/[/\\]/).pop().toLowerCase();
+}
+function catalogMatchForHit(h) {
+  if (!h) return null;
+  const exact = lastCatalog.find((x) => x.id === h.id || (h.catalog_id && x.id === h.catalog_id));
+  if (exact) return exact;
+  const want = modelFileBase(h.file);
+  if (!want) return null;
+  return lastCatalog.find((x) => {
+    if (!x) return false;
+    if (Array.isArray(x.hf_files) && x.hf_files.some((f) => modelFileBase(f) === want)) return true;
+    return modelFileBase(x.file) === want || modelFileBase(x.path) === want || modelFileBase(x.local_path) === want;
+  }) || null;
+}
 function searchRows() {
   const seen = new Set();
   const out = [];
@@ -3578,13 +3735,16 @@ function searchRows() {
     seen.add(row.id);
     out.push(row);
   }
-  // NInfer: merge HF .ninfer hits (not GGUF). llama: merge HF GGUF hits.
+  // NInfer merges HF .ninfer hits; Strata merges HF Strata-family hits; llama merges HF GGUF.
   for (const h of hfHits) {
+    const fmt = String(h.format || "").toLowerCase();
     if (state.activeEngine === "ninfer-all") {
-      const fmt = String(h.format || "").toLowerCase();
       if (fmt && fmt !== "ninfer") continue;
     }
-    const row = lastCatalog.find((x) => x.id === h.id || (h.catalog_id && x.id === h.catalog_id));
+    if (state.activeEngine === "strata") {
+      if (fmt && fmt !== "strata") continue;
+    }
+    const row = catalogMatchForHit(h);
     const m = row ? { ...h, ...row, hf_id: h.hf_id || h.id, repo: h.repo, file: h.file, sha256: h.sha256 || "", hf: true } : h;
     if (seen.has(m.id)) continue;
     seen.add(m.id);
@@ -3605,20 +3765,30 @@ function showLoadTune() {
 /** Grey knobs the active engine cannot honor; keep the panel visible (ISS-058). */
 function syncEngineTuneChrome(ninferMode) {
   const ninfer = ninferMode === true || state.activeEngine === "ninfer-all";
-  // KV cache type is llama.cpp-only; NInfer uses its own KV capacity (= max-context).
+  const strata = state.activeEngine === "strata";
+  const disableKv = ninfer || strata;
+  // KV cache type is llama.cpp-only; NInfer and Strata manage KV natively.
   $$("#kvSeg button").forEach((b) => {
-    b.disabled = ninfer;
-    b.title = ninfer ? "KV cache type is llama.cpp-only; NInfer uses context size for KV capacity" : "";
+    b.disabled = disableKv;
+    b.title = strata
+      ? "KV cache type is llama.cpp-only; Strata manages KV cache natively"
+      : ninfer
+        ? "KV cache type is llama.cpp-only; NInfer uses context size for KV capacity"
+        : "";
   });
-  if ($("#kvSeg")) $("#kvSeg").classList.toggle("disabled", ninfer);
+  if ($("#kvSeg")) $("#kvSeg").classList.toggle("disabled", disableKv);
   const note = $("#tuneApplies");
   if (note) {
-    note.textContent = ninfer
-      ? "Context size applies on the next Load (NInfer --max-context, floor 32K). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed). Agent Zero uses its own settings."
-      : "Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).";
+    note.textContent = strata
+      ? "Strata sets context on install/load and manages KV cache natively. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed)."
+      : ninfer
+        ? "Context size applies on the next Load (NInfer --max-context, floor 32K). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed). Agent Zero uses its own settings."
+        : "Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).";
   }
   const ctxNote = $("#ctxNote");
-  if (ctxNote && ninfer) {
+  if (ctxNote && strata) {
+    ctxNote.textContent = "Strata configures context window per installed model (32K default; bridges OpenAI on :8080).";
+  } else if (ctxNote && ninfer) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. NInfer Load passes this as --max-context / --kv-capacity.";
   } else if (ctxNote && !ninfer) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. Models that cannot fit that are refused.";
@@ -3628,6 +3798,7 @@ function renderModelsList() {
   const list = $("#modelList");
   if (!list) return;
   const ninferMode = state.activeEngine === "ninfer-all";
+  const strataMode = state.activeEngine === "strata";
   $$(".tabs [data-tab]").forEach((b) => {
     const on = b.dataset.tab === state.mtab;
     b.classList.toggle("on", on);
@@ -3663,7 +3834,10 @@ function renderModelsList() {
     state.policy.hideUnc && "uncensored models hidden",
   ].filter(Boolean);
   if ($("#policyBanner")) {
-    if (ninferMode) {
+    if (strataMode) {
+      $("#policyBanner").hidden = false;
+      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>Strata active:</b> On this machine and on Hugging Face, only Strata models are listed (Ornith, Inkling-2-Mini, Qwen3.6). Other GGUF stays under llama.cpp.</span>`;
+    } else if (ninferMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>NInfer active:</b> Browse searches Hugging Face for <b>.ninfer</b> files (plus the 3 official Qwen pins). GGUF stays under llama.cpp.</span>`;
     } else {
@@ -3677,7 +3851,11 @@ function renderModelsList() {
   const searching = state.mtab === "browse" && (state.mf.q || "").trim().length >= 2;
   const localHits = searching ? catalogFuzzyHits(state.mf.q) : [];
   if ($("#browseNote")) {
-    if (ninferMode) {
+    if (strataMode) {
+      $("#browseNote").textContent = searching
+        ? (hfBusy ? "Searching Hugging Face for Strata models…" : "Hugging Face · Strata models only")
+        : "Strata catalog · type to search Hugging Face for Strata models";
+    } else if (ninferMode) {
       $("#browseNote").textContent = searching
         ? (hfBusy ? "Searching Hugging Face for .ninfer…" : "Hugging Face · .ninfer only")
         : "Official NInfer pins · type to search Hugging Face .ninfer";
@@ -3689,12 +3867,17 @@ function renderModelsList() {
   }
   // Keep local catalog / installed fuzzy hits visible while HF loads (or fails).
   if (searching && hfBusy && !hfHits.length && !localHits.length) {
-    list.innerHTML = `<div class="emptyCards">${ninferMode ? "Searching Hugging Face for .ninfer…" : "Searching Hugging Face…"}</div>`;
+    list.innerHTML = `<div class="emptyCards">${ninferMode ? "Searching Hugging Face for .ninfer…" : strataMode ? "Searching Hugging Face for Strata models…" : "Searching Hugging Face…"}</div>`;
     syncModelActions();
     return;
   }
   if (searching && hfErr && !hfHits.length && !localHits.length) {
     list.innerHTML = `<div class="emptyCards">${esc(hfErr)}</div>`;
+    syncModelActions();
+    return;
+  }
+  if (strataMode && searching && !source.length) {
+    list.innerHTML = `<div class="emptyCards">No Strata models match “${esc((state.mf.q || "").trim())}”. Try Ornith, Inkling, or Qwen3.6. Other GGUF stays under llama.cpp — switch Experimental → llama.cpp.</div>`;
     syncModelActions();
     return;
   }
@@ -3763,33 +3946,38 @@ function renderModelsList() {
     const delBtn = m.deletable
       ? `<button class="btn sm danger ghost" data-delf="${esc(id)}" type="button" title="Permanently delete model files">Delete</button>`
       : "";
+    const infoBtn = `<button class="btn sm ghost" data-info="${esc(id)}" type="button" title="Read about this model">Info</button>`;
     if (trust === "blocked") {
-      actions = delBtn;
+      actions = infoBtn + delBtn;
     } else if (have) {
-      actions = `<span class="pill ok">installed</span><button class="btn sm primary" data-load="${esc(id)}" type="button" ${fit.k === "no" && m.runnable === false ? "disabled" : ""}>${run ? "Running" : loading ? "Loading…" : "Load"}</button>${(run || loading) ? `<button class="btn sm ghost" data-unload="${esc(id)}" type="button" title="Stop this model (chat and the app agent have no model until you load one)">Unload</button>` : ""}${delBtn}`;
+      actions = `${infoBtn}<span class="pill ok">installed</span><button class="btn sm primary" data-load="${esc(id)}" type="button" ${fit.k === "no" && m.runnable === false ? "disabled" : ""}>${run ? "Running" : loading ? "Loading…" : "Load"}</button>${(run || loading) ? `<button class="btn sm ghost" data-unload="${esc(id)}" type="button" title="Stop this model (chat and the app agent have no model until you load one)">Unload</button>` : ""}${delBtn}`;
     } else if (m.downloading || queueState(id) === "active" || dlActiveId === id) {
-      actions = `<span class="pill warn">downloading</span>`;
+      actions = `${infoBtn}<span class="pill warn">downloading</span>`;
     } else if (queueState(id) === "pending") {
-      actions = `<span class="pill">queued</span>`;
+      actions = `${infoBtn}<span class="pill">queued</span>`;
     } else if (queueState(id) === "paused") {
-      actions = `<span class="pill">paused</span>`;
+      actions = `${infoBtn}<span class="pill">paused</span>`;
     } else if (queueState(id) === "failed") {
-      actions = `<button class="btn sm" data-dl="${esc(id)}" type="button">Retry</button>`;
+      actions = `${infoBtn}<button class="btn sm" data-dl="${esc(id)}" type="button">Retry</button>`;
     } else {
-      actions = `<button class="btn sm ${fit.k === "no" ? "" : "primary"}" data-dl="${esc(id)}" type="button">Download</button>`;
+      actions = `${infoBtn}<button class="btn sm ${fit.k === "no" ? "" : "primary"}" data-dl="${esc(id)}" type="button">Download</button>`;
     }
     // Pill = this row's format only. Never stamp every HF/GGUF hit "NInfer"
     // just because Experimental default is NInfer (that misled Inkling downloads).
     const isNinferRow = String(m.format || "").toLowerCase() === "ninfer"
       || m.engine === "ninfer-all"
       || m.source === "ninfer";
-    const fmtPill = isNinferRow ? "NInfer" : "GGUF";
+    const isStrataRow = String(m.format || "").toLowerCase() === "strata"
+      || m.engine === "strata"
+      || m.source === "strata";
+    const fmtPill = isStrataRow ? "Strata" : (isNinferRow ? "NInfer" : "GGUF");
+    const fmtTitle = isStrataRow ? "Strata native model" : (isNinferRow ? "NInfer .ninfer profile" : "llama.cpp GGUF");
     return `<article class="mcard ${trust === "blocked" ? "blocked" : ""} ${sel ? "sel" : ""}" data-id="${esc(id)}" tabindex="0">
       <div class="mcTop">
         <div class="mcName"><b>${esc(name)}</b><small>${esc(q)} · ${have ? gbTxt + " on disk" : "~" + gbTxt}${have && !(fastDisk && where === "stick") ? " · on " + where : ""}${rec ? " · recommended" : ""}${have && fastDisk && where === "stick" ? ' <span class="pill slowUsb" title="Loads from the USB stick; a copy on the SSD loads much faster">Slow USB load</span>' : ""}</small></div>
         ${run ? '<span class="pill ok">running</span>' : ""}${loading ? '<span class="pill warn">loading</span>' : ""}${rec ? '<span class="pill acc">recommended</span>' : ""}
       </div>
-      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${isNinferRow ? "NInfer .ninfer profile" : "llama.cpp GGUF"}">${fmtPill}</span></div>
+      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
       <div class="mcFoot">
         <span class="fit ${fit.cls}" title="Needs ~${fit.need.toFixed(1)} GB">${fit.label}</span>${m.ram_warning && fit.k !== "no" ? `<span class="pill warn" title="${esc(m.ram_warning)}">low RAM</span>` : ""}${m.arch_warning ? `<span class="pill warn" title="${esc(m.arch_warning)}">experimental</span>` : ""}
         <span class="grow"></span>${actions}
@@ -3806,9 +3994,48 @@ function renderModelsList() {
     c.onclick = pick;
     c.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(e); } };
   });
+  $$("#modelList [data-info]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    openModelCard(b.dataset.info);
+  }));
   $$("#modelList [data-dl]").forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation();
     selectedModelId = b.dataset.dl;
+    if (state.activeEngine === "strata") {
+      const m = findModel(selectedModelId);
+      const id = String(selectedModelId || "");
+      if (m && m.repo && m.file) {
+        b.disabled = true;
+        try {
+          await doModelDownload(m);
+        } finally {
+          b.disabled = false;
+        }
+        return;
+      }
+      b.disabled = true;
+      try {
+        const ctxSize = Math.max(LLAMA_CTX_FLOOR, Math.round(Number($("#ctx")?.value) || LLAMA_CTX_FLOOR));
+        const r = await control("experimental_strata_model_download", {
+          id,
+          family: m?.family || "",
+          model: m?.quant || m?.model || "",
+          name: m?.name || id,
+          ctx_size: ctxSize,
+        });
+        if (r && r.ok === false) {
+          throw new Error(r.error || r.hint || "Strata download failed");
+        }
+        toast((r && r.note) || ("Downloading " + (m?.name || id) + " via Strata — see Downloads"), { ms: 12000 });
+        await refreshModels();
+        if (!dlPollTimer) startDlPoll();
+      } catch (err) {
+        toast(plainError(err.message || String(err)) || String(err));
+      } finally {
+        b.disabled = false;
+      }
+      return;
+    }
     if (state.activeEngine === "ninfer-all") {
       const m = findModel(selectedModelId);
       const id = String(selectedModelId || "");
@@ -3896,6 +4123,10 @@ function renderModelsList() {
     e.stopPropagation();
     const id = b.dataset.load;
     const m = findModel(id);
+    if (state.activeEngine === "strata") {
+      loadStrataModel(id, m?.name || id);
+      return;
+    }
     if (state.activeEngine === "ninfer-all") {
       loadNinferModel(id, m?.name || id);
       return;
@@ -3948,7 +4179,7 @@ function syncModelActions() {
   if ($("#dlModel")) $("#dlModel").hidden = !!m.installed;
   if ($("#activate")) {
     $("#activate").hidden = !m.installed || (m.runnable === false && !m.running && !m.active);
-    const failed = lastLlama && (lastLlama.stopped || Number(lastLlama.n_restarts || 0) >= 2);
+    const failed = !loadingModelId && lastLlama && (lastLlama.stopped || Number(lastLlama.n_restarts || 0) >= 2);
     const midLoad = !m.running && !failed && !!m.active && (loadingModelId === m.id || llamaStarting());
     $("#activate").textContent = m.running ? "Reload with these settings" : (midLoad ? "Loading…" : "Load model");
   }
@@ -3956,8 +4187,11 @@ function syncModelActions() {
   // NInfer rows must expose ctx_max (default 128K). Falling back to 32768 made
   // #ctx.min === #ctx.max so the Advanced context slider could not move (ISS-072).
   const ninferRow = state.activeEngine === "ninfer-all"
+    || state.activeEngine === "strata"
     || m.engine === "ninfer-all"
-    || m.format === "ninfer";
+    || m.engine === "strata"
+    || m.format === "ninfer"
+    || m.format === "strata";
   const max = Number(m.ctx_max || m.ctxMax || m.max_context || (ninferRow ? 131072 : 32768));
   try { updateDynamicPresets(m); } catch (_) {}
   if ($("#ctx")) {
@@ -3970,13 +4204,133 @@ function syncModelActions() {
   }
   updateVramBar(m);
 }
+function modelCardText(m) {
+  const raw = String((m && (m.notes || m.note || m.description || "")) || "").trim();
+  return raw;
+}
+function closeModelCard() {
+  if ($("#modelCard")) $("#modelCard").hidden = true;
+  try { $("#modelCard").style.zIndex = ""; } catch (_) {}
+}
+function openModelCard(id) {
+  const m = findModel(id);
+  if (!m || !$("#modelCard")) return;
+  selectedModelId = id;
+  const name = m.name || id;
+  const q = modelQuant(m);
+  const gb = modelGb(m);
+  const gbTxt = gb ? (gb >= 10 ? gb.toFixed(1) : gb.toFixed(2)) + " GB" : "?";
+  const have = !!m.installed;
+  const run = !!m.running;
+  const fit = fitOf(m);
+  const trust = modelTrust(m);
+  const t = TRUST[trust] || TRUST.unverified;
+  const isNinfer = isNinferModel(m);
+  const fmt = isNinfer ? "NInfer" : "GGUF";
+  if ($("#mcTitle")) $("#mcTitle").textContent = name;
+  if ($("#mcSub")) {
+    $("#mcSub").textContent = [
+      q,
+      have ? gbTxt + " on disk" : "~" + gbTxt,
+      have ? ("on " + modelWhere(m)) : "not installed",
+      fit.label,
+    ].filter(Boolean).join(" · ");
+  }
+  const pills = [];
+  pills.push(`<span class="trust ${t.c}" title="${esc(t.d)}">${esc(t.l)}</span>`);
+  pills.push(`<span class="pill cap">${esc(fmt)}</span>`);
+  if (m.recommended) pills.push('<span class="pill acc">recommended</span>');
+  if (modelSees(m)) pills.push('<span class="pill acc">vision</span>');
+  if (run) pills.push('<span class="pill ok">running</span>');
+  else if (have) pills.push('<span class="pill ok">installed</span>');
+  if (m.min_vram_gb) pills.push(`<span class="pill" title="Catalog minimum VRAM">min ${Number(m.min_vram_gb)} GB VRAM</span>`);
+  if (m.ctx_max || m.max_context) {
+    const cx = Number(m.ctx_max || m.max_context);
+    if (cx > 0) pills.push(`<span class="pill" title="Engine context ceiling">ctx ≤ ${Math.round(cx / 1024)}K</span>`);
+  }
+  if ($("#mcMeta")) $("#mcMeta").innerHTML = pills.join("");
+  const body = modelCardText(m);
+  if ($("#mcBody")) {
+    $("#mcBody").textContent = body || (
+      isNinfer
+        ? "Official or on-disk NInfer profile. After Experimental Set default → NInfer, Download (if needed) then Load. Not a llama.cpp GGUF."
+        : "StickLLM catalog or Hugging Face GGUF for llama.cpp. Read the fit label against your VRAM before Download or Load."
+    );
+  }
+  const repo = String(m.hf_repo || m.repo || "").trim();
+  const file = String(m.file || (Array.isArray(m.hf_files) ? m.hf_files[0] : "") || "").trim();
+  const hf = $("#mcHf");
+  if (hf) {
+    if (repo) {
+      const url = "https://huggingface.co/" + repo.replace(/^https?:\/\/huggingface\.co\//i, "");
+      hf.hidden = false;
+      hf.innerHTML = `Hugging Face: <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(repo)}</a>`
+        + (file ? ` · <span class="mono">${esc(file)}</span>` : "")
+        + (body ? "" : " — open the repo for the full model card when online.");
+    } else if (m.path) {
+      hf.hidden = false;
+      hf.innerHTML = `Path: <span class="mono">${esc(m.path)}</span>`;
+    } else {
+      hf.hidden = true;
+      hf.innerHTML = "";
+    }
+  }
+  const prim = $("#mcPrimary");
+  if (prim) {
+    prim.onclick = null;
+    if (trust === "blocked") {
+      prim.hidden = true;
+    } else if (!have) {
+      prim.hidden = false;
+      prim.textContent = "Download";
+      prim.onclick = () => {
+        closeModelCard();
+        const btn = document.querySelector(`#modelList [data-dl="${CSS.escape(id)}"]`);
+        if (btn) btn.click();
+      };
+    } else if (!run) {
+      prim.hidden = false;
+      prim.textContent = "Load";
+      prim.disabled = fit.k === "no" && m.runnable === false;
+      prim.onclick = () => {
+        closeModelCard();
+        const btn = document.querySelector(`#modelList [data-load="${CSS.escape(id)}"]`);
+        if (btn) btn.click();
+      };
+    } else {
+      prim.hidden = true;
+    }
+  }
+  $("#modelCard").hidden = false;
+  try {
+    const lift = setupWizardShowing() || document.getElementById("deskRoot") || document.querySelector(".deskLayer");
+    $("#modelCard").style.zIndex = lift ? "10050" : "";
+  } catch (_) {}
+  setTimeout(() => ($("#mcDismiss") || $("#mcClose"))?.focus(), 20);
+}
+if ($("#mcClose")) $("#mcClose").onclick = closeModelCard;
+if ($("#mcDismiss")) $("#mcDismiss").onclick = closeModelCard;
+if ($("#modelCard")) {
+  $("#modelCard").addEventListener("click", (e) => {
+    if (e.target === $("#modelCard")) closeModelCard();
+  });
+}
+
 function findModel(id) {
   const q = (state.mf.q || "").trim();
   if (state.mtab === "browse" && q.length >= 2) {
     const hit = searchRows().find((x) => x.id === id || x.hf_id === id);
     if (hit) return hit;
   }
-  return lastCatalog.find((x) => x.id === id) || hfHits.find((x) => x.id === id);
+  const direct = lastCatalog.find((x) => x.id === id || x.hf_id === id);
+  if (direct) return direct;
+  const raw = String(id || "");
+  if (raw.startsWith("hf:")) {
+    const filePart = raw.slice(raw.lastIndexOf(":") + 1);
+    const byFile = catalogMatchForHit({ id: raw, file: filePart });
+    if (byFile) return byFile;
+  }
+  return hfHits.find((x) => x.id === id);
 }
 function resetModelFilters() {
   state.mf = { ...state.mf, fits: false, trust: ALL_TRUST(), abl: "include", quant: "any", lic: "any", vis: "any", q: "", sort: "fit" };
@@ -3998,19 +4352,30 @@ function friendlyModelLabel(raw, pathHint) {
 // Single flight: a slow control "status" must never pile up requests
 // (each one is a thread in the root control daemon).
 let modelsFlight = null;
-function refreshModels() {
-  if (modelsFlight) return modelsFlight;
-  modelsFlight = refreshModelsNow().finally(() => { modelsFlight = null; });
+function refreshModels(opts) {
+  const fresh = !!(opts && opts.fresh);
+  if (modelsFlight) {
+    if (!fresh) return modelsFlight;
+    const prev = modelsFlight;
+    const next = prev.catch(() => {}).then(() => refreshModelsNow({ fresh: true }));
+    modelsFlight = next.finally(() => { if (modelsFlight === next) modelsFlight = null; });
+    return modelsFlight;
+  }
+  const run = refreshModelsNow({ fresh });
+  modelsFlight = run.finally(() => { if (modelsFlight === run) modelsFlight = null; });
   return modelsFlight;
 }
-async function refreshModelsNow() {
+async function refreshModelsNow(opts) {
   if (!(await ensurePaired())) return;
-  const st = await control("status");
+  const fresh = !!(opts && opts.fresh);
+  const st = await control("status", fresh ? { refresh: true } : {});
   if (st.llama_service) lastLlama = st.llama_service;
   if (st.offload && st.offload.caption && lastLlama && !lastLlama.caption) lastLlama.caption = st.offload.caption;
   state.activeEngine = String(st.active_engine || "llama.cpp");
   if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
     lastCatalog = st.ninfer_catalog;
+  } else if (state.activeEngine === "strata") {
+    lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
   } else {
     lastCatalog = st.catalog || [];
   }
@@ -4055,21 +4420,21 @@ async function refreshModelsNow() {
   let name = st.loaded?.name || run?.name || "none";
   if (loadingModelId) name = requestedLoadName();
   else if (loadMismatchText) name = "Load failed";
-  // NInfer default + no .ninfer selected: do not show parked GGUF (Qwen2.5) as
-  // "loading …" while downloads / exp-engine activate (ISS-065).
+  // NInfer / Strata default + no model selected: do not show parked GGUF as "loading …".
   const ninferEng = state.activeEngine === "ninfer-all";
+  const strataEng = state.activeEngine === "strata";
+  const expEng = ninferEng || strataEng;
   const loadedPath = String(st.loaded?.path || "");
   const loadedIsGguf = /\.gguf$/i.test(loadedPath);
-  const ninferHasProfile = !!(st.loaded?.id) && !loadedIsGguf;
-  if (ninferEng && !loadingModelId && !loadMismatchText && !ninferHasProfile) {
+  const expHasProfile = !!(st.loaded?.id) && !loadedIsGguf;
+  if (expEng && !loadingModelId && !loadMismatchText && !expHasProfile) {
     if (downloadStillGoing(st)) {
       const d = st.download || {};
       const q = (st.download_queue || []).find((x) => x.state === "active" || x.state === "paused");
-      // Prefer NInfer queue row; never show a stale GGUF partial name (Qwen2.5).
-      const ninferBar = (d.format === "ninfer" || d.engine === "ninfer-all") ? d : null;
-      const ninferQ = (q && (q.format === "ninfer" || q.engine === "ninfer-all")) ? q : null;
-      name = (ninferBar && ninferBar.name) || ninferQ?.name || ninferBar?.id || ninferQ?.id
-        || "NInfer download…";
+      const expBar = (d.format === "ninfer" || d.engine === "ninfer-all" || d.format === "strata" || d.engine === "strata") ? d : null;
+      const expQ = (q && (q.format === "ninfer" || q.engine === "ninfer-all" || q.format === "strata" || q.engine === "strata")) ? q : null;
+      name = (expBar && expBar.name) || expQ?.name || expBar?.id || expQ?.id
+        || (strataEng ? "Strata download…" : "NInfer download…");
     } else {
       name = "none";
     }
@@ -4078,16 +4443,18 @@ async function refreshModelsNow() {
   if ($("#recName")) $("#recName").textContent = String(probe.recommend_id || probe.recommend || "—");
   const pill = $("#runPill");
   if (pill) {
-    const loadedRun = !!(st.loaded && st.loaded.running) && !(ninferEng && loadedIsGguf);
-    const activeLoading = !!loadingModelId || (!loadMismatchText && !ninferEng
+    const loadedRun = !!(st.loaded && st.loaded.running) && !(expEng && loadedIsGguf);
+    const strataReady = strataEng && st.strata_status?.state === "ready";
+    const strataLoading = strataEng && st.strata_status?.state === "loading";
+    const activeLoading = !!loadingModelId || strataLoading || (!loadMismatchText && !expEng
       && lastCatalog.some((m) => m.active && !m.running && llamaStarting()));
-    if (loadingModelId) {
+    if (loadingModelId || strataLoading) {
       pill.textContent = "loading"; pill.className = "pill warn";
-    } else if (loadMismatchText) {
+    } else if (loadMismatchText || (strataEng && st.strata_status?.state === "error")) {
       pill.textContent = "failed"; pill.className = "pill";
-    } else if (ninferEng && !ninferHasProfile && downloadStillGoing(st)) {
+    } else if (expEng && !expHasProfile && downloadStillGoing(st)) {
       pill.textContent = "downloading"; pill.className = "pill warn";
-    } else if (st.llama_ok || st.llama?.status === "ok" || loadedRun || run?.running) {
+    } else if (st.llama_ok || st.llama?.status === "ok" || loadedRun || strataReady || run?.running) {
       pill.textContent = "running"; pill.className = "pill ok";
     } else if (activeLoading) {
       pill.textContent = "loading"; pill.className = "pill warn";
@@ -4099,14 +4466,17 @@ async function refreshModelsNow() {
     $("#modelDir").textContent = st.models_dir_preferred || st.download_dir || (st.models_dirs && st.models_dirs[0]) || "…";
   }
   const tok = $("#hfToken");
-  if (tok && !hfDirty && document.activeElement !== tok && typeof st.hf_token === "string") {
-    tok.value = st.hf_token;
+  if (tok && !hfDirty && document.activeElement !== tok) {
+    // ISS-123: the saved token is never echoed back into the page.
+    tok.value = "";
+    tok.placeholder = st.hf_token_saved ? "Saved — type a new token to replace" : "hf_…";
   }
   hfHint(st);
   applyDownloadView(st);
   renderModelsList();
   if (downloadStillGoing(st) && !dlPollTimer) startDlPoll();
 }
+const DL_ACTIVE_STATES = ["downloading", "verifying", "starting", "moving", "persisting"];
 let dlQueue = [];
 let dlActiveId = "";
 function queueState(id) {
@@ -4116,12 +4486,12 @@ function queueState(id) {
 function applyDownloadView(st) {
   if (Array.isArray(st?.download_queue)) dlQueue = st.download_queue;
   const d = st?.download || {};
-  const live = ["downloading", "verifying", "starting", "persisting"].includes(d.state);
+  const live = DL_ACTIVE_STATES.includes(d.state);
   dlActiveId = live ? (d.id || "") : "";
-  // Card "downloading" pill also follows NInfer jobs merged into the queue.
+  // Card "downloading" pill also follows NInfer / Strata jobs merged into the queue.
   if (!dlActiveId) {
-    const ni = (dlQueue || []).find((q) => q.state === "active" && (q.format === "ninfer" || q.engine === "ninfer-all"));
-    if (ni) dlActiveId = ni.id || "";
+    const exp = (dlQueue || []).find((q) => q.state === "active" && (q.format === "ninfer" || q.engine === "ninfer-all" || q.format === "strata" || q.engine === "strata"));
+    if (exp) dlActiveId = exp.id || "";
   }
   renderDownload(d);
   renderQueuePanel();
@@ -4129,8 +4499,9 @@ function applyDownloadView(st) {
 function queueStatusLine(q) {
   const labels = { active: "Downloading", pending: "Queued", paused: "Paused", failed: "Failed", done: "Done" };
   const label = labels[q.state] || q.state || "Queued";
-  // Queue label follows the job, not the active engine (GGUF must not say NInfer).
-  const eng = (q.format === "ninfer" || q.engine === "ninfer-all") ? " · NInfer"
+  // Queue label follows the job, not the active engine (GGUF must not say NInfer/Strata).
+  const eng = (q.format === "strata" || q.engine === "strata") ? " · Strata"
+    : (q.format === "ninfer" || q.engine === "ninfer-all") ? " · NInfer"
     : (/\.gguf$/i.test(String(q.id || q.name || "")) || q.format === "gguf" || q.repo) ? " · GGUF" : "";
   const pct = q.percent == null ? "" : ` · ${Math.round(Number(q.percent))}%`;
   const size = q.bytes ? ` · ${fmtBytes(q.bytes_done)} / ${fmtBytes(q.bytes)}` : "";
@@ -4141,7 +4512,7 @@ function renderQueuePanel() {
   const box = $("#queueList");
   if (!box) return;
   if (!dlQueue.length) {
-    box.innerHTML = '<div class="row"><div><b>Queue empty</b><small>Downloads you start from Models show up here (GGUF and NInfer).</small></div></div>';
+    box.innerHTML = '<div class="row"><div><b>Queue empty</b><small>Downloads you start from Models show up here (GGUF, NInfer, and Strata).</small></div></div>';
     return;
   }
   box.innerHTML = dlQueue.map((q) => {
@@ -4185,7 +4556,7 @@ function renderDownload(d) {
   const box = $("#dlBox");
   const state_ = d?.state || "idle";
   const waiting = dlQueue.filter((q) => q.state === "pending" || q.state === "failed" || q.state === "paused");
-  const active = ["downloading", "verifying", "starting", "persisting", "failed", "done", "paused"].includes(state_);
+  const active = DL_ACTIVE_STATES.includes(state_) || ["failed", "done", "paused"].includes(state_);
   if (!active && !waiting.length) {
     box.hidden = true;
     return;
@@ -4194,6 +4565,7 @@ function renderDownload(d) {
   const label = state_ === "done" ? "Downloaded "
     : state_ === "failed" ? "Failed "
     : state_ === "paused" ? "Paused "
+    : state_ === "moving" ? "Saving "
     : state_ === "persisting" ? "Saving to USB "
     : "Downloading ";
   $("#dlName").textContent = active ? label + (d.name || d.id || "model") : "Download queue";
@@ -4215,29 +4587,32 @@ function downloadStillGoing(st) {
   const s = st?.download?.state;
   const queued = (st?.download_queue || dlQueue).some((q) => q.state === "pending" || q.state === "active");
   const ns = String(st?.ninfer_download?.state || "");
-  const ninferLive = ns === "downloading" || ns === "persisting"
-    || (st?.download_queue || []).some((q) => q.state === "active" && (q.format === "ninfer" || q.engine === "ninfer-all"));
-  return queued || ninferLive || ["downloading", "verifying", "starting", "persisting"].includes(s);
+  const ss = String(st?.strata_download?.state || "");
+  const expLive = ns === "downloading" || ns === "persisting" || ss === "downloading"
+    || (st?.download_queue || []).some((q) => q.state === "active" && (q.format === "ninfer" || q.engine === "ninfer-all" || q.format === "strata" || q.engine === "strata"));
+  return queued || expLive || DL_ACTIVE_STATES.includes(s);
 }
-/** After GGUF/mmproj finishes, force a fresh catalog so the card flips to Installed / Load. */
-async function refreshCatalogAfterDownload(finishedId) {
+/** After a download finishes (success or failure), force a fresh model list fetch + re-render. */
+async function refreshCatalogAfterDownload(finishedId, opts) {
+  const failed = !!(opts && opts.failed);
   const raw = String(finishedId || "");
   const isMmproj = raw.startsWith("mmproj:");
   const id = raw.replace(/^mmproj:/, "");
-  for (let i = 0; i < 4; i++) {
+  const attempts = failed ? 1 : 4;
+  for (let i = 0; i < attempts; i++) {
     try {
-      await refreshModelsNow();
+      await refreshModelsNow({ fresh: true });
     } catch (_) {}
-    if (!id) {
+    if (failed || !id) {
       renderModelsList();
-      return null;
+      return id ? findModel(id) : null;
     }
     const m = findModel(id);
     if (m?.installed && (!isMmproj || m.mmproj || m.mmproj_ready)) {
       renderModelsList();
       return m;
     }
-    // Brief wait for control to re-walk the models dir after rename from .partial.
+    // Brief wait in case rename from .partial is still completing on disk.
     await new Promise((r) => setTimeout(r, 400 + i * 350));
   }
   renderModelsList();
@@ -4245,57 +4620,110 @@ async function refreshCatalogAfterDownload(finishedId) {
 }
 function startDlPoll() {
   stopDlPoll();
+  const myToken = ++dlPollToken;
   let lastDlState = "";
   let lastDlId = "";
-  dlPollTimer = setInterval(async () => {
+  let lastNinferState = "";
+  let lastStrataState = "";
+  let lastActiveIds = new Set((dlQueue || []).filter((q) => q.state === "active").map((q) => String(q.id || "")).filter(Boolean));
+  const pollStep = async () => {
+    if (myToken !== dlPollToken) return;
+    let keepPolling = true;
     try {
       const st = await control("status");
+      if (myToken !== dlPollToken) return;
       const curState = String(st?.download?.state || "");
-      const curId = String(st?.download?.id || lastDlId || "");
+      const curId = String(st?.download?.id || "");
+      const curNinferState = String(st?.ninfer_download?.state || "");
+      const curStrataState = String(st?.strata_download?.state || "");
+      const curQueue = Array.isArray(st?.download_queue) ? st.download_queue : [];
+      const curActiveIds = new Set(curQueue.filter((q) => q.state === "active").map((q) => String(q.id || "")).filter(Boolean));
+      const endedQueueIds = [...lastActiveIds].filter((qid) => !curActiveIds.has(qid));
+      const prevDlId = lastDlId;
       if (curId) lastDlId = curId;
       if (st.active_engine) state.activeEngine = String(st.active_engine);
       applyDownloadView(st);
-      // Keep engine-filtered catalog (NInfer) — do not clobber with GGUF-only st.catalog.
+      // Keep engine-filtered catalog (NInfer / Strata) — do not clobber with GGUF-only st.catalog.
       if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
         lastCatalog = st.ninfer_catalog;
+        renderModelsList();
+      } else if (state.activeEngine === "strata") {
+        lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
         renderModelsList();
       } else if (st.catalog) {
         lastCatalog = st.catalog;
         renderModelsList();
       }
-      const finished = !downloadStillGoing(st) || curState === "done";
-      const wasLive = ["downloading", "verifying", "starting"].includes(lastDlState)
-        || String(st?.ninfer_download?.state || "") === "done";
+      const going = downloadStillGoing(st);
+      const ggufWasLive = DL_ACTIVE_STATES.includes(lastDlState);
+      const ggufEnded = (ggufWasLive && !DL_ACTIVE_STATES.includes(curState))
+        || (curState === "done" && lastDlState !== "done")
+        || (curState === "failed" && lastDlState !== "failed");
+      const ninferWasLive = lastNinferState === "downloading" || lastNinferState === "persisting";
+      const ninferEnded = (ninferWasLive && curNinferState !== "downloading" && curNinferState !== "persisting")
+        || (curNinferState === "done" && lastNinferState !== "done")
+        || (curNinferState === "failed" && lastNinferState !== "failed");
+      const strataWasLive = lastStrataState === "downloading";
+      const strataEnded = (strataWasLive && curStrataState !== "downloading")
+        || (curStrataState === "done" && lastStrataState !== "done")
+        || (curStrataState === "failed" && lastStrataState !== "failed");
+      const itemFinished = ggufEnded || ninferEnded || strataEnded || endedQueueIds.length > 0 || !going;
+      const endedFailedQ = endedQueueIds.map((qid) => curQueue.find((q) => q.id === qid)).find((q) => q && q.state === "failed");
+      const didFail = curState === "failed" || curNinferState === "failed" || curStrataState === "failed" || !!endedFailedQ;
+      const doneId = (endedQueueIds[0] || curId || prevDlId || pendingMmprojModelId || "");
+      const wasLive = ggufWasLive || ninferWasLive || strataWasLive || endedQueueIds.length > 0;
       lastDlState = curState || lastDlState;
-      if (!finished) return;
-      stopDlPoll();
-      const doneId = curId || lastDlId || pendingMmprojModelId || "";
-      const m = await refreshCatalogAfterDownload(doneId);
-      if (pendingMmprojModelId) {
-        const mid = pendingMmprojModelId;
-        pendingMmprojModelId = "";
-        const row = findModel(mid) || m;
-        if (row && (row.mmproj || row.mmproj_ready)) offerLoadVisionModel(mid);
-        else toast("Vision download finished — open Models and Load the vision model to use images");
-      } else if (wasLive || curState === "done") {
-        const label = (m && (m.name || m.id)) || st?.download?.name || "Model";
-        if (m?.installed) {
-          toast(`${label} is installed — tap Load to use it`);
-        } else {
-          toast("Download finished — Refresh if the card still says Download");
+      lastNinferState = curNinferState || lastNinferState;
+      lastStrataState = curStrataState || lastStrataState;
+      lastActiveIds = curActiveIds;
+      if (itemFinished) {
+        if (!going) {
+          keepPolling = false;
+          stopDlPoll();
+        }
+        const m = await refreshCatalogAfterDownload(doneId, { failed: didFail });
+        if (pendingMmprojModelId && !going) {
+          const mid = pendingMmprojModelId;
+          pendingMmprojModelId = "";
+          const row = findModel(mid) || m;
+          if (didFail) {
+            toast("Vision download failed — check Download queue for details");
+          } else if (row && (row.mmproj || row.mmproj_ready)) {
+            offerLoadVisionModel(mid);
+          } else {
+            toast("Vision download finished — open Models and Load the vision model to use images");
+          }
+        } else if (didFail) {
+          const label = (m && (m.name || m.id)) || endedFailedQ?.name || st?.download?.name || "Model";
+          const reason = endedFailedQ?.error || st?.download?.note || st?.ninfer_download?.error || st?.strata_download?.error || "";
+          toast(reason ? `${label} download failed: ${reason}` : `${label} download failed`);
+        } else if (wasLive || curState === "done" || curNinferState === "done" || curStrataState === "done") {
+          const label = (m && (m.name || m.id)) || st?.download?.name || "Model";
+          if (m?.installed) {
+            toast(`${label} is installed — tap Load to use it`);
+          } else {
+            toast(`${label} download finished`);
+          }
         }
       }
     } catch (_) {}
-  }, 1500);
+    if (keepPolling && myToken === dlPollToken) {
+      dlPollTimer = setTimeout(pollStep, 1500);
+    }
+  };
+  dlPollTimer = setTimeout(pollStep, 1500);
 }
-function stopDlPoll() { if (dlPollTimer) { clearInterval(dlPollTimer); dlPollTimer = null; } }
+function stopDlPoll() {
+  dlPollToken++;
+  if (dlPollTimer) { clearTimeout(dlPollTimer); dlPollTimer = null; }
+}
 
 // Models > Preset / Advanced. A preset is ctx + KV type + temperature; the
 // highlight follows the knobs, so moving one away from a preset shows "Custom".
 const TUNE_PRESETS = {
   // 0.6.5: Minimum 32k / Balanced 64k / Long 128k (Agent Zero wants >= 32K).
   fast: { ctx: 32768, kv: "q8", temp: 0.7 },
-  balanced: { ctx: 65536, kv: "f16", temp: 0.7 },
+  balanced: { ctx: 65536, kv: "q8", temp: 0.7 },
   long: { ctx: 131072, kv: "q8", temp: 0.6 },
 };
 // Presets follow free VRAM for the selected model; floor stays 32K when it fits.
@@ -4324,8 +4752,11 @@ function pickCtx(m, target, kvs, max, poolGb) {
 }
 function dynamicPresets(m, poolGb = vramPoolGb()) {
   const ninferRow = state.activeEngine === "ninfer-all"
+    || state.activeEngine === "strata"
     || m?.engine === "ninfer-all"
-    || m?.format === "ninfer";
+    || m?.engine === "strata"
+    || m?.format === "ninfer"
+    || m?.format === "strata";
   const max = Number(m?.ctx_max || m?.ctxMax || m?.max_context || 131072) || 131072;
   // NInfer KV capacity follows --max-context; llama.cpp VRAM/KV estimates do not
   // apply and would pin every preset at the 32K floor on large .ninfer packs.
@@ -4336,7 +4767,7 @@ function dynamicPresets(m, poolGb = vramPoolGb()) {
   }
   return {
     fast: { ...pickCtx(m, 32768, ["q8", "f16", "q4"], max, poolGb), temp: 0.7 },
-    balanced: { ...pickCtx(m, 65536, ["f16", "q8", "q4"], max, poolGb), temp: 0.7 },
+    balanced: { ...pickCtx(m, 65536, ["q8", "f16", "q4"], max, poolGb), temp: 0.7 },
     long: { ...pickCtx(m, 131072, ["q8", "q4"], max, poolGb), temp: 0.6 },
   };
 }
@@ -4366,7 +4797,7 @@ const LLAMA_CTX_FLOOR = 32768; // below this, show the Agent Zero hint (llama-st
 function tuneNow() {
   const num = (sel, d) => { const el = $(sel); const v = el ? Number(el.value) : NaN; return Number.isFinite(v) ? v : d; };
   return {
-    ctx: num("#ctx", 32768), kv: state.kv || "f16", temp: num("#temp", 0.7),
+    ctx: num("#ctx", 32768), kv: state.kv || "q8", temp: num("#temp", 0.7),
     top_p: num("#topp", 0.9), top_k: num("#topk", 40), repeat_penalty: num("#rep", 1.1), max_tokens: num("#maxtok", CHAT_TOKENS),
   };
 }
@@ -4398,7 +4829,7 @@ function saveTune() {
   try { localStorage.setItem(TUNE_KEY, JSON.stringify(tuneNow())); } catch (_) {}
 }
 function setKv(kv) {
-  state.kv = ["f16", "q8", "q4"].includes(kv) ? kv : "f16";
+  state.kv = ["f16", "q8", "q4"].includes(kv) ? kv : "q8";
   $$("#kvSeg button").forEach((x) => x.classList.toggle("on", x.dataset.kv === state.kv));
 }
 function applyTune(t) {
@@ -4439,7 +4870,7 @@ $("#probeBtn").onclick = async () => {
   try { toast("Probing GPU…"); await control("model_probe"); await refreshModels(); toast("Probe done"); }
   catch (e) { toast(e.message); }
 };
-$("#refreshCatalog").onclick = () => refreshModels().then(() => toast("Catalog refreshed")).catch((e) => toast(e.message));
+$("#refreshCatalog").onclick = () => refreshModels({ fresh: true }).then(() => toast("Catalog refreshed")).catch((e) => toast(e.message));
 let loadPollTimer = null;
 let loadTickTimer = null;
 let loadStartedAt = 0;
@@ -4504,6 +4935,9 @@ function guessSizeGb(name) {
 function ninferLoadActive() {
   return state.activeEngine === "ninfer-all" || String(lastLlama?.engine || "") === "ninfer-all";
 }
+function strataLoadActive() {
+  return state.activeEngine === "strata" || String(lastLlama?.engine || "") === "strata";
+}
 function llamaUnitBusy(health) {
   const svc = health && health.llama_service;
   if (!svc || typeof svc !== "object") return false;
@@ -4531,35 +4965,57 @@ function stageView(health) {
     fromRam: /\/(tmp|dev\/shm)\//.test(String(st.dest || "")) || /Already in RAM|Copied to RAM/i.test(caption),
   };
 }
+const LLAMA_INFO_LINE_RE = /ggml_cuda_init:\s*(found|GGML_CUDA)|CUDA devices|Total VRAM|^\s*Device\s+\d+:|backend registered|stickllm-cuda-register|ggml_vulkan:\s*Found|load_backend:|STICKLLM_BACKEND=|using device|found \d+ (CUDA|Vulkan) devices/i;
+/** ggml_cuda_init banners are info, not failures; never show them as a load error. */
+function realLlamaError(text) {
+  const s = String(text || "").trim();
+  return s && !LLAMA_INFO_LINE_RE.test(s) ? s : "";
+}
 function llamaView(health) {
   const svc = (health && health.llama_service) || lastLlama || {};
   if (health && health.llama_service) lastLlama = health.llama_service;
   const load = (health && health.llama_load) || {};
   const stage = stageView(health);
-  const restarts = Number(svc.n_restarts || 0);
-  const fails = Number(svc.fail_count || load.fail_count || 0);
+  // A failure only counts for the model that was just clicked: ignore everything
+  // until model_activate has returned (its backend clears the old state first),
+  // and drop errors recorded for a different model file afterwards.
+  const wantPath = loadingModelId ? requestedLoadPath() : "";
+  const guardStale = !!loadingModelId && !loadActivateSettled;
+  const foreignSvc = !!(wantPath && svc.error_model && !sameModelPath(svc.error_model, wantPath));
+  const foreignLoad = !!(wantPath && load.error && load.model && !sameModelPath(load.model, wantPath));
+  const ignoreSvc = guardStale || foreignSvc;
+  const ignoreLoad = guardStale || foreignSvc || foreignLoad;
+  const restarts = ignoreSvc ? 0 : Number(svc.n_restarts || 0);
+  const fails = ignoreLoad ? 0 : Number(svc.fail_count || load.fail_count || 0);
   const alive = !!svc.process_alive;
-  const stopped = !!(svc.stopped || svc.result === "start-limit-hit");
-  // While NInfer Load is in flight, stickllm-llama is intentionally down —
+  const stopped = ignoreSvc ? false : !!(svc.stopped || svc.result === "start-limit-hit");
+  const svcErr = ignoreSvc ? "" : realLlamaError(svc.error);
+  const loadErr = ignoreLoad ? "" : realLlamaError(load.error);
+  // While NInfer / Strata Load is in flight, stickllm-llama is intentionally down —
   // do not treat that as a GPU crash.
   const ninfer = ninferLoadActive() || (!!loadingModelId && state.activeEngine === "ninfer-all");
-  const crashed = !ninfer && !alive && (restarts >= 1 || fails >= 1 || !!svc.error || !!load.error);
-  const giveUp = !ninfer && !alive && (stopped || restarts >= 2 || fails >= 2);
+  const strata = strataLoadActive() || (!!loadingModelId && state.activeEngine === "strata");
+  const expMode = ninfer || strata;
+  const strataErr = strata && (String(health?.llama?.status || "") === "error" || !!svcErr);
+  const crashed = strataErr || (!expMode && !alive && (restarts >= 1 || fails >= 1 || !!svcErr || !!loadErr));
+  const giveUp = strataErr || (!expMode && !alive && (stopped || restarts >= 2 || fails >= 2));
   const caption = (stage && stage.caption)
+    || (strata && health?.llama?.caption ? String(health.llama.caption) : "")
     || svc.caption
     || load.caption
+    || (strata && loadingModelId ? "Loading Strata weights…" : "")
     || (ninfer && loadingModelId ? "Loading NInfer weights…" : "");
-  const error = (svc.error || load.error || "").trim();
+  const error = ((strata && health?.llama?.error) || svcErr || loadErr || "").trim();
   let pct = 0;
   if (stage && stage.state === "copying" && !crashed) {
     // Real USB→RAM copy % (system monitor USB pegged during this phase is expected).
     pct = stage.pct;
   } else if (!crashed && alive && Number.isFinite(Number(svc.progress_pct))) {
     pct = Math.max(1, Math.min(90, Number(svc.progress_pct) || 1));
-  } else if (ninfer && loadingModelId && !crashed) {
+  } else if (expMode && loadingModelId && !crashed) {
     pct = Math.max(1, Math.min(88, shownLoadPct()));
   }
-  return { crashed, giveUp, alive: alive || (ninfer && !!loadingModelId), caption, error, pct, restarts, fails, ninfer, stage };
+  return { crashed, giveUp, alive: alive || (expMode && !!loadingModelId), caption, error, pct, restarts, fails, ninfer, strata, stage };
 }
 function loadPhaseText(view) {
   if (view.crashed || view.giveUp) {
@@ -4567,6 +5023,7 @@ function loadPhaseText(view) {
     return view.giveUp ? err : err;
   }
   if (view.caption) return view.caption;
+  if (view.strata || strataLoadActive()) return "Loading Strata weights…";
   if (view.ninfer || ninferLoadActive()) return "Loading NInfer weights…";
   if (!view.alive) return "Starting llama…";
   return "Loading weights…";
@@ -4598,6 +5055,13 @@ function loadFinishedOk(j) {
   const envPath = String(j.connect?.model_path || "").trim();
   const gotId = String(j.connect?.model_id || "").trim();
   const wantPath = requestedLoadPath();
+  // Strata: native engine reports health.llama.model / connect.model_id on :8080.
+  if (strataLoadActive() || state.activeEngine === "strata") {
+    const strataMod = String(j.llama?.model || "").trim();
+    if (gotId && gotId === loadingModelId) return true;
+    if (strataMod && strataMod === loadingModelId) return true;
+    if (loadActivateSettled && (gotId || strataMod)) return true;
+  }
   // NInfer: no llama-runtime.env path — model.env id/path + /health is enough.
   if (ninferLoadActive() || state.activeEngine === "ninfer-all") {
     if (gotId && (gotId === loadingModelId || gotId.replace(/[._]/g, "") === String(loadingModelId).replace(/[._]/g, ""))) {
@@ -4645,6 +5109,9 @@ function phaseForRequestedLoad(view, j) {
   if (view.crashed || view.giveUp) return view.error || "GPU load failed";
   const st = stageView(j) || view.stage;
   if (st && st.caption) return st.caption;
+  if (view.strata || strataLoadActive() || state.activeEngine === "strata") {
+    return view.caption || "Loading Strata weights…";
+  }
   if (view.ninfer || ninferLoadActive() || state.activeEngine === "ninfer-all") {
     return view.caption || "Loading NInfer weights…";
   }
@@ -4825,14 +5292,18 @@ function beginModelLoadUi(id, name) {
   loadActivateSettled = false;
   loadSawNotOk = false;
   loadMismatchText = "";
+  lastLlama = null;
+  showFewerLayers(false);
   selectedModelId = id;
   loadSizeGb = modelSizeGb(m);
   loadShownPct = 1;
   loadFailed = false;
   loadTickLabel = loadingModelName;
-  const startPhase = (state.activeEngine === "ninfer-all")
-    ? "Preparing NInfer load…"
-    : "Starting llama…";
+  const startPhase = (state.activeEngine === "strata")
+    ? "Starting Strata model…"
+    : (state.activeEngine === "ninfer-all")
+      ? "Preparing NInfer load…"
+      : "Starting llama…";
   loadTickPhase = startPhase;
   loadStartedAt = Date.now();
   renderModelsList();
@@ -4868,6 +5339,10 @@ async function loadNinferModel(id, name) {
         : staged ? ("Copied to RAM — loading " + (name || id) + "…")
           : ("Loading " + (name || id) + "…"));
     toast(loadNote, { ms: 15000 });
+    // TU3: host-RAM guard can pass while VRAM is near the ceiling.
+    if (r && r.vram_warn && r.vram_warn.warn && r.vram_warn.message) {
+      toast(r.vram_warn.message, { ms: 18000 });
+    }
     if (r && r.healthy) {
       finishLoadSuccess(r.name || name || id);
     } else {
@@ -4895,10 +5370,46 @@ async function loadNinferModel(id, name) {
   refreshModelsNow();
 }
 
+async function loadStrataModel(id, name) {
+  beginModelLoadUi(id, name || id);
+  if (!loadPollTimer) startLoadPoll();
+  await paintSoon();
+  try {
+    const ctxSize = Math.max(LLAMA_CTX_FLOOR, Math.round(Number($("#ctx")?.value) || LLAMA_CTX_FLOOR));
+    const r = await control("experimental_strata_model_activate", { id, name: name || id, ctx_size: ctxSize });
+    if (r && r.ok === false) {
+      const detail = [r.error, r.hint].filter(Boolean).join(" — ");
+      throw new Error(detail || "Strata load failed");
+    }
+    loadActivateSettled = true;
+    loadSawNotOk = true;
+    toast((r && r.note) || ("Loading " + (name || id) + " in Strata…"), { ms: 14000 });
+    if (r && r.healthy) {
+      finishLoadSuccess(r.name || name || id);
+    } else {
+      setChipLoad(true, shownLoadPct(), requestedLoadName(), "Loading Strata weights…");
+      if (!loadPollTimer) startLoadPoll();
+    }
+  } catch (err) {
+    loadActivateSettled = true;
+    const msg = plainError(err.message || String(err)) || String(err);
+    loadingModelId = null;
+    loadActivateSettled = false;
+    stopLoadPoll();
+    setChipLoad(false, 0, null);
+    toast(msg, { ms: 16000 });
+  }
+  refreshModelsNow();
+}
+
 $("#activate").onclick = async () => {
   const m = findModel(selectedModelId);
   if (!m) return toast("Select a model");
   const name = m.name || m.id;
+  if (state.activeEngine === "strata") {
+    await loadStrataModel(m.id, name);
+    return;
+  }
   // ISS-058 showed the Load button under NInfer — it must not call llama model_activate
   // (that returns "unknown model" for .ninfer / hf: ids).
   if (state.activeEngine === "ninfer-all") {
@@ -4928,7 +5439,7 @@ $("#activate").onclick = async () => {
     beginModelLoadUi(m.id, name);
     startLoadPoll();
     await paintSoon();
-    const res = await control("model_activate", { id: m.id, ctx_size: +$("#ctx").value, kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "f16" });
+    const res = await control("model_activate", { id: m.id, ctx_size: +$("#ctx").value, kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "q8_0" });
     loadActivateSettled = true;
     if (!res.ok && res.error) throw new Error(res.error);
     if (res.id && String(res.id) !== String(m.id)) {
@@ -5172,25 +5683,80 @@ $("#delModel").onclick = () => {
 
 
 /** Busy overlay for vault create vs open/unlock. mode: "create" | "open" */
-function showVaultCreating(on, mode) {
+function formatElapsedMMSS(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+function showVaultCreating(on, mode, info) {
   let el = $("#vaultCreatingOverlay");
   if (!el) {
     el = document.createElement("div");
     el.id = "vaultCreatingOverlay";
-    el.innerHTML = '<div class="vault-creating-card"><div class="spin" aria-hidden="true"></div><div><strong id="vaultBusyTitle">Creating vault, please wait…</strong><div class="muted small" id="vaultBusySub">This can take a few minutes on a USB stick.</div></div></div>';
+    el.innerHTML = '<div class="vault-creating-card"><div class="spin" aria-hidden="true"></div><div class="vault-creating-body"><strong id="vaultBusyTitle">Creating vault, please wait…</strong><div class="small" id="vaultBusyStage"></div><div class="vault-prog-track" id="vaultBusyTrack" hidden><div class="vault-prog-bar" id="vaultBusyBar"></div></div><div class="muted small" id="vaultBusySub">This can take a minute.</div></div></div>';
     document.body.appendChild(el);
   }
   const title = el.querySelector("#vaultBusyTitle");
+  const stageEl = el.querySelector("#vaultBusyStage");
+  const track = el.querySelector("#vaultBusyTrack");
+  const bar = el.querySelector("#vaultBusyBar");
   const sub = el.querySelector("#vaultBusySub");
   const opening = mode === "open" || mode === "unlock" || mode === "opening";
-  if (title) title.textContent = opening ? "Opening vault, please wait…" : "Creating vault, please wait…";
-  if (sub) sub.textContent = opening
-    ? "Unlocking the encrypted vault file."
-    : "This can take a few minutes on a USB stick.";
+  if (opening) {
+    if (title) title.textContent = "Opening vault, please wait…";
+    if (stageEl) stageEl.textContent = "";
+    if (track) track.hidden = true;
+    if (sub) sub.textContent = "Unlocking the encrypted vault file.";
+  } else {
+    const meta = info && typeof info === "object" ? info : {};
+    const sz = Number(meta.sizeGb || meta.size_gb || 0);
+    const fsLabel = meta.fstype ? formatFsLabel(meta.fstype) : "";
+    const titleBits = sz > 0
+      ? `Creating ${sz} GiB vault${fsLabel ? ` on ${fsLabel}` : ""}…`
+      : "Creating vault, please wait…";
+    if (title) title.textContent = titleBits;
+    if (stageEl) stageEl.textContent = meta.stageLabel || meta.stage_label || "Preparing vault…";
+    if (track) track.hidden = false;
+    const pct = meta.percent != null && Number.isFinite(Number(meta.percent))
+      ? Math.max(2, Math.min(100, Number(meta.percent)))
+      : 4;
+    if (bar) bar.style.width = `${pct}%`;
+    if (sub) {
+      const parts = [];
+      if (meta.written_bytes != null && meta.size_bytes > 0) {
+        const wGb = (Number(meta.written_bytes) / (1024 ** 3)).toFixed(1);
+        const tGb = (Number(meta.size_bytes) / (1024 ** 3)).toFixed(1);
+        parts.push(`${wGb} / ${tGb} GiB`);
+      } else if (sz > 0) {
+        parts.push(`${sz} GiB`);
+      }
+      if (meta.percent != null && Number.isFinite(Number(meta.percent))) {
+        parts.push(`${Math.round(Number(meta.percent))}%`);
+      }
+      if (meta.elapsed_sec != null && Number(meta.elapsed_sec) >= 0) {
+        parts.push(`${formatElapsedMMSS(meta.elapsed_sec)} elapsed`);
+      }
+      sub.textContent = parts.length ? parts.join(" · ") : "Preparing encrypted vault…";
+    }
+  }
   el.classList.toggle("show", !!on);
   el.setAttribute("aria-hidden", on ? "false" : "true");
   ["#createVault", "#pickCreate", "#np1", "#np2", "#setupNext"].forEach((sel) => {
     const n = $(sel); if (n) n.disabled = !!on;
+  });
+}
+function updateVaultCreatingProgress(prog, fallback) {
+  if (!prog || typeof prog !== "object") return;
+  const fb = fallback && typeof fallback === "object" ? fallback : {};
+  showVaultCreating(true, "create", {
+    size_gb: prog.size_gb || fb.sizeGb || 0,
+    size_bytes: prog.size_bytes || ((fb.sizeGb || 0) * (1024 ** 3)),
+    written_bytes: prog.written_bytes,
+    fstype: prog.fstype || fb.fstype || "",
+    stage_label: prog.stage_label || fb.stageLabel || "Creating vault…",
+    percent: prog.percent,
+    elapsed_sec: prog.elapsed_sec,
   });
 }
 /** Harden vault passcode inputs so browsers do not offer to save the passcode. */
@@ -5278,6 +5844,10 @@ async function refreshStorage() {
   }
 }
 let vaultStickData = false;  // 0.6.1: user confirmed "store vault on this drive"
+/** Free GiB and filesystem info on the folder/drive last chosen for vault create (ISS-097/ISS-112). */
+let vaultTargetFreeGb = null;
+let vaultTargetFstype = "";
+let vaultTargetSparse = true;
 async function refreshDrivesLive() {
   try {
     const res = await control("vault_devices");
@@ -5291,6 +5861,7 @@ async function refreshDrivesLive() {
     const box = $("#drives");
     // 0.6.3: STICKLLM-DATA is first-class — one card only (no confirm gate / duplicate).
     const sd = res.stick_data;
+    if (sd && sd.free_gb != null && !vaultTargetFreeGb) vaultTargetFreeGb = Number(sd.free_gb);
     const sdHtml = "";
     const stickPaths = new Set();
     if (sd && sd.path) stickPaths.add(String(sd.path).replace(/\/+$/, ""));
@@ -5315,7 +5886,10 @@ async function refreshDrivesLive() {
           : `${d.free_gb} GiB free`)
         : (d.avail ? `${d.avail} free` : "");
       const warn = d.warn ? `<small class="muted">${esc(d.warn)}</small>` : "";
-      html += `<button class="drive" data-path="${esc(path)}" type="button">
+      const freeAttr = d.free_gb != null ? ` data-free-gb="${esc(d.free_gb)}"` : "";
+      const fsVal = d.fstype || d.fs || "";
+      const fsAttr = fsVal ? ` data-fstype="${esc(fsVal)}"` : "";
+      html += `<button class="drive" data-path="${esc(path)}"${freeAttr}${fsAttr} type="button">
         <div class="dh"><b>${esc(label)}</b></div>
         <small class="mono">${esc(path)}</small>
         <small>${esc(free)} · ${esc(isStick ? "STICKLLM-DATA" : (d.kind || d.fstype || d.fs || ""))}</small>
@@ -5349,6 +5923,15 @@ async function refreshDrivesLive() {
       vaultPickerMount = el.dataset.path;
       vaultBrowsePath = el.dataset.path;
       $("#vaultPath").value = el.dataset.path;
+      vaultTargetFstype = el.dataset.fstype || "";
+      vaultTargetSparse = !isNonSparseFstype(vaultTargetFstype);
+      if (el.dataset.freeGb != null && el.dataset.freeGb !== "") {
+        vaultTargetFreeGb = Number(el.dataset.freeGb);
+        applySuggestedVaultSize(vaultTargetFreeGb, VAULT_DEFAULT_GIB, {
+          fstype: vaultTargetFstype,
+          sparse: vaultTargetSparse,
+        });
+      }
       pickerPurpose = "vault";
       if ($("#fpTitle")) $("#fpTitle").textContent = "Choose folder / vault";
       openLivePicker(el.dataset.path);
@@ -5864,39 +6447,134 @@ $("#unlockForm").onsubmit = async (e) => {
   }
 };
 
-$("#createVault").onclick = () => {
+/** ISS-097 / VS1 + ISS-112 / VT2: 32 GiB on sparse FS; 4-8 GiB on exFAT (3 GiB max on FAT32); shrink to free − 1 GiB reserve. 0 = too small. */
+const VAULT_DEFAULT_GIB = 32;
+const VAULT_NONSPARSE_DEFAULT_GIB = 4;
+const VAULT_NONSPARSE_MAX_GIB = 8;
+const VAULT_FAT32_MAX_GIB = 3;
+const VAULT_RESERVE_GIB = 1;
+const VAULT_MIN_GIB = 1;
+const NONSPARSE_FSTYPES = new Set(["exfat", "vfat", "msdos", "fat", "fat32", "fuse.exfat", "fuse.vfat"]);
+const FAT32_FSTYPES = new Set(["vfat", "msdos", "fat", "fat32", "fuse.vfat"]);
+function isNonSparseFstype(fstype) {
+  return NONSPARSE_FSTYPES.has(String(fstype || "").trim().toLowerCase());
+}
+function isFat32Fstype(fstype) {
+  return FAT32_FSTYPES.has(String(fstype || "").trim().toLowerCase());
+}
+function formatFsLabel(fstype) {
+  const f = String(fstype || "").trim().toLowerCase();
+  if (f === "exfat" || f === "fuse.exfat") return "exFAT";
+  if (FAT32_FSTYPES.has(f)) return "FAT32";
+  return f ? f.toUpperCase() : "";
+}
+function suggestVaultSizeGiB(freeGb, want = VAULT_DEFAULT_GIB, opts = null) {
+  const free = Number(freeGb);
+  let wantN = Math.max(VAULT_MIN_GIB, Math.floor(Number(want) || VAULT_DEFAULT_GIB));
+  if (opts && typeof opts === "object") {
+    const ft = String(opts.fstype || "").trim().toLowerCase();
+    const nonSparse = opts.sparse === false || isNonSparseFstype(ft);
+    if (isFat32Fstype(ft)) {
+      wantN = Math.min(wantN, VAULT_FAT32_MAX_GIB);
+    } else if (nonSparse && !opts.explicit) {
+      wantN = Math.min(wantN, VAULT_NONSPARSE_DEFAULT_GIB);
+    } else if (nonSparse && opts.explicit) {
+      wantN = Math.min(wantN, VAULT_NONSPARSE_MAX_GIB);
+    }
+  }
+  if (!(free > 0)) return wantN;
+  const max = Math.floor(free - VAULT_RESERVE_GIB);
+  if (max < VAULT_MIN_GIB) return 0;
+  return Math.min(wantN, max);
+}
+function applySuggestedVaultSize(freeGb, want, opts = null) {
+  const el = $("#vaultSize");
+  const n = suggestVaultSizeGiB(freeGb, want != null ? want : (el && el.value) || VAULT_DEFAULT_GIB, opts);
+  if (el && n > 0) el.value = String(n);
+  return n;
+}
+
+$("#createVault").onclick = async () => {
   let path = ($("#vaultPath").value || "").trim().replace(/\/+$/, "");
   if (path === "/mnt/stickllm-data") { path = "/mnt/stickllm-data/vault"; $("#vaultPath").value = path; }
   // 0.6.2 hotfix: DATA is first-class — no extra "Store vault on this drive" step.
   if (path === "/mnt/stickllm-data" || path.startsWith("/mnt/stickllm-data/")) vaultStickData = true;
-  const size = String($("#vaultSize").value || "32");
-  const p1 = $("#np1").value, p2 = $("#np2").value;
   if (!path) return toast("Choose a folder first");
+  // ISS-112: detect target filesystem before creating the vault.
+  let fsType = vaultTargetFstype || "";
+  let fsSparse = vaultTargetSparse;
+  let freeHint = Number(vaultTargetFreeGb);
+  try {
+    const fi = await control("vault_fs_info", { path });
+    if (fi && fi.ok) {
+      if (fi.fstype) fsType = fi.fstype;
+      if (typeof fi.sparse === "boolean") fsSparse = fi.sparse;
+      if (fi.free_gb != null) freeHint = Number(fi.free_gb);
+    }
+  } catch (_) {}
+  const nonSparse = fsSparse === false || isNonSparseFstype(fsType);
+  let want = Number($("#vaultSize").value || VAULT_DEFAULT_GIB) || VAULT_DEFAULT_GIB;
+  const explicitSmall = nonSparse && want >= VAULT_MIN_GIB && want <= VAULT_NONSPARSE_MAX_GIB;
+  const fsOpts = { fstype: fsType, sparse: !nonSparse, explicit: explicitSmall };
+  const sizeN = suggestVaultSizeGiB(Number.isFinite(freeHint) ? freeHint : NaN, want, fsOpts);
+  if (sizeN === 0) {
+    return toast("Not enough free space for a usable vault (need at least ~2 GiB free). Free space or pick another drive.");
+  }
+  if (sizeN !== want) {
+    applySuggestedVaultSize(Number.isFinite(freeHint) ? freeHint : NaN, sizeN, { ...fsOpts, explicit: true });
+  }
+  const size = String(sizeN);
+  const p1 = $("#np1").value, p2 = $("#np2").value;
   if (p1.length < 8) return toast("Passcode must be at least 8 characters");
   if (p1 !== p2) return toast("Passcodes don't match");
+  const fsLabel = formatFsLabel(fsType);
+  const fsNote = nonSparse
+    ? ` Target filesystem is ${fsLabel || "non-sparse"} (allocates ${size} GiB up front; models live outside the vault).`
+    : (sizeN < VAULT_DEFAULT_GIB ? ` Uses ${size} GiB to leave free-space reserve.` : "");
   confirmBox({
     title: "Create vault?",
-    text: `Creates a ${size} GiB encrypted file in ${path}. Never formats your drive.`,
+    text: `Creates a ${size} GiB encrypted file in ${path}. Never formats your drive.${fsNote}`,
     ok: "Create vault", check: "I understand this creates an encrypted vault file (never formats the drive).",
     cb: async () => {
+      let createDone = false;
+      const pollProg = (async () => {
+        for (let i = 0; i < 900 && !createDone; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          if (createDone) break;
+          try {
+            const st = await control("setup_status");
+            if (st && st.vault_setup_progress && st.vault_setup_progress.active) {
+              updateVaultCreatingProgress(st.vault_setup_progress, { sizeGb: sizeN, fstype: fsType });
+            }
+          } catch (_) {}
+        }
+      })();
       try {
-        showVaultCreating(true, "create");
+        showVaultCreating(true, "create", {
+          sizeGb: sizeN, fstype: fsType, stageLabel: "Starting vault creation…", percent: 2, elapsed_sec: 0,
+        });
         const onStickData = path === "/mnt/stickllm-data" || path.startsWith("/mnt/stickllm-data/");
+        // ISS-097: do not send space_confirm SPACE-OK — backend shrinks or refuses.
         const res = await control("vault_setup", {
           path, size_gb: size, confirm: "CREATE-VAULT",
-          recovery_confirm: "SHOW-ONCE", passcode: p1, passcode2: p2, space_confirm: "SPACE-OK",
+          recovery_confirm: "SHOW-ONCE", passcode: p1, passcode2: p2,
           ...(onStickData ? { stick_data_confirm: "STICK-DATA" } : {}),
         });
+        createDone = true;
         $("#np1").value = $("#np2").value = "";
         showVaultCreating(false);
         if (!res.ok) { const er = new Error(res.error || res.stderr || "setup failed"); er.title = "Could not create vault"; throw er; }
         // 0.6.7: enter vault mode immediately (backend already unlocked), then recovery.
-        toast("Vault created");
+        if (res.size_shrunk && res.size_gb) {
+          toast(`Vault created (${res.size_gb} GiB)`);
+        } else {
+          toast("Vault created");
+        }
         await enterVaultModeNow();
         await refreshStorage();
         await showRecoveryPhraseOnce(res.recovery_phrase || "");
         $("#np1").value = $("#np2").value = "";
-      } catch (e) { showVaultCreating(false); showError(e); }
+      } catch (e) { createDone = true; showVaultCreating(false); showError(e); }
     },
   });
 };
@@ -5933,7 +6611,7 @@ $("#wipeBtn").onclick = () => {
 };
 
 /** Label a vault blob path for the Delete vault picker (SSD / USB DATA / …). */
-function vaultDeleteLabel(blob, root, source) {
+function vaultDeleteLabel(blob, root, source, luks) {
   const p = String(blob || root || "");
   let kind = "Vault";
   if (/\/mnt\/stickllm-data(\/|$)/.test(p) || source === "usb_data_pointer") kind = "USB DATA";
@@ -5941,7 +6619,16 @@ function vaultDeleteLabel(blob, root, source) {
   else if (/\/mnt\/stickllm-settings(\/|$)/.test(p) || source === "usb_settings") kind = "USB settings hint";
   else if (source) kind = String(source).replace(/_/g, " ");
   const short = p.length > 64 ? "…" + p.slice(-60) : p;
-  return kind + " — " + (short || "(unknown path)");
+  const damaged = (luks === false) ? " (damaged header)" : "";
+  return kind + " — " + (short || "(unknown path)") + damaged;
+}
+
+function deleteVaultSelectedLuks() {
+  const sel = $("#deleteVaultSelect");
+  if (!sel || !sel.selectedOptions || !sel.selectedOptions[0]) return true;
+  const v = sel.selectedOptions[0].dataset?.luks;
+  if (v === "0" || v === "false") return false;
+  return true;
 }
 
 function syncDeleteVaultBtn() {
@@ -5950,7 +6637,9 @@ function syncDeleteVaultBtn() {
   const sel = $("#deleteVaultSelect");
   const conf = ($("#deleteVaultConfirm")?.value || "").trim();
   const pass = ($("#deleteVaultPass")?.value || "");
-  btn.disabled = !(sel && sel.value && pass.length >= 1 && conf === "DELETE_VAULT");
+  // ISS-096: damaged/non-LUKS blob → DELETE_VAULT alone (no passcode).
+  const needPass = deleteVaultSelectedLuks();
+  btn.disabled = !(sel && sel.value && conf === "DELETE_VAULT" && (!needPass || pass.length >= 1));
 }
 
 async function refreshDeleteVaultList() {
@@ -5961,24 +6650,36 @@ async function refreshDeleteVaultList() {
   syncDeleteVaultBtn();
   const opts = [];
   const seen = new Set();
-  const add = (blob, root, source) => {
+  const add = (blob, root, source, luks) => {
     const b = String(blob || "").trim();
     if (!b || seen.has(b)) return;
     seen.add(b);
-    opts.push({ blob: b, root: root || "", source: source || "" });
+    opts.push({
+      blob: b,
+      root: root || "",
+      source: source || "",
+      luks: luks !== false,
+    });
   };
   try {
     const st = await control("vault_status");
-    if (st && st.blob) add(st.blob, st.root || "", "active");
+    if (st && st.blob) add(st.blob, st.root || "", "active", true);
   } catch (_) {}
   try {
     const res = await control("vault_find");
     const list = Array.isArray(res.candidates) ? res.candidates
       : (Array.isArray(res.hits) ? res.hits : []);
     for (const c of list) {
-      add(c.blob || c.path, c.root || "", c.source || c.note || "");
+      add(c.blob || c.path, c.root || "", c.source || c.note || "", c.luks !== false);
     }
-    if (res.best) add(res.best.blob || res.best.path, res.best.root || "", res.best.source || "best");
+    if (res.best) {
+      add(
+        res.best.blob || res.best.path,
+        res.best.root || "",
+        res.best.source || "best",
+        res.best.luks !== false,
+      );
+    }
   } catch (_) {}
   if (!opts.length) {
     sel.innerHTML = '<option value="">No vault file found</option>';
@@ -5986,7 +6687,7 @@ async function refreshDeleteVaultList() {
     return;
   }
   sel.innerHTML = opts.map((o) =>
-    `<option value="${esc(o.blob)}">${esc(vaultDeleteLabel(o.blob, o.root, o.source))}</option>`
+    `<option value="${esc(o.blob)}" data-luks="${o.luks ? "1" : "0"}">${esc(vaultDeleteLabel(o.blob, o.root, o.source, o.luks))}</option>`
   ).join("");
   if (prev && seen.has(prev)) sel.value = prev;
   syncDeleteVaultBtn();
@@ -6000,7 +6701,8 @@ async function deleteVaultAction() {
   if (msg) { msg.hidden = true; msg.textContent = ""; }
   if (!blob) { toast("Select a vault location"); return; }
   if (conf !== "DELETE_VAULT") { toast("Type DELETE_VAULT to confirm"); return; }
-  if (!pass) { toast("Vault passcode required"); return; }
+  const needPass = deleteVaultSelectedLuks();
+  if (needPass && !pass) { toast("Vault passcode required"); return; }
   const btn = $("#deleteVaultBtn");
   if (btn) btn.disabled = true;
   // Reuse lock teardown: blank A0 embeds before control stops the agent + LUKS.
@@ -7129,6 +7831,7 @@ function renderExpDownload(d) {
   }
   if ($("#expDlMeta")) $("#expDlMeta").textContent = meta;
 }
+let expLlamaChecked = false;
 function expDownloadActive(d) {
   const s = d && d.state;
   return s === "downloading" || s === "starting" || s === "verifying" || !!(d && d.running);
@@ -7148,7 +7851,9 @@ function startExpDlPoll() {
       renderExpDownload(d);
       const st = String(d.state || "");
       if (st === "done" && lastState && lastState !== "done") {
-        toast((d.note || ("Downloaded " + (d.name || d.engine || "engine"))) + " — not set as default");
+        toast(d.engine === "llama.cpp"
+          ? (d.note || "llama.cpp updated")
+          : ((d.note || ("Downloaded " + (d.name || d.engine || "engine"))) + " — not set as default"));
         stopExpDlPoll();
         refreshExperimental().catch(() => {});
         return;
@@ -7276,21 +7981,24 @@ function paintExperimental(j) {
         const where = installed && o.tag
           ? ` · tag ${esc(o.tag)}${o.bytes ? " · " + esc(fmtBytes(o.bytes)) : ""}`
           : "";
-        let actions = "";
-        if (o.blocked) {
-          actions = `<button class="btn sm" type="button" disabled>Download…</button>`;
-        } else if (installed) {
-          const setTitle = setDefaultWired
-            ? "Set as StickLLM default engine (chat / health / Agent Zero on :8080)"
-            : "Set default unavailable";
-          const isDef = !!(o.default || o.active);
-          actions = `<button class="btn sm" type="button" data-exp-engine="${esc(o.engine)}" data-exp-bus="${esc(o.card_bus || "")}" data-exp-redownload="1"${dlBusy ? " disabled" : ""}>Re-download…</button>`
-            + (isDef
-              ? `<button class="btn sm" type="button" disabled>Default</button>`
-              : `<button class="btn sm primary" type="button" data-exp-set-default="${esc(o.engine)}" title="${esc(setTitle)}"${setDefaultWired ? "" : " disabled"}>Set default</button>`);
-        } else {
-          actions = `<button class="btn sm" type="button" data-exp-engine="${esc(o.engine)}" data-exp-bus="${esc(o.card_bus || "")}"${dlBusy ? " disabled" : ""}>Download…</button>`;
-        }
+        const setTitle = setDefaultWired
+          ? "Set as StickLLM default engine (chat / health / Agent Zero on :8080)"
+          : "Set default unavailable";
+        const isDef = !!(o.default || o.active);
+        const engId = esc(o.engine);
+        const bus = esc(o.card_bus || "");
+        const dlLabel = installed ? "Download" : "Download";
+        const dlBtn = o.blocked
+          ? `<button class="btn sm" type="button" disabled>Download</button>`
+          : `<button class="btn sm" type="button" data-exp-engine="${engId}" data-exp-bus="${bus}"${installed ? ' data-exp-redownload="1"' : ""}${dlBusy ? " disabled" : ""}>${dlLabel}</button>`;
+        const setBtn = !installed
+          ? `<button class="btn sm" type="button" disabled title="Download this engine first">Set default</button>`
+          : (isDef
+            ? `<button class="btn sm" type="button" disabled>Default</button>`
+            : `<button class="btn sm primary" type="button" data-exp-set-default="${engId}" title="${esc(setTitle)}"${setDefaultWired ? "" : " disabled"}>Set default</button>`);
+        const updBtn = `<button class="btn sm" type="button" data-exp-update="${engId}" title="Check GitHub for a newer release and download it"${installed && !dlBusy ? "" : " disabled"}>Update</button>`;
+        const delBtn = `<button class="btn sm danger" type="button" data-exp-delete="${engId}" title="Delete this engine from disk"${installed ? "" : " disabled"}>Delete</button>`;
+        const actions = `<div class="expEngActions">${dlBtn}${setBtn}${updBtn}${delBtn}</div>`;
         return `<div class="row"><div>${title}<small>${esc(o.card_label || "")}${where} — ${blocked}</small></div><div class="rowActions">${actions}</div></div>`;
       }).join("");
       eng.querySelectorAll("[data-exp-engine]").forEach((b) => {
@@ -7323,7 +8031,9 @@ function paintExperimental(j) {
             "Set default — " + engId,
             engId === "ninfer-all"
               ? "Continue switches StickLLM chat, health, and Agent Zero onto NInfer on :8080. Then open Models, download a compatible NInfer model into the StickLLM models folder, and Load it — nothing auto-downloads a single default weight. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
-              : "Continue switches StickLLM chat, health, and Agent Zero off llama.cpp onto this Experimental engine on :8080. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
+              : engId === "strata"
+                ? "Continue switches StickLLM chat, health, and Agent Zero onto Strata on :8080. Open Models to download and Load a Strata model (Inkling-2-Mini, Ornith, Qwen3.6, …). You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
+                : "Continue switches StickLLM chat, health, and Agent Zero off llama.cpp onto this Experimental engine on :8080. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
           );
           if (!ok) return;
           try {
@@ -7336,12 +8046,155 @@ function paintExperimental(j) {
             }
             toast((r && (r.note || r.hint)) || ("Default engine: " + engId), { ms: 25000 });
             await refreshExperimental();
-            if (engId === "ninfer-all") refreshModels().catch(() => {});
+            if (engId === "ninfer-all" || engId === "strata") refreshModels().catch(() => {});
           } catch (e) {
             toast(plainError(e.message || String(e)) || (e.message || String(e)));
           }
         };
       });
+      eng.querySelectorAll("[data-exp-update]").forEach((b) => {
+        b.onclick = async () => {
+          const engId = b.dataset.expUpdate || "";
+          b.disabled = true;
+          const prev = b.textContent;
+          b.textContent = "Checking…";
+          try {
+            const r = await control("experimental_engine_update", { engine: engId });
+            if (r && r.ok === false) {
+              throw new Error(r.error || r.hint || "Update failed");
+            }
+            if (r && r.up_to_date) {
+              toast((r.note) || (engId + " is already the latest version"), { ms: 12000 });
+              b.disabled = false;
+              b.textContent = prev;
+              return;
+            }
+            renderExpDownload((r && r.download) || { state: "starting", name: engId, percent: 0 });
+            startExpDlPoll();
+            toast((r && r.note) || ("Updating " + engId), { ms: 14000 });
+            await refreshExperimental();
+          } catch (e) {
+            b.disabled = false;
+            b.textContent = prev;
+            toast(plainError(e.message || String(e)) || (e.message || String(e)));
+          }
+        };
+      });
+      eng.querySelectorAll("[data-exp-delete]").forEach((b) => {
+        b.onclick = () => {
+          const engId = b.dataset.expDelete || "";
+          confirmBox({
+            title: "Delete " + engId + "?",
+            text: "This removes the engine install from disk. If it is the active engine, StickLLM switches back to llama.cpp. Models you already downloaded stay in the models folder.",
+            extra: "Type DELETE_ENGINE to confirm. This cannot be undone.",
+            typeWord: "DELETE_ENGINE",
+            ok: "Delete engine",
+            cb: async () => {
+              try {
+                const r = await control("experimental_engine_delete", {
+                  engine: engId,
+                  confirm: "DELETE_ENGINE",
+                });
+                if (r && r.ok === false) {
+                  throw new Error(r.error || r.hint || "Delete failed");
+                }
+                toast((r && r.note) || ("Deleted " + engId), { ms: 14000 });
+                await refreshExperimental();
+                refreshModels().catch(() => {});
+              } catch (e) {
+                toast(plainError(e.message || String(e)) || (e.message || String(e)));
+              }
+            },
+          });
+        };
+      });
+    }
+    const lc = (j && j.llama_cpp) || null;
+    if (lc) {
+      const lcRow = document.createElement("div");
+      lcRow.className = "row";
+      lcRow.id = "expLlamaRow";
+      const upd = lc.source === "experimental";
+      const ver = (lc.tag || "?") + (lc.commit ? " (" + lc.commit + ")" : "");
+      const pub = lc.published ? " · published " + lc.published : "";
+      const src = upd ? "updated build" : "baked in ISO";
+      const prev = upd && lc.previous ? " · previous " + lc.previous : "";
+      const latest = lc.latest
+        ? (lc.update_available
+          ? " · latest " + lc.latest + (lc.latest_published ? " (" + lc.latest_published + ")" : "") + " available"
+          : " · latest " + lc.latest + " — up to date")
+        : " · latest unknown (Update checks GitHub)";
+      const lcDefault = !!(lc.default || lc.active);
+      const lcTitle = `<b>llama.cpp</b> <span class="pill ok">Installed</span>${lcDefault ? ' <span class="pill ok">Default</span>' : ""}`;
+      const lcSetBtn = lcDefault
+        ? `<button class="btn sm" type="button" disabled>Default</button>`
+        : `<button class="btn sm primary" type="button" data-exp-llama-default="1"${setDefaultWired ? "" : " disabled"} title="Switch chat / health / Agent Zero back to llama.cpp on :8080">Set default</button>`;
+      const lcUpdBtn = `<button class="btn sm${lc.update_available ? " primary" : ""}" type="button" data-exp-llama-update="1" title="Download the latest llama.cpp Linux release, verify it, and restart llama-server"${dlBusy ? " disabled" : ""}>Update</button>`;
+      lcRow.innerHTML = `<div>${lcTitle}<small>version <span class="mono">${esc(ver)}</span>${esc(pub)} — ${esc(src)}${esc(prev)}${esc(latest)}</small></div><div class="rowActions"><div class="expEngActions">${lcUpdBtn}${lcSetBtn}</div></div>`;
+      const stale = $("#expLlamaRow");
+      if (stale) stale.remove();
+      eng.insertBefore(lcRow, eng.firstChild);
+      const lcUpd = lcRow.querySelector("[data-exp-llama-update]");
+      if (lcUpd) {
+        lcUpd.onclick = async () => {
+          const ok = await expConfirm(
+            "Update llama.cpp",
+            "Continue checks GitHub for the newest llama.cpp Linux release, downloads it (SHA-256 verified when published), probes llama-server --version, and only then switches StickLLM to it. The CPU fallback is refreshed too when the release has one. If stickllm-llama is running it restarts and reloads the current model. The baked build stays on the ISO. Cancel leaves the stick unchanged."
+          );
+          if (!ok) return;
+          const prevLabel = lcUpd.textContent;
+          lcUpd.disabled = true;
+          lcUpd.textContent = "Checking…";
+          try {
+            const r = await control("experimental_engine_update", { engine: "llama.cpp", confirmed: true });
+            if (r && r.ok === false) throw new Error(r.error || r.hint || "Update failed");
+            if (r && r.llama_cpp && expState) expState.llama_cpp = r.llama_cpp;
+            if (r && r.up_to_date) {
+              toast(r.note || "llama.cpp is already the latest", { ms: 12000 });
+              lcUpd.disabled = false;
+              lcUpd.textContent = prevLabel;
+              await refreshExperimental();
+              return;
+            }
+            renderExpDownload((r && r.download) || { state: "starting", name: "llama.cpp", engine: "llama.cpp", percent: 0 });
+            startExpDlPoll();
+            toast((r && r.note) || "Updating llama.cpp", { ms: 14000 });
+            await refreshExperimental();
+          } catch (e) {
+            lcUpd.disabled = false;
+            lcUpd.textContent = prevLabel;
+            toast(plainError(e.message || String(e)) || (e.message || String(e)));
+          }
+        };
+      }
+      const lcDef = lcRow.querySelector("[data-exp-llama-default]");
+      if (lcDef) {
+        lcDef.onclick = async () => {
+          const ok = await expConfirm(
+            "Set default — llama.cpp",
+            "Continue stops the Experimental engine and makes llama.cpp the StickLLM default on :8080 (chat, health, Agent Zero). Cancel leaves the stick unchanged."
+          );
+          if (!ok) return;
+          try {
+            const r = await control("experimental_engine_set_default", { engine: "llama.cpp", confirmed: true });
+            if (r && r.ok === false) throw new Error(r.error || r.hint || "Set default failed");
+            toast((r && (r.note || r.hint)) || "Default engine: llama.cpp", { ms: 20000 });
+            await refreshExperimental();
+            refreshModels().catch(() => {});
+          } catch (e) {
+            toast(plainError(e.message || String(e)) || (e.message || String(e)));
+          }
+        };
+      }
+      if (!expLlamaChecked) {
+        expLlamaChecked = true;
+        control("experimental_llama_cpp_check").then((r) => {
+          if (r && r.ok && r.llama_cpp && expState) {
+            expState.llama_cpp = r.llama_cpp;
+            paintExperimental(expState);
+          }
+        }).catch(() => {});
+      }
     }
     const activeEng = (j && j.active_engine) || "llama.cpp";
     const restoreRow = $("#expRestoreLlama");
@@ -7420,7 +8273,7 @@ async function refreshNetwork() {
   const url = n.url || location.origin + "/";
   if ($("#netUrl")) $("#netUrl").textContent = url;
   if ($("#lanUrl2") && url) $("#lanUrl2").textContent = url;
-  const ethOk = !!(n.ethernet_ok || n.type === "Ethernet");
+  const ethOk = !!(n.ethernet_ok && (n.ip || n.ethernet_carrier));
   const parts = [];
   if (ethOk && (n.type === "Ethernet" || n.ethernet_ok)) {
     parts.push("Ethernet" + (n.iface || n.ethernet_iface ? " (" + (n.iface || n.ethernet_iface) + ")" : ""));
@@ -7679,6 +8532,18 @@ $("#wifiBtn").onclick = async () => {
     }
   } catch (e) { $("#wpass").value = ""; showError(e); }
 };
+["#ssid", "#wpass"].forEach((sel) => {
+  const n = $(sel);
+  if (!n || n.dataset.stickEnterWifi) return;
+  n.dataset.stickEnterWifi = "1";
+  n.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.repeat || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const btn = $("#wifiBtn");
+    if (btn && !btn.disabled) btn.click();
+  });
+});
 // 0.6.1: WiFi scan list (tap a network to fill the name).
 if ($("#wifiScan")) $("#wifiScan").onclick = async () => {
   const list = $("#wifiList");
@@ -7733,10 +8598,12 @@ function renderA0Drive(s) {
   const move = d.move || {};
   const busy = move.state === "running";
   const loc = d.location || "";
+  const spaceErr = String(d.ssd_space_error || "").trim();
   const msg = $("#a0DriveMsg") || $("#agentCatalogMsg") || $("#agentInstallMsg");
   if (msg) {
     if (busy) msg.textContent = move.message || "Copying Agent Zero…";
     else if (loc === "ssd") msg.textContent = "Agent Zero is on the host SSD (faster).";
+    else if (spaceErr && d.ssd_available) msg.textContent = spaceErr;
     else msg.textContent = "Agent Zero runs from the stick (preinstalled). Optionally move it to an SSD for speed.";
   }
   const bar = $("#a0MoveBar") || $("#agentMoveBar");
@@ -7750,6 +8617,7 @@ function renderA0Drive(s) {
   if (moveBtn) {
     moveBtn.disabled = busy || !d.can_move_to_ssd || loc === "ssd";
     moveBtn.hidden = loc === "ssd" && !busy;
+    moveBtn.title = (!d.can_move_to_ssd && spaceErr) ? spaceErr : "";
     moveBtn.textContent = busy && move.target === "ssd"
       ? ("Moving… " + (move.progress || 0) + "%")
       : "Move Agent Zero to SSD (faster)";
@@ -7777,7 +8645,12 @@ async function moveAgentDrive(target) {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) {
-      toast(j.message || "Could not move Agent Zero");
+      const errMsg = j.message || j.error || "Could not move Agent Zero";
+      const title = /free space|insufficient_ssd_space|no_free_space/i.test(String(errMsg) + String(j.error || ""))
+        ? "Not enough SSD space"
+        : "Could not move Agent Zero";
+      showError(errMsg, title);
+      toast(errMsg);
       for (const b of a0MoveButtons()) b.disabled = false;
       return;
     }
@@ -7793,7 +8666,7 @@ async function moveAgentDrive(target) {
         if (!mv || mv.state !== "running") {
           clearInterval(a0MovePoll); a0MovePoll = null;
           if (mv && mv.state === "done") toast(mv.message || "Done");
-          if (mv && mv.state === "error") toast(mv.message || "Copy failed");
+          if (mv && mv.state === "error") showError(mv.message || "Copy failed", "Could not move Agent Zero");
         }
       } catch (_) {}
     }, 1500);
@@ -7823,8 +8696,9 @@ async function ensureAgentZeroStarted() {
       cache: "no-store",
     }).then((r) => r.json());
     renderA0Drive(st);
-    // 0.6.7: never start while vault/settings are locked — clears stale "Open Agent Zero".
-    if (!st.vault_unlocked && !state.vaultOpen) {
+    // ISS-076: vault lock is ephemeral-only — still start A0. ISS-074: when
+    // vault is unlocked but settings are missing, do not pretend A0 is ready.
+    if (st.state === "settings_missing" || (st.vault_unlocked && st.settings_mounted === false)) {
       stickllmAutoStartA0 = false;
       return st;
     }
@@ -7920,7 +8794,20 @@ async function skipVaultSetupForNow(opts) {
 /** ISS-037: erase vault blob without passcode (setup recovery). */
 async function eraseVaultFromSetup(opts) {
   const reason = (opts && opts.reason) || "forgotten";
-  const path = (opts && (opts.path || opts.blob || opts.vaultPath)) || "";
+  let path = (opts && (opts.path || opts.blob || opts.vaultPath)) || "";
+  // ISS-096: present-locked / corrupt — resolve blob via find (includes non-LUKS).
+  const pathLooksEmpty = !path || path === "/" || path === "/stickllm-vault.img"
+    || path.endsWith("/") || path === "stickllm-vault.img";
+  if (pathLooksEmpty) {
+    try {
+      const found = await control("vault_find");
+      const best = found && (found.best || (found.candidates && found.candidates[0]));
+      if (best && (best.blob || best.path)) path = String(best.blob || best.path);
+    } catch (_) {}
+  }
+  if (path && !String(path).endsWith("stickllm-vault.img") && !String(path).endsWith(".img")) {
+    path = String(path).replace(/\/+$/, "") + "/stickllm-vault.img";
+  }
   showVaultCreating(true, "open");
   try {
     const t = $("#vaultBusyTitle");
@@ -8250,6 +9137,9 @@ async function openSetupWizard(opts) {
     pass2: "",
     ssid: "",
     wpass: "",
+    joinedSsid: "",
+    joinedPass: "",
+    secureSsids: {},
     vaultMode: "create", // or "unlock" when stickllm-vault.img already exists
     vaultDone: false,
     // Create must show recovery once; poll/rescue must not skip it.
@@ -8328,6 +9218,8 @@ async function openSetupWizard(opts) {
     if (!ssid) return { ok: true, skipped: true };
     const res = await control("wifi_connect", { ssid, password: password || "" });
     if (res && res.ok === false) throw new Error(res.error || res.message || "Wi‑Fi join failed");
+    wiz.joinedSsid = ssid;
+    wiz.joinedPass = password || "";
     return res || { ok: true };
   }
 
@@ -8344,6 +9236,7 @@ async function openSetupWizard(opts) {
       return;
     }
     nets.forEach((n) => {
+      wiz.secureSsids[n.ssid] = !!n.secure;
       const b = document.createElement("button");
       b.type = "button";
       b.setAttribute("role", "option");
@@ -8453,6 +9346,12 @@ async function openSetupWizard(opts) {
               true
             );
             toast(res.online ? "Online via Wi‑Fi" : "Wi‑Fi profile saved — waiting for uplink");
+            if (res.online && step === STEP_NET) {
+              setTimeout(() => {
+                const nb = $("#setupNext");
+                if (step === STEP_NET && nb && !nb.disabled) nb.click();
+              }, 600);
+            }
           } catch (e) {
             setStatus("", false);
             if (wiz.ethernetOk) {
@@ -8466,6 +9365,22 @@ async function openSetupWizard(opts) {
             if (joinBtn) joinBtn.disabled = false;
           }
         };
+        ["#wizSsid", "#wizWpass"].forEach((sel) => {
+          const n = $(sel);
+          if (!n) return;
+          n.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter" || e.shiftKey || e.repeat || e.isComposing) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (sel === "#wizSsid") {
+              const typed = ($("#wizSsid")?.value || "").trim();
+              const pw = $("#wizWpass");
+              if (typed && pw && !pw.value && wiz.secureSsids[typed]) { pw.focus(); return; }
+            }
+            const btn = $("#setupNext");
+            if (btn && !btn.disabled) btn.click();
+          });
+        });
       };
       (async () => {
         if (step !== STEP_NET) return;
@@ -8558,10 +9473,16 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
       fetch("/api/agent/status", { headers: token ? { Authorization: "Bearer " + token } : {} })
         .then((r) => r.json()).then((st) => {
           const d = st.drive || {};
-          if (wizMove) { wizMove.disabled = !d.can_move_to_ssd; wizMove.hidden = d.location === "ssd"; }
+          if (wizMove) {
+            wizMove.disabled = !d.can_move_to_ssd;
+            wizMove.hidden = d.location === "ssd";
+            wizMove.title = (!d.can_move_to_ssd && d.ssd_space_error) ? d.ssd_space_error : "";
+          }
           if (wizStick) wizStick.hidden = d.location !== "ssd";
           const box = $("#wizA0Drive");
           if (box) box.hidden = !d.ssd_available && d.location !== "ssd";
+          const note = box && box.querySelector("p.muted");
+          if (note && d.ssd_space_error && d.location !== "ssd") note.textContent = d.ssd_space_error;
         }).catch(() => {});
       body.querySelectorAll(".drive-pick[data-id]").forEach((b) => {
         b.onclick = () => {
@@ -8599,11 +9520,46 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
       $("#setupSkip").hidden = false;
       $("#setupSkip").textContent = "Skip for now";
       wiz.wrongPassCount = wiz.wrongPassCount || 0;
+      const drvFs = String((wiz.drive && wiz.drive.fstype) || "").trim().toLowerCase();
+      const drvNonSparse = (wiz.drive && wiz.drive.sparse === false) || isNonSparseFstype(drvFs);
+      const drvFat32 = isFat32Fstype(drvFs);
+      const drvFree = wiz.drive && wiz.drive.free_gb != null ? Number(wiz.drive.free_gb) : NaN;
+      if (wiz.vaultMode !== "unlock") {
+        if (wiz.vaultSizeDrivePath !== wiz.vaultPath) {
+          wiz.vaultSizeDrivePath = wiz.vaultPath;
+          wiz.vaultSizeGb = suggestVaultSizeGiB(drvFree, VAULT_DEFAULT_GIB, {
+            fstype: drvFs,
+            sparse: !drvNonSparse,
+          }) || (drvFat32 ? VAULT_FAT32_MAX_GIB : (drvNonSparse ? VAULT_NONSPARSE_DEFAULT_GIB : VAULT_DEFAULT_GIB));
+          wiz.vaultSizeExplicit = drvNonSparse;
+        }
+      }
+      const fsLabel = formatFsLabel(drvFs);
+      let sizeBoxHtml = "";
+      if (wiz.vaultMode !== "unlock" && drvNonSparse) {
+        const rawOpts = drvFat32 ? [2, 3] : [4, 8];
+        const maxAvail = Number.isFinite(drvFree) && drvFree > 0 ? Math.floor(drvFree - VAULT_RESERVE_GIB) : 999;
+        const validOpts = rawOpts.filter((g) => g <= maxAvail);
+        const opts = validOpts.length ? validOpts : (maxAvail >= 1 ? [maxAvail] : [rawOpts[0]]);
+        if (!opts.includes(wiz.vaultSizeGb)) wiz.vaultSizeGb = opts[0];
+        const btns = opts.map((g, idx) =>
+          `<button type="button" class="vault-size-opt${wiz.vaultSizeGb === g ? " selected" : ""}" data-wiz-size="${g}">${g} GiB${idx === 0 ? " (recommended)" : ""}</button>`
+        ).join("");
+        sizeBoxHtml = `<div class="vault-size-box" id="wizSizeWrap">
+  <div class="small"><b>Target filesystem:</b> ${esc(fsLabel || "non-sparse")} (allocates full size during creation)</div>
+  <div class="vault-size-opts">${btns}</div>
+  <div class="muted small">Choosing ${esc(String(opts[0]))}–${esc(String(opts[opts.length - 1]))} GiB creates much faster than 32 GiB on ${esc(fsLabel || "this drive")}. Models are stored outside the vault.</div>
+</div>`;
+      } else if (wiz.vaultMode !== "unlock" && fsLabel) {
+        const sparseSz = suggestVaultSizeGiB(drvFree, VAULT_DEFAULT_GIB, { fstype: drvFs, sparse: true });
+        sizeBoxHtml = `<p class="muted small" id="wizSizeWrap">Target filesystem: <b>${esc(fsLabel)}</b> · ${esc(String(sparseSz || VAULT_DEFAULT_GIB))} GiB sparse encrypted vault (models stay outside the vault).</p>`;
+      }
       body.innerHTML = `
 <form autocomplete="off" onsubmit="return false">
 <p>${wiz.vaultMode === "unlock"
   ? "A vault file already exists at this path. Enter the passcode to unlock it."
   : "Encrypt chats and settings. Models can live beside the vault on the same drive."}</p>
+${sizeBoxHtml}
 <label class="field"><span>Passcode (8+ characters)</span><input id="wizP1" type="text" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly></label>
 <label class="field" ${wiz.vaultMode === "unlock" ? "hidden" : ""}><span>Confirm passcode</span><input id="wizP2" type="text" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly></label>
 ${wiz.vaultMode === "unlock" ? '<p class="muted small"><a href="#" id="wizForgotPass">Forgot password?</a></p>' : ""}
@@ -8618,6 +9574,34 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
       if ($("#wizP2")) $("#wizP2").value = wiz.pass2;
       hardenVaultPassFields($("#wizP1"), $("#wizP2"));
       wireVaultPassEnterToSetupNext(body);
+      $$("#wizSizeWrap [data-wiz-size]").forEach((btn) => {
+        btn.onclick = () => {
+          const g = Number(btn.dataset.wizSize);
+          if (g >= VAULT_MIN_GIB) {
+            wiz.vaultSizeGb = g;
+            wiz.vaultSizeExplicit = true;
+            $$("#wizSizeWrap [data-wiz-size]").forEach((b) => b.classList.toggle("selected", b === btn));
+          }
+        };
+      });
+      // Detect target filesystem before create if storage_targets didn't carry it.
+      if (wiz.vaultMode !== "unlock" && wiz.vaultPath && !drvFs) {
+        const probePath = wiz.vaultPath;
+        const paintStep = step;
+        control("vault_fs_info", { path: probePath }).then((fi) => {
+          if (!fi || !fi.ok || !fi.fstype) return;
+          if (!setupWizardShowing() || step !== paintStep || wiz.vaultPath !== probePath) return;
+          wiz.drive = Object.assign({}, wiz.drive || {}, {
+            fstype: fi.fstype,
+            sparse: fi.sparse,
+            free_gb: fi.free_gb != null ? fi.free_gb : (wiz.drive && wiz.drive.free_gb),
+          });
+          wiz.vaultSizeDrivePath = "";
+          wiz.pass1 = $("#wizP1")?.value || wiz.pass1;
+          wiz.pass2 = $("#wizP2")?.value || wiz.pass2;
+          render();
+        }).catch(() => {});
+      }
       const changeDrive = $("#wizChangeDrive");
       if (changeDrive) changeDrive.onclick = async () => {
         try { await refreshWizardStorage(wiz.drive && wiz.drive.path); } catch (_) {}
@@ -8775,7 +9759,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
               const res = await control("model_activate", {
                 id: m.id,
                 ctx_size: +($("#ctx")?.value || 32768),
-                kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "f16",
+                kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "q8_0",
               });
               loadActivateSettled = true;
               if (res && res.ok === false && res.error) throw new Error(res.error);
@@ -8812,7 +9796,9 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
         const ethOk = !!(wiz.ethernetOk || nNow.ethernet_ok
           || (nNow.type === "Ethernet" && (nNow.ip || nNow.ethernet_carrier)));
         wiz.ethernetOk = ethOk;
-        if (wiz.ssid) {
+        if (wiz.ssid && wiz.ssid === wiz.joinedSsid && wiz.wpass === wiz.joinedPass) {
+          toast("Wi‑Fi already joined");
+        } else if (wiz.ssid) {
           try {
             const res = await joinWifi(wiz.ssid, wiz.wpass);
             toast(res.online ? "Online via Wi‑Fi" : "Wi‑Fi profile saved");
@@ -8923,33 +9909,80 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
               render();
               return;
             } else {
-              // Long create on USB: poll ONLY for unlocked (never for bare blob).
-              // Treating blob-exists as done flipped UI back to Vault passcode mid-create.
+              // ISS-112 / VT2: detect target FS before create, pick 4-8 GiB on exFAT
+              // (3 GiB max on FAT32, 32 GiB on sparse FS), and poll live stage + progress
+              // across the full 1800s backend timeout while keeping kiosk responsive.
+              let fsType = String((wiz.drive && wiz.drive.fstype) || "").trim().toLowerCase();
+              let fsSparse = wiz.drive && typeof wiz.drive.sparse === "boolean" ? wiz.drive.sparse : !isNonSparseFstype(fsType);
+              let freeGb = wiz.drive && wiz.drive.free_gb != null ? Number(wiz.drive.free_gb) : NaN;
+              if (!fsType) {
+                try {
+                  const fi = await control("vault_fs_info", { path });
+                  if (fi && fi.ok) {
+                    if (fi.fstype) fsType = String(fi.fstype).trim().toLowerCase();
+                    if (typeof fi.sparse === "boolean") fsSparse = fi.sparse;
+                    if (fi.free_gb != null) freeGb = Number(fi.free_gb);
+                  }
+                } catch (_) {}
+              }
+              const nonSparse = fsSparse === false || isNonSparseFstype(fsType);
+              const wantGb = nonSparse && wiz.vaultSizeGb ? Number(wiz.vaultSizeGb) : VAULT_DEFAULT_GIB;
+              const sizeN = suggestVaultSizeGiB(freeGb, wantGb, {
+                fstype: fsType,
+                sparse: !nonSparse,
+                explicit: !!(nonSparse && wiz.vaultSizeExplicit),
+              });
+              if (sizeN === 0) {
+                showVaultCreating(false);
+                wiz.createInFlight = false;
+                vaultStepBusy = false;
+                $("#setupNext").disabled = false;
+                showErr("Not enough free space for a usable vault on this drive (need at least ~2 GiB free). Free space or pick another drive.");
+                return;
+              }
+              showVaultCreating(true, "create", {
+                sizeGb: sizeN,
+                fstype: fsType,
+                stageLabel: "Starting vault creation…",
+                percent: 2,
+                elapsed_sec: 0,
+              });
               wiz.needsRecoveryPhrase = true;
               wiz.createInFlight = true;
               let createSettled = false;
               const pollUnlocked = (async () => {
-                for (let i = 0; i < 120 && !createSettled; i++) {
-                  await new Promise((r) => setTimeout(r, 2500));
+                for (let i = 0; i < 900 && !createSettled; i++) {
+                  await new Promise((r) => setTimeout(r, 2000));
                   if (createSettled) return null;
                   try {
                     const st = await refreshSetupState(true);
+                    const prog = st && st.vault_setup_progress;
+                    if (prog && prog.active) {
+                      updateVaultCreatingProgress(prog, { sizeGb: sizeN, fstype: fsType });
+                    }
                     if (st.vault_unlocked || state.vaultOpen) return { unlocked: true, st };
+                    if (prog && prog.stage === "error" && !prog.active && prog.error) {
+                      return { failed: true, error: prog.error };
+                    }
                   } catch (_) {}
                 }
                 return null;
               })();
               const setupP = control("vault_setup", {
-                path, size_gb: "32", confirm: "CREATE-VAULT",
+                path, size_gb: String(sizeN), confirm: "CREATE-VAULT",
                 recovery_confirm: "SHOW-ONCE", passcode: wiz.pass1, passcode2: wiz.pass2,
-                space_confirm: "SPACE-OK",
                 ...(onStick ? { stick_data_confirm: "STICK-DATA" } : {}),
               }).then((r) => ({ kind: "setup", r }));
               const raced = await Promise.race([
                 setupP,
-                pollUnlocked.then((r) => (r ? { kind: "poll", r } : new Promise(() => {}))),
+                pollUnlocked.then((r) => (r ? { kind: r.failed ? "poll_error" : "poll", r } : new Promise(() => {}))),
               ]);
               createSettled = true;
+              if (raced.kind === "poll_error") {
+                showVaultCreating(false);
+                wiz.createInFlight = false;
+                throw new Error(raced.r.error || "Vault creation failed");
+              }
               if (raced.kind === "poll") {
                 // Vault is open — still prefer recovery_phrase from the create RPC.
                 let phrase = wiz.recoveryPhrase || "";
@@ -9038,6 +10071,8 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
                 showErr(msg + " — Use Forgot password? or Delete vault and start fresh.");
                 return;
               }
+              wiz.needsRecoveryPhrase = false;
+              wiz.createInFlight = false;
               throw e2;
             }
           } finally {
@@ -9139,7 +10174,10 @@ async function refreshStatus() {
     // with a stale "vault" session mode shows Ephemeral).
     if (j.session_mode && vaultFresh()) {
       const vOpen = j.vault ? vaultIsOpen(j.vault) : state.vaultOpen;
-      applyModeUi(j.session_mode === "vault" && vOpen ? "vault" : "ephemeral");
+      const sm = String(j.session_mode || "").toLowerCase();
+      if (sm === "public") applyModeUi("public");
+      else if (sm === "vault" && vOpen) applyModeUi("vault");
+      else applyModeUi("ephemeral");
     }
     const modelPath = String(j.connect?.model_path || "").trim();
     const named = friendlyModelLabel(j.connect?.model, modelPath);
@@ -9150,12 +10188,25 @@ async function refreshStatus() {
       renderAttach();
       syncAttach();
     }
+    if (j.llama_service && j.llama_service.engine) {
+      state.activeEngine = String(j.llama_service.engine);
+    }
+    const strataSt = state.activeEngine === "strata" ? String(j.llama?.status || "") : "";
     const backend = String(j.backend || j.connect?.backend || "").toUpperCase() || "—";
     if (loadingModelId && !j.llama_ok) loadSawNotOk = true;
     if (loadingModelId) {
       const label = requestedLoadName();
       if ($("#runName")) $("#runName").textContent = label;
-      if (loadFinishedWrong(j)) {
+      if (strataSt === "error") {
+        const errTxt = String(j.llama?.error || "Strata load failed");
+        stopLoadPoll();
+        loadingModelId = null;
+        loadingModelName = "";
+        loadingModelPath = "";
+        loadMismatchText = errTxt;
+        setChipLoad(true, 0, label, errTxt, true);
+        if ($("#popModel")) $("#popModel").textContent = errTxt;
+      } else if (loadFinishedWrong(j)) {
         showLoadMismatch(runningModelLabel(j));
       } else if (loadFinishedOk(j)) {
         finishLoadSuccess(label);
@@ -9201,11 +10252,36 @@ async function refreshStatus() {
       } else {
         setChipLoad(false, 100, readyName);
       }
+    } else if (strataSt === "loading") {
+      const sLabel = String(j.llama?.model || named || "Strata model");
+      const sCap = String(j.llama?.caption || `Loading ${sLabel}…`);
+      setChipLoad(true, Math.max(5, shownLoadPct()), sLabel, sCap, false);
+      if (!loadPollTimer) startLoadPoll();
+    } else if (strataSt === "error") {
+      stopLoadPoll();
+      const sErr = String(j.llama?.error || "Strata load failed");
+      $("#chipModel").textContent = "Load failed";
+      setChipLoad(true, 0, "", sErr, true);
+    } else if (strataSt === "no_model") {
+      stopLoadPoll();
+      if (downloadStillGoing(j)) {
+        const d = j.download || {};
+        const q = (j.download_queue || []).find((x) => x.state === "active");
+        const dlName = d.name || q?.name || d.id || q?.id || "Strata model";
+        const pct = Number(d.percent ?? q?.percent);
+        $("#chipModel").textContent = Number.isFinite(pct)
+          ? `downloading ${dlName} ${Math.round(pct)}%`
+          : `downloading ${dlName}`;
+        setChipLoad(false, 0, null);
+      } else {
+        $("#chipModel").textContent = "none";
+        setChipLoad(false, 0, null);
+      }
     } else if (
       named && named !== "none" && llamaUnitBusy(j)
-      // NInfer default must not paint parked GGUF (Qwen2.5) as "loading …"
-      // while exp-engine activates or a .ninfer download runs (ISS-065).
+      // NInfer / Strata default must not paint parked GGUF as "loading …" (ISS-065 / ISS-092).
       && state.activeEngine !== "ninfer-all"
+      && state.activeEngine !== "strata"
       && !/\.gguf$/i.test(String(modelPath || ""))
     ) {
       // Reload while this unit is actually starting. A saved model name is not a load.
@@ -9270,6 +10346,15 @@ async function refreshStatus() {
         const warming = /^(queued|waiting|running)$/i.test(String(warm));
         pop.textContent = warming ? `Warming up… — ${named || "model"}` : (named || "ready");
         pop.title = modelPath || named || "";
+      } else if (strataSt === "loading") {
+        pop.textContent = String(j.llama?.caption || "Loading Strata model…");
+        pop.title = "";
+      } else if (strataSt === "error") {
+        pop.textContent = String(j.llama?.error || "Strata load failed");
+        pop.title = "";
+      } else if (strataSt === "no_model") {
+        pop.textContent = "No Strata model loaded — Load in Models";
+        pop.title = "";
       } else if (named && named !== "none" && llamaUnitBusy(j)) {
         pop.textContent = `loading — ${named}`;
         pop.title = modelPath || "";
@@ -9377,7 +10462,7 @@ $$("#backendSeg button").forEach((b) => {
 });
 // Advanced: KV type goes to llama-server on the next Load; sampling goes with every Chat message.
 $$("#kvSeg button").forEach((b) => (b.onclick = () => {
-  setKv(b.dataset.kv || "f16");
+  setKv(b.dataset.kv || "q8");
   syncPresetHighlight(); saveTune();
   renderModelsList();
 }));
@@ -10961,6 +12046,7 @@ if ($("#mfSearch")) $("#mfSearch").addEventListener("input", (e) => {
 });
 async function runHfSearch(q) {
   const ninfer = state.activeEngine === "ninfer-all";
+  const strata = state.activeEngine === "strata";
   try {
     // Typo fix against catalog tokens (lnkling → inkling) before asking HF.
     const hq = correctedSearchQuery(q);
@@ -10968,7 +12054,7 @@ async function runHfSearch(q) {
       q: hq,
       abl: state.mf.abl || "include",
       vision: state.mf.vis || "any",
-      format: ninfer ? "ninfer" : "gguf",
+      format: ninfer ? "ninfer" : (strata ? "strata" : "gguf"),
     });
     if ((state.mf.q || "").trim() !== q) return;
     if (!res.ok) {
@@ -10978,7 +12064,9 @@ async function runHfSearch(q) {
       hfHits = res.models || [];
       const emptyMsg = ninfer
         ? (state.mf.vis === "only" ? "No vision .ninfer files for that search" : state.mf.abl === "only" ? "No abliterated .ninfer files for that search" : "No .ninfer files for that search")
-        : (state.mf.vis === "only" ? "No vision GGUF files for that search" : state.mf.abl === "only" ? "No abliterated GGUF files for that search" : "No GGUF files for that search");
+        : strata
+          ? "No Strata models for that search. Try Ornith, Inkling, or Qwen3.6. Other GGUF stays under llama.cpp."
+          : (state.mf.vis === "only" ? "No vision GGUF files for that search" : state.mf.abl === "only" ? "No abliterated GGUF files for that search" : "No GGUF files for that search");
       hfErr = hfHits.length || catalogFuzzyHits(q).length ? "" : emptyMsg;
     }
   } catch (e) {
@@ -11406,6 +12494,11 @@ function startOpenAppEvents() {
       let data = {};
       try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
       if (data && typeof data.url === "string") openAgentUrl(data.url, String(data.title || ""));
+    });
+    es.addEventListener("session_mode", (ev) => {
+      let data = {};
+      try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
+      onRemoteSessionMode(data);
     });
     es.addEventListener("install_started", (ev) => {
       let data = {};

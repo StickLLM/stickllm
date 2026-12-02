@@ -35,6 +35,7 @@ NOTEPAD_ROOTS = frozenset({"home", "vault"})
 
 INLINE_TYPES = {
     ".txt": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -48,6 +49,18 @@ INLINE_TYPES = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
     ".ogv": "video/ogg",
+}
+
+# Office / archive downloads keep a real MIME (still attachment, not inline).
+DOWNLOAD_TYPES = {
+    ".pdf": "application/pdf",
+    ".zip": "application/zip",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".doc": "application/msword",
+    ".xls": "application/vnd.ms-excel",
+    ".ppt": "application/vnd.ms-powerpoint",
 }
 
 
@@ -327,6 +340,8 @@ def read_file(root_id: str, rel: str, mounts_text: str | None = None) -> tuple[P
     suffix = target.suffix.lower()
     if suffix in INLINE_TYPES:
         return target, INLINE_TYPES[suffix], True
+    if suffix in DOWNLOAD_TYPES:
+        return target, DOWNLOAD_TYPES[suffix], False
     return target, "application/octet-stream", False
 
 
@@ -456,7 +471,7 @@ def grant_vault_to_user(user: str = "stickllm") -> dict:
     except OSError:
         children = []
     for child in children:
-        if child.is_symlink() or not child.is_dir():
+        if child.is_symlink():
             continue
         try:
             landed = child.resolve()
@@ -464,7 +479,33 @@ def grant_vault_to_user(user: str = "stickllm") -> dict:
             continue
         if landed != real and real not in landed.parents:
             continue
-        os.chown(child, ent.pw_uid, ent.pw_gid)
-        os.chmod(child, 0o750)
-        changed.append(str(child))
+        if child.is_dir():
+            os.chown(child, ent.pw_uid, ent.pw_gid)
+            os.chmod(child, 0o750)
+            changed.append(str(child))
+            # ISS-100: Programs HTML saved by root gateway must stay readable by
+            # stickllm-files (User=stickllm). Chown immediate files in Programs.
+            if child.name == "Programs":
+                try:
+                    for page in child.iterdir():
+                        if page.is_symlink() or not page.is_file():
+                            continue
+                        if not page.name.lower().endswith((".html", ".htm")):
+                            continue
+                        try:
+                            os.chown(page, ent.pw_uid, ent.pw_gid)
+                            os.chmod(page, 0o640)
+                            changed.append(str(page))
+                        except OSError:
+                            continue
+                except OSError:
+                    pass
+        else:
+            # Rare: a file directly under the vault mount.
+            try:
+                os.chown(child, ent.pw_uid, ent.pw_gid)
+                os.chmod(child, 0o640)
+                changed.append(str(child))
+            except OSError:
+                continue
     return {"ok": True, "changed": True, "paths": changed}

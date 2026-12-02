@@ -19,7 +19,9 @@ Switching to Vault opens Settings unlock/setup if the vault is locked or absent.
 
 ## Delete vault (Settings → Storage & Vault)
 
-**Delete vault** permanently removes one StickLLM-owned vault blob. Control action: `vault_delete` → `stickllm-vault destroy`. Exact typed confirm: **`DELETE_VAULT`** (plus the vault passcode). UI picks among locations StickLLM already knows (active meta, USB DATA pointer, host scan — labeled USB DATA / Host SSD / …).
+**Delete vault** permanently removes one StickLLM-owned vault blob. Control action: `vault_delete` → `stickllm-vault destroy`. Exact typed confirm: **`DELETE_VAULT`** (plus the vault passcode for a healthy LUKS blob). UI picks among locations StickLLM already knows (active meta, USB DATA pointer, host scan — labeled USB DATA / Host SSD / …). Damaged headers (`cryptsetup isLuks` fails) show as **(damaged header)** and need **`DELETE_VAULT` only** — no passcode (ISS-096).
+
+**Setup → Delete vault and start fresh** uses `vault_erase_setup` → `erase-setup` (`ERASE_VAULT`, no passcode) and will auto-find a blob (including non-LUKS) when the path is unknown after reflash / `present-locked`.
 
 Before destroy, StickLLM reuses the same clean lock teardown as **Lock vault** (stop Agent Zero / vault add-ons, umount LUKS) when that blob is open.
 
@@ -29,7 +31,7 @@ Before destroy, StickLLM reuses the same clean lock teardown as **Lock vault** (
 | `vault-meta` for that blob; `stickllm-vault-location.json` / `stickllm-setup.json` when they pointed here (wizard/create can run again) | STICKLLM-DATA models; USB settings LUKS (`/mnt/stickllm-settings` — pairing hints, portable secrets, per-computer path hints); `vault.key` on DATA |
 | — | Host disks / partitions — **never** formatted; refuse `/dev/sd*` and other block devices |
 
-Wrong passcode or missing `DELETE_VAULT` → no disk changes. Never prints the passcode.
+Wrong passcode (healthy LUKS) or missing `DELETE_VAULT` → no disk changes. Never prints the passcode.
 
 ## Lock while using the computer
 
@@ -44,7 +46,7 @@ Intended UX:
 3. **After lock:** session mode is Ephemeral. Desktop + core StickLLM stay usable (browser, models still in RAM if loaded, Settings). Chat history that lived only on the vault is cleared from the screen. Agent Zero is allowed in ephemeral mode — do **not** require unlock to open/start A0.
 4. **Unlock:** opens the vault and USB settings; enables durable A0 chats, vault save, and HF token persistence in settings. Does **not** force-open Agent Zero.
 
-**Ephemeral vs Vault:** Ephemeral never writes StickLLM or Agent Zero chats to the SSD blob (A0 uses tmpfs under `/run`). Switching Ephemeral ↔ Vault alone does not lock or unlock LUKS — only **Lock** / **Unlock** does. Tree still hard-gates A0/dockerd on vault mount in places (`docker_may_start`, systemd `ConditionPathIsMountPoint`, UI “Unlock vault”) — that is a bug vs this rule (**ISS-076**), separate from dual-USB settings (**ISS-074**) and corrupt USB docker graph (**ISS-075**).
+**Ephemeral vs Vault vs Public:** Ephemeral never writes StickLLM or Agent Zero chats to the SSD blob (A0 uses tmpfs under `/run`). Vault saves encrypted. **Public** (ISS-091) allows BYO cloud keys; Vault/Ephemeral stay local-only with backend enforcement. Switching Ephemeral ↔ Vault alone does not lock or unlock LUKS — only **Lock** / **Unlock** does. **ISS-076 (in tree for v0.8.9):** vault lock no longer hard-gates A0/dockerd — locked mode uses `/run/stickllm/a0-ephemeral`. Dual-USB settings discovery is **ISS-074**; corrupt USB docker graph is **ISS-075**.
 
 ## Safety (fail-closed)
 
@@ -67,7 +69,7 @@ Encoded from product docs and shipping rules:
 5. **Never** rewrite partition tables for any reason in v0.3.6.
 6. Disk listing is a **read-only** probe. Raw devices are never vault targets.
 7. Existing files in a selected `models/` folder are **kept**; move into vault only via explicit `MOVE-MODEL`.
-8. Blob growth checks free space and keeps a reserve; wipe-after-N destroys **only** the blob’s LUKS header when user enabled it (default off).
+8. Blob create (wizard default **32 GiB**) shrinks to free − reserve when the target has less room; hard refuse only when free is too small for a usable vault (ISS-097 / VS1). Blob growth also checks free space and keeps a reserve. Wipe-after-N destroys **only** the blob’s LUKS header when user enabled it (default off).
 
 ## Layout
 

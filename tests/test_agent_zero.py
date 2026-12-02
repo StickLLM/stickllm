@@ -58,10 +58,40 @@ def test_pin_is_a_real_digest():
     assert agent.image_ref(pin).endswith("@" + pin["amd64_digest"])
 
 
-def test_locked_vault_does_not_allow_docker():
-    agent = _load(AGENT, "stickllm_agent_gate")
+def test_docker_may_start_ignores_vault_lock(tmp_path, monkeypatch):
+    """ISS-076: vault lock is ephemeral-only — DATA/SSD gates docker, not LUKS."""
+    agent = _load(
+        AGENT,
+        "stickllm_agent_gate",
+        {
+            "STICKLLM_VAULT_MNT": str(tmp_path / "vault"),
+            "STICKLLM_DATA_MNT": str(tmp_path / "data"),
+            "STICKLLM_HOST_MNT": str(tmp_path / "host"),
+            "STICKLLM_DOCKER_DIR": "",
+        },
+    )
+    # No DATA/SSD → refuse.
     assert agent.docker_may_start(False) is False
-    assert agent.docker_may_start(True) is True
+    assert agent.docker_may_start(True) is False
+    data = tmp_path / "data"
+    data.mkdir()
+    mounts = tmp_path / "mounts"
+    mounts.write_text(f"ext4 {data} ext4 rw 0 0\n", encoding="utf-8")
+    monkeypatch.setenv("STICKLLM_MOUNTS_FILE", str(mounts))
+    agent2 = _load(
+        AGENT,
+        "stickllm_agent_gate2",
+        {
+            "STICKLLM_VAULT_MNT": str(tmp_path / "vault"),
+            "STICKLLM_DATA_MNT": str(data),
+            "STICKLLM_HOST_MNT": str(tmp_path / "host"),
+            "STICKLLM_MOUNTS_FILE": str(mounts),
+            "STICKLLM_DOCKER_DIR": "",
+        },
+    )
+    # DATA mounted, vault still locked → docker may start.
+    assert agent2.usb_data_mounted() is True
+    assert agent2.docker_may_start(False) is True
     assert agent.MIN_FREE_BYTES == 12 * 1024 * 1024 * 1024
     assert agent.pull_allowed(agent.MIN_FREE_BYTES - 1) is False
     assert agent.pull_allowed(agent.MIN_FREE_BYTES) is True
@@ -69,6 +99,30 @@ def test_locked_vault_does_not_allow_docker():
     assert agent.pull_allowed(None) is False
     # A large vault does not satisfy a small SSD folder.
     assert agent.pull_allowed(1024) is False
+
+
+def test_status_document_ephemeral_when_vault_locked():
+    """ISS-076: locked vault must not report state=locked blocking A0."""
+    agent = _load(AGENT, "stickllm_agent_status_ephemeral")
+    doc = agent.status_document(
+        vault_open=False,
+        settings_open=False,
+        upstream_up=False,
+        saved={"image_present": True},
+        mounts=["/mnt/stickllm-data"],
+    )
+    assert doc["state"] != "locked"
+    assert doc["vault_unlocked"] is False
+    assert doc.get("ephemeral") is True
+    assert doc["image_present"] is True
+    missing = agent.status_document(
+        vault_open=True,
+        settings_open=False,
+        upstream_up=False,
+        saved={"image_present": True},
+        mounts=["/mnt/stickllm-data"],
+    )
+    assert missing["state"] == "settings_missing"
 
 
 def test_docker_dir_is_beside_models_and_missing_ssd_is_visible(tmp_path):
@@ -245,8 +299,11 @@ def test_install_and_container_run_in_their_own_units():
     unit = (units / "stickllm-agent-install.service").read_text(encoding="utf-8")
     assert "Type=oneshot" in unit
     assert "ExecStart=/usr/local/bin/stickllm-agent install" in unit
-    assert "ConditionPathIsMountPoint=/var/lib/stickllm/vault" in unit
+    # ISS-076: vault lock must not skip install / agent units.
+    assert "ConditionPathIsMountPoint=/var/lib/stickllm/vault" not in unit
     assert "[Install]" not in unit, "the installer is started on demand only"
+    agent_svc = (units / "stickllm-agent.service").read_text(encoding="utf-8")
+    assert "ConditionPathIsMountPoint=/var/lib/stickllm/vault" not in agent_svc
     agent_unit = (units / "stickllm-agent.service").read_text(encoding="utf-8")
     assert "ExecStart=/usr/local/bin/stickllm-agent run" in agent_unit
     hook = (ROOT / "live-build" / "hooks" / "normal" / "0100-stickllm-setup.hook.chroot").read_text(
@@ -2170,8 +2227,9 @@ def test_dockerd_unit_and_agent_use_the_shared_helper():
     units = ROOT / "overlay" / "etc" / "systemd" / "system"
     unit = (units / "stickllm-dockerd.service").read_text(encoding="utf-8")
     assert "ExecStart=/usr/local/bin/stickllm-dockerd run" in unit
-    assert "ConditionPathIsMountPoint=/var/lib/stickllm/vault" in unit
-    assert "[Install]" not in unit, "dockerd starts only on demand after unlock"
+    # ISS-076: dockerd graph is on DATA/SSD — vault mount is not required.
+    assert "ConditionPathIsMountPoint=/var/lib/stickllm/vault" not in unit
+    assert "[Install]" not in unit, "dockerd starts only on demand"
     text = _script()
     assert "\n  dockerd " not in text and "\n  dockerd\n" not in text
     assert '"$DOCKERD" ensure "$holder"' in text

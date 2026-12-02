@@ -216,6 +216,69 @@
     });
   }
 
+  function rate(bps) {
+    if (!n(bps)) return "—";
+    if (bps >= 1e6) return (bps / 1e6).toFixed(bps >= 1e7 ? 1 : 2) + " MB/s";
+    if (bps >= 1e3) return Math.round(bps / 1e3) + " KB/s";
+    return Math.round(bps) + " B/s";
+  }
+
+  function total(v) {
+    if (!n(v)) return "—";
+    if (v >= 1e9) return (v / 1e9).toFixed(1) + " GB";
+    if (v >= 1e6) return Math.round(v / 1e6) + " MB";
+    return Math.round(v / 1e3) + " KB";
+  }
+
+  // Wi-Fi tone: dBm when the driver reports it, else link quality. Green at or
+  // above -67 dBm (good for streaming), amber to -75, red below.
+  function signalTone(dbm, quality) {
+    if (n(dbm)) return dbm >= -67 ? "green" : dbm >= -75 ? "amber" : "red";
+    if (n(quality)) return quality >= 55 ? "green" : quality >= 35 ? "amber" : "red";
+    return "dim";
+  }
+
+  function netCard(i) {
+    const wifi = i.kind === "wifi";
+    const up = i.state === "up";
+    const gauges = [];
+    if (wifi && n(i.link_quality)) {
+      gauges.push({ label: "Signal", pct: i.link_quality, text: n(i.signal_dbm) ? i.signal_dbm + "" : Math.round(i.link_quality) + "%", tone: signalTone(i.signal_dbm, i.link_quality) });
+    }
+    const lines = [];
+    const link = [];
+    link.push(up ? "Up" : i.carrier === false ? "No cable" : i.state === "down" ? "Down" : i.state);
+    if (!wifi && n(i.speed_mbps)) link.push(i.speed_mbps >= 1000 ? i.speed_mbps / 1000 + " Gb/s" : i.speed_mbps + " Mb/s");
+    if (wifi && n(i.signal_dbm)) link.push(i.signal_dbm + " dBm");
+    lines.push({ cls: "state " + (up ? "running" : "stopped"), text: link.join(" · ") });
+    if (i.ssid) lines.push({ cls: "clip", text: i.ssid, tip: i.ssid });
+    lines.push({ cls: "val clip", text: i.ipv4 || "No IPv4 address" });
+    lines.push({ cls: "clip", text: "↓ " + rate(i.rx_bps) + "  ↑ " + rate(i.tx_bps) });
+    const bad = (i.rx_errors || 0) + (i.tx_errors || 0);
+    const drop = (i.rx_dropped || 0) + (i.tx_dropped || 0);
+    if (n(i.rx_bytes) && n(i.tx_bytes)) lines.push({ cls: "dim clip", text: total(i.rx_bytes) + " in · " + total(i.tx_bytes) + " out" });
+    lines.push({ cls: bad || drop ? "clip s-warn" : "dim clip", text: bad || drop ? bad + " errors · " + drop + " dropped" : "0 errors · 0 dropped" });
+    const card = {
+      title: (wifi ? "Wi-Fi" : "Ethernet") + " · " + i.name,
+      kind: "net",
+      tags: i.default ? ["Default route"] : [],
+      gauges,
+      lines,
+    };
+    if (up && (n(i.rx_bps) || n(i.tx_bps))) {
+      card.spark = { key: "net:" + i.name, value: ((i.rx_bps || 0) + (i.tx_bps || 0)) / 1e6, max: null, unit: " MB/s", dec: 2 };
+    }
+    return card;
+  }
+
+  function netCards(net) {
+    const row = net || {};
+    if (!row.available || !Array.isArray(row.interfaces) || !row.interfaces.length) {
+      return [{ title: "Network", kind: "net", lines: [{ text: row.message || "Network stats are unavailable" }] }];
+    }
+    return row.interfaces.map(netCard);
+  }
+
   function ctxK(v) { return v >= 1024 && v % 1024 === 0 ? v / 1024 + "K" : Math.round(v / 1000) + "K"; }
 
   function modelCard(model, live) {
@@ -227,23 +290,57 @@
     const state = running ? "running" : loading ? "loading" : "stopped";
     const fullName = row.name ? String(row.name).replace(/\.gguf$/i, "") : "";
     if (fullName) lines.push({ cls: "val clip", text: fullName, tip: fullName });
-    lines.push({ cls: "state " + state, text: running ? "Running" : loading ? "Loading…" : "Stopped · the model is not running." });
     const l = live || {};
+    const hasGen = n(l.gen_tok_s) && l.gen_tok_s > 0;
+    const hasPrompt = n(l.prompt_tok_s) && l.prompt_tok_s > 0;
+    const phase = l.phase || (l.busy ? (hasGen || (n(l.gen_tokens) && l.gen_tokens > 0) ? "generating" : "busy") : "idle");
+    let stateText = running ? "Running" : loading ? "Loading…" : "Stopped · the model is not running.";
+    if (running && l.available) {
+      const extra = [];
+      if (n(l.slots_busy) && l.slots_busy > 1) extra.push(l.slots_busy + (n(l.slots_total) ? "/" + l.slots_total : "") + " slots");
+      if (n(l.requests_deferred) && l.requests_deferred > 0) extra.push(l.requests_deferred + " queued");
+      const tail = extra.length ? " · " + extra.join(", ") : "";
+      if (phase === "generating") {
+        stateText = "Generating" + (n(l.gen_tokens) && l.gen_tokens > 0 ? " · " + l.gen_tokens.toLocaleString() + " tok" : "") + tail;
+      } else if (phase === "prefill") {
+        let p = "Reading prompt";
+        if (n(l.prompt_processed) && l.prompt_processed > 0) p += " · " + l.prompt_processed.toLocaleString() + " tok";
+        if (n(l.prompt_cached) && l.prompt_cached > 0) p += " (" + l.prompt_cached.toLocaleString() + " cached)";
+        stateText = p + tail;
+      } else if (l.busy) {
+        stateText = "Working…" + tail;
+      } else {
+        stateText = "Running · Idle" + tail;
+      }
+    }
+    lines.push({ cls: "state " + state, text: stateText });
     let spark = null;
     const gauges = [];
     if (running && l.available) {
       const ctxPct = n(l.ctx_used) && n(l.n_ctx) && l.n_ctx > 0 ? (100 * l.ctx_used) / l.n_ctx : n(l.ctx_used_ratio) ? 100 * l.ctx_used_ratio : null;
       if (ctxPct != null) gauges.push({ label: "Context", pct: ctxPct, text: Math.round(ctxPct) + "%", tone: loadTone(ctxPct) });
       const t = [];
-      if (n(l.gen_tok_s)) t.push(l.gen_tok_s + " tok/s gen");
-      if (n(l.prompt_tok_s)) t.push(l.prompt_tok_s + " prompt");
+      if (hasGen) t.push(l.gen_tok_s + " tok/s gen");
+      if (hasPrompt) t.push(l.prompt_tok_s + (hasGen ? " prompt" : " tok/s prompt"));
       if (t.length) lines.push({ cls: "val", text: t.join(" · ") });
+      else if (phase === "prefill") lines.push({ cls: "dim", text: "Prefilling prompt…" });
+      else if (l.busy) lines.push({ cls: "dim", text: "Measuring rate…" });
+      else if (n(l.last_gen_tok_s) && l.last_gen_tok_s > 0) {
+        const tot = n(l.session_tokens) && l.session_tokens > 1 ? " · " + l.session_tokens.toLocaleString() + " tok total" : "";
+        lines.push({ cls: "dim", text: "Last " + l.last_gen_tok_s + " tok/s" + tot });
+      } else {
+        lines.push({ cls: "dim", text: "— tok/s" });
+      }
       if (n(l.ctx_used) && n(l.n_ctx)) lines.push({ cls: "dim clip", text: "Context " + l.ctx_used.toLocaleString() + " / " + l.n_ctx.toLocaleString() + " (" + ctxK(l.n_ctx) + ")" });
       else if (n(l.ctx_used_ratio)) lines.push({ cls: "dim", text: "Context " + Math.round(l.ctx_used_ratio * 100) + "% used" });
       else if (n(l.n_ctx)) lines.push({ cls: "dim", text: "Context size " + l.n_ctx.toLocaleString() + " (" + ctxK(l.n_ctx) + ")" });
-      spark = { key: "toks", value: n(l.gen_tok_s) ? l.gen_tok_s : 0, max: null, unit: " tok/s" };
+      if (hasGen) spark = { key: "toks", value: l.gen_tok_s, max: null, unit: " tok/s" };
+      else if (getHistory("toks").some((v) => n(v) && v > 0)) spark = { key: "toks", value: null, max: null, unit: " tok/s" };
     }
-    if (row.service) lines.push({ cls: "dim", text: "Service " + row.service });
+    if (row.service) {
+      const eng = row.engine && row.engine !== "llama.cpp" ? " · " + row.engine : "";
+      lines.push({ cls: "dim", text: "Service " + row.service + eng });
+    }
     return { title: "Model", tip: fullName || undefined, kind: "model", state, gauges, lines, spark };
   }
 
@@ -262,7 +359,7 @@
     if (minis.length) cpu.lines.push({ cls: "dim clip", text: "Display: " + minis.map((c) => c.title).join(", ") });
     return {
       status: typeof doc.status_line === "string" ? doc.status_line : "",
-      cards: cards.concat([modelCard(doc.model, doc.llama), cpu, memCard(doc.memory)], gpus.filter((c) => !c.mini), diskCards(doc.disk)),
+      cards: cards.concat([modelCard(doc.model, doc.llama), cpu, memCard(doc.memory)], gpus.filter((c) => !c.mini), diskCards(doc.disk), netCards(doc.network)),
     };
   }
 
@@ -336,7 +433,7 @@
     wrap.appendChild(s);
     const cap = document.createElement("span");
     cap.className = "spcap";
-    cap.textContent = "60 s" + (vals.length ? " · peak " + Math.round(Math.max(...vals)) + spec.unit : "");
+    cap.textContent = "60 s" + (vals.length ? " · peak " + (spec.dec ? Math.max(...vals).toFixed(spec.dec) : Math.round(Math.max(...vals))) + spec.unit : "");
     wrap.appendChild(cap);
     return wrap;
   }
@@ -380,11 +477,30 @@
     return art;
   }
 
+  let hasRendered = false;
+  let consecutiveErrors = 0;
+  let pollInFlight = false;
+  let pollTimer = null;
+
   function showError(text) {
     const board = document.getElementById("board");
     if (!board) return;
+    hasRendered = false;
     board.replaceChildren();
     board.appendChild(card({ title: "Status", lines: [{ text: text || "Could not read the stick." }] }));
+  }
+
+  function handleTransientError(text, fatal) {
+    consecutiveErrors += 1;
+    if (!fatal && hasRendered && consecutiveErrors < 3) {
+      const sl = document.getElementById("statusLine");
+      if (sl) {
+        const base = String(sl.textContent || "").replace(/\s*·\s*status delayed — retrying…$/i, "");
+        sl.textContent = (base ? base + " · " : "") + "status delayed — retrying…";
+      }
+      return;
+    }
+    showError(text);
   }
 
   function render(view) {
@@ -394,6 +510,8 @@
       showError(view && view.error);
       return;
     }
+    hasRendered = true;
+    consecutiveErrors = 0;
     (view.cards || []).forEach((item) => { if (item.spark) pushHistory(item.spark.key, item.spark.value); });
     board.replaceChildren();
     const sl = document.getElementById("statusLine");
@@ -402,8 +520,10 @@
   }
 
   async function tick() {
+    if (pollInFlight) return;
+    pollInFlight = true;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
       const r = await fetch("/api/system", { cache: "no-store", signal: ctrl.signal });
       const text = await r.text();
@@ -411,27 +531,36 @@
       if (text) {
         try { doc = JSON.parse(text); }
         catch (e) {
-          showError("Status response was not JSON (" + r.status + ").");
+          handleTransientError("Status response was not JSON (" + r.status + ").", false);
           return;
         }
       }
       if (!r.ok) {
-        showError(failureMessage(r.status, doc, null));
+        handleTransientError(failureMessage(r.status, doc, null), r.status === 401);
         return;
       }
       render(parseMonitor(doc));
     } catch (e) {
-      showError(failureMessage(0, null, e));
+      handleTransientError(failureMessage(0, null, e), false);
     } finally {
       clearTimeout(timer);
+      pollInFlight = false;
     }
+  }
+
+  function scheduleNext() {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      await tick();
+      scheduleNext();
+    }, POLL_MS);
   }
 
   function boot() {
     if (typeof document === "undefined" || !document.getElementById("board")) return;
     if (root_preview()) return;
-    tick();
-    setInterval(tick, POLL_MS);
+    tick().finally(scheduleNext);
   }
 
   // A static preview page sets window.STICKLLM_MONITOR_PREVIEW and calls render itself.
@@ -440,5 +569,5 @@
   }
 
   boot();
-  return { parseMonitor, failureMessage, gb, gpuLines, tempTone, loadTone, pushHistory, render, arcPath, size };
+  return { parseMonitor, failureMessage, gb, gpuLines, tempTone, loadTone, pushHistory, render, arcPath, size, netCards, signalTone, rate, tick };
 });
