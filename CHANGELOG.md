@@ -1,3 +1,7 @@
+## Unreleased (→ v0.8.11)
+
+- **Docker bridge no longer looks like a LAN cable (ISS-110 / NM2).** First-boot setup could say “Connected via Ethernet · 172.17.0.1” when there was no LAN because `docker0` was treated as the first global/Ethernet address. Network and LAN-IP detection now use physical interfaces only; Ethernet requires carrier.
+
 ## Unreleased (→ v0.8.10)
 
 - **Failed Strata downloads can be deleted from the queue (ISS-109 / SG5).** A finished Inkling error stayed in the queue because Strata kept the job and Delete only cancelled a job that was still running.

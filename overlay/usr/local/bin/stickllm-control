@@ -2454,31 +2454,132 @@ def appagent_set(on: bool, autoload: bool = False) -> dict:
     return st
 
 
+_IGNORED_NETWORK_IFACES = (
+    "lo", "docker", "veth", "br-", "virbr", "podman", "cni", "lxc",
+    "tun", "tap", "dummy", "sit", "ifb", "bond", "vmnet", "wg", "zt",
+    "tailscale", "stickllm-",
+)
+
+
+def _ignored_network_iface(name: str) -> bool:
+    n = (name or "").strip()
+    return bool(n) and (n == "lo" or n.startswith(_IGNORED_NETWORK_IFACES))
+
+
+def _is_wifi_iface(name: str) -> bool:
+    return (Path("/sys/class/net") / name / "wireless").exists() or name.startswith(
+        ("wl", "wlan")
+    )
+
+
+def _is_ethernet_iface(name: str) -> bool:
+    return bool(re.match(r"^(en|eth|em)", name or "")) or bool(
+        re.match(r"^p\d+p\d+$", name or "")
+    )
+
+
+def _network_iface_kind(name: str) -> str:
+    name = (name or "").strip()
+    if not name or _ignored_network_iface(name):
+        return ""
+    if _is_wifi_iface(name):
+        return "WiFi"
+    if name.startswith(("usb", "rndis")):
+        return "USB tethering"
+    if _is_ethernet_iface(name):
+        return "Ethernet"
+    return ""
+
+
+def _ethernet_carrier(name: str, state: str = "") -> bool:
+    try:
+        carrier = (Path("/sys/class/net") / name / "carrier").read_text(
+            encoding="utf-8", errors="ignore"
+        ).strip()
+        if carrier in ("1", "0"):
+            return carrier == "1"
+    except Exception:
+        pass
+    return state == "UP"
+
+
+def ethernet_status() -> dict:
+    """Physical wired link state only.
+
+    Docker bridges and other virtual interfaces (docker0, veth, br-*, ...)
+    are never a cable. A cable with no DHCP address yet still has carrier;
+    a disconnected cable is not connected even if DHCP left a stale address.
+    """
+    link_states: dict[str, str] = {}
+    try:
+        r = sh(["ip", "-o", "link", "show"], timeout=5)
+        for line in (r.get("stdout") or "").splitlines():
+            m = re.search(r"^\s*\d+:\s+([^:\s@]+)(?:@[^:\s]+)?:\s+.*\bstate\s+([A-Z]+)", line)
+            if m:
+                link_states[m.group(1)] = m.group(2)
+    except Exception:
+        link_states = {}
+
+    addrs: dict[str, str] = {}
+    try:
+        r = sh(["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=5)
+        for line in (r.get("stdout") or "").splitlines():
+            parts = line.split()
+            if len(parts) > 3 and parts[2] == "inet" and parts[1] not in addrs:
+                addrs[parts[1]] = parts[3].split("/")[0]
+    except Exception:
+        addrs = {}
+
+    candidates = sorted(
+        name for name in set(link_states) | set(addrs)
+        if _is_ethernet_iface(name) and not _ignored_network_iface(name)
+    )
+    best = None
+    for name in candidates:
+        state = link_states.get(name, "")
+        carrier = _ethernet_carrier(name, state)
+        ip = addrs.get(name, "")
+        rank = (not carrier, not ip, name)
+        if best is None or rank < best[0]:
+            best = (rank, name, state, carrier, ip)
+    if best is None:
+        return {"ok": False, "carrier": False, "up": False, "iface": "", "ip": ""}
+    _, name, state, carrier, ip = best
+    up = state == "UP" or carrier
+    return {"ok": bool(carrier), "carrier": bool(carrier), "up": bool(up), "iface": name, "ip": ip}
+
+
 def net_info() -> dict:
-    """Settings > Network (0.5.9): real address, interface type, saved SSID."""
+    """Settings > Network (0.5.9): real LAN address, interface type, saved SSID."""
     iface, ip = "", ""
+    route_iface = ""
     r = sh(["ip", "-4", "route", "show", "default"], timeout=5)
     for line in (r.get("stdout") or "").splitlines():
         parts = line.split()
         if "dev" in parts:
-            iface = parts[parts.index("dev") + 1]
+            route_iface = parts[parts.index("dev") + 1]
             break
+    addrs: list[tuple[str, str]] = []
     r = sh(["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=5)
     for line in (r.get("stdout") or "").splitlines():
         parts = line.split()
-        if len(parts) > 3 and parts[2] == "inet":
-            if not iface or parts[1] == iface:
-                iface = iface or parts[1]
-                ip = parts[3].split("/")[0]
+        if len(parts) > 3 and parts[2] == "inet" and not _ignored_network_iface(parts[1]):
+            addrs.append((parts[1], parts[3].split("/")[0]))
+
+    eth = ethernet_status()
+    if eth.get("ok"):
+        iface = eth.get("iface", "")
+        ip = eth.get("ip", "")
+    elif route_iface and _network_iface_kind(route_iface):
+        iface = route_iface
+        ip = next((addr for name, addr in addrs if name == iface), "")
+    else:
+        for name, addr in addrs:
+            if _network_iface_kind(name):
+                iface, ip = name, addr
                 break
-    kind = ""
-    if iface:
-        if (Path("/sys/class/net") / iface / "wireless").exists():
-            kind = "WiFi"
-        elif iface.startswith(("usb", "rndis")):
-            kind = "USB tethering"
-        else:
-            kind = "Ethernet"
+
+    kind = _network_iface_kind(iface)
     ssid = ""
     try:
         for line in (RUN / "wifi.json").read_text(encoding="utf-8").splitlines():
@@ -2486,12 +2587,17 @@ def net_info() -> dict:
                 ssid = line.split("=", 1)[1].strip()
     except Exception:
         pass
+    ethernet_ok = bool(eth.get("ok"))
     return {
         "iface": iface,
         "type": kind,
         "ip": ip,
         "url": f"http://{ip}/" if ip else "",
         "ssid": ssid,
+        "ethernet_ok": ethernet_ok,
+        "wifi_optional": ethernet_ok,
+        "ethernet_iface": eth.get("iface", "") if ethernet_ok else "",
+        "ethernet_carrier": bool(eth.get("carrier")),
     }
 
 
@@ -8656,13 +8762,22 @@ def stick_data_vault_option(devices: dict | None = None) -> dict | None:
 
 def wifi_scan() -> dict:
     """0.6.1: nearby networks for Settings > Network (strongest first, one row per SSID)."""
+    eth = ethernet_status()
+    eth_fields = {
+        "ethernet_ok": bool(eth.get("ok")),
+        "wifi_optional": bool(eth.get("ok")),
+        "ethernet_iface": eth.get("iface", ""),
+        "ethernet_carrier": bool(eth.get("carrier")),
+    }
     r = sh(["nmcli", "-t", "-e", "yes", "-f", "SSID,SIGNAL,SECURITY,IN-USE",
             "device", "wifi", "list", "--rescan", "auto"], timeout=25)
     if not r.get("ok"):
         msg = (r.get("stderr") or r.get("error") or "").strip()
+        base_error = "No WiFi adapter found or WiFi is off." if not msg or "No Wi-Fi device" in msg or "not found" in msg else msg[:200]
         return {"ok": False, "networks": [],
-                "error": "No WiFi adapter found or WiFi is off." if not msg or "No Wi-Fi device" in msg or "not found" in msg else msg[:200]}
-    return {"ok": True, "networks": parse_wifi_scan(r.get("stdout") or "")}
+                "error": "Wi‑Fi unavailable — Ethernet is connected, so Wi‑Fi is optional." if eth_fields["ethernet_ok"] else base_error,
+                **eth_fields}
+    return {"ok": True, "networks": parse_wifi_scan(r.get("stdout") or ""), **eth_fields}
 
 
 def parse_wifi_scan(text: str) -> list[dict]:

@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-110 — Setup says “Connected via Ethernet · 172.17.0.1” with no LAN
+| | |
+|---|---|
+| **ID** | ISS-110 |
+| **Date** | 2026-12-02 |
+| **Mode** | Setup wizard / Network |
+| **Severity** | MED (first boot claims a cable/LAN address the user does not have; user can proceed as if online) |
+| **Status** | Open — In tree → bake v0.8.11. Seen on the v0.8.10 Lexar boot: Network showed `Connected via Ethernet · 172.17.0.1` while boot status still said no LAN IP. |
+| **Summary** | `172.17.0.1` is Docker’s `docker0` bridge. Network detection fell back to the first global IPv4 and called anything non-Wi‑Fi “Ethernet”, so the first-boot wizard treated the internal bridge as a LAN cable. |
+| **Fix** | Ignore `lo`, `docker`, `veth`, `br-`, `virbr`, and other virtual interfaces in `net_info()` and LAN-IP detection; only a physical Ethernet interface with carrier (or IP + carrier) is `Ethernet`. Wi‑Fi scanning also carries `ethernet_ok`/`wifi_optional`, and Settings only calls Ethernet connected with an IP or carrier. Short id **NM2**. |
+| **Tests** | `tests/test_network_lan_detection.py` (Docker-only is not LAN; cable wins over Docker; disconnected cable with a stale address is not connected). |
+
 ### ISS-109 — Failed Inkling download stays in the queue and Delete does not remove it
 | | |
 |---|---|

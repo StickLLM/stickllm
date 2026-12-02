@@ -29,23 +29,24 @@ done
 
 detect() {
   local ip=""
-  # Prefer global IPv4 on a real NIC (skip lo + link-local).
+  # Use only a global IPv4 on a real NIC. Docker/container bridges are
+  # internal interfaces with addresses like 172.17.0.1, not LAN addresses.
   ip="$(ip -4 -o addr show scope global 2>/dev/null \
-    | awk '!/[[:space:]]lo[[:space:]]/ && $4 !~ /^169\.254\./ {print $4; exit}' \
+    | awk '$2 ~ /^(en|eth|em|wl|wlan|wwan|usb|rndis)/ && $4 !~ /^(127\.|169\.254\.)/ {print $4; exit}' \
     | cut -d/ -f1)"
   if [[ -z "$ip" ]]; then
-    ip="$(hostname -I 2>/dev/null \
-      | awk '{
-          for (i = 1; i <= NF; i++)
-            if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ \
-                && $i !~ /^127\./ && $i !~ /^169\.254\./) {
-              print $i; exit
-            }
-        }')"
-  fi
-  if [[ -z "$ip" ]]; then
-    ip="$(ip -4 route get 1.1.1.1 2>/dev/null \
-      | awk '/src/ {for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
+    local route
+    route="$(ip -4 route get 1.1.1.1 2>/dev/null || true)"
+    case "$route" in
+      *" dev lo "*|*" dev docker"*|*" dev veth"*|*" dev br-"*|*" dev virbr"*|\
+      *" dev podman"*|*" dev cni"*|*" dev lxc"*|*" dev tun"*|*" dev tap"*|\
+      *" dev dummy"*|*" dev sit"*|*" dev ifb"*|*" dev bond"*|*" dev vmnet"*|\
+      *" dev wg"*|*" dev zt"*|*" dev tailscale"*|*" dev stickllm-"*) route="" ;;
+    esac
+    if [[ -n "$route" ]]; then
+      ip="$(printf '%s' "$route" \
+        | awk '/src/ {for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
+    fi
     case "${ip:-}" in
       127.*|169.254.*) ip="" ;;
     esac

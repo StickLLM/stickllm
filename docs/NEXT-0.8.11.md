@@ -1,0 +1,23 @@
+# Pending for v0.8.11
+
+Post–**v0.8.10 lab flash** punch list. The local
+`StickLLM-v0.8.10.iso` is already built, so fixes made after that cut cannot
+be folded back into the same name. This file is the carry-forward list for
+the next build.
+
+## Truth (read this first)
+
+| Where | Notes |
+|-------|-------|
+| **Local bake `StickLLM-v0.8.10.iso`** | Already built and lab-flashed; not to be overwritten or rebuilt under the same name |
+| **This file** | New fixes after the v0.8.10 cut bake in **v0.8.11** |
+
+## Must bake
+
+| # | Item | Status | Notes |
+|---|------|--------|-------|
+| **NM2** | Docker bridge must not look like a LAN cable (ISS-110) | In tree → bake v0.8.11 | `net_info()` and LAN-IP detection now ignore `docker0` and other virtual interfaces. Ethernet is reported only for a physical interface with carrier (or IP/carrier in the UI). |
+
+## Product rules
+
+**Agreed fixes** → ISSUES + this file + CHANGELOG Unreleased same turn — `.cursor/rules/record-agreed-fixes.mdc`.

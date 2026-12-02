@@ -7873,7 +7873,7 @@ async function refreshNetwork() {
   const url = n.url || location.origin + "/";
   if ($("#netUrl")) $("#netUrl").textContent = url;
   if ($("#lanUrl2") && url) $("#lanUrl2").textContent = url;
-  const ethOk = !!(n.ethernet_ok || n.type === "Ethernet");
+  const ethOk = !!(n.ethernet_ok && (n.ip || n.ethernet_carrier));
   const parts = [];
   if (ethOk && (n.type === "Ethernet" || n.ethernet_ok)) {
     parts.push("Ethernet" + (n.iface || n.ethernet_iface ? " (" + (n.iface || n.ethernet_iface) + ")" : ""));
