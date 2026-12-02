@@ -16,7 +16,7 @@ to the USB or internal disks unless you explicitly approve a write.
 | Tested hardware | NVIDIA: single / dual RTX 3090 · AMD: single RX 570 / RX 580 — [HARDWARE.md](docs/HARDWARE.md) |
 | Lab profile | AMD desktop CPU · 32 GB RAM · NVIDIA RTX 3090 (24 GB) |
 | X / Twitter | [@stickllm](https://x.com/stickllm) |
-| Web | [stickllm.org](https://stickllm.org) |
+| Web | [stickllm.com](https://stickllm.com) |
 
 ---
 
