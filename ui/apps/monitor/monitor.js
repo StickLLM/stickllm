@@ -216,6 +216,69 @@
     });
   }
 
+  function rate(bps) {
+    if (!n(bps)) return "—";
+    if (bps >= 1e6) return (bps / 1e6).toFixed(bps >= 1e7 ? 1 : 2) + " MB/s";
+    if (bps >= 1e3) return Math.round(bps / 1e3) + " KB/s";
+    return Math.round(bps) + " B/s";
+  }
+
+  function total(v) {
+    if (!n(v)) return "—";
+    if (v >= 1e9) return (v / 1e9).toFixed(1) + " GB";
+    if (v >= 1e6) return Math.round(v / 1e6) + " MB";
+    return Math.round(v / 1e3) + " KB";
+  }
+
+  // Wi-Fi tone: dBm when the driver reports it, else link quality. Green at or
+  // above -67 dBm (good for streaming), amber to -75, red below.
+  function signalTone(dbm, quality) {
+    if (n(dbm)) return dbm >= -67 ? "green" : dbm >= -75 ? "amber" : "red";
+    if (n(quality)) return quality >= 55 ? "green" : quality >= 35 ? "amber" : "red";
+    return "dim";
+  }
+
+  function netCard(i) {
+    const wifi = i.kind === "wifi";
+    const up = i.state === "up";
+    const gauges = [];
+    if (wifi && n(i.link_quality)) {
+      gauges.push({ label: "Signal", pct: i.link_quality, text: n(i.signal_dbm) ? i.signal_dbm + "" : Math.round(i.link_quality) + "%", tone: signalTone(i.signal_dbm, i.link_quality) });
+    }
+    const lines = [];
+    const link = [];
+    link.push(up ? "Up" : i.carrier === false ? "No cable" : i.state === "down" ? "Down" : i.state);
+    if (!wifi && n(i.speed_mbps)) link.push(i.speed_mbps >= 1000 ? i.speed_mbps / 1000 + " Gb/s" : i.speed_mbps + " Mb/s");
+    if (wifi && n(i.signal_dbm)) link.push(i.signal_dbm + " dBm");
+    lines.push({ cls: "state " + (up ? "running" : "stopped"), text: link.join(" · ") });
+    if (i.ssid) lines.push({ cls: "clip", text: i.ssid, tip: i.ssid });
+    lines.push({ cls: "val clip", text: i.ipv4 || "No IPv4 address" });
+    lines.push({ cls: "clip", text: "↓ " + rate(i.rx_bps) + "  ↑ " + rate(i.tx_bps) });
+    const bad = (i.rx_errors || 0) + (i.tx_errors || 0);
+    const drop = (i.rx_dropped || 0) + (i.tx_dropped || 0);
+    if (n(i.rx_bytes) && n(i.tx_bytes)) lines.push({ cls: "dim clip", text: total(i.rx_bytes) + " in · " + total(i.tx_bytes) + " out" });
+    lines.push({ cls: bad || drop ? "clip s-warn" : "dim clip", text: bad || drop ? bad + " errors · " + drop + " dropped" : "0 errors · 0 dropped" });
+    const card = {
+      title: (wifi ? "Wi-Fi" : "Ethernet") + " · " + i.name,
+      kind: "net",
+      tags: i.default ? ["Default route"] : [],
+      gauges,
+      lines,
+    };
+    if (up && (n(i.rx_bps) || n(i.tx_bps))) {
+      card.spark = { key: "net:" + i.name, value: ((i.rx_bps || 0) + (i.tx_bps || 0)) / 1e6, max: null, unit: " MB/s", dec: 2 };
+    }
+    return card;
+  }
+
+  function netCards(net) {
+    const row = net || {};
+    if (!row.available || !Array.isArray(row.interfaces) || !row.interfaces.length) {
+      return [{ title: "Network", kind: "net", lines: [{ text: row.message || "Network stats are unavailable" }] }];
+    }
+    return row.interfaces.map(netCard);
+  }
+
   function ctxK(v) { return v >= 1024 && v % 1024 === 0 ? v / 1024 + "K" : Math.round(v / 1000) + "K"; }
 
   function modelCard(model, live) {
@@ -262,7 +325,7 @@
     if (minis.length) cpu.lines.push({ cls: "dim clip", text: "Display: " + minis.map((c) => c.title).join(", ") });
     return {
       status: typeof doc.status_line === "string" ? doc.status_line : "",
-      cards: cards.concat([modelCard(doc.model, doc.llama), cpu, memCard(doc.memory)], gpus.filter((c) => !c.mini), diskCards(doc.disk)),
+      cards: cards.concat([modelCard(doc.model, doc.llama), cpu, memCard(doc.memory)], gpus.filter((c) => !c.mini), diskCards(doc.disk), netCards(doc.network)),
     };
   }
 
@@ -336,7 +399,7 @@
     wrap.appendChild(s);
     const cap = document.createElement("span");
     cap.className = "spcap";
-    cap.textContent = "60 s" + (vals.length ? " · peak " + Math.round(Math.max(...vals)) + spec.unit : "");
+    cap.textContent = "60 s" + (vals.length ? " · peak " + (spec.dec ? Math.max(...vals).toFixed(spec.dec) : Math.round(Math.max(...vals))) + spec.unit : "");
     wrap.appendChild(cap);
     return wrap;
   }
@@ -440,5 +503,5 @@
   }
 
   boot();
-  return { parseMonitor, failureMessage, gb, gpuLines, tempTone, loadTone, pushHistory, render, arcPath, size };
+  return { parseMonitor, failureMessage, gb, gpuLines, tempTone, loadTone, pushHistory, render, arcPath, size, netCards, signalTone, rate };
 });

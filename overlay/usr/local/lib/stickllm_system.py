@@ -876,6 +876,164 @@ def status_line(model: dict, gpu: dict, live: dict) -> str:
     return " · ".join(bits)
 
 
+_NET_SKIP = ("lo", "docker", "veth", "br-", "virbr", "tun", "tap", "dummy", "sit", "ifb", "bond", "vmnet", "wg", "zt")
+_LAST_NET: dict[str, tuple] = {}
+_SSID_CACHE: dict[str, tuple] = {}
+
+
+def parse_proc_wireless(text: str) -> dict[str, dict]:
+    """/proc/net/wireless -> name -> {link, level, noise} (floats; dBm level when negative)."""
+    out: dict[str, dict] = {}
+    for line in (text or "").splitlines():
+        if ":" not in line:
+            continue
+        name, _, rest = line.partition(":")
+        f = rest.split()
+        if len(f) < 4:
+            continue
+        try:
+            link = float(f[1].rstrip("."))
+            level = float(f[2].rstrip("."))
+            noise = float(f[3].rstrip("."))
+        except ValueError:
+            continue
+        out[name.strip()] = {"link": link, "level": level, "noise": noise}
+    return out
+
+
+def default_iface(route_text: str) -> str:
+    """Interface carrying the lowest-metric default route, or ''."""
+    best, name = None, ""
+    for line in (route_text or "").splitlines()[1:]:
+        f = line.split()
+        if len(f) < 7 or f[1] != "00000000":
+            continue
+        try:
+            if not int(f[3], 16) & 1:
+                continue
+            metric = int(f[6])
+        except ValueError:
+            continue
+        if best is None or metric < best:
+            best, name = metric, f[0]
+    return name
+
+
+def _net_ipv4(name: str) -> str:
+    try:
+        import fcntl
+        import socket
+        import struct
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            raw = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", name.encode()[:15]))
+        return socket.inet_ntoa(raw[20:24])
+    except (OSError, ImportError):
+        return ""
+
+
+def _wifi_ssid(name: str, now: float) -> str:
+    hit = _SSID_CACHE.get(name)
+    if hit and now - hit[0] < 30:
+        return hit[1]
+    ssid = ""
+    if shutil.which("iwgetid"):
+        ssid = _run(["iwgetid", name, "-r"], timeout=2).strip()
+    _SSID_CACHE[name] = (now, ssid)
+    return ssid
+
+
+def _net_rate(name: str, now: float, rx: int | None, tx: int | None) -> tuple:
+    """Bytes/s since the previous sample; a sample under 0.5 s old repeats the last rates."""
+    prev = _LAST_NET.get(name)
+    rx_bps = tx_bps = None
+    if prev and rx is not None and tx is not None:
+        dt = now - prev[0]
+        if dt < 0.5:
+            return prev[3], prev[4]
+        if dt > 0 and rx >= prev[1] and tx >= prev[2]:
+            rx_bps = (rx - prev[1]) / dt
+            tx_bps = (tx - prev[2]) / dt
+    if not prev or now - prev[0] >= 0.5:
+        _LAST_NET[name] = (now, rx, tx, rx_bps, tx_bps)
+    return rx_bps, tx_bps
+
+
+def network_block(sys_net: Path | None = None, wireless_text: str | None = None,
+                  route_text: str | None = None, now: float | None = None,
+                  ipv4=None, ssid=None) -> dict:
+    """Every real network interface: Wi-Fi or Ethernet, link state, IPv4, Wi-Fi
+    signal, live rx/tx throughput, and error/drop counters. Read-only; Wi-Fi
+    power save and ASPM are fixed at boot by stickllm-pcie-pm, not here."""
+    import time
+    root = sys_net or Path("/sys/class/net")
+    if wireless_text is None:
+        wireless_text = _read(Path("/proc/net/wireless"))
+    if route_text is None:
+        route_text = _read(Path("/proc/net/route"))
+    now = time.monotonic() if now is None else now
+    ipv4 = ipv4 or _net_ipv4
+    ssid = ssid or (lambda n: _wifi_ssid(n, now))
+    wifi = parse_proc_wireless(wireless_text)
+    primary = default_iface(route_text)
+    try:
+        names = sorted(p.name for p in root.iterdir())
+    except OSError:
+        names = []
+    rows: list[dict] = []
+    for name in names:
+        if name.startswith(_NET_SKIP):
+            continue
+        base = root / name
+        try:
+            if "/virtual/" in str(base.resolve()).replace("\\", "/"):
+                continue
+        except OSError:
+            continue
+        is_wifi = (base / "wireless").exists() or (base / "phy80211").exists() or name in wifi
+        state = (_read(base / "operstate").strip() or "unknown")
+        carrier = {"1": True, "0": False}.get(_read(base / "carrier").strip())
+        stat = base / "statistics"
+        rx = _int(_read(stat / "rx_bytes").strip())
+        tx = _int(_read(stat / "tx_bytes").strip())
+        rx_bps, tx_bps = _net_rate(name, now, rx, tx)
+        row = {
+            "name": name,
+            "kind": "wifi" if is_wifi else "ethernet",
+            "state": state,
+            "carrier": carrier,
+            "default": name == primary,
+            "ipv4": ipv4(name) or "",
+            "rx_bytes": rx,
+            "tx_bytes": tx,
+            "rx_bps": round(rx_bps) if rx_bps is not None else None,
+            "tx_bps": round(tx_bps) if tx_bps is not None else None,
+            "rx_errors": _int(_read(stat / "rx_errors").strip()),
+            "tx_errors": _int(_read(stat / "tx_errors").strip()),
+            "rx_dropped": _int(_read(stat / "rx_dropped").strip()),
+            "tx_dropped": _int(_read(stat / "tx_dropped").strip()),
+        }
+        if is_wifi:
+            w = wifi.get(name)
+            if w:
+                row["link_quality"] = max(0, min(100, round(100 * w["link"] / 70)))
+                if w["level"] < 0:
+                    row["signal_dbm"] = round(w["level"])
+                if w["noise"] < 0 and w["noise"] > -256:
+                    row["noise_dbm"] = round(w["noise"])
+            name_ssid = ssid(name) if state == "up" else ""
+            if name_ssid:
+                row["ssid"] = name_ssid
+        else:
+            speed = _int(_read(base / "speed").strip())
+            if speed and speed > 0 and carrier:
+                row["speed_mbps"] = speed
+        rows.append(row)
+    rows.sort(key=lambda r: (not r["default"], r["state"] != "up", r["kind"] != "wifi", r["name"]))
+    if not rows:
+        return {"available": False, "message": "No network interfaces found", "interfaces": []}
+    return {"available": True, "primary": primary, "interfaces": rows[:4]}
+
+
 def _disk_with_drives(disks) -> dict:
     out = disk_block(disks)
     if disks is None:
@@ -886,6 +1044,13 @@ def _disk_with_drives(disks) -> dict:
         if out["drives"]:
             out["available"] = True
     return out
+
+
+def _safe_network() -> dict:
+    try:
+        return network_block()
+    except Exception:
+        return {"available": False, "message": "Network stats are unavailable", "interfaces": []}
 
 
 def snapshot(
@@ -926,5 +1091,6 @@ def snapshot(
         "memory": memory_block(meminfo),
         "gpu": gpu,
         "disk": _disk_with_drives(disks),
+        "network": _safe_network(),
         "model": model,
     }

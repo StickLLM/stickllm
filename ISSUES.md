@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-103 — System monitor: add network monitor block (Wi-Fi / Ethernet)
+| | |
+|---|---|
+| **ID** | ISS-103 |
+| **Date** | 2026-12-01 |
+| **Mode** | Local / Term / Server / all |
+| **Severity** | MEDIUM (diagnosability: Wi-Fi/Ethernet drops and stalls were invisible in the monitor while debugging ISS-102) |
+| **Status** | Open — In tree → bake v0.8.10 (lab hotfix to @ 10.0.0.165 pending SSH credential) |
+| **Summary** | System monitor showed CPU / memory / GPU / disk / model but nothing about the network, so link drops, weak Wi-Fi, or a dead Ethernet port could not be seen. |
+| **Fix** | `stickllm_system.network_block()` adds a `network` section to `/api/system`: per interface (skips lo/docker/veth/virtual) kind (Wi-Fi/Ethernet), operstate/carrier, default-route flag, IPv4, SSID (if `iwgetid`), Wi-Fi link quality + dBm from `/proc/net/wireless`, Ethernet speed, rx/tx throughput (bytes/s from `/sys/class/net/*/statistics` deltas), totals, errors, drops. `ui/apps/monitor/monitor.js` renders one tile per interface (signal gauge, state, IP, down/up rate, errors/dropped, 60 s throughput sparkline). Tests: `tests/test_monitor_network_103.py`. |
+| **Notes** | Read-only; never touches NetworkManager or radios. First sample has no rate (shows —). |
+
 ### ISS-102 — PCIe ASPM / mt7921e hard lockup under sustained download (MediaTek RZ608)
 | | |
 |---|---|
