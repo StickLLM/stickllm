@@ -96,6 +96,44 @@ def test_strata_metrics_json_feeds_tok_s():
     assert live["ctx_used"] == 29061
 
 
+def test_ninfer_prometheus_metrics_report_tok_s(monkeypatch):
+    """ninfer-all /metrics is Prometheus text with llama.cpp gauge names."""
+    m = _load()
+    body = "\n".join([
+        "# HELP llamacpp:predicted_tokens_seconds decoded tokens over decode seconds",
+        "llamacpp:predicted_tokens_seconds 31.4",
+        "llamacpp:prompt_tokens_seconds 640.0",
+        'llamacpp:requests_processing{model="ninfer"} 1',
+        "llamacpp:kv_cache_usage_ratio 0.42",
+    ]) + "\n"
+
+    class Resp:
+        def __init__(self, text):
+            self._raw = text.encode()
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def urlopen(url, timeout=1):
+        if str(url).endswith("/metrics"):
+            return Resp(body)
+        raise OSError("no slots")
+
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    live = m.llama_live()
+    assert live["gen_tok_s"] == 31.4
+    assert live["prompt_tok_s"] == 640.0
+    assert live["busy"] is True
+    assert live["ctx_used_ratio"] == 0.42
+
+
 def test_stopped_service_never_holds_the_model(tmp_path, monkeypatch):
     m = _load()
     run = tmp_path / "run"

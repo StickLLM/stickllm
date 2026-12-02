@@ -25,7 +25,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Severity** | MED (speed graph reads 0 while the model is answering) |
 | **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01. Live read: gen 27.0 tok/s, prompt 761.6, context 29061/32768. |
 | **Summary** | The 60 s spark says “peak 0 tok/s” during Strata generation. Strata’s `/metrics` is JSON (`live.tok_s`, about 28 while Ornith answers). The monitor only parsed llama.cpp Prometheus gauges. |
-| **Fix** | Read Strata JSON metrics into the same gen tok/s, prompt tok/s, and context fields. Do not draw a 0 spark when no rate was reported. Short id **SM2**. |
+| **Fix** | Read Strata JSON metrics into the same gen tok/s, prompt tok/s, and context fields. Do not draw a 0 spark when no rate was reported. NInfer-all build `2026-12-01.4` on the lab stick publishes Prometheus `llamacpp:predicted_tokens_seconds` and `llamacpp:prompt_tokens_seconds`; the existing llama.cpp parser reads those. Not switched live (Strata holds :8080; the NInfer archive is downloaded, not extracted). Short id **SM2**. |
 
 ### ISS-106 — System monitor says Strata service is inactive while the model is running
 | | |
