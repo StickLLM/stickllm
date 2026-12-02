@@ -161,6 +161,8 @@ PY
 # mounting its own drives looking for a path that only exists elsewhere.
 SETTINGS_LIB="${STICKLLM_SETTINGS_LIB:-/usr/local/lib/stickllm_usb_settings.py}"
 [[ -f "$SETTINGS_LIB" ]] || SETTINGS_LIB="$(cd "$(dirname "$0")/../lib" 2>/dev/null && pwd)/stickllm_usb_settings.py"
+MIGRATE_LIB="${STICKLLM_MIGRATE_LIB:-/usr/local/lib/stickllm_vault_migrate.py}"
+[[ -f "$MIGRATE_LIB" ]] || MIGRATE_LIB="$(cd "$(dirname "$0")/../lib" 2>/dev/null && pwd)/stickllm_vault_migrate.py"
 _THIS_MACHINE=""
 _THIS_MACHINE_LABEL=""
 this_machine() {
@@ -3090,6 +3092,7 @@ bump_fail() {
 
 cmd_unlock() {
   need_root
+  migrate_reconcile_if_pending
   local pass="${STICKLLM_VAULT_PASS:-}"
   if is_mounted; then
     if [[ -n "$pass" ]]; then
@@ -3564,6 +3567,77 @@ cmd_create_file() {
   cmd_setup "$dir" "$size_gb"
 }
 
+# Vault move (USB <-> SSD). The engine is stickllm_vault_migrate.py. The
+# passcode is read from stdin by migrate-start and handed to the worker on
+# stdin; it is never an argument or an environment variable.
+cmd_migrate() {
+  local sub="$1"
+  shift || true
+  need_root
+  [[ -f "$MIGRATE_LIB" ]] || die "vault move helper missing ($MIGRATE_LIB)"
+  STICKLLM_VAULT_BIN="$(readlink -f "$0" 2>/dev/null || echo "$0")" \
+    STICKLLM_RUN="$RUN" STICKLLM_VAULT_MNT="$MNT_POINT" STICKLLM_VAULT_MAPPER="$MAPPER_NAME" \
+    STICKLLM_DATA_MNT="$DATA_MNT" STICKLLM_VAULT_META="$META_DIR" \
+    exec python3 "$MIGRATE_LIB" "$sub" "$@"
+}
+
+# A move that was cut short (power loss, unplugged drive) leaves a journal that
+# is not marked done. Finish or undo it before any unlock touches the blob.
+migrate_reconcile_if_pending() {
+  local j="$META_DIR/migration-journal.json"
+  [[ -f "$j" && -f "$MIGRATE_LIB" ]] || return 0
+  grep -q '"phase": "done"' "$j" 2>/dev/null && return 0
+  STICKLLM_VAULT_BIN="$(readlink -f "$0" 2>/dev/null || echo "$0")" \
+    STICKLLM_RUN="$RUN" STICKLLM_VAULT_MNT="$MNT_POINT" STICKLLM_VAULT_MAPPER="$MAPPER_NAME" \
+    STICKLLM_DATA_MNT="$DATA_MNT" STICKLLM_VAULT_META="$META_DIR" \
+    python3 "$MIGRATE_LIB" reconcile >/dev/null 2>&1 || true
+}
+
+# Small bash-side steps the move engine reuses. Not for people to call.
+cmd_migrate_hook() {
+  local op="${1:-}"
+  shift || true
+  need_root
+  case "$op" in
+    check-root)
+      # assert_safe_vault_root die()s (exit 1, reason on stderr) when unsafe.
+      ( assert_safe_vault_root "${1:-}" ) >/dev/null
+      echo ok
+      ;;
+    stop-addons)
+      download_policy locked
+      stop_vault_addons
+      echo ok
+      ;;
+    drop-view)
+      drop_gateway_vault_view
+      echo ok
+      ;;
+    refresh-view)
+      refresh_gateway_vault_view
+      echo ok
+      ;;
+    json-state)
+      json_state "${1:-unlocked}" "${2:-}"
+      ;;
+    write-meta)
+      local keep="" root="${1:-}" blob="${2:-}"
+      [[ -n "$root" && -n "$blob" ]] || die "write-meta needs <root> <blob>"
+      [[ -f "$META_DIR/wipe_after" ]] && keep="$(tr -cd '0-9' <"$META_DIR/wipe_after" || true)"
+      WIPE_AFTER="${keep:-$DEFAULT_WIPE_AFTER}"
+      write_meta "$root" "$blob"
+      echo ok
+      ;;
+    sync-settings)
+      local pass=""
+      IFS= read -r pass || true
+      sync_usb_settings "$pass" 1
+      echo ok
+      ;;
+    *) die "unknown migrate-hook op: $op" ;;
+  esac
+}
+
 usage() {
   cat <<EOF
 StickLLM encrypted vault (LUKS2 Argon2id file blob — never formats disks)
@@ -3585,6 +3659,12 @@ StickLLM encrypted vault (LUKS2 Argon2id file blob — never formats disks)
   stickllm-vault attach <dir|blob>   # alias for use (reflash recovery)
   stickllm-vault find-vault          # DATA pointer + scan for stickllm-vault.img
   stickllm-vault grow <add_gb>       # expand blob (free-space checked)
+  stickllm-vault migrate-preflight --kind ssd|usb [--dst <dir>] [--size <gib>]
+  stickllm-vault migrate-start --kind ssd|usb [--dst <dir>] [--size <gib>] [--replace]
+                                     # passcode on stdin; moves the vault, JSON out
+  stickllm-vault migrate-status      # progress of the running / last move (JSON)
+  stickllm-vault migrate-cancel      # stop a move before the switch-over
+  stickllm-vault migrate-reconcile   # finish or undo an interrupted move (boot)
   stickllm-vault unlock
   stickllm-vault lock
   stickllm-vault destroy [dir|img]   # DELETE_VAULT + passcode; blob file only
@@ -3635,6 +3715,12 @@ main() {
       cmd_create_partition "$@"
       ;;
     grow) cmd_grow "$@" ;;
+    migrate-preflight) cmd_migrate preflight "$@" ;;
+    migrate-start) cmd_migrate start "$@" ;;
+    migrate-status) cmd_migrate status "$@" ;;
+    migrate-cancel) cmd_migrate cancel "$@" ;;
+    migrate-reconcile) cmd_migrate reconcile "$@" ;;
+    migrate-hook) cmd_migrate_hook "$@" ;;
     unlock) cmd_unlock "$@" ;;
     lock) cmd_lock "$@" ;;
     destroy|delete|delete-vault) cmd_destroy "$@" ;;

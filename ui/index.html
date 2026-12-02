@@ -486,6 +486,39 @@
     </div>
   </details>
 
+  <details class="adv" id="moveVaultPanel">
+    <summary>Move vault</summary>
+    <div class="advBody">
+      <p class="muted small" id="mvWhere">Move your whole vault between the StickLLM USB and a folder on your SSD. Chats, files and add-on data all move together. Your passcode stays the same.</p>
+      <div class="row" id="mvChoose" style="gap:8px">
+        <button class="btn sm" id="mvSsdBtn" type="button">Move vault to SSD…</button>
+        <button class="btn sm" id="mvUsbBtn" type="button">Move vault to USB…</button>
+      </div>
+      <div id="mvPlan" hidden>
+        <p class="note" id="mvSummary"></p>
+        <ul class="muted small" id="mvNotes"></ul>
+        <label class="field" id="mvReplaceRow" hidden><span><input type="checkbox" id="mvReplaceOk"> Keep the vault already there as a backup and replace it with this one.</span></label>
+        <div class="row2">
+          <label class="field"><span>Vault passcode</span><input type="text" id="mvPass" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly aria-label="Vault passcode for move"></label>
+          <label class="field"><span>Type <span class="mono">MOVE-VAULT</span></span><input type="text" id="mvType" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="MOVE-VAULT" aria-label="Type MOVE-VAULT to confirm"></label>
+        </div>
+        <div class="row" style="gap:8px;margin-top:8px">
+          <button class="btn primary" id="mvGo" type="button" disabled>Start move</button>
+          <button class="btn" id="mvAbort" type="button">Back</button>
+        </div>
+      </div>
+      <div id="mvRun" hidden>
+        <div class="progress" id="mvBar"><div id="mvPct" style="width:0%"></div></div>
+        <p class="note" id="mvMsg">Starting…</p>
+        <div class="row" style="gap:8px;margin-top:8px">
+          <button class="btn" id="mvCancel" type="button">Cancel move</button>
+          <button class="btn primary" id="mvDone" type="button" hidden>Done</button>
+        </div>
+      </div>
+      <small class="muted" id="mvError" role="alert" hidden></small>
+    </div>
+  </details>
+
   <details class="adv" id="deleteVaultPanel">
     <summary>Delete vault</summary>
     <div class="advBody">

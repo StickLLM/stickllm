@@ -10540,7 +10540,7 @@ def browser_focus(params: dict) -> dict:
 _GGUF_INVALIDATE_ACTIONS = {
     "model_delete", "set_models_dir", "set_session_mode", "vault_unlock", "vault_lock",
     "vault_use", "vault_attach", "vault_setup", "vault_move_model", "vault_find_models",
-    "vault_delete", "vault_destroy", "vault_erase_setup",
+    "vault_delete", "vault_destroy", "vault_erase_setup", "vault_migrate_start",
     "model_download", "mmproj_download",
 }
 
@@ -11394,6 +11394,14 @@ def handle(action: str, params: dict) -> dict:
         return vault_action("set-wipe-after", params)
     if action == "vault_grow":
         return vault_action("grow", params)
+    if action == "vault_migrate_preflight":
+        return vault_action("migrate-preflight", params)
+    if action == "vault_migrate_start":
+        return vault_action("migrate-start", params)
+    if action == "vault_migrate_status":
+        return vault_action("migrate-status", params)
+    if action == "vault_migrate_cancel":
+        return vault_action("migrate-cancel", params)
     return {"ok": False, "error": f"unknown action: {action}"}
 
 
@@ -11487,9 +11495,92 @@ def _run_vault_setup_bounded(cmd: list, env: dict, timeout: int) -> "subprocess.
     return subprocess.CompletedProcess(cmd, proc.returncode, out or "", err or "")
 
 
+_MIGRATE_INVALIDATED_JOB = {"id": ""}
+
+
+def vault_migrate_action(cmd: str, params: dict) -> dict:
+    """Vault move between USB and SSD. Passcode goes to the helper on stdin only."""
+    script = "/usr/local/bin/stickllm-vault"
+    kind = str(params.get("kind") or "").strip().lower()
+    dst = str(params.get("dst") or params.get("path") or "").strip()
+    if dst and _looks_like_block_device(dst):
+        return {"ok": False, "error": "refusing block device path"}
+
+    def _args() -> list[str]:
+        out = ["--kind", kind]
+        if dst:
+            out += ["--dst", dst]
+        try:
+            size = int(params.get("size_gb") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if size > 0:
+            out += ["--size", str(size)]
+        return out
+
+    if cmd == "migrate-preflight":
+        if kind not in ("ssd", "usb"):
+            return {"ok": False, "error": "kind must be ssd or usb"}
+        return parse_vault_json(
+            [script, "migrate-preflight", *_args()],
+            timeout=120,
+            parse_error="migrate-preflight parse failed",
+        )
+    if cmd == "migrate-status":
+        data = parse_vault_json(
+            [script, "migrate-status"], timeout=60, parse_error="migrate-status parse failed"
+        )
+        job = str(data.get("job_id") or "")
+        if data.get("state") == "done" and job and _MIGRATE_INVALIDATED_JOB["id"] != job:
+            _MIGRATE_INVALIDATED_JOB["id"] = job
+            gguf_index_invalidate()
+        return data
+    if cmd == "migrate-cancel":
+        return parse_vault_json(
+            [script, "migrate-cancel"], timeout=60, parse_error="migrate-cancel parse failed"
+        )
+    if cmd == "migrate-start":
+        if kind not in ("ssd", "usb"):
+            return {"ok": False, "error": "kind must be ssd or usb"}
+        if str(params.get("confirm") or "") != "MOVE-VAULT":
+            return {"ok": False, "error": "typed confirm must be MOVE-VAULT"}
+        passcode = str(params.get("passcode") or "")
+        if not passcode:
+            return {"ok": False, "error": "Enter the vault passcode.", "error_code": "no_passcode"}
+        argv = [script, "migrate-start", *_args()]
+        if params.get("replace"):
+            argv.append("--replace")
+        try:
+            p = subprocess.run(
+                argv,
+                input=passcode,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        lines = [ln for ln in (p.stdout or "").strip().splitlines() if ln.strip()]
+        try:
+            data = json.loads(lines[-1]) if lines else {}
+        except Exception:
+            data = {}
+        if not isinstance(data, dict) or not data:
+            err_txt = (p.stderr or "").strip().splitlines()
+            return {
+                "ok": False,
+                "error": err_txt[-1] if err_txt else f"vault move failed to start (exit {p.returncode})",
+            }
+        return data
+    return {"ok": False, "error": f"unknown migrate command: {cmd}"}
+
+
 def vault_action(cmd: str, params: dict) -> dict:
     """Drive stickllm-vault; fail-closed — never invent destructive defaults."""
     script = "/usr/local/bin/stickllm-vault"
+    if cmd.startswith("migrate-"):
+        return vault_migrate_action(cmd, params)
     if cmd == "status":
         r = sh([script, "status"], timeout=30)
         st = read_json(RUN / "vault.json")

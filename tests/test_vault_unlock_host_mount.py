@@ -76,6 +76,7 @@ MAPPER_NAME=stickllm-vault; MAPPER=/dev/mapper/stickllm-vault; MNT_POINT='{posix
 need_root() {{ :; }}
 is_mounted() {{ [[ -f "$LOG" ]] && grep -q '^vaultmount' "$LOG"; }}
 sync_usb_settings() {{ :; }}
+migrate_reconcile_if_pending() {{ :; }}
 maybe_bind_from_settings() {{ :; }}
 vault_target() {{ cat "$META_DIR/container"; }}
 is_block_device_path() {{ return 1; }}

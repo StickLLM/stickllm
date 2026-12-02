@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-127 — Move the vault to the SSD or to the USB
+| | |
+|---|---|
+| **ID** | ISS-127 |
+| **Date** | 2026-12-02 |
+| **Mode** | Vault |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.12. Branch `cursor/vault-move-ssd-usb-b537`; no ISO, not lab-tested on a real stick. |
+| **Summary** | The vault is created USB-first, but there was no way to move it later to the SSD (or back to the USB). |
+| **Fix** | Two actions only: Move vault to SSD, Move vault to USB. `stickllm_vault_migrate.py` does a logical copy (new LUKS blob, fresh ext4, rsync, fsck, passphrase re-test), runs as a background job with progress and cancel, then cuts over atomically: backup of any destination vault (`.backup-<ts>`), rename into place, mount, update container/root/location pointers, old blob kept as `.migrated-<ts>`, computers json synced. A journal plus reconcile at boot/unlock rolls back or finishes forward after a crash. Preflight checks free space, FAT32 limit, locked vault, and unsafe or same destination. Passphrase travels on stdin only. Replacing an existing destination vault needs an explicit confirm. No sync/merge/delete handling (deferred). Short id **VM1**. |
+| **Tests** | `tests/test_vault_migrate.py` (fake host: preflight, moves both ways, backup, cancel, failure rollback, reconcile, stdin-only passphrase, UI ids). |
+
 ### ISS-126 — Remote (StickLink) mode read/switch + mode-change push to paired phones
 | | |
 |---|---|

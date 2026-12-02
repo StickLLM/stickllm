@@ -1,3 +1,7 @@
+## Unreleased (→ v0.8.12)
+
+- **Move the vault to the SSD or the USB (ISS-127 / VM1).** Two choices only, run as a background job with progress and cancel. Logical copy with a passphrase re-test, atomic cutover with a crash-safe journal, existing destination vault backed up first, old blob kept as `.migrated-<ts>`. Passphrase on stdin only. No sync/merge/delete handling yet.
+
 ## 0.8.11 - hardware-confirmed (first-run setup completed, Agent Zero opened)
 
 Must-bake from [docs/NEXT-0.8.11.md](docs/NEXT-0.8.11.md). **ISO** `ca22585b…` ([checksums/v0.8.11.sha256](checksums/v0.8.11.sha256)). Tag `v0.8.11` on `afd4ee8`.

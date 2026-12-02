@@ -56,7 +56,7 @@ let dlPollToken = 0;
 let vaultBrowsePath = "";
 let vaultPickerMount = "";
 let vaultBrowseBlobPath = "";
-let pickerPurpose = "vault"; // vault | models_dir | folder
+let pickerPurpose = "vault"; // vault | models_dir | folder | vault_move
 let hwInfo = { vram: 0, vramEach: 0, gpuCount: 0, planCount: 0, backend: "", ram: 0, gpu: "", name: "This machine" };
 // AVX / VRAM warnings from control status (v0.5.4): shown, never blocking.
 let hwWarnings = [];
@@ -6307,6 +6307,12 @@ $("#fpOk").onclick = async () => {
   const kind = $("#fpOk").dataset.kind || "folder";
   const purpose = pickerPurpose;
   $("#picker").hidden = true;
+  if (purpose === "vault_move") {
+    pickerPurpose = "vault";
+    const folder = String(path || "").replace(/\/stickllm-vault\.img$/i, "");
+    mvPlanFor("ssd", folder).catch((e) => showError(e));
+    return;
+  }
   if (purpose === "models_dir" && kind !== "vault") {
     try {
       const res = await control("set_models_dir", { path });
@@ -6377,7 +6383,8 @@ async function openFolderPicker(purpose, title) {
   let fallback = ($("#vaultPath").value || vaultBrowsePath || "").trim();
   if (fallback.startsWith("/mnt/stickllm-settings") || fallback.includes("stickllm-settings")) fallback = "";
   if (fallback.startsWith("/dev/mapper/")) fallback = "";
-  const path = (purpose === "models_dir" && start.startsWith("/") && !start.includes("stickllm-settings")) ? start : (fallback || start);
+  const path = (purpose === "models_dir" && start.startsWith("/") && !start.includes("stickllm-settings")) ? start
+    : purpose === "vault_move" ? "" : (fallback || start);
   const applyTitle = () => {
     if ($("#fpTitle")) $("#fpTitle").textContent = title || (purpose === "models_dir" ? "Choose models folder" : "Choose folder / vault");
   };
@@ -6609,6 +6616,181 @@ $("#wipeBtn").onclick = () => {
     },
   });
 };
+
+/** Move vault between USB and SSD (VM1 / ISS-127): preflight, typed confirm, background job, cancel. */
+const MV_WORD = "MOVE-VAULT";
+const mvState = { kind: "", dst: "", plan: null, timer: null, fails: 0, jobId: "" };
+function mvShow(view) {
+  if ($("#mvChoose")) $("#mvChoose").hidden = view !== "choose";
+  if ($("#mvPlan")) $("#mvPlan").hidden = view !== "plan";
+  if ($("#mvRun")) $("#mvRun").hidden = view !== "run";
+}
+function mvError(text) {
+  const el = $("#mvError");
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || "";
+}
+function mvFmtDuration(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 90) return `${s}s`;
+  const m = Math.round(s / 60);
+  return m < 90 ? `${m} min` : `${(m / 60).toFixed(1)} h`;
+}
+function mvGoReady() {
+  const plan = mvState.plan;
+  if (!plan || !plan.ok) return false;
+  if (!($("#mvPass")?.value || "")) return false;
+  if (($("#mvType")?.value || "").trim() !== MV_WORD) return false;
+  if (plan.needs_replace && !$("#mvReplaceOk")?.checked) return false;
+  return true;
+}
+function mvSyncGo() {
+  if ($("#mvGo")) $("#mvGo").disabled = !mvGoReady();
+}
+function mvKindLabel(kind) {
+  return kind === "usb" ? "the StickLLM USB" : "the SSD";
+}
+async function mvPlanFor(kind, dst) {
+  mvError("");
+  if (!state.vaultOpen) { mvError("Unlock the vault first. The move needs the vault open."); return; }
+  let res;
+  try {
+    res = await control("vault_migrate_preflight", { kind, dst: dst || "" });
+  } catch (e) { mvError(plainError(e.message)); return; }
+  if (!res || res.ok === false) {
+    mvError((res && (res.error || res.message)) || "This move is not possible right now.");
+    mvShow("choose");
+    return;
+  }
+  mvState.kind = kind;
+  mvState.dst = dst || "";
+  mvState.plan = res;
+  const dest = res.dest || {};
+  const used = Number(res.used_bytes || 0);
+  if ($("#mvSummary")) {
+    $("#mvSummary").textContent =
+      `Move the vault to ${mvKindLabel(kind)} (${dest.folder || ""}). ` +
+      `${fmtBytes(used)} of data, about ${mvFmtDuration(res.estimate_seconds || 0)}. ` +
+      `New vault size ${dest.new_size_gib || "?"} GiB.`;
+  }
+  const notes = $("#mvNotes");
+  if (notes) {
+    notes.innerHTML = (res.warnings || []).map((w) => `<li>${esc(w)}</li>`).join("");
+  }
+  if ($("#mvReplaceRow")) $("#mvReplaceRow").hidden = !res.needs_replace;
+  if ($("#mvReplaceOk")) $("#mvReplaceOk").checked = false;
+  if ($("#mvPass")) $("#mvPass").value = "";
+  if ($("#mvType")) $("#mvType").value = "";
+  try { $("#mvPass")?.removeAttribute("readonly"); } catch (_) {}
+  mvShow("plan");
+  mvSyncGo();
+}
+function mvRender(st) {
+  const pct = Math.max(0, Math.min(100, Number(st.percent) || 0));
+  if ($("#mvPct")) $("#mvPct").style.width = `${pct}%`;
+  let line = st.message || st.label || "Working…";
+  if (st.state === "running" || st.state === "starting") {
+    line = `${st.label || line} — ${pct}%`;
+    if (st.eta_seconds) line += ` (about ${mvFmtDuration(st.eta_seconds)} left)`;
+    line += ". Keep both drives plugged in.";
+  }
+  if (st.warning) line += ` ${st.warning}`;
+  if ($("#mvMsg")) $("#mvMsg").textContent = line;
+  const active = st.state === "running" || st.state === "starting";
+  if ($("#mvCancel")) {
+    $("#mvCancel").hidden = !active;
+    $("#mvCancel").disabled = st.cancellable === false;
+  }
+  if ($("#mvDone")) $("#mvDone").hidden = active;
+}
+function mvStopPoll() {
+  if (mvState.timer) { clearInterval(mvState.timer); mvState.timer = null; }
+}
+async function mvPollOnce() {
+  let st;
+  try {
+    st = await control("vault_migrate_status");
+    mvState.fails = 0;
+  } catch (e) {
+    mvState.fails += 1;
+    if (mvState.fails >= 3 && $("#mvMsg")) $("#mvMsg").textContent = "Reconnecting to the stick… the move keeps going.";
+    return;
+  }
+  if (!st || st.state === "idle") { mvStopPoll(); mvShow("choose"); return; }
+  mvRender(st);
+  if (st.state === "done") {
+    mvStopPoll();
+    toast("Vault moved");
+    try { await refreshStorage(); } catch (_) {}
+  } else if (st.state === "failed" || st.state === "canceled") {
+    mvStopPoll();
+    mvError(st.state === "failed" ? (st.error || "The move did not finish. Your vault was not changed.") : "");
+  }
+}
+function mvStartPoll() {
+  mvShow("run");
+  mvStopPoll();
+  mvState.fails = 0;
+  mvPollOnce();
+  mvState.timer = setInterval(mvPollOnce, 1500);
+}
+async function mvStart() {
+  if (!mvGoReady()) return;
+  mvError("");
+  const pass = $("#mvPass").value || "";
+  const btn = $("#mvGo");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await control("vault_migrate_start", {
+      kind: mvState.kind,
+      dst: mvState.dst,
+      passcode: pass,
+      confirm: MV_WORD,
+      replace: !!(mvState.plan && mvState.plan.needs_replace),
+    });
+    try { $("#mvPass").value = ""; $("#mvType").value = ""; } catch (_) {}
+    if (!res || res.ok === false) {
+      mvError(res && res.error_code === "bad_passcode" ? "That passcode was not accepted." : ((res && res.error) || "The move could not start."));
+      mvSyncGo();
+      return;
+    }
+    mvState.jobId = res.job_id || "";
+    mvStartPoll();
+  } catch (e) {
+    mvError(plainError(e.message));
+    mvSyncGo();
+  }
+}
+async function mvCancel() {
+  try {
+    const res = await control("vault_migrate_cancel");
+    if (res && res.ok === false) mvError(res.error || "Could not cancel.");
+    else if ($("#mvMsg")) $("#mvMsg").textContent = "Cancelling…";
+  } catch (e) { mvError(plainError(e.message)); }
+}
+async function mvResume() {
+  try {
+    const st = await control("vault_migrate_status");
+    if (st && (st.state === "running" || st.state === "starting")) mvStartPoll();
+  } catch (_) {}
+}
+if ($("#mvSsdBtn")) $("#mvSsdBtn").onclick = () => openFolderPicker("vault_move", "Choose a folder on the SSD for the vault");
+if ($("#mvUsbBtn")) $("#mvUsbBtn").onclick = () => mvPlanFor("usb", "");
+if ($("#mvAbort")) $("#mvAbort").onclick = () => { mvError(""); mvState.plan = null; mvShow("choose"); };
+if ($("#mvGo")) $("#mvGo").onclick = () => mvStart();
+if ($("#mvCancel")) $("#mvCancel").onclick = () => mvCancel();
+if ($("#mvDone")) $("#mvDone").onclick = () => { mvError(""); mvState.plan = null; mvShow("choose"); };
+if ($("#mvPass")) $("#mvPass").oninput = mvSyncGo;
+if ($("#mvType")) $("#mvType").oninput = mvSyncGo;
+if ($("#mvReplaceOk")) $("#mvReplaceOk").onchange = mvSyncGo;
+if ($("#moveVaultPanel")) {
+  $("#moveVaultPanel").addEventListener("toggle", () => {
+    if (!$("#moveVaultPanel").open) return;
+    try { $("#mvPass")?.removeAttribute("readonly"); } catch (_) {}
+    if (!mvState.timer) mvResume();
+  });
+}
 
 /** Label a vault blob path for the Delete vault picker (SSD / USB DATA / …). */
 function vaultDeleteLabel(blob, root, source, luks) {
@@ -12700,7 +12882,7 @@ async function loadVaultChoices() {
 }
 if ($("#setupWizardBtn")) $("#setupWizardBtn").onclick = () => openSetupWizard({ force: true });
 if ($("#switchVaultBtn")) $("#switchVaultBtn").onclick = () => loadVaultChoices();
-try { hardenVaultPassFields($("#vaultPass"), $("#np1"), $("#np2"), $("#deleteVaultPass")); } catch (_) {}
+try { hardenVaultPassFields($("#vaultPass"), $("#np1"), $("#np2"), $("#deleteVaultPass"), $("#mvPass")); } catch (_) {}
 
 window.stickApp = Object.freeze({
   openSettings, closeSettings, showSec, lockVault, showApps, toast, confirmBox,
