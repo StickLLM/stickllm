@@ -979,6 +979,12 @@ def strata_metrics_live(doc: dict) -> dict:
     state = str(live.get("state") or live.get("phase") or "").lower()
     running = metric(live.get("running")) or 0
     out["busy"] = state in {"generating", "answering", "prefill", "decoding"} or running > 0
+    if state == "prefill":
+        out["phase"] = "prefill"
+    elif out["busy"]:
+        out["phase"] = "generating"
+    else:
+        out["phase"] = "idle"
     n_ctx = _int(engine.get("max_context"))
     used = _int(live.get("prompt_tokens"))
     if n_ctx:
@@ -1042,6 +1048,8 @@ def llama_live(port: int = 8080, *, now: float | None = None) -> dict:
     prompt_total: float | None = None
     prompt_secs: float | None = None
     decode_total: float | None = None
+    req_proc: int | None = None
+    req_deferred: int | None = None
 
     for line in text.splitlines():
         if line.startswith("#") or " " not in line:
@@ -1056,7 +1064,10 @@ def llama_live(port: int = 8080, *, now: float | None = None) -> dict:
         elif key == "llamacpp:predicted_tokens_seconds":
             metric_gen_tok_s = n
         elif key == "llamacpp:requests_processing":
+            req_proc = int(n)
             out["busy"] = n > 0
+        elif key == "llamacpp:requests_deferred":
+            req_deferred = int(n)
         elif key == "llamacpp:kv_cache_usage_ratio":
             out["ctx_used_ratio"] = round(n, 3)
         elif key == "llamacpp:tokens_predicted_total":
@@ -1086,8 +1097,12 @@ def llama_live(port: int = 8080, *, now: float | None = None) -> dict:
         out["n_ctx"] = n_ctx
 
     active_slots: dict[int, tuple] = {}
+    active_gen_tokens = 0
+    active_prompt_processed = 0
+    active_prompt_cached = 0
     if isinstance(slots, list) and slots:
         out["available"] = True
+        out["slots_total"] = len(slots)
         used = 0
         known = False
         for idx, s in enumerate(slots):
@@ -1101,6 +1116,13 @@ def llama_live(port: int = 8080, *, now: float | None = None) -> dict:
                     sid = idx
                 n_dec = _int(nt.get("n_decoded"))
                 n_pp = _int(s.get("n_prompt_tokens_processed"))
+                n_pc = _int(s.get("n_prompt_tokens_cache"))
+                if n_dec and n_dec > 0:
+                    active_gen_tokens += n_dec
+                if n_pp and n_pp > 0:
+                    active_prompt_processed += n_pp
+                if n_pc and n_pc > 0:
+                    active_prompt_cached += n_pc
                 active_slots[sid] = (s.get("id_task"), n_dec, n_pp)
             n_past = s.get("n_past")
             if n_past is None and nt.get("n_past") is not None:
@@ -1112,6 +1134,19 @@ def llama_live(port: int = 8080, *, now: float | None = None) -> dict:
                 known = True
         if known:
             out["ctx_used"] = used
+        out["slots_busy"] = len(active_slots)
+    elif req_proc is not None:
+        out["slots_busy"] = req_proc
+    if req_deferred is not None and req_deferred > 0:
+        out["requests_deferred"] = req_deferred
+    if active_gen_tokens > 0:
+        out["gen_tokens"] = active_gen_tokens
+    if active_prompt_processed > 0:
+        out["prompt_processed"] = active_prompt_processed
+    if active_prompt_cached > 0:
+        out["prompt_cached"] = active_prompt_cached
+    if pred_total is not None and pred_total > 0:
+        out["session_tokens"] = int(pred_total)
 
     ts = time.monotonic() if now is None else float(now)
     with _STATE_LOCK:
@@ -1247,6 +1282,16 @@ def llama_live(port: int = 8080, *, now: float | None = None) -> dict:
         if last_gen is not None and last_gen > 0:
             out["last_gen_tok_s"] = last_gen
 
+        if out.get("busy"):
+            if active_gen_tokens > 0 or (gen_tok_s is not None and gen_tok_s > 0):
+                out["phase"] = "generating"
+            elif active_slots or active_prompt_processed > 0 or (prompt_tok_s is not None and prompt_tok_s > 0):
+                out["phase"] = "prefill"
+            else:
+                out["phase"] = "busy"
+        elif out.get("available"):
+            out["phase"] = "idle"
+
         if out.get("available"):
             _LAST_LLAMA[port] = {
                 "ts": ts,
@@ -1269,7 +1314,15 @@ def status_line(model: dict, gpu: dict, live: dict) -> str:
     elif not model.get("llama_up"):
         state, name = ("loading" if model.get("service") in ("active", "activating") else "stopped"), model.get("name") or ""
     else:
-        state, name = ("generating" if live.get("busy") else "idle"), model.get("name") or ""
+        phase = live.get("phase") or ("generating" if live.get("busy") else "idle")
+        if phase == "prefill":
+            state = "reading prompt"
+        elif phase in ("generating", "busy"):
+            tok = live.get("gen_tok_s")
+            state = f"generating · {tok} tok/s" if isinstance(tok, (int, float)) and tok > 0 else "generating"
+        else:
+            state = "idle"
+        name = model.get("name") or ""
     bits = [state]
     if name:
         bits.append(name[:-5] if name.lower().endswith(".gguf") else name)

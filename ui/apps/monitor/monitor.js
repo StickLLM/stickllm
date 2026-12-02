@@ -290,22 +290,47 @@
     const state = running ? "running" : loading ? "loading" : "stopped";
     const fullName = row.name ? String(row.name).replace(/\.gguf$/i, "") : "";
     if (fullName) lines.push({ cls: "val clip", text: fullName, tip: fullName });
-    lines.push({ cls: "state " + state, text: running ? "Running" : loading ? "Loading…" : "Stopped · the model is not running." });
     const l = live || {};
+    const hasGen = n(l.gen_tok_s) && l.gen_tok_s > 0;
+    const hasPrompt = n(l.prompt_tok_s) && l.prompt_tok_s > 0;
+    const phase = l.phase || (l.busy ? (hasGen || (n(l.gen_tokens) && l.gen_tokens > 0) ? "generating" : "busy") : "idle");
+    let stateText = running ? "Running" : loading ? "Loading…" : "Stopped · the model is not running.";
+    if (running && l.available) {
+      const extra = [];
+      if (n(l.slots_busy) && l.slots_busy > 1) extra.push(l.slots_busy + (n(l.slots_total) ? "/" + l.slots_total : "") + " slots");
+      if (n(l.requests_deferred) && l.requests_deferred > 0) extra.push(l.requests_deferred + " queued");
+      const tail = extra.length ? " · " + extra.join(", ") : "";
+      if (phase === "generating") {
+        stateText = "Generating" + (n(l.gen_tokens) && l.gen_tokens > 0 ? " · " + l.gen_tokens.toLocaleString() + " tok" : "") + tail;
+      } else if (phase === "prefill") {
+        let p = "Reading prompt";
+        if (n(l.prompt_processed) && l.prompt_processed > 0) p += " · " + l.prompt_processed.toLocaleString() + " tok";
+        if (n(l.prompt_cached) && l.prompt_cached > 0) p += " (" + l.prompt_cached.toLocaleString() + " cached)";
+        stateText = p + tail;
+      } else if (l.busy) {
+        stateText = "Working…" + tail;
+      } else {
+        stateText = "Running · Idle" + tail;
+      }
+    }
+    lines.push({ cls: "state " + state, text: stateText });
     let spark = null;
     const gauges = [];
     if (running && l.available) {
       const ctxPct = n(l.ctx_used) && n(l.n_ctx) && l.n_ctx > 0 ? (100 * l.ctx_used) / l.n_ctx : n(l.ctx_used_ratio) ? 100 * l.ctx_used_ratio : null;
       if (ctxPct != null) gauges.push({ label: "Context", pct: ctxPct, text: Math.round(ctxPct) + "%", tone: loadTone(ctxPct) });
-      const hasGen = n(l.gen_tok_s) && l.gen_tok_s > 0;
-      const hasPrompt = n(l.prompt_tok_s) && l.prompt_tok_s > 0;
       const t = [];
       if (hasGen) t.push(l.gen_tok_s + " tok/s gen");
-      if (hasPrompt) t.push(l.prompt_tok_s + " prompt");
+      if (hasPrompt) t.push(l.prompt_tok_s + (hasGen ? " prompt" : " tok/s prompt"));
       if (t.length) lines.push({ cls: "val", text: t.join(" · ") });
-      else if (l.busy) lines.push({ cls: "dim", text: "Generating…" });
-      else if (n(l.last_gen_tok_s) && l.last_gen_tok_s > 0) lines.push({ cls: "dim", text: "Idle · last " + l.last_gen_tok_s + " tok/s" });
-      else lines.push({ cls: "dim", text: "Idle · — tok/s" });
+      else if (phase === "prefill") lines.push({ cls: "dim", text: "Prefilling prompt…" });
+      else if (l.busy) lines.push({ cls: "dim", text: "Measuring rate…" });
+      else if (n(l.last_gen_tok_s) && l.last_gen_tok_s > 0) {
+        const tot = n(l.session_tokens) && l.session_tokens > 1 ? " · " + l.session_tokens.toLocaleString() + " tok total" : "";
+        lines.push({ cls: "dim", text: "Last " + l.last_gen_tok_s + " tok/s" + tot });
+      } else {
+        lines.push({ cls: "dim", text: "— tok/s" });
+      }
       if (n(l.ctx_used) && n(l.n_ctx)) lines.push({ cls: "dim clip", text: "Context " + l.ctx_used.toLocaleString() + " / " + l.n_ctx.toLocaleString() + " (" + ctxK(l.n_ctx) + ")" });
       else if (n(l.ctx_used_ratio)) lines.push({ cls: "dim", text: "Context " + Math.round(l.ctx_used_ratio * 100) + "% used" });
       else if (n(l.n_ctx)) lines.push({ cls: "dim", text: "Context size " + l.n_ctx.toLocaleString() + " (" + ctxK(l.n_ctx) + ")" });

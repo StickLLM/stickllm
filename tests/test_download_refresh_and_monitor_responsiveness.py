@@ -382,9 +382,34 @@ def test_llama_live_b12617_bonsai_tok_s_updates_during_generation_and_idle(monke
     r0 = sysmod.llama_live(8080, now=100.0)
     assert r0["available"] is True
     assert r0["busy"] is False
+    assert r0["phase"] == "idle"
+    assert r0["slots_busy"] == 0 and r0["slots_total"] == 1
     assert "gen_tok_s" not in r0, f"idle after warmup must not report 0 tok/s: {r0}"
     assert "last_gen_tok_s" not in r0
     assert r0["n_ctx"] == 262144 and r0["ctx_used"] == 9
+
+    # Poll 0.5: mid-prefill (is_processing True, n_decoded == 0) -> phase is "prefill".
+    state["metrics"] = "\n".join([
+        "llamacpp:prompt_tokens_total 256",
+        "llamacpp:prompt_seconds_total 0.35",
+        "llamacpp:tokens_predicted_total 1",
+        "llamacpp:tokens_predicted_seconds_total 0",
+        "llamacpp:n_decode_total 10",
+        "llamacpp:prompt_tokens_seconds 730.0",
+        "llamacpp:predicted_tokens_seconds 0",
+        "llamacpp:requests_processing 1",
+    ]) + "\n"
+    state["slots"] = [{
+        "id": 0, "n_ctx": 262144, "is_processing": True, "id_task": 7,
+        "n_prompt_tokens": 512, "n_prompt_tokens_processed": 256, "n_prompt_tokens_cache": 128,
+        "next_token": [{"n_decoded": 0, "n_remain": 1000}],
+    }]
+    r_pre = sysmod.llama_live(8080, now=101.0)
+    assert r_pre["busy"] is True
+    assert r_pre["phase"] == "prefill"
+    assert r_pre["prompt_processed"] == 256 and r_pre["prompt_cached"] == 128
+    assert r_pre["prompt_tok_s"] == 730.0
+    assert "gen_tok_s" not in r_pre
 
     # Poll 1: Bonsai starts answering (prefill done, 38 tokens decoded; b12617 still reports predicted_tokens_seconds 0).
     state["metrics"] = "\n".join([
@@ -404,8 +429,10 @@ def test_llama_live_b12617_bonsai_tok_s_updates_during_generation_and_idle(monke
     }]
     r1 = sysmod.llama_live(8080, now=102.0)
     assert r1["busy"] is True
+    assert r1["phase"] == "generating"
+    assert r1["gen_tokens"] == 38
     assert r1["prompt_tok_s"] == 820.0
-    assert "gen_tok_s" not in r1  # first active sample has no baseline yet; never emits 0
+    assert "gen_tok_s" not in r1  # first active decode sample after prefill anchors baseline; never emits 0
     assert r1["ctx_used"] == 550
 
     # Poll 2 (+2.0s): still generating; b12617 /metrics reports 0 for both gauges,
@@ -424,9 +451,17 @@ def test_llama_live_b12617_bonsai_tok_s_updates_during_generation_and_idle(monke
     state["slots"][0]["next_token"][0]["n_decoded"] = 184
     r2 = sysmod.llama_live(8080, now=104.0)
     assert r2["busy"] is True
+    assert r2["phase"] == "generating"
+    assert r2["gen_tokens"] == 184
     assert r2["gen_tok_s"] == 73.0
     assert r2["last_gen_tok_s"] == 73.0
     assert r2["ctx_used"] == 696
+    st_live = sysmod.status_line(
+        {"available": True, "name": "Ternary-Bonsai-2.5-27B-Q2_0.gguf", "llama_up": True, "service": "active"},
+        {"gpus": []},
+        r2,
+    )
+    assert "generating · 73.0 tok/s" in st_live
 
     # Poll 3 (+2.0s): still generating; n_decoded 184 -> 326 (+142 in 2s = 71.0 tok/s).
     state["slots"][0]["n_prompt_tokens"] = 838
