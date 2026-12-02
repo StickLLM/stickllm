@@ -432,26 +432,16 @@
   }
   function buildTray() {
     const tray = ui.tray;
-    // Ephemeral | Vault switch. app.js's setSessionMode keeps every 0.5.5
-    // guard (vault must be unlocked, stale-response epoch, lock clears chat).
+    // ONE mode control (ISS-127): shows the active mode; clicking opens the single
+    // mode popup (#vaultPop) with Ephemeral / Vault / Public. app.js's
+    // setSessionMode keeps every guard (vault unlocked, stale-response epoch).
     const mode = el("div", "trayMode");
     mode.id = "trayMode";
-    mode.setAttribute("role", "radiogroup");
-    mode.setAttribute("aria-label", "Session mode");
     mode.innerHTML =
-      '<button type="button" role="radio" data-tmode="ephemeral"><svg viewBox="0 0 24 24"><path d="M12 3c3 4 6 7 6 11a6 6 0 01-12 0c0-4 3-7 6-11z"/></svg><span>Ephemeral</span></button>' +
-      '<button type="button" role="radio" data-tmode="vault"><span class="tmLock"></span><span>Vault</span></button>' +
-      '<button type="button" role="radio" data-tmode="public"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg><span>Public</span></button>';
-    mode.addEventListener("click", (e) => {
-      const b = e.target.closest("[data-tmode]");
-      if (!b) return;
-      e.stopPropagation();
-      const want = b.dataset.tmode;
-      if (want === "vault" && vaultState() !== "open") { toggleVaultPop(true); return; }
-      if (want === curMode()) { if (want === "vault") toggleVaultPop(); return; }
-      toggleVaultPop(false);
-      if (appApi().setSessionMode) appApi().setSessionMode(want);
-    });
+      '<button type="button" class="tmCur" aria-haspopup="dialog" aria-expanded="false" aria-label="Session mode">' +
+      '<span class="tmIcon"></span><span class="tmLabel"></span>' +
+      '<svg class="tmChev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>';
+    mode.addEventListener("click", (e) => { e.stopPropagation(); toggleVaultPop(); });
     mode.addEventListener("mousedown", (e) => e.stopPropagation());
     // Model button: the model name opens the Models window.
     const model = el("button", "trayModel");
@@ -485,10 +475,6 @@
     web.id = "trayWeb";
     web.innerHTML = SVG.web;
     web.addEventListener("click", (e) => { e.stopPropagation(); toggleWebPop(); });
-    const vault = el("button", "trayBtn trayVault");
-    vault.type = "button";
-    vault.id = "trayVault";
-    vault.addEventListener("click", (e) => { e.stopPropagation(); toggleVaultPop(); });
     const theme = el("button", "trayBtn trayTheme", '<svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg>');
     theme.type = "button";
     theme.title = "Toggle theme";
@@ -498,7 +484,7 @@
     clock.id = "trayClock";
     tray.append(mode, el("span", "traySep"), model, el("span", "traySep"));
     if (pair) tray.appendChild(pair);
-    tray.append(net, web, vault, theme, clock);
+    tray.append(net, web, theme, clock);
     buildVaultPop();
     buildWebPop();
     syncTray();
@@ -617,18 +603,27 @@
     const go = api.refreshWebMode ? api.refreshWebMode() : Promise.resolve(null);
     Promise.resolve(go).then((j) => { if (j) syncWebMode(j); }).catch(() => {});
   }
+  const MODE_ICON = {
+    ephemeral: '<svg viewBox="0 0 24 24"><path d="M12 3c3 4 6 7 6 11a6 6 0 01-12 0c0-4 3-7 6-11z"/></svg>',
+    public: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>',
+  };
+  const MODE_LABEL = { ephemeral: "Ephemeral", vault: "Vault", public: "Public" };
   function buildVaultPop() {
     const pop = el("div", "vaultPop");
     pop.id = "vaultPop";
     pop.hidden = true;
     pop.setAttribute("role", "dialog");
-    pop.setAttribute("aria-label", "Vault");
+    pop.setAttribute("aria-label", "Session mode");
     pop.innerHTML =
-      '<div class="vpHead"><span class="vpIcon"></span><div><b class="vpTitle"></b><small class="vpSub"></small></div></div>' +
+      '<div class="mpOpts" role="radiogroup" aria-label="Session mode">' +
+      '<button type="button" role="radio" class="mpOpt" data-tmode="ephemeral"><span class="mpIcon">' + MODE_ICON.ephemeral + '</span><span class="mpText"><b>Ephemeral</b><small>Nothing is saved. Locks the vault. Local models only.</small></span></button>' +
+      '<button type="button" role="radio" class="mpOpt" data-tmode="vault"><span class="mpIcon tmLock"></span><span class="mpText"><b>Vault</b><small class="mpVaultSub"></small></span></button>' +
+      '<button type="button" role="radio" class="mpOpt" data-tmode="public"><span class="mpIcon">' + MODE_ICON.public + '</span><span class="mpText"><b>Public</b><small>Your own cloud keys may be used. Cloud providers may see messages.</small></span></button>' +
+      '</div>' +
       '<form class="vpUnlock" autocomplete="off"><input type="text" class="secret vpPass" placeholder="Vault passcode" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly aria-label="Vault passcode"><button class="btn primary sm">Unlock</button></form>' +
       '<small class="vpMsg" role="alert" hidden></small>' +
-      '<div class="vpActs"><button type="button" class="btn sm vpLock">Lock vault</button><button type="button" class="btn sm ghost vpEph">Use Ephemeral</button><button type="button" class="btn sm ghost vpSet">Storage &amp; Vault settings\u2026</button></div>' +
-      '<small class="vpKeys">Ctrl+Shift+L locks the vault and clears the chat.</small>';
+      '<div class="vpActs"><button type="button" class="btn sm ghost vpSet">Storage &amp; Vault settings\u2026</button></div>' +
+      '<small class="vpKeys">Outside Public there is no cloud model access. Ctrl+Shift+L locks the vault and clears the chat.</small>';
     pop.addEventListener("mousedown", (e) => e.stopPropagation());
     const vpPass = pop.querySelector(".vpPass");
     if (vpPass) {
@@ -637,6 +632,12 @@
       vpPass.addEventListener("touchstart", unlock, { passive: true });
       vpPass.addEventListener("focus", unlock);
     }
+    pop.querySelector(".mpOpts").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-tmode]");
+      if (!b) return;
+      e.stopPropagation();
+      chooseMode(b.dataset.tmode);
+    });
     pop.querySelector(".vpUnlock").addEventListener("submit", (e) => {
       e.preventDefault();
       const v = pop.querySelector(".vpPass");
@@ -654,11 +655,35 @@
       else form.dispatchEvent(new Event("submit", { cancelable: true }));
       setTimeout(done, 800);
     });
-    pop.querySelector(".vpLock").addEventListener("click", () => { toggleVaultPop(false); if (appApi().lockVault) appApi().lockVault(); });
-    pop.querySelector(".vpEph").addEventListener("click", () => { toggleVaultPop(false); if (appApi().setSessionMode) appApi().setSessionMode("ephemeral"); });
     pop.querySelector(".vpSet").addEventListener("click", () => { toggleVaultPop(false); openSettings("storage"); });
     document.body.appendChild(pop);
     ui.vaultPop = pop;
+  }
+  // One popup, all choices (ISS-127).
+  //   Ephemeral: lock the vault (if open) and go Ephemeral.
+  //   Vault: locked -> ask for the passcode, then enter Vault; unlocked and
+  //          already in Vault -> lock it (toggle); unlocked elsewhere -> enter Vault.
+  //   Public: cloud keys allowed; everything else is blocked in code.
+  function chooseMode(want) {
+    const api = appApi();
+    const v = vaultState();
+    const m = curMode();
+    if (want === "ephemeral") {
+      toggleVaultPop(false);
+      if (api.chooseEphemeral) api.chooseEphemeral();
+      else if (api.setSessionMode) api.setSessionMode("ephemeral");
+      return;
+    }
+    if (want === "vault") {
+      if (v === "none") { toggleVaultPop(false); openSettings("storage"); return; }
+      if (v !== "open") { ui.wantVault = true; syncTray(); const p = ui.vaultPop.querySelector(".vpPass"); if (p) setTimeout(() => p.focus(), 0); return; }
+      if (m === "vault") { toggleVaultPop(false); if (api.lockVault) api.lockVault(); return; }
+      toggleVaultPop(false);
+      if (api.setSessionMode) api.setSessionMode("vault");
+      return;
+    }
+    toggleVaultPop(false);
+    if (want !== m && api.setSessionMode) api.setSessionMode("public");
   }
   function showVpMsg(t, info) {
     const m = ui && ui.vaultPop && ui.vaultPop.querySelector(".vpMsg");
@@ -667,11 +692,14 @@
     m.hidden = !t;
     m.classList.toggle("info", !!info);
   }
-  function toggleVaultPop(force) {
+  function toggleVaultPop(force, wantVault) {
     if (!ui || !ui.vaultPop) return false;
     const pop = ui.vaultPop;
     const open = force == null ? pop.hidden : !!force;
     pop.hidden = !open;
+    ui.wantVault = open ? !!wantVault : false;
+    const cur = $("#trayMode .tmCur");
+    if (cur) cur.setAttribute("aria-expanded", String(open));
     if (open) {
       toggleWebPop(false);
       toggleLauncher(false);
@@ -679,7 +707,7 @@
       const um = $("#unlockMsg");
       if (um) { um.hidden = true; um.textContent = ""; }
       syncTray();
-      if (vaultState() === "locked") setTimeout(() => pop.querySelector(".vpPass").focus(), 0);
+      if (vaultState() === "locked" && ui.wantVault) setTimeout(() => pop.querySelector(".vpPass").focus(), 0);
     }
     return true;
   }
@@ -729,17 +757,15 @@
     if (tm) {
       tm.dataset.mode = m;
       tm.dataset.vault = v;
-      tm.querySelectorAll("[data-tmode]").forEach((b) => {
-        const sel = b.dataset.tmode === m;
-        b.classList.toggle("on", sel);
-        b.setAttribute("aria-checked", String(sel));
-      });
-      const vb = tm.querySelector('[data-tmode="vault"]');
-      vb.querySelector(".tmLock").innerHTML = v === "open" ? SVG.lockOpen : SVG.lockShut;
-      vb.title = v === "open" ? (m === "vault" ? "Vault mode: chats are saved encrypted (click to lock or manage)" : "Vault unlocked \u2014 click to save chats in the vault")
-        : v === "none" ? "No vault yet \u2014 click to set one up" : "Vault locked \u2014 click to unlock";
-      tm.querySelector('[data-tmode="ephemeral"]').title = "Ephemeral: nothing is written to disk; chats are gone at reboot";
-      tm.querySelector('[data-tmode="public"]').title = m === "public" ? "Public: cloud providers may receive messages you send (fresh chat)" : "Public: switch to a fresh chat that may use your cloud key";
+      const lock = v === "open" ? SVG.lockOpen : SVG.lockShut;
+      tm.querySelector(".tmIcon").innerHTML = m === "vault" ? lock : (MODE_ICON[m] || "");
+      tm.querySelector(".tmLabel").textContent = MODE_LABEL[m] || "Ephemeral";
+      const tip = m === "public" ? "Public: cloud providers may receive messages you send"
+        : m === "vault" ? "Vault: chats are saved encrypted; local models only"
+        : "Ephemeral: nothing is saved; local models only";
+      const cur = tm.querySelector(".tmCur");
+      cur.title = tip + " \u2014 click to change mode";
+      cur.setAttribute("aria-label", "Session mode: " + (MODE_LABEL[m] || "Ephemeral") + ". Click to change.");
     }
     const tb = $("#trayModel");
     if (tb) {
@@ -762,20 +788,32 @@
     const pop = ui && ui.vaultPop;
     if (pop) {
       pop.dataset.vault = v;
-      pop.querySelector(".vpIcon").innerHTML = v === "open" ? SVG.lockOpen : SVG.lockShut;
-      pop.querySelector(".vpTitle").textContent = v === "open" ? "Vault unlocked" : v === "none" ? "No vault set up" : "Vault locked";
-      pop.querySelector(".vpSub").textContent = v === "open"
-        ? (m === "vault" ? "Vault mode \u2014 chats are saved encrypted." : "Ephemeral mode \u2014 nothing is saved.")
-        : v === "none" ? "Create or attach a vault in Storage & Vault." : "Ephemeral works while locked. Unlock to save chats and use apps.";
-      pop.querySelector(".vpUnlock").hidden = v !== "locked";
-      pop.querySelector(".vpLock").hidden = v !== "open";
-      pop.querySelector(".vpEph").hidden = !(v === "open" && m === "vault");
+      pop.dataset.mode = m;
+      pop.querySelectorAll("[data-tmode]").forEach((b) => {
+        const sel = b.dataset.tmode === m;
+        b.classList.toggle("on", sel);
+        b.setAttribute("aria-checked", String(sel));
+      });
+      const vb = pop.querySelector('[data-tmode="vault"] .tmLock');
+      if (vb) vb.innerHTML = v === "open" ? SVG.lockOpen : SVG.lockShut;
+      const vsub = pop.querySelector(".mpVaultSub");
+      if (vsub) {
+        vsub.textContent = v === "none" ? "No vault yet \u2014 click to set one up."
+          : v !== "open" ? "Locked \u2014 click to unlock with your passcode."
+          : m === "vault" ? "Unlocked \u2014 chats saved encrypted. Click to lock."
+          : "Unlocked \u2014 click to save chats in the vault.";
+      }
+      pop.querySelector(".vpUnlock").hidden = !(v === "locked" && ui.wantVault);
       pop.querySelector(".vpSet").textContent = v === "none" ? "Set up a vault\u2026" : "Storage & Vault settings\u2026";
       const um = $("#unlockMsg");
       const msg = um && !um.hidden ? (um.textContent || "").trim() : "";
-      const cur = pop.querySelector(".vpMsg").textContent;
+      const curMsg = pop.querySelector(".vpMsg").textContent;
       if (msg && !pop.hidden) showVpMsg(msg);
-      else if (v === "open" && !pop.hidden && /Unlocking/.test(cur)) toggleVaultPop(false);
+      else if (v === "open" && !pop.hidden && ui.wantVault) {
+        ui.wantVault = false;
+        toggleVaultPop(false);
+        if (m !== "vault" && appApi().setSessionMode) appApi().setSessionMode("vault", { quiet: false });
+      } else if (v === "open" && !pop.hidden && /Unlocking/.test(curMsg)) toggleVaultPop(false);
     }
   }
 
@@ -1919,7 +1957,7 @@
   }, true);
   document.addEventListener("pointerdown", (e) => {
     if (ui && ui.webPop && !ui.webPop.hidden && !ui.webPop.contains(e.target) && !e.target.closest("#trayWeb")) toggleWebPop(false);
-    if (ui && ui.vaultPop && !ui.vaultPop.hidden && !ui.vaultPop.contains(e.target) && !e.target.closest("#trayMode,#trayVault")) toggleVaultPop(false);
+    if (ui && ui.vaultPop && !ui.vaultPop.hidden && !ui.vaultPop.contains(e.target) && !e.target.closest("#trayMode")) toggleVaultPop(false);
     if (!ui || ui.launcher.hidden) return;
     if (!ui.launcher.contains(e.target) && !ui.start.contains(e.target)) toggleLauncher(false);
   }, true);
@@ -1983,7 +2021,7 @@
       }
     },
     onSettingsClose: () => { if (wm && wm.has("settings")) wm.close("settings"); },
-    vaultPrompt: () => on && toggleVaultPop(true),
+    vaultPrompt: () => on && toggleVaultPop(true, true),
     syncWebMode: (j) => { if (on) syncWebMode(j); },
     refreshCatalog: scheduleCatalog,
     openApp: (id) => openApp(id),

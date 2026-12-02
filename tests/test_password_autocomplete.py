@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "ui"
 INPUT = re.compile(r"<input\b[^>]*>", re.I)
-SECRETS = ("vaultPass", "np1", "np2", "hfToken", "wpass")
+SECRETS = ("vaultPass", "np1", "np2", "wpass")
 
 
 def tag_for(html: str, ident: str) -> str:
@@ -51,8 +51,16 @@ class SecretFieldTests(unittest.TestCase):
 
     def test_show_toggle_uses_secret_class(self):
         js = (UI / "app.js").read_text(encoding="utf-8")
-        line = next(ln for ln in js.splitlines() if '$("#hfShow").onclick' in ln)
+        line = next(ln for ln in js.splitlines() if 'passIn.classList.toggle("secret")' in ln)
         self.assertIn('classList.toggle("secret")', line)
+
+    def test_api_key_inputs_are_masked_and_not_autofilled(self):
+        js = (UI / "app.js").read_text(encoding="utf-8")
+        row = js.split("function keyRowNode(", 1)[1].split("async function saveKey", 1)[0]
+        self.assertIn('input.type = "text"', row)
+        self.assertIn('"mono secret"', row)
+        self.assertIn('input.autocomplete = "off"', row)
+        self.assertIn('data-lpignore', row)
 
 
 if __name__ == "__main__":

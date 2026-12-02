@@ -1284,6 +1284,7 @@ function onRemoteSessionMode(data) {
   const mode = String((data && data.mode) || "").toLowerCase();
   if (!["ephemeral", "vault", "public"].includes(mode) || mode === sessionMode || sessionModeBusy) return;
   if (mode === "vault" && !state.vaultOpen) return;
+  if (mode === "ephemeral" && data.vault_unlocked === false && state.vaultOpen) setVaultChrome(false);
   applyModeUi(mode);
   if (data.fresh_chat) {
     publicCloudDisclosed = mode !== "public";
@@ -1293,17 +1294,26 @@ function onRemoteSessionMode(data) {
   toast(mode === "public" ? "Public mode (switched remotely) · fresh chat" : mode === "vault" ? "Vault mode (switched remotely)" : "Ephemeral mode (switched remotely)");
 }
 
+// A paired phone asked for Vault while it is locked: it cannot type the
+// passcode, so the kiosk opens the single mode popup at the unlock prompt.
+function onRemoteModeRequest(data) {
+  if (String((data && data.mode) || "") !== "vault" || state.vaultOpen) return;
+  if (!detectLocalHost()) return;
+  toast("A paired device asked for Vault mode \u2014 enter the vault passcode");
+  try { focusVaultUnlock(); } catch (_) {}
+}
+
 function paintCloudPanel(m) {
   const form = $("#cloudForm");
   if (!form) return;
   const on = m === "public";
   form.dataset.off = on ? "0" : "1";
-  ["#cloudProvider", "#cloudModel", "#cloudKey", "#cloudSave"].forEach((sel) => { const n = $(sel); if (n) n.disabled = !on; });
+  ["#cloudProvider", "#cloudModel", "#cloudSave"].forEach((sel) => { const n = $(sel); if (n) n.disabled = !on; });
   const hint = $("#cloudHint");
   if (hint) {
     hint.textContent = on
-      ? (cloudCfg && cloudCfg.key_present ? "A key is saved on this stick. Type a new one to replace it." : "Messages in Public mode may go to this provider.")
-      : "Available in Public mode only. Your saved key is kept but never used in Vault or Ephemeral.";
+      ? (cloudCfg && cloudCfg.key_present ? "This provider's key is saved (Settings \u2192 API keys). Messages in Public mode may go to it." : "Add this provider's key under Settings \u2192 API keys. Messages in Public mode may go to it.")
+      : "Available in Public mode only. Saved keys are kept but never used (and cloud access is blocked) in Vault or Ephemeral.";
   }
   if (on && !cloudCfg) loadCloudConfig().catch(() => {});
 }
@@ -1324,9 +1334,7 @@ async function loadCloudConfig() {
 }
 async function saveCloudConfig() {
   if (sessionMode !== "public") { toast("Cloud keys can only be changed in Public mode"); return; }
-  const key = $("#cloudKey");
   const body = { provider: ($("#cloudProvider") || {}).value || "", model: ($("#cloudModel") || {}).value || "" };
-  if (key && key.value.trim()) body.api_key = key.value.trim();
   try {
     const r = await fetch("/api/cloud-config", {
       method: "POST",
@@ -1335,7 +1343,6 @@ async function saveCloudConfig() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) throw new Error(j.message || j.error || `HTTP ${r.status}`);
-    if (key) key.value = "";
     cloudCfg = null;
     await loadCloudConfig();
     toast("Cloud provider saved");
@@ -1351,7 +1358,7 @@ async function setSessionMode(m, opts) {
   if (sessionModeBusy) return;
   // Already in this mode — do not re-POST (gateway would re-fire ensure-addons
   // and the UI would toast "Vault mode · starting your apps" on every poll).
-  if (next === prev && (next !== "vault" || state.vaultOpen)) {
+  if (next === prev && (next !== "vault" || state.vaultOpen) && !(opts && opts.force)) {
     applyModeUi(next);
     return;
   }
@@ -1385,7 +1392,7 @@ async function setSessionMode(m, opts) {
     const r = await fetch("/api/session-mode", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ mode: next }),
+      body: JSON.stringify(next === "ephemeral" ? { mode: next, lock_vault: true } : { mode: next }),
     });
     const j = await r.json().catch(() => ({}));
     if (r.status === 409 && j.error === "vault_locked") throw new Error("Unlock the vault first");
@@ -1393,6 +1400,7 @@ async function setSessionMode(m, opts) {
     const confirmed = (j.mode === "vault" || j.mode === "public" || j.mode === "ephemeral") ? j.mode : null;
     if (!confirmed) throw new Error("stick did not confirm the mode");
     applyModeUi(confirmed);
+    if (confirmed === "ephemeral" && j.vault_unlocked === false && state.vaultOpen) setVaultChrome(false);
     if (confirmed !== next) {
       if (!quiet) toast(`The stick stayed in ${confirmed} mode`);
       return;
@@ -1422,6 +1430,13 @@ async function setSessionMode(m, opts) {
   }
 }
 $$("[data-mode]").forEach((b) => (b.onclick = () => setSessionMode(b.dataset.mode)));
+
+// Ephemeral from the mode popup: tear the vault down on screen first (same
+// path as Lock), then tell the stick, which also locks the vault itself.
+async function chooseEphemeral() {
+  if (state.vaultOpen) await lockVault();
+  await setSessionMode("ephemeral", { force: true });
+}
 
 // Health and control report the vault as {status, mounted}; older gateways
 // sent a bare "unlocked"/"locked" string. Accept both.
@@ -3809,7 +3824,7 @@ function renderModelsList() {
   // ISS-058: same Preset / Context / Advanced panel for every engine.
   if ($("#localTune")) $("#localTune").hidden = !showLoadTune();
   syncEngineTuneChrome(ninferMode);
-  if ($("#hfTokenBox")) $("#hfTokenBox").hidden = state.mtab !== "browse";
+  if ($("#hfTokenNote")) $("#hfTokenNote").hidden = state.mtab !== "browse";
   if ($("#mfTarget")) $("#mfTarget").value = state.mf.target;
   if ($("#customHw")) $("#customHw").hidden = state.mf.target !== "custom";
   if ($("#hwLine")) {
@@ -4091,7 +4106,7 @@ function renderModelsList() {
           const note = (r && r.note) || ("Downloading " + id + " — see Downloads");
           toast(note, { ms: 12000 });
           if (r && r.hf_token === false) {
-            toast("No Hugging Face token saved — download will be slow. Add a token under Models for faster pulls.", { ms: 10000 });
+            toast("No Hugging Face token saved — download will be slow. Add a token under Settings → API keys for faster pulls.", { ms: 10000 });
           }
           await refreshModels();
           if (!dlPollTimer) startDlPoll();
@@ -4464,12 +4479,6 @@ async function refreshModelsNow(opts) {
   }
   if ($("#modelDir")) {
     $("#modelDir").textContent = st.models_dir_preferred || st.download_dir || (st.models_dirs && st.models_dirs[0]) || "…";
-  }
-  const tok = $("#hfToken");
-  if (tok && !hfDirty && document.activeElement !== tok) {
-    // ISS-123: the saved token is never echoed back into the page.
-    tok.value = "";
-    tok.placeholder = st.hf_token_saved ? "Saved — type a new token to replace" : "hf_…";
   }
   hfHint(st);
   applyDownloadView(st);
@@ -7776,12 +7785,178 @@ $("#pairForm").onsubmit = async (e) => {
   } catch (ex) { err.hidden = false; err.textContent = ex.message; }
 };
 
+// ---- ISS-127: Settings > API keys (central key store) ----
+// Remote clients (phone / paired browser) are WRITE-ONLY: set, replace, delete and
+// a masked status. Only the stick's own screen (can_reveal) may show a full value.
+// Hook for a future passphrase prompt: keysGate() resolves true when the tab may act.
+async function keysGate() { return true; }
+let keysState = null;
+let keysShowTimer = null;
+async function keysFetch(body) {
+  const r = await fetch("/api/keys", {
+    method: body ? "POST" : "GET",
+    cache: "no-store",
+    headers: authHeaders(body ? { "Content-Type": "application/json" } : {}),
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) {
+    const e = new Error(j.message || j.error || `HTTP ${r.status}`);
+    e.code = j.error || "";
+    throw e;
+  }
+  return j;
+}
+async function loadKeys() {
+  if (!(await keysGate())) return null;
+  const j = await keysFetch();
+  keysState = j;
+  renderKeys(j);
+  return j;
+}
+function keyRowNode(p, j) {
+  const row = document.createElement("div");
+  row.className = "keyRow";
+  row.dataset.id = p.id;
+  const head = document.createElement("div");
+  head.className = "keyHead";
+  const name = document.createElement("b");
+  name.textContent = p.label;
+  const pill = document.createElement("span");
+  pill.className = "pill" + (p.set ? " ok" : "");
+  pill.textContent = p.set ? "Set" : "Not set";
+  const masked = document.createElement("span");
+  masked.className = "keyMasked";
+  masked.textContent = p.set ? p.masked : "";
+  head.append(name, masked, pill);
+  const act = document.createElement("div");
+  act.className = "keyAct";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "mono secret";
+  input.placeholder = p.set ? "Paste a new key to replace" : (p.hint || "Paste key");
+  input.autocomplete = "off";
+  input.autocapitalize = "off";
+  input.spellcheck = false;
+  input.setAttribute("aria-label", p.label + " key");
+  input.setAttribute("data-lpignore", "true");
+  input.setAttribute("data-1p-ignore", "");
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "btn sm primary";
+  save.textContent = p.set ? "Replace" : "Save";
+  save.onclick = () => saveKey(p.id, input);
+  act.append(input, save);
+  if (p.set) {
+    if (j.can_reveal) {
+      const show = document.createElement("button");
+      show.type = "button";
+      show.className = "btn sm";
+      show.textContent = "Show";
+      show.onclick = () => showKey(p.id, row);
+      act.append(show);
+    }
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn sm ghost";
+    del.textContent = "Delete";
+    del.onclick = () => deleteKey(p.id, p.label);
+    act.append(del);
+  }
+  if (p.id === "huggingface" && p.set) {
+    const test = document.createElement("button");
+    test.type = "button";
+    test.className = "btn sm";
+    test.textContent = "Test";
+    test.onclick = () => testKey(p.id, test);
+    act.append(test);
+  }
+  row.append(head, act);
+  if (p.hint) {
+    const small = document.createElement("small");
+    small.className = "muted";
+    small.textContent = p.hint;
+    row.append(small);
+  }
+  return row;
+}
+function renderKeys(j) {
+  const list = $("#keysList");
+  if (!list) return;
+  list.textContent = "";
+  list.dataset.locked = j.unlocked ? "0" : "1";
+  const note = $("#keysNote");
+  if (note) {
+    const bits = [];
+    if (!j.unlocked) bits.push("The vault is locked. Unlock it on the stick to save or change keys.");
+    if (j.write_only) bits.push("This device can set, replace or delete keys, but a saved key can never be read back here.");
+    if (j.mode !== "public") bits.push("Hosted AI keys stay unused (and cloud access is blocked) outside Public mode.");
+    note.textContent = bits.join(" ");
+    note.hidden = !bits.length;
+  }
+  const groups = [["llm", "Hosted AI providers"], ["token", "Tokens"]];
+  groups.forEach(([kind, title]) => {
+    const rows = (j.providers || []).filter((p) => p.kind === kind);
+    if (!rows.length) return;
+    const h = document.createElement("h3");
+    h.textContent = title;
+    list.append(h);
+    rows.forEach((p) => list.append(keyRowNode(p, j)));
+  });
+}
+async function saveKey(id, input) {
+  const value = (input.value || "").trim();
+  if (!value) { toast("Paste a key first"); return; }
+  if (!(await keysGate())) return;
+  try {
+    const j = await keysFetch({ id, value });
+    input.value = "";
+    keysState = Object.assign({}, keysState, { providers: j.providers || (keysState && keysState.providers) });
+    if (keysState) renderKeys(keysState);
+    toast("Key saved in the vault");
+    if (id === "huggingface") refreshModels().catch(() => {});
+  } catch (e) {
+    input.value = "";
+    toast(e.code === "locked" ? "Unlock the vault on the stick first" : (e.message || "Could not save the key"));
+  }
+}
+async function deleteKey(id, label) {
+  if (!(await keysGate())) return;
+  try {
+    const j = await keysFetch({ id, delete: true });
+    keysState = Object.assign({}, keysState, { providers: j.providers || (keysState && keysState.providers) });
+    if (keysState) renderKeys(keysState);
+    toast(label + " key deleted");
+  } catch (e) { toast(e.message || "Could not delete the key"); }
+}
+async function testKey(id, btn) {
+  const old = btn.textContent;
+  btn.textContent = "Testing\u2026";
+  try {
+    const j = await keysFetch({ id, test: true });
+    toast(j.note || "Token works");
+  } catch (e) { toast(e.message || "Token test failed"); }
+  btn.textContent = old;
+}
+async function showKey(id, row) {
+  if (!(await keysGate())) return;
+  try {
+    const j = await keysFetch({ id, reveal: true });
+    let out = row.querySelector(".keyShown");
+    if (!out) { out = document.createElement("div"); out.className = "keyShown"; row.append(out); }
+    out.textContent = j.value || "";
+    clearTimeout(keysShowTimer);
+    keysShowTimer = setTimeout(() => { out.textContent = ""; }, 20000);
+  } catch (e) { toast(e.code === "write_only_remote" ? "Keys can't be read back from this device" : (e.message || "Could not show the key")); }
+}
+
 // ---- 0.5.9: live Settings pages (Network, System) and Settings > Advanced ----
 function refreshSecLive(sec) {
   if (sec === "network") {
     refreshNetwork().catch(() => {});
     refreshWebMode().catch(() => {});
   }
+  if (sec === "keys") loadKeys().catch((e) => toast(e.message || String(e)));
   if (sec === "system" || sec === "about") refreshSystemInfo().catch(() => {});
   if (sec === "advanced") refreshAdvanced().catch((e) => toast(e.message || String(e)));
   if (sec === "experimental") refreshExperimental().catch((e) => toast(e.message || String(e)));
@@ -12078,51 +12253,14 @@ async function runHfSearch(q) {
   renderModelsList();
 }
 if ($("#mfReset")) $("#mfReset").onclick = resetModelFilters;
-let hfDirty = false;
-let hfSaveTimer = null;
 function hfHint(st) {
   const el = $("#hfWhere");
   if (!el) return;
-  if (st?.error) { el.textContent = st.error; return; }
-  if (st?.saved || st?.hf_token_saved) {
-    el.textContent = st.settings_mounted
-      ? "Saved on the USB stick settings partition."
-      : "Saved in the vault.";
-    return;
-  }
-  if (st?.vault_unlocked) {
-    el.textContent = st.settings_mounted
-      ? "Saved on the USB stick settings partition when you enter a token. Same vault key. Not kept in the models folder."
-      : "Saved in the vault when you enter a token. Not kept in the models folder.";
-  } else el.textContent = "Unlock the vault to keep this token on the encrypted USB settings partition.";
+  if (st && st.hf_token_saved) el.textContent = "A token is saved in the vault.";
+  else if (st && st.vault_unlocked) el.textContent = "No token yet \u2014 add one to speed up downloads.";
+  else el.textContent = "Unlock the vault to save a token.";
 }
-if ($("#hfToken")) $("#hfToken").addEventListener("input", () => {
-  hfDirty = true;
-  clearTimeout(hfSaveTimer);
-  hfSaveTimer = setTimeout(async () => {
-    const token = $("#hfToken").value.trim();
-    try {
-      const res = await control("set_hf_token", { token });
-      hfDirty = false;
-      hfHint(res);
-      if (res.note) toast(res.note);
-    } catch (e) { hfHint({ error: e.message }); }
-  }, 700);
-});
-if ($("#hfShow")) $("#hfShow").onclick = () => { const i = $("#hfToken"); if (i) i.classList.toggle("secret"); };
-if ($("#hfTest")) $("#hfTest").onclick = async () => {
-  const stEl = $("#hfState");
-  if (stEl) stEl.textContent = "Testing…";
-  try {
-    const res = await control("test_hf_token", {});
-    if (stEl) stEl.textContent = res.ok ? "OK" : "Failed";
-    if (res.ok) toast(res.note || "Hugging Face token works — used for faster downloads");
-    else toast(res.error || "Hugging Face token test failed");
-  } catch (e) {
-    if (stEl) stEl.textContent = "Failed";
-    toast(plainError(e.message || String(e)) || String(e));
-  }
-};
+if ($("#hfOpenKeys")) $("#hfOpenKeys").onclick = () => openSettings("keys");
 
 applyModeUi("ephemeral");
 newChat();
@@ -12500,6 +12638,11 @@ function startOpenAppEvents() {
       try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
       onRemoteSessionMode(data);
     });
+    es.addEventListener("session_mode_request", (ev) => {
+      let data = {};
+      try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
+      onRemoteModeRequest(data);
+    });
     es.addEventListener("install_started", (ev) => {
       let data = {};
       try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
@@ -12704,7 +12847,7 @@ try { hardenVaultPassFields($("#vaultPass"), $("#np1"), $("#np2"), $("#deleteVau
 
 window.stickApp = Object.freeze({
   openSettings, closeSettings, showSec, lockVault, showApps, toast, confirmBox,
-  setSessionMode, setWebMode, refreshWebMode, focusVaultUnlock, refreshApps, refreshAgentLink, refreshModels, installAgent,
+  setSessionMode, chooseEphemeral, setWebMode, refreshWebMode, focusVaultUnlock, refreshApps, refreshAgentLink, refreshModels, installAgent,
   ensureAgentZeroStarted, moveAgentDrive, renderA0Drive, agentHttpReady,
   deskAppUrl, deskCatalog, deskAgent, control, agentFastPoll, authHeaders,
   ensurePaired, primeAppsSession, refreshStatus, startAppStatus, afterPairSuccess,

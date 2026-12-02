@@ -16,6 +16,39 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-129 — Remote write-only API keys + two-way mode sync
+| | |
+|---|---|
+| **ID** | ISS-129 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Status** | Open — In tree → bake v0.8.12. Stick side only; StickApp not edited. |
+| **Summary** | Keys are hard to paste on the kiosk, and mode changes made on the kiosk must reach the phone with vault state. |
+| **Fix** | `/api/keys` is mux-allowlisted; remote clients (StickLink, paired browser) can set / replace / delete and see masked status only; `reveal` is kiosk-only (403 `write_only_remote`; `keys_reveal` also local-UI-only in `/api/control`). `stick_event` `session_mode` adds `vault_unlocked` and `source`. Vault requested while locked returns 409 and publishes SSE `session_mode_request` so the kiosk prompts for the passcode. Contract: [docs/STICKAPP-MODE-KEYS-CONTRACT.md](docs/STICKAPP-MODE-KEYS-CONTRACT.md). Short id **KY2**. |
+| **Tests** | `tests/test_iss127_keys_modes.py`, `tests/test_iss091_public_mode.py`. |
+
+### ISS-128 — Settings > API keys tab with one central key store
+| | |
+|---|---|
+| **ID** | ISS-128 |
+| **Date** | 2026-12-02 |
+| **Mode** | all |
+| **Status** | Open — In tree → bake v0.8.12. Passphrase re-prompt deferred (hook only). |
+| **Summary** | Cloud keys and the HF token were scattered (cloud-config.json, Models box, hf-token file) and not shared by other tools. |
+| **Fix** | New `stickllm_keystore.py`: one 0600 file on the LUKS settings partition, mirrored into the unlocked vault; legacy `hf-token` and `cloud-config.json` `api_key` migrate in. New Settings tab "API keys" (xAI, Gemini, Claude, OpenAI, OpenRouter, Groq, Mistral, DeepSeek, Together, Fireworks, Perplexity, Cohere, Hugging Face, GitHub, Brave, Tavily). HF field removed from Models; `read_hf_token()` (downloads, NInfer, Strata) reads the store. Hosted keys are pushed into Agent Zero `.env` only in Public and removed otherwise. Hook for a later passphrase gate: `KEYS_REQUIRE_PASSPHRASE` / `keys_gate()` / `keysGate()`. Short id **KY1**. |
+| **Tests** | `tests/test_iss127_keys_modes.py`, `tests/keys_tab.test.js`, `tests/test_iss091_public_mode.py`. |
+
+### ISS-127 — One mode control + popup; Ephemeral locks the vault
+| | |
+|---|---|
+| **ID** | ISS-127 |
+| **Date** | 2026-12-02 |
+| **Mode** | all |
+| **Status** | Open — In tree → bake v0.8.12. |
+| **Summary** | Public / Vault / Ephemeral showed as three side-by-side options, and Ephemeral left the vault open. |
+| **Fix** | `ui/desktop.js` tray is one item (active mode); click opens one popup with all choices. Ephemeral locks the vault; Vault toggles unlock/lock. Cloud model access is blocked outside Public in control, the agent proxy and egress (more provider hosts added); hosted keys are removed from Agent Zero outside Public. Short id **MP1**. |
+| **Tests** | `tests/test_iss127_keys_modes.py`, `tests/test_iss091_public_mode.py`. |
+
 ### ISS-126 — Remote (StickLink) mode read/switch + mode-change push to paired phones
 | | |
 |---|---|

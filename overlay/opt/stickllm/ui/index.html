@@ -250,6 +250,7 @@
         <button type="button" data-sec="general">General</button>
         <button type="button" data-sec="models">Models</button>
         <button type="button" data-sec="downloads">Downloads</button>
+        <button type="button" data-sec="keys">API keys</button>
         <button type="button" data-sec="storage">Storage &amp; Vault</button>
         <button type="button" data-sec="chats">Chats</button>
         <button type="button" data-sec="devices">Devices &amp; Pairing</button>
@@ -275,13 +276,12 @@
   <div class="group">
     <div class="row"><div><b>Theme</b><small>Dark is the default on the kiosk.</small></div>
       <div class="seg" id="themeSeg"><button data-theme="dark" class="on">Dark</button><button data-theme="light">Light</button></div></div>
-    <div class="row"><div><b>Session mode</b><small id="modeNowHint">Switch Public / Vault / Ephemeral from the status bar. Vault and Ephemeral stay local-only.</small></div>
+    <div class="row"><div><b>Session mode</b><small id="modeNowHint">Pick the mode from the status bar (one popup). Only Public may reach cloud models; Vault and Ephemeral stay local-only.</small></div>
       <span class="modeNow" id="modeNow" aria-live="polite">Ephemeral</span></div>
-    <div class="row" id="cloudRow"><div><b>Cloud provider &amp; key</b><small id="cloudHint">Available in Public mode only. Your key is stored on this stick and is never shown again after saving.</small></div>
+    <div class="row" id="cloudRow"><div><b>Cloud provider &amp; key</b><small id="cloudHint">Available in Public mode only. Keys are kept under Settings &rarr; API keys.</small></div>
       <div class="cloudForm" id="cloudForm">
         <select id="cloudProvider" aria-label="Cloud provider" disabled></select>
         <input id="cloudModel" type="text" placeholder="Model (optional)" autocomplete="off" spellcheck="false" aria-label="Cloud model" disabled>
-        <input id="cloudKey" type="text" class="secret" placeholder="API key" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" aria-label="Cloud API key" disabled>
         <button class="btn sm" id="cloudSave" type="button" disabled>Save</button>
       </div></div>
     <div class="row"><div><b>Web lookup by default</b><small>Same as the Web toggle in the composer. Sources are listed only when used.</small></div>
@@ -355,13 +355,8 @@
       <button class="link" id="mfReset" type="button">Reset filters</button>
     </aside>
     <div class="mbMain">
-      <div class="hfToken" id="hfTokenBox" hidden>
-        <div class="hfRow"><label for="hfToken"><b>Hugging Face token</b></label>
-          <input type="text" id="hfToken" class="mono secret" placeholder="hf_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore aria-describedby="hfHint">
-          <button class="iconBtn sm" id="hfShow" type="button" aria-label="Show token" title="Show/hide"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
-          <button class="btn sm" id="hfTest" type="button">Test</button>
-          <span class="hfState" id="hfState"></span></div>
-        <small class="muted" id="hfHint">Strongly recommended: downloads are <b>much faster</b> with a token, and gated/uncensored repos need one. Use a <b>read-only</b> token. <span id="hfWhere">Unlock the vault to keep this token on the encrypted USB settings partition.</span></small>
+      <div class="hfToken" id="hfTokenNote" hidden>
+        <small class="muted">Hugging Face token (faster downloads, gated repos): <button class="link" id="hfOpenKeys" type="button">Settings &rarr; API keys</button>. <span id="hfWhere"></span></small>
       </div>
       <div class="mbTools">
         <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="mfSearch" placeholder="Search Hugging Face (GGUF)" aria-label="Search Hugging Face GGUF models"></div>
@@ -415,6 +410,13 @@
     <button class="btn primary" id="activate" type="button">Load model</button>
   </div>
   </div>
+</section>
+
+<!-- API KEYS (ISS-127) -->
+<section class="sec" id="sec-keys" data-title="API keys" hidden>
+  <p class="muted" id="keysIntro">Every key and token lives here, encrypted in the vault. Hosted AI keys are used only in Public mode; other engines and tools read the same store.</p>
+  <p class="muted small" id="keysNote" hidden></p>
+  <div id="keysList" class="keysList"></div>
 </section>
 
 <!-- DOWNLOADS -->
