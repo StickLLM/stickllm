@@ -16,6 +16,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-124 — Pairing QR should open StickApp (https://stickllm.com/app/)
+| | |
+|---|---|
+| **ID** | ISS-124 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / pairing |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. Stick side only; StickApp is not edited (its `join-parse.js` already accepts the URL). |
+| **Summary** | The kiosk QR encoded `https://link.stickllm.com/browser/agent_join.html?ws=…&qr=sl1:…`, so a phone camera landed on the legacy join page instead of StickApp. |
+| **Fix** | `methodc_peer.kiosk_join_url()` builds `https://stickllm.com/app/?ws=<wss relay>&qr=<sl1 payload>` from new `SL_APP_JOIN_URL` (default that URL; set in `methodc-peer.env` + service). `SL_JOIN_PUBLIC_BASE` (relay origin in `agent_ready`, legacy `resume.put` offer, durable `?mode=sess` URL) is unchanged. Short id **QR1**. |
+| **Tests** | `tests/test_iss124_pairing_qr_app_url.py` (URL shape + StickApp `parseJoinInput` round trip when the StickApp checkout is present). |
 ### ISS-123 — Hugging Face token pre-filled in the Models box (STI-19)
 | | |
 |---|---|

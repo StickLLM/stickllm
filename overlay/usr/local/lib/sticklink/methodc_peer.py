@@ -38,6 +38,8 @@ ROOT = Path(os.environ.get("STICKLINK_ROOT", "/var/lib/sticklink"))
 WS_URL = os.environ.get("SL_WS", "wss://link.stickllm.com/v1/ws")
 # Optional public join host (Worker/Pages). Empty → peer stays up and waits.
 JOIN_PUBLIC_BASE = os.environ.get("SL_JOIN_PUBLIC_BASE", "").rstrip("/")
+# ISS-124: camera QR opens StickApp directly; relay/origin stays on JOIN_PUBLIC_BASE.
+APP_JOIN_URL = (os.environ.get("SL_APP_JOIN_URL") or "https://stickllm.com/app/").strip()
 DEV_AUTH = os.environ.get("METHODC_DEV_AUTH", "0") == "1"
 SESSION_RETRY_SEC = int(os.environ.get("METHODC_RETRY_SEC", "5"))
 # Remint-only: cap sess.revoke / resume.clear waits before minting a new join.
@@ -366,6 +368,16 @@ class ReplyQueue:
 
     def resend_after(self, n: int) -> list[tuple[int, bytes]]:
         return sorted((k, v) for k, v in self._frames.items() if k > n)
+
+
+def kiosk_join_url(qr: str) -> str:
+    """URL encoded into the kiosk pairing QR (opens StickApp; payload intact)."""
+    base = APP_JOIN_URL or "https://stickllm.com/app/"
+    sep = "&" if "?" in base else "?"
+    return (
+        f"{base}{sep}ws={urllib.parse.quote(WS_URL, safe='')}"
+        f"&qr={urllib.parse.quote(qr, safe='')}"
+    )
 
 
 def sess_resume_join_url() -> str:
@@ -1394,7 +1406,8 @@ async def run_one_session(a0_https: str) -> None:
         th = pair_qr.transcript_hash(mailbox_id=mbx, home_id=home, stick_static_pub=stick_pub)
         boot = pair_qr.boot_psk(invite, th)
 
-        join_url = (
+        join_url = kiosk_join_url(qr)
+        legacy_join_url = (
             f"{JOIN_PUBLIC_BASE}/browser/agent_join.html"
             f"?ws={urllib.parse.quote(WS_URL, safe='')}"
             f"&qr={urllib.parse.quote(qr, safe='')}"
@@ -1407,7 +1420,7 @@ async def run_one_session(a0_https: str) -> None:
             # Short TTL: legacy silent remint before sess.open binds durable always-on.
             try:
                 await sw.req(
-                    {"t": "resume.put", "id": 12, "token": token, "join": join_url},
+                    {"t": "resume.put", "id": 12, "token": token, "join": legacy_join_url},
                     "ok",
                 )
                 log(f"resume.put legacy offer token={token_hint(token)}")

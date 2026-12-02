@@ -1,4 +1,5 @@
 ## Unreleased (→ v0.8.11)
+- **Pairing QR opens StickApp (ISS-124 / QR1).** The kiosk QR now encodes `https://stickllm.com/app/?ws=…&qr=sl1:…` (payload intact) instead of the legacy `link.stickllm.com/browser/agent_join.html` page.
 
 - **HF token never echoed (ISS-123 / HF1).** The Models box is no longer pre-filled; `status` returns only whether a token is saved.
 - **Strata/Ornith hidden under llama.cpp (ISS-122 / MS2).** Detection by path segment, family name and GGUF metadata, not just a `strata` folder.
