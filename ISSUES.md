@@ -16,6 +16,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-105 — Experimental engines: Delete and Update beside Download and Set default
+| | |
+|---|---|
+| **ID** | ISS-105 |
+| **Date** | 2026-12-01 |
+| **Mode** | Experimental / Strata / NInfer |
+| **Severity** | MED (installed engines could only be re-downloaded or set as default; no delete or version check) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01 (UI + control restarted). |
+| **Summary** | Each Experimental engine row (Strata, NInfer, and later engines) needs Delete and Update directly under Download and Set default. |
+| **Fix** | Four-button block: Download, Set default, Update, Delete. Delete asks the user to type `DELETE_ENGINE`, then removes that engine’s install folder and switches back to llama.cpp if it was active (downloaded models stay). Update checks GitHub `releases/latest` and starts a download only when the tag is newer. Short id **EU1**. |
+
 ### ISS-104 — Strata Models list shows only Strata models (machine + Hugging Face)
 | | |
 |---|---|

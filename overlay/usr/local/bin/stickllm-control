@@ -4388,6 +4388,138 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
     }
 
 
+def _experimental_engine_id(mod, raw: str) -> str:
+    engine = mod.normalize_engine_id(str(raw or "").strip())
+    if engine in ("", "llama.cpp"):
+        return ""
+    if any(ch in engine for ch in ("/", "\\", "..")):
+        return ""
+    return engine
+
+
+def experimental_engine_delete(params: dict | None = None) -> dict:
+    """Remove an installed Experimental engine after the user types DELETE_ENGINE.
+
+    If that engine is active, StickLLM switches back to llama.cpp first.
+    Downloaded models stay in the models folder.
+    """
+    params = params or {}
+    phrase = str(params.get("confirm") or params.get("phrase") or "").strip()
+    if phrase != "DELETE_ENGINE":
+        return {
+            "ok": False,
+            "error": "type DELETE_ENGINE to confirm",
+            "need_confirm": True,
+            "hint": "The warning box must contain DELETE_ENGINE",
+        }
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    engine = _experimental_engine_id(mod, str(params.get("engine") or ""))
+    if not engine:
+        return {"ok": False, "error": "engine required", "hint": "llama.cpp cannot be deleted"}
+    try:
+        installed = mod.scan_installed_engines() or {}
+    except Exception:
+        installed = {}
+    info = installed.get(engine) if isinstance(installed, dict) else None
+    if not info:
+        return {"ok": False, "error": "engine not installed", "engine": engine}
+    try:
+        active = mod.read_active_engine() or {}
+    except Exception:
+        active = {}
+    if str(active.get("engine") or "") == engine:
+        restored = experimental_engine_set_default({"engine": "llama.cpp", "confirmed": True})
+        if not isinstance(restored, dict) or restored.get("ok") is False:
+            return {
+                "ok": False,
+                "error": (restored or {}).get("error") or "could not switch back to llama.cpp",
+                "engine": engine,
+                "hint": "Stop the engine, then delete again.",
+            }
+    root = Path(getattr(mod, "ENGINES_ROOT", "/var/lib/stickllm/experimental/engines"))
+    dest = (root / engine).resolve()
+    base = root.resolve()
+    if dest.parent != base:
+        return {"ok": False, "error": "refusing to delete outside the engines folder", "engine": engine}
+    if not dest.is_dir():
+        return {"ok": False, "error": "engine folder missing", "engine": engine, "dest": str(dest)}
+    try:
+        shutil.rmtree(dest)
+    except OSError as exc:
+        return {"ok": False, "error": f"delete failed: {exc}", "engine": engine, "dest": str(dest)}
+    return {
+        "ok": True,
+        "engine": engine,
+        "removed": str(dest),
+        "active_engine": "llama.cpp",
+        "note": f"Deleted {engine}. Chat uses llama.cpp. Downloaded models were kept.",
+    }
+
+
+def experimental_engine_update(params: dict | None = None) -> dict:
+    """Check GitHub releases/latest and download when the installed tag differs."""
+    params = params or {}
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental lib missing"}
+    engine = _experimental_engine_id(mod, str(params.get("engine") or ""))
+    if not engine:
+        return {"ok": False, "error": "engine required"}
+    try:
+        api = mod.engine_api_for(engine)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+            "engine": engine,
+            "hint": "This engine has no update feed yet.",
+        }
+    try:
+        rel = mod.fetch_github_latest(api)
+    except Exception as exc:
+        return {"ok": False, "error": f"could not check latest version: {exc}", "engine": engine}
+    latest = str(rel.get("tag_name") or "").strip()
+    try:
+        installed = mod.scan_installed_engines() or {}
+    except Exception:
+        installed = {}
+    info = installed.get(engine) if isinstance(installed, dict) else None
+    if not info:
+        return {
+            "ok": False,
+            "error": "engine not installed",
+            "engine": engine,
+            "latest": latest,
+            "hint": "Download the engine first, then Update.",
+        }
+    current = str(info.get("tag") or "").strip()
+
+    def _tag(value: str) -> str:
+        return value.strip().lstrip("vV")
+
+    if latest and _tag(current) == _tag(latest):
+        return {
+            "ok": True,
+            "up_to_date": True,
+            "engine": engine,
+            "tag": current,
+            "latest": latest,
+            "note": f"{engine} is already {latest or current}",
+        }
+    started = experimental_engine_download({"engine": engine, "confirmed": True})
+    if isinstance(started, dict):
+        started["latest"] = latest
+        started["previous"] = current
+        if started.get("ok"):
+            started["note"] = (
+                f"Updating {engine} from {current or 'installed'} to {latest or 'latest'}"
+            )
+        return started
+    return {"ok": False, "error": "update did not start", "engine": engine, "latest": latest}
+
+
 def experimental_ninfer_model_download(params: dict | None = None) -> dict:
     """Download a NInfer .ninfer profile into the StickLLM models directory."""
     params = params or {}
@@ -10316,6 +10448,10 @@ def handle(action: str, params: dict) -> dict:
         return experimental_action_stub("engine_download", params)
     if action == "experimental_engine_set_default":
         return experimental_action_stub("engine_set_default", params)
+    if action == "experimental_engine_delete":
+        return experimental_engine_delete(params)
+    if action == "experimental_engine_update":
+        return experimental_engine_update(params)
     if action == "experimental_ninfer_model_download":
         return experimental_ninfer_model_download(params)
     if action == "experimental_ninfer_model_activate":

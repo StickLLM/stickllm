@@ -3193,14 +3193,30 @@ const CF_CHECK = {
   "SAVED": "I have written down the recovery phrase",
   "REMOVE": "",
 };
-function confirmBox({ title, text, word, check, ok = "Delete", extra, cb, noCancel = false, danger = true }) {
+function cfConfirmGate() {
+  const checkOn = !!($("#cfCheckRow") && !$("#cfCheckRow").hidden);
+  const checkOk = !checkOn || !!($("#cfCheck") && $("#cfCheck").checked);
+  const need = ($("#cfType") && $("#cfType").dataset.need) || "";
+  const typeOn = !!($("#cfTypeRow") && !$("#cfTypeRow").hidden);
+  const typeOk = !typeOn || !need || (($("#cfType") && $("#cfType").value.trim()) === need);
+  if ($("#cfOk")) $("#cfOk").disabled = !(checkOk && typeOk);
+}
+function confirmBox({ title, text, word, check, ok = "Delete", extra, cb, noCancel = false, danger = true, typeWord = "" }) {
   $("#cfTitle").textContent = title; $("#cfText").textContent = text;
   const label = check || (word && CF_CHECK[word]) || "";
   const row = $("#cfCheckRow");
   if (row) row.hidden = !label;
   if ($("#cfCheckLabel")) $("#cfCheckLabel").textContent = label;
   if ($("#cfCheck")) $("#cfCheck").checked = false;
-  $("#cfOk").textContent = ok; $("#cfOk").disabled = !!label;
+  const typeRow = $("#cfTypeRow");
+  const typeInp = $("#cfType");
+  if (typeRow) typeRow.hidden = !typeWord;
+  if ($("#cfTypeWord")) $("#cfTypeWord").textContent = typeWord || "";
+  if (typeInp) {
+    typeInp.value = "";
+    typeInp.dataset.need = typeWord || "";
+  }
+  $("#cfOk").textContent = ok; $("#cfOk").disabled = !!(label || typeWord);
   $("#cfOk").className = danger ? "btn danger" : "btn primary";
   if ($("#cfCancel")) $("#cfCancel").hidden = !!noCancel;
   $("#cfExtra").hidden = !extra; $("#cfExtra").textContent = extra || "";
@@ -3211,9 +3227,10 @@ function confirmBox({ title, text, word, check, ok = "Delete", extra, cb, noCanc
     const lift = setupWizardShowing() || document.getElementById("deskRoot") || document.querySelector(".deskLayer");
     $("#confirm").style.zIndex = lift ? "10050" : "";
   } catch (_) {}
-  setTimeout(() => (label ? $("#cfCheck") : $("#cfOk")).focus(), 20);
+  setTimeout(() => (typeWord ? $("#cfType") : label ? $("#cfCheck") : $("#cfOk")).focus(), 20);
 }
-if ($("#cfCheck")) $("#cfCheck").onchange = () => ($("#cfOk").disabled = !$("#cfCheck").checked);
+if ($("#cfCheck")) $("#cfCheck").onchange = () => cfConfirmGate();
+if ($("#cfType")) $("#cfType").oninput = () => cfConfirmGate();
 $("#cfCancel").onclick = () => {
   $("#confirm").hidden = true;
   if ($("#cfCancel")) $("#cfCancel").hidden = false;
@@ -7651,21 +7668,24 @@ function paintExperimental(j) {
         const where = installed && o.tag
           ? ` · tag ${esc(o.tag)}${o.bytes ? " · " + esc(fmtBytes(o.bytes)) : ""}`
           : "";
-        let actions = "";
-        if (o.blocked) {
-          actions = `<button class="btn sm" type="button" disabled>Download…</button>`;
-        } else if (installed) {
-          const setTitle = setDefaultWired
-            ? "Set as StickLLM default engine (chat / health / Agent Zero on :8080)"
-            : "Set default unavailable";
-          const isDef = !!(o.default || o.active);
-          actions = `<button class="btn sm" type="button" data-exp-engine="${esc(o.engine)}" data-exp-bus="${esc(o.card_bus || "")}" data-exp-redownload="1"${dlBusy ? " disabled" : ""}>Re-download…</button>`
-            + (isDef
-              ? `<button class="btn sm" type="button" disabled>Default</button>`
-              : `<button class="btn sm primary" type="button" data-exp-set-default="${esc(o.engine)}" title="${esc(setTitle)}"${setDefaultWired ? "" : " disabled"}>Set default</button>`);
-        } else {
-          actions = `<button class="btn sm" type="button" data-exp-engine="${esc(o.engine)}" data-exp-bus="${esc(o.card_bus || "")}"${dlBusy ? " disabled" : ""}>Download…</button>`;
-        }
+        const setTitle = setDefaultWired
+          ? "Set as StickLLM default engine (chat / health / Agent Zero on :8080)"
+          : "Set default unavailable";
+        const isDef = !!(o.default || o.active);
+        const engId = esc(o.engine);
+        const bus = esc(o.card_bus || "");
+        const dlLabel = installed ? "Download" : "Download";
+        const dlBtn = o.blocked
+          ? `<button class="btn sm" type="button" disabled>Download</button>`
+          : `<button class="btn sm" type="button" data-exp-engine="${engId}" data-exp-bus="${bus}"${installed ? ' data-exp-redownload="1"' : ""}${dlBusy ? " disabled" : ""}>${dlLabel}</button>`;
+        const setBtn = !installed
+          ? `<button class="btn sm" type="button" disabled title="Download this engine first">Set default</button>`
+          : (isDef
+            ? `<button class="btn sm" type="button" disabled>Default</button>`
+            : `<button class="btn sm primary" type="button" data-exp-set-default="${engId}" title="${esc(setTitle)}"${setDefaultWired ? "" : " disabled"}>Set default</button>`);
+        const updBtn = `<button class="btn sm" type="button" data-exp-update="${engId}" title="Check GitHub for a newer release and download it"${installed && !dlBusy ? "" : " disabled"}>Update</button>`;
+        const delBtn = `<button class="btn sm danger" type="button" data-exp-delete="${engId}" title="Delete this engine from disk"${installed ? "" : " disabled"}>Delete</button>`;
+        const actions = `<div class="expEngActions">${dlBtn}${setBtn}${updBtn}${delBtn}</div>`;
         return `<div class="row"><div>${title}<small>${esc(o.card_label || "")}${where} — ${blocked}</small></div><div class="rowActions">${actions}</div></div>`;
       }).join("");
       eng.querySelectorAll("[data-exp-engine]").forEach((b) => {
@@ -7717,6 +7737,62 @@ function paintExperimental(j) {
           } catch (e) {
             toast(plainError(e.message || String(e)) || (e.message || String(e)));
           }
+        };
+      });
+      eng.querySelectorAll("[data-exp-update]").forEach((b) => {
+        b.onclick = async () => {
+          const engId = b.dataset.expUpdate || "";
+          b.disabled = true;
+          const prev = b.textContent;
+          b.textContent = "Checking…";
+          try {
+            const r = await control("experimental_engine_update", { engine: engId });
+            if (r && r.ok === false) {
+              throw new Error(r.error || r.hint || "Update failed");
+            }
+            if (r && r.up_to_date) {
+              toast((r.note) || (engId + " is already the latest version"), { ms: 12000 });
+              b.disabled = false;
+              b.textContent = prev;
+              return;
+            }
+            renderExpDownload((r && r.download) || { state: "starting", name: engId, percent: 0 });
+            startExpDlPoll();
+            toast((r && r.note) || ("Updating " + engId), { ms: 14000 });
+            await refreshExperimental();
+          } catch (e) {
+            b.disabled = false;
+            b.textContent = prev;
+            toast(plainError(e.message || String(e)) || (e.message || String(e)));
+          }
+        };
+      });
+      eng.querySelectorAll("[data-exp-delete]").forEach((b) => {
+        b.onclick = () => {
+          const engId = b.dataset.expDelete || "";
+          confirmBox({
+            title: "Delete " + engId + "?",
+            text: "This removes the engine install from disk. If it is the active engine, StickLLM switches back to llama.cpp. Models you already downloaded stay in the models folder.",
+            extra: "Type DELETE_ENGINE to confirm. This cannot be undone.",
+            typeWord: "DELETE_ENGINE",
+            ok: "Delete engine",
+            cb: async () => {
+              try {
+                const r = await control("experimental_engine_delete", {
+                  engine: engId,
+                  confirm: "DELETE_ENGINE",
+                });
+                if (r && r.ok === false) {
+                  throw new Error(r.error || r.hint || "Delete failed");
+                }
+                toast((r && r.note) || ("Deleted " + engId), { ms: 14000 });
+                await refreshExperimental();
+                refreshModels().catch(() => {});
+              } catch (e) {
+                toast(plainError(e.message || String(e)) || (e.message || String(e)));
+              }
+            },
+          });
         };
       });
     }

@@ -279,6 +279,10 @@ details.reasoning>:not(summary){border-left:2px solid var(--line,rgba(127,127,12
 .group:empty{display:none}
 .row{display:flex;align-items:center;gap:16px;justify-content:space-between;padding:12px 14px;border-top:1px solid var(--line2)}
 .rowActions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;flex:none}
+.expEngActions{display:grid;grid-template-columns:1fr 1fr;gap:6px;min-width:15.5rem}
+.expEngActions .btn{width:100%}
+.cfType{display:flex;flex-direction:column;gap:6px;margin:10px 0 4px;font-size:13px}
+.cfType input{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#334)}
 .group>.row:first-child{border-top:0}
 .row>div:first-child{min-width:0}
 .row b{display:block;font-weight:580;font-size:14px}
