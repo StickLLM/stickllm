@@ -2261,8 +2261,26 @@ def stage_progress_info() -> dict:
     return out
 
 
-def llama_load_info() -> dict:
-    """Fit caption + last CUDA error written under /run/stickllm. No secrets."""
+_LLAMA_INFO_LINE = re.compile(
+    r"ggml_cuda_init:\s*(found|GGML_CUDA)|CUDA devices|Total VRAM|^\s*Device\s+\d+:|"
+    r"backend registered|stickllm-cuda-register|ggml_vulkan:\s*Found|load_backend:|"
+    r"STICKLLM_BACKEND=|using device|found \d+ (CUDA|Vulkan) devices",
+    re.I,
+)
+
+
+def _same_model_file(a: str, b: str) -> bool:
+    ka = str(a or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    kb = str(b or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    return bool(ka) and ka == kb
+
+
+def llama_load_info(llama_ok: bool = False) -> dict:
+    """Fit caption + last CUDA error written under /run/stickllm. No secrets.
+
+    ``llama_ok`` (llama /health is ok) means the current model is serving, so any
+    leftover failure from an earlier model is not reported.
+    """
     if _active_experimental_engine() in ("ninfer-all", "strata"):
         return {
             "caption": "",
@@ -2283,12 +2301,19 @@ def llama_load_info() -> dict:
     for line in raw.splitlines():
         if re.search(r"password|STICKLLM_SSH_PASS", line, re.I):
             continue
+        if _LLAMA_INFO_LINE.search(line):
+            continue
         if line.strip():
             fail = line.strip()[:220]
     n_fail = 0
     try:
         n_fail = int(read_text_safe(RUN_DIR / "llama-fail-count") or "0")
     except ValueError:
+        n_fail = 0
+    fail_model = read_text_safe(RUN_DIR / "llama-fail-model").strip()
+    cur_model = str(_parse_env_kv(read_text_safe(RUN_DIR / "model.env")).get("STICKLLM_MODEL") or "")
+    if llama_ok or (fail_model and cur_model and not _same_model_file(fail_model, cur_model)):
+        fail = ""
         n_fail = 0
     gpu_count = 0
     ngl = 0
@@ -6106,7 +6131,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "external_api": False,
                 "session_mode": session_mode,
                 "connect": connect_info(self._may_show_secrets(), llama_ok=llama_ok, llama=llama),
-                "llama_load": llama_load_info(),
+                "llama_load": llama_load_info(llama_ok=bool(llama_ok)),
                 "llama_service": llama_unit_state(llama),
                 "llama_warmup": llama_warmup_info(),
                 "stage": stage_progress_info(),

@@ -74,7 +74,7 @@ const ALL_TRUST = () => new Set(Object.keys(TRUST));
 const state = {
   mode: "ephemeral", vaultOpen: false, web: true, theme: "dark",
   chats: [], ephemeral: [], current: null, attach: [],
-  mtab: "browse", ablAck: false, kv: "f16",
+  mtab: "browse", ablAck: false, kv: "q8",
   // llama.cpp | ninfer-all | strata — Models catalog follows active engine (ISS-041).
   activeEngine: "llama.cpp",
   mf: { target: "this", fits: false, ctx: 32768, trust: ALL_TRUST(), abl: "include", quant: "any", lic: "any", vis: "any", q: "", sort: "fit" },
@@ -3429,6 +3429,7 @@ function isStrataModel(m) {
   if (!m) return false;
   if (String(m.format || "").toLowerCase() === "strata") return true;
   if (m.engine === "strata" || m.source === "strata") return true;
+  if (/(^|\/)strata(\/|$)/i.test(String(m.path || m.local_path || ""))) return true;
   return false;
 }
 function fitOf(m) {
@@ -3538,6 +3539,7 @@ function modelVisible(m) {
   if (state.mtab === "local" ? !m.installed : false) return false;
   // Strata cannot run generic GGUF / NInfer rows (same idea as the NInfer catalog swap).
   if (state.activeEngine === "strata" && !isStrataModel(m)) return false;
+  if (state.activeEngine === "llama.cpp" && isStrataModel(m)) return false;
   if (state.policy.verifiedOnly && trust !== "verified") return false;
   if (state.policy.hideUnc && isAbliterated(m)) return false;
   if (!f.trust.has(trust)) return false;
@@ -4082,7 +4084,7 @@ function syncModelActions() {
   if ($("#dlModel")) $("#dlModel").hidden = !!m.installed;
   if ($("#activate")) {
     $("#activate").hidden = !m.installed || (m.runnable === false && !m.running && !m.active);
-    const failed = lastLlama && (lastLlama.stopped || Number(lastLlama.n_restarts || 0) >= 2);
+    const failed = !loadingModelId && lastLlama && (lastLlama.stopped || Number(lastLlama.n_restarts || 0) >= 2);
     const midLoad = !m.running && !failed && !!m.active && (loadingModelId === m.id || llamaStarting());
     $("#activate").textContent = m.running ? "Reload with these settings" : (midLoad ? "Loading…" : "Load model");
   }
@@ -4554,7 +4556,7 @@ function stopDlPoll() { if (dlPollTimer) { clearInterval(dlPollTimer); dlPollTim
 const TUNE_PRESETS = {
   // 0.6.5: Minimum 32k / Balanced 64k / Long 128k (Agent Zero wants >= 32K).
   fast: { ctx: 32768, kv: "q8", temp: 0.7 },
-  balanced: { ctx: 65536, kv: "f16", temp: 0.7 },
+  balanced: { ctx: 65536, kv: "q8", temp: 0.7 },
   long: { ctx: 131072, kv: "q8", temp: 0.6 },
 };
 // Presets follow free VRAM for the selected model; floor stays 32K when it fits.
@@ -4598,7 +4600,7 @@ function dynamicPresets(m, poolGb = vramPoolGb()) {
   }
   return {
     fast: { ...pickCtx(m, 32768, ["q8", "f16", "q4"], max, poolGb), temp: 0.7 },
-    balanced: { ...pickCtx(m, 65536, ["f16", "q8", "q4"], max, poolGb), temp: 0.7 },
+    balanced: { ...pickCtx(m, 65536, ["q8", "f16", "q4"], max, poolGb), temp: 0.7 },
     long: { ...pickCtx(m, 131072, ["q8", "q4"], max, poolGb), temp: 0.6 },
   };
 }
@@ -4628,7 +4630,7 @@ const LLAMA_CTX_FLOOR = 32768; // below this, show the Agent Zero hint (llama-st
 function tuneNow() {
   const num = (sel, d) => { const el = $(sel); const v = el ? Number(el.value) : NaN; return Number.isFinite(v) ? v : d; };
   return {
-    ctx: num("#ctx", 32768), kv: state.kv || "f16", temp: num("#temp", 0.7),
+    ctx: num("#ctx", 32768), kv: state.kv || "q8", temp: num("#temp", 0.7),
     top_p: num("#topp", 0.9), top_k: num("#topk", 40), repeat_penalty: num("#rep", 1.1), max_tokens: num("#maxtok", CHAT_TOKENS),
   };
 }
@@ -4660,7 +4662,7 @@ function saveTune() {
   try { localStorage.setItem(TUNE_KEY, JSON.stringify(tuneNow())); } catch (_) {}
 }
 function setKv(kv) {
-  state.kv = ["f16", "q8", "q4"].includes(kv) ? kv : "f16";
+  state.kv = ["f16", "q8", "q4"].includes(kv) ? kv : "q8";
   $$("#kvSeg button").forEach((x) => x.classList.toggle("on", x.dataset.kv === state.kv));
 }
 function applyTune(t) {
@@ -4796,22 +4798,39 @@ function stageView(health) {
     fromRam: /\/(tmp|dev\/shm)\//.test(String(st.dest || "")) || /Already in RAM|Copied to RAM/i.test(caption),
   };
 }
+const LLAMA_INFO_LINE_RE = /ggml_cuda_init:\s*(found|GGML_CUDA)|CUDA devices|Total VRAM|^\s*Device\s+\d+:|backend registered|stickllm-cuda-register|ggml_vulkan:\s*Found|load_backend:|STICKLLM_BACKEND=|using device|found \d+ (CUDA|Vulkan) devices/i;
+/** ggml_cuda_init banners are info, not failures; never show them as a load error. */
+function realLlamaError(text) {
+  const s = String(text || "").trim();
+  return s && !LLAMA_INFO_LINE_RE.test(s) ? s : "";
+}
 function llamaView(health) {
   const svc = (health && health.llama_service) || lastLlama || {};
   if (health && health.llama_service) lastLlama = health.llama_service;
   const load = (health && health.llama_load) || {};
   const stage = stageView(health);
-  const restarts = Number(svc.n_restarts || 0);
-  const fails = Number(svc.fail_count || load.fail_count || 0);
+  // A failure only counts for the model that was just clicked: ignore everything
+  // until model_activate has returned (its backend clears the old state first),
+  // and drop errors recorded for a different model file afterwards.
+  const wantPath = loadingModelId ? requestedLoadPath() : "";
+  const guardStale = !!loadingModelId && !loadActivateSettled;
+  const foreignSvc = !!(wantPath && svc.error_model && !sameModelPath(svc.error_model, wantPath));
+  const foreignLoad = !!(wantPath && load.error && load.model && !sameModelPath(load.model, wantPath));
+  const ignoreSvc = guardStale || foreignSvc;
+  const ignoreLoad = guardStale || foreignSvc || foreignLoad;
+  const restarts = ignoreSvc ? 0 : Number(svc.n_restarts || 0);
+  const fails = ignoreLoad ? 0 : Number(svc.fail_count || load.fail_count || 0);
   const alive = !!svc.process_alive;
-  const stopped = !!(svc.stopped || svc.result === "start-limit-hit");
+  const stopped = ignoreSvc ? false : !!(svc.stopped || svc.result === "start-limit-hit");
+  const svcErr = ignoreSvc ? "" : realLlamaError(svc.error);
+  const loadErr = ignoreLoad ? "" : realLlamaError(load.error);
   // While NInfer / Strata Load is in flight, stickllm-llama is intentionally down —
   // do not treat that as a GPU crash.
   const ninfer = ninferLoadActive() || (!!loadingModelId && state.activeEngine === "ninfer-all");
   const strata = strataLoadActive() || (!!loadingModelId && state.activeEngine === "strata");
   const expMode = ninfer || strata;
-  const strataErr = strata && (String(health?.llama?.status || "") === "error" || !!svc.error);
-  const crashed = strataErr || (!expMode && !alive && (restarts >= 1 || fails >= 1 || !!svc.error || !!load.error));
+  const strataErr = strata && (String(health?.llama?.status || "") === "error" || !!svcErr);
+  const crashed = strataErr || (!expMode && !alive && (restarts >= 1 || fails >= 1 || !!svcErr || !!loadErr));
   const giveUp = strataErr || (!expMode && !alive && (stopped || restarts >= 2 || fails >= 2));
   const caption = (stage && stage.caption)
     || (strata && health?.llama?.caption ? String(health.llama.caption) : "")
@@ -4819,7 +4838,7 @@ function llamaView(health) {
     || load.caption
     || (strata && loadingModelId ? "Loading Strata weights…" : "")
     || (ninfer && loadingModelId ? "Loading NInfer weights…" : "");
-  const error = ((strata && health?.llama?.error) || svc.error || load.error || "").trim();
+  const error = ((strata && health?.llama?.error) || svcErr || loadErr || "").trim();
   let pct = 0;
   if (stage && stage.state === "copying" && !crashed) {
     // Real USB→RAM copy % (system monitor USB pegged during this phase is expected).
@@ -5106,6 +5125,8 @@ function beginModelLoadUi(id, name) {
   loadActivateSettled = false;
   loadSawNotOk = false;
   loadMismatchText = "";
+  lastLlama = null;
+  showFewerLayers(false);
   selectedModelId = id;
   loadSizeGb = modelSizeGb(m);
   loadShownPct = 1;
@@ -5251,7 +5272,7 @@ $("#activate").onclick = async () => {
     beginModelLoadUi(m.id, name);
     startLoadPoll();
     await paintSoon();
-    const res = await control("model_activate", { id: m.id, ctx_size: +$("#ctx").value, kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "f16" });
+    const res = await control("model_activate", { id: m.id, ctx_size: +$("#ctx").value, kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "q8_0" });
     loadActivateSettled = true;
     if (!res.ok && res.error) throw new Error(res.error);
     if (res.id && String(res.id) !== String(m.id)) {
@@ -7643,6 +7664,7 @@ function renderExpDownload(d) {
   }
   if ($("#expDlMeta")) $("#expDlMeta").textContent = meta;
 }
+let expLlamaChecked = false;
 function expDownloadActive(d) {
   const s = d && d.state;
   return s === "downloading" || s === "starting" || s === "verifying" || !!(d && d.running);
@@ -7662,7 +7684,9 @@ function startExpDlPoll() {
       renderExpDownload(d);
       const st = String(d.state || "");
       if (st === "done" && lastState && lastState !== "done") {
-        toast((d.note || ("Downloaded " + (d.name || d.engine || "engine"))) + " — not set as default");
+        toast(d.engine === "llama.cpp"
+          ? (d.note || "llama.cpp updated")
+          : ((d.note || ("Downloaded " + (d.name || d.engine || "engine"))) + " — not set as default"));
         stopExpDlPoll();
         refreshExperimental().catch(() => {});
         return;
@@ -7917,6 +7941,93 @@ function paintExperimental(j) {
           });
         };
       });
+    }
+    const lc = (j && j.llama_cpp) || null;
+    if (lc) {
+      const lcRow = document.createElement("div");
+      lcRow.className = "row";
+      lcRow.id = "expLlamaRow";
+      const upd = lc.source === "experimental";
+      const ver = (lc.tag || "?") + (lc.commit ? " (" + lc.commit + ")" : "");
+      const pub = lc.published ? " · published " + lc.published : "";
+      const src = upd ? "updated build" : "baked in ISO";
+      const prev = upd && lc.previous ? " · previous " + lc.previous : "";
+      const latest = lc.latest
+        ? (lc.update_available
+          ? " · latest " + lc.latest + (lc.latest_published ? " (" + lc.latest_published + ")" : "") + " available"
+          : " · latest " + lc.latest + " — up to date")
+        : " · latest unknown (Update checks GitHub)";
+      const lcDefault = !!(lc.default || lc.active);
+      const lcTitle = `<b>llama.cpp</b> <span class="pill ok">Installed</span>${lcDefault ? ' <span class="pill ok">Default</span>' : ""}`;
+      const lcSetBtn = lcDefault
+        ? `<button class="btn sm" type="button" disabled>Default</button>`
+        : `<button class="btn sm primary" type="button" data-exp-llama-default="1"${setDefaultWired ? "" : " disabled"} title="Switch chat / health / Agent Zero back to llama.cpp on :8080">Set default</button>`;
+      const lcUpdBtn = `<button class="btn sm${lc.update_available ? " primary" : ""}" type="button" data-exp-llama-update="1" title="Download the latest llama.cpp Linux release, verify it, and restart llama-server"${dlBusy ? " disabled" : ""}>Update</button>`;
+      lcRow.innerHTML = `<div>${lcTitle}<small>version <span class="mono">${esc(ver)}</span>${esc(pub)} — ${esc(src)}${esc(prev)}${esc(latest)}</small></div><div class="rowActions"><div class="expEngActions">${lcUpdBtn}${lcSetBtn}</div></div>`;
+      const stale = $("#expLlamaRow");
+      if (stale) stale.remove();
+      eng.insertBefore(lcRow, eng.firstChild);
+      const lcUpd = lcRow.querySelector("[data-exp-llama-update]");
+      if (lcUpd) {
+        lcUpd.onclick = async () => {
+          const ok = await expConfirm(
+            "Update llama.cpp",
+            "Continue checks GitHub for the newest llama.cpp Linux release, downloads it (SHA-256 verified when published), probes llama-server --version, and only then switches StickLLM to it. The CPU fallback is refreshed too when the release has one. If stickllm-llama is running it restarts and reloads the current model. The baked build stays on the ISO. Cancel leaves the stick unchanged."
+          );
+          if (!ok) return;
+          const prevLabel = lcUpd.textContent;
+          lcUpd.disabled = true;
+          lcUpd.textContent = "Checking…";
+          try {
+            const r = await control("experimental_engine_update", { engine: "llama.cpp", confirmed: true });
+            if (r && r.ok === false) throw new Error(r.error || r.hint || "Update failed");
+            if (r && r.llama_cpp && expState) expState.llama_cpp = r.llama_cpp;
+            if (r && r.up_to_date) {
+              toast(r.note || "llama.cpp is already the latest", { ms: 12000 });
+              lcUpd.disabled = false;
+              lcUpd.textContent = prevLabel;
+              await refreshExperimental();
+              return;
+            }
+            renderExpDownload((r && r.download) || { state: "starting", name: "llama.cpp", engine: "llama.cpp", percent: 0 });
+            startExpDlPoll();
+            toast((r && r.note) || "Updating llama.cpp", { ms: 14000 });
+            await refreshExperimental();
+          } catch (e) {
+            lcUpd.disabled = false;
+            lcUpd.textContent = prevLabel;
+            toast(plainError(e.message || String(e)) || (e.message || String(e)));
+          }
+        };
+      }
+      const lcDef = lcRow.querySelector("[data-exp-llama-default]");
+      if (lcDef) {
+        lcDef.onclick = async () => {
+          const ok = await expConfirm(
+            "Set default — llama.cpp",
+            "Continue stops the Experimental engine and makes llama.cpp the StickLLM default on :8080 (chat, health, Agent Zero). Cancel leaves the stick unchanged."
+          );
+          if (!ok) return;
+          try {
+            const r = await control("experimental_engine_set_default", { engine: "llama.cpp", confirmed: true });
+            if (r && r.ok === false) throw new Error(r.error || r.hint || "Set default failed");
+            toast((r && (r.note || r.hint)) || "Default engine: llama.cpp", { ms: 20000 });
+            await refreshExperimental();
+            refreshModels().catch(() => {});
+          } catch (e) {
+            toast(plainError(e.message || String(e)) || (e.message || String(e)));
+          }
+        };
+      }
+      if (!expLlamaChecked) {
+        expLlamaChecked = true;
+        control("experimental_llama_cpp_check").then((r) => {
+          if (r && r.ok && r.llama_cpp && expState) {
+            expState.llama_cpp = r.llama_cpp;
+            paintExperimental(expState);
+          }
+        }).catch(() => {});
+      }
     }
     const activeEng = (j && j.active_engine) || "llama.cpp";
     const restoreRow = $("#expRestoreLlama");
@@ -9464,7 +9575,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
               const res = await control("model_activate", {
                 id: m.id,
                 ctx_size: +($("#ctx")?.value || 32768),
-                kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "f16",
+                kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "q8_0",
               });
               loadActivateSettled = true;
               if (res && res.ok === false && res.error) throw new Error(res.error);
@@ -10165,7 +10276,7 @@ $$("#backendSeg button").forEach((b) => {
 });
 // Advanced: KV type goes to llama-server on the next Load; sampling goes with every Chat message.
 $$("#kvSeg button").forEach((b) => (b.onclick = () => {
-  setKv(b.dataset.kv || "f16");
+  setKv(b.dataset.kv || "q8");
   syncPresetHighlight(); saveTune();
   renderModelsList();
 }));

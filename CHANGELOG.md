@@ -3,6 +3,9 @@
 - **Docker bridge no longer looks like a LAN cable (ISS-110 / NM2).** First-boot setup could say “Connected via Ethernet · 172.17.0.1” when there was no LAN because `docker0` was treated as the first global/Ethernet address. Network and LAN-IP detection now use physical interfaces only; Ethernet requires carrier.
 - **Enter continues from the Wi‑Fi fields (ISS-111 / NM3).** Pressing Enter in the setup wizard Wi‑Fi SSID/password now clicks **Continue**; in Settings → Network it clicks **Join Wi‑Fi**.
 - **Vault creation detects target filesystem, offers 4–8 GiB on exFAT, and shows live stage/progress (ISS-112 / VT2).** Detects `exfat`/`vfat`/non-sparse drives before allocating a vault blob so exFAT defaults to 4 GiB (with 4–8 GiB choice; 3 GiB max on FAT32) instead of forcing a 12–30+ minute 32 GiB physical zero-fill. Uses `mkfs.ext4 -E nodiscard,lazy_itable_init=1,lazy_journal_init=1`, reports live size/stage/byte progress without blocking kiosk polling, and surfaces clear errors with cleanup on failure.
+- **Stale model-load error cleared on new Activate (ISS-115 / LE1).** Clicking another model after a failed load no longer keeps the old "GPU load failed" pill and toast. Activate clears the previous failure and `reset-failed`s the unit, failures are tied to the model that failed, and `ggml_cuda_init: found …` info lines are never shown as errors.
+- **Experimental llama.cpp row: Update and Set default (ISS-114 / LC1).** Shows the baked build pin (b12617, 44c20b1c0, 2026-11-21) and the latest release; Update installs verified builds (CUDA + CPU fallback) and restarts `stickllm-llama`; no Delete.
+- **Models list fixes (ISS-113 / MS1).** Strata hidden under llama.cpp, VRAM fit uses total VRAM, dense partial offload works, KV default q8_0, PQ2_0 and dflash stay cant_load, 4K/8K models are cant_load with a context reason, no 12 s `LD_PRELOAD` overhead, RAM staging for baked USB models.
 
 ## Unreleased (→ v0.8.10)
 

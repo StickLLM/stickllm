@@ -18,6 +18,7 @@ User=stickllm-llama
 Group=stickllm-llama
 SupplementaryGroups=video render
 EnvironmentFile=-/etc/stickllm/runtime.env
+EnvironmentFile=-/var/lib/stickllm/experimental/llama-engine.env
 EnvironmentFile=-/run/stickllm/cuda.env
 # Only written by Models → Activate (or explicit download activate). Never auto-copied at boot.
 EnvironmentFile=-/run/stickllm/model.env

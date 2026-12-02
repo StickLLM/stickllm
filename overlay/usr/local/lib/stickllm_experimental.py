@@ -774,6 +774,7 @@ def plan_engine_download(
     cuda: str = "",
     debian_major_version: int | None = 13,
     driver_version: str = "",
+    backends: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
     eng = (engine or "").strip().lower()
     if eng in ("strata",):
@@ -788,6 +789,13 @@ def plan_engine_download(
             platform=platform,
             cuda=cuda or "cuda12.9",
             debian_major_version=debian_major_version,
+        )
+    if eng in ("llama.cpp", "llama", "llamacpp", "llama-cpp"):
+        return select_llama_cpp_assets(
+            release,
+            platform=platform,
+            backends=backends or ("cuda",),
+            driver_version=driver_version,
         )
     return {
         "engine": eng,
@@ -845,6 +853,8 @@ def engine_api_for(engine: str) -> str:
         return STRATA_API
     if eng in ("ninfer-all", "ninfer", "ninfer_all"):
         return NINFER_API
+    if eng in ("llama.cpp", "llama", "llamacpp", "llama-cpp"):
+        return LLAMA_CPP_API
     raise ValueError(f"unknown engine {engine}")
 
 
@@ -881,6 +891,8 @@ def scan_installed_engines(root: str | Path | None = None) -> dict[str, Any]:
         return out
     for eng_dir in eng_dirs:
         engine = eng_dir.name
+        if engine == "llama.cpp":
+            continue
         candidates: list[dict[str, Any]] = []
         try:
             tag_dirs = [p for p in eng_dir.iterdir() if p.is_dir()]
@@ -2461,6 +2473,453 @@ def find_gguf_for_strata(models_dirs: list[str | Path] | None = None) -> str:
     return str(candidates[0])
 
 
+# --- llama.cpp engine (Experimental Update / Set default) -------------------
+# The ISO bakes llama.cpp (LLAMA_CPP_BAKED_TAG) under /opt/stickllm. Update pulls
+# the newest upstream Linux release into the experimental engines tree and points
+# stickllm-llama.service at it through llama-engine.env (EnvironmentFile=-). The
+# baked build is never modified, so removing the env file is a full rollback.
+LLAMA_CPP_REPO = "ggml-org/llama.cpp"
+LLAMA_CPP_API = f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases/latest"
+LLAMA_CPP_BAKED_TAG = "b12617"
+LLAMA_CPP_BAKED_COMMIT = "44c20b1c0"
+LLAMA_CPP_BAKED_DATE = "2026-11-21"
+LLAMA_CPP_BACKENDS = ("cuda", "vulkan", "cpu")
+LLAMA_ENGINE_ENV_PATH = Path(
+    os.environ.get(
+        "STICKLLM_LLAMA_ENGINE_ENV",
+        "/var/lib/stickllm/experimental/llama-engine.env",
+    )
+)
+LLAMA_VERSION_MARKER = Path(
+    os.environ.get(
+        "STICKLLM_LLAMA_VERSION_MARKER",
+        "/var/lib/stickllm/experimental/llama-cpp-version.json",
+    )
+)
+LLAMA_LATEST_CACHE = Path(
+    os.environ.get("STICKLLM_RUN", "/run/stickllm")
+) / "llama-cpp-latest.json"
+LLAMA_LATEST_TTL = 6 * 3600
+LLAMA_BAKED_LIB = os.environ.get("STICKLLM_LIB", "/opt/stickllm/lib")
+_LLAMA_ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar.xz", ".zip")
+_LLAMA_ASSET_REJECT = (
+    "arm64", "aarch64", "s390x", "ppc64", "riscv", "rocm", "hip", "sycl",
+    "openvino", "musa", "cann", "kompute", "opencl", "win", "macos", "android",
+    "xcframework", "cudart", "ios", "metal",
+)
+
+
+def normalize_llama_tag(tag: str) -> str:
+    """'b12617' / 'B12617' / '12617' -> 'b12617' (empty if unparseable)."""
+    t = str(tag or "").strip().lower()
+    m = re.search(r"b?(\d{3,})", t)
+    return f"b{m.group(1)}" if m else ""
+
+
+def llama_tag_number(tag: str) -> int:
+    m = re.search(r"(\d+)", normalize_llama_tag(tag))
+    return int(m.group(1)) if m else 0
+
+
+def parse_llama_version_output(text: str) -> str:
+    """Tag from `llama-server --version` ('version: 12617 (abc1234)')."""
+    m = re.search(r"version:\s*(\d+)", text or "", re.I)
+    return f"b{m.group(1)}" if m else ""
+
+
+def parse_llama_commit_output(text: str) -> str:
+    m = re.search(r"version:\s*\d+\s*\(([0-9a-f]{6,40})\)", text or "", re.I)
+    return m.group(1).lower() if m else ""
+
+
+def _llama_asset_backend(name: str) -> str:
+    low = name.lower()
+    if "cuda" in low:
+        return "cuda"
+    if "vulkan" in low:
+        return "vulkan"
+    return "cpu"
+
+
+def _llama_cuda_major(name: str) -> int:
+    m = re.search(r"cuda[-_]?(\d+)", name.lower())
+    return int(m.group(1)) if m else 0
+
+
+def select_llama_cpp_assets(
+    release: dict[str, Any],
+    *,
+    platform: str = "linux",
+    backends: tuple[str, ...] | list[str] = ("cuda",),
+    driver_version: str = "",
+) -> dict[str, Any]:
+    """Pick Linux x64 llama.cpp archives (one per wanted backend) from a release JSON.
+
+    Each asset carries ``backend`` and the release ``digest`` (sha256) when GitHub
+    provides it. The first backend is required (blocked when it has no Linux x64
+    asset); later ones (e.g. the CPU fallback) are refreshed only when available.
+    """
+    assets = _asset_map(release)
+    wanted = [b for b in backends if b in LLAMA_CPP_BACKENDS] or ["cuda"]
+    prefer_cuda = 13 if strata_cuda_for_driver(driver_version) == "cuda13" else 12
+    picked: list[dict[str, Any]] = []
+    missing: list[str] = []
+    skipped: list[str] = []
+    for backend in wanted:
+        cands: list[dict[str, Any]] = []
+        for name, meta in assets.items():
+            low = name.lower()
+            if not low.endswith(_LLAMA_ARCHIVE_SUFFIXES):
+                continue
+            if not ("ubuntu" in low or "linux" in low):
+                continue
+            if not ("x64" in low or "x86_64" in low or "amd64" in low):
+                continue
+            if any(tok in low for tok in _LLAMA_ASSET_REJECT):
+                continue
+            if _llama_asset_backend(name) != backend:
+                continue
+            cands.append(meta)
+        if not cands:
+            (missing if backend == wanted[0] else skipped).append(backend)
+            continue
+        if backend == "cuda":
+            cands.sort(
+                key=lambda m: (
+                    abs(_llama_cuda_major(m["name"]) - prefer_cuda),
+                    -_llama_cuda_major(m["name"]),
+                    m["name"],
+                )
+            )
+        else:
+            cands.sort(key=lambda m: m["name"])
+        picked.append({**cands[0], "role": "payload", "backend": backend})
+    blocked = ""
+    if platform.lower() != "linux":
+        blocked = "llama.cpp Update supports the Linux StickLLM image only"
+    elif missing:
+        blocked = (
+            "release has no Linux x64 build for: " + ", ".join(missing)
+            + " — this backend stays on the baked llama.cpp"
+        )
+    return {
+        "engine": "llama.cpp",
+        "tag": release.get("tag_name") or release.get("name") or "",
+        "platform": platform,
+        "backends": [a["backend"] for a in picked],
+        "assets": picked,
+        "blocked": blocked,
+        "skipped_backends": skipped,
+        "repo": LLAMA_CPP_REPO,
+        "release_url": release.get("html_url") or "",
+        "published": str(release.get("published_at") or "")[:10],
+    }
+
+
+def _safe_extract_archive(archive: str | Path, out_dir: str | Path) -> None:
+    """Extract tar.gz/tar.xz/zip with path-traversal and link-escape guards."""
+    import tarfile
+    import zipfile
+
+    arc = Path(archive)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    root = out.resolve()
+
+    def _inside(target: Path) -> bool:
+        try:
+            target.resolve().relative_to(root)
+            return True
+        except ValueError:
+            return False
+
+    low = arc.name.lower()
+    if low.endswith(".zip"):
+        with zipfile.ZipFile(arc) as zf:
+            for info in zf.infolist():
+                if not _inside(out / info.filename):
+                    raise ValueError(f"unsafe path in archive: {info.filename}")
+            zf.extractall(out)
+            for info in zf.infolist():
+                mode = (info.external_attr >> 16) & 0o777
+                if mode and not info.is_dir():
+                    try:
+                        os.chmod(out / info.filename, mode | 0o444)
+                    except OSError:
+                        pass
+        return
+    with tarfile.open(arc) as tf:
+        members = tf.getmembers()
+        for mem in members:
+            if not _inside(out / mem.name):
+                raise ValueError(f"unsafe path in archive: {mem.name}")
+            if mem.issym() or mem.islnk():
+                link = mem.linkname
+                base = out / Path(mem.name).parent
+                target = (base / link) if not link.startswith("/") else Path(link)
+                if link.startswith("/") or not _inside(target):
+                    raise ValueError(f"unsafe link in archive: {mem.name} -> {link}")
+            if mem.isdev():
+                raise ValueError(f"device node in archive: {mem.name}")
+        tf.extractall(out, members=members)
+
+
+def find_llama_server_dir(root: str | Path) -> Path | None:
+    """Directory holding the llama-server binary inside an extracted release."""
+    base = Path(root)
+    best: Path | None = None
+    best_depth = 99
+    try:
+        for p in base.rglob("llama-server"):
+            if not p.is_file():
+                continue
+            depth = len(p.relative_to(base).parts)
+            if depth < best_depth:
+                best, best_depth = p.parent, depth
+    except OSError:
+        return None
+    return best
+
+
+def probe_llama_server(bin_dir: str | Path, *, extra_lib: str = "") -> tuple[bool, str, str]:
+    """Run `llama-server --version`; returns (ok, tag, output-tail)."""
+    d = Path(bin_dir)
+    exe = d / "llama-server"
+    try:
+        os.chmod(exe, 0o755)
+    except OSError:
+        pass
+    libs = [str(d)]
+    if extra_lib:
+        libs.append(extra_lib)
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = ":".join(libs + ([env["LD_LIBRARY_PATH"]] if env.get("LD_LIBRARY_PATH") else []))
+    env["GGML_BACKEND_DIR"] = str(d)
+    env.pop("LD_PRELOAD", None)
+    try:
+        proc = subprocess.run(
+            [str(exe), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "", str(exc)
+    text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    tag = parse_llama_version_output(text)
+    return proc.returncode == 0 and bool(tag), tag, text[-600:]
+
+
+def read_llama_cpp_state(path: str | Path | None = None) -> dict[str, Any]:
+    """Version marker written by Update (empty dict when never updated)."""
+    p = Path(path) if path else LLAMA_VERSION_MARKER
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def llama_cpp_current_tag(marker: str | Path | None = None) -> str:
+    st = read_llama_cpp_state(marker)
+    tag = normalize_llama_tag(str(st.get("tag") or ""))
+    return tag or LLAMA_CPP_BAKED_TAG
+
+
+def write_llama_engine_env(
+    backends: dict[str, str],
+    path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Point stickllm-llama.service at the experimental builds ({backend: dir}).
+
+    The env file only names directories that passed a --version probe. Backends
+    absent from the map keep the baked paths.
+    """
+    p = Path(path) if path else LLAMA_ENGINE_ENV_PATH
+    lines = ["# Written by Experimental llama.cpp Update — delete to return to the baked build"]
+    if backends.get("cuda"):
+        d = backends["cuda"]
+        lines += [f"STICKLLM_LLAMA_CUDA={d}/llama-server", f"STICKLLM_LIB={d}"]
+    if backends.get("vulkan"):
+        d = backends["vulkan"]
+        lines += [f"STICKLLM_LLAMA_VULKAN={d}/llama-server", f"STICKLLM_LIB_VULKAN={d}"]
+    if backends.get("cpu"):
+        d = backends["cpu"]
+        lines += [f"STICKLLM_LLAMA_CPU={d}/llama-server", f"STICKLLM_LIB_CPU={d}"]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tmp.replace(p)
+    return {"path": str(p), "backends": dict(backends)}
+
+
+def clear_llama_engine_env(path: str | Path | None = None) -> bool:
+    p = Path(path) if path else LLAMA_ENGINE_ENV_PATH
+    try:
+        p.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def install_llama_cpp_release(
+    dest: str | Path,
+    saved: list[dict[str, Any]],
+    plan: dict[str, Any],
+    *,
+    env_path: str | Path | None = None,
+    marker_path: str | Path | None = None,
+    prune_archives: bool = True,
+) -> dict[str, Any]:
+    """Extract downloaded archives, probe each build, then switch the env + marker.
+
+    Nothing is switched unless every extracted build runs ``--version``. The
+    previous tag is kept in the marker so the UI can show what was replaced.
+    """
+    dest_p = Path(dest)
+    tag = normalize_llama_tag(str(plan.get("tag") or "")) or str(plan.get("tag") or "")
+    by_name = {str(s.get("name")): s for s in saved}
+    installed: dict[str, str] = {}
+    versions: dict[str, str] = {}
+    commit = ""
+    for asset in plan.get("assets") or []:
+        if asset.get("role") == "checksums":
+            continue
+        backend = str(asset.get("backend") or _llama_asset_backend(str(asset.get("name") or "")))
+        info = by_name.get(str(asset.get("name")))
+        if not info:
+            return {"ok": False, "error": f"missing downloaded archive {asset.get('name')}"}
+        out_dir = dest_p / backend
+        if out_dir.exists():
+            shutil.rmtree(out_dir, ignore_errors=True)
+        try:
+            _safe_extract_archive(info["path"], out_dir)
+        except Exception as exc:
+            return {"ok": False, "error": f"extract failed ({backend}): {exc}", "backend": backend}
+        bin_dir = find_llama_server_dir(out_dir)
+        if bin_dir is None:
+            return {"ok": False, "error": f"llama-server not found in {asset.get('name')}", "backend": backend}
+        extra = LLAMA_BAKED_LIB if backend == "cuda" else ""
+        ok, got, tail = probe_llama_server(bin_dir, extra_lib=extra)
+        if not ok:
+            return {
+                "ok": False,
+                "error": f"{backend} llama-server failed --version: {tail[-160:]}",
+                "backend": backend,
+            }
+        installed[backend] = str(bin_dir)
+        versions[backend] = got
+        commit = commit or parse_llama_commit_output(tail)
+    if not installed:
+        return {"ok": False, "error": "no llama-server builds installed"}
+    prev = read_llama_cpp_state(marker_path)
+    previous = normalize_llama_tag(str(prev.get("tag") or "")) or LLAMA_CPP_BAKED_TAG
+    write_llama_engine_env(installed, env_path)
+    marker = {
+        "engine": "llama.cpp",
+        "tag": tag,
+        "commit": commit,
+        "published": str(plan.get("published") or ""),
+        "previous": previous,
+        "backends": installed,
+        "versions": versions,
+        "dest": str(dest_p),
+        "repo": LLAMA_CPP_REPO,
+        "installed_at": int(time.time()),
+        "baked": LLAMA_CPP_BAKED_TAG,
+    }
+    mp = Path(marker_path) if marker_path else LLAMA_VERSION_MARKER
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = mp.with_suffix(".tmp")
+    tmp.write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(mp)
+    if prune_archives:
+        for s in saved:
+            try:
+                Path(str(s.get("path"))).unlink()
+            except OSError:
+                pass
+    return {
+        "ok": True,
+        "tag": tag,
+        "commit": commit,
+        "previous": previous,
+        "backends": installed,
+        "versions": versions,
+        "skipped_backends": list(plan.get("skipped_backends") or []),
+    }
+
+
+def read_llama_latest_cache(path: str | Path | None = None, *, now: float | None = None) -> dict[str, Any]:
+    p = Path(path) if path else LLAMA_LATEST_CACHE
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    age = (now if now is not None else time.time()) - float(doc.get("checked") or 0)
+    doc["stale"] = age > LLAMA_LATEST_TTL
+    return doc
+
+
+def write_llama_latest_cache(
+    tag: str, url: str = "", path: str | Path | None = None, published: str = ""
+) -> None:
+    p = Path(path) if path else LLAMA_LATEST_CACHE
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "tag": normalize_llama_tag(tag) or tag,
+                    "url": url,
+                    "published": published,
+                    "checked": int(time.time()),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(p)
+    except OSError:
+        return
+
+
+def llama_cpp_snapshot(active_engine: str = "llama.cpp") -> dict[str, Any]:
+    """Experimental tab row data for llama.cpp (no network)."""
+    state = read_llama_cpp_state()
+    current = llama_cpp_current_tag()
+    cache = read_llama_latest_cache()
+    latest = normalize_llama_tag(str(cache.get("tag") or ""))
+    updated = bool(state.get("tag")) and current != LLAMA_CPP_BAKED_TAG
+    is_default = normalize_engine_id(active_engine) == "llama.cpp"
+    return {
+        "engine": "llama.cpp",
+        "installed": True,
+        "tag": current,
+        "commit": str(state.get("commit") or "") if updated else LLAMA_CPP_BAKED_COMMIT,
+        "published": str(state.get("published") or "") if updated else LLAMA_CPP_BAKED_DATE,
+        "baked": LLAMA_CPP_BAKED_TAG,
+        "baked_commit": LLAMA_CPP_BAKED_COMMIT,
+        "baked_published": LLAMA_CPP_BAKED_DATE,
+        "backends": sorted((state.get("backends") or {}).keys()) if updated else [],
+        "source": "experimental" if updated else "baked",
+        "previous": str(state.get("previous") or ""),
+        "latest": latest,
+        "latest_published": str(cache.get("published") or ""),
+        "latest_checked": int(cache.get("checked") or 0),
+        "update_available": bool(latest and llama_tag_number(latest) > llama_tag_number(current)),
+        "default": is_default,
+        "active": is_default,
+        "deletable": False,
+        "repo": LLAMA_CPP_REPO,
+    }
+
+
 def experimental_snapshot(
     rows: list[dict] | None,
     *,
@@ -2582,6 +3041,7 @@ def experimental_snapshot(
         "actions_require_confirm": True,
         "auto_install": False,
         "engines": installed,
+        "llama_cpp": llama_cpp_snapshot(active_id),
         "engines_root": str(Path(engines_root) if engines_root else ENGINES_ROOT),
         "active_engine": active_id,
         "active_engine_detail": active_doc,
@@ -2596,6 +3056,7 @@ def experimental_snapshot(
         "repos": {
             "strata": STRATA_REPO,
             "ninfer-all": NINFER_REPO,
+            "llama.cpp": LLAMA_CPP_REPO,
             "cmpunlocker": CMPUNLOCKER_GIT,
             "gpu_unlock": GPU_UNLOCK_GIT,
         },

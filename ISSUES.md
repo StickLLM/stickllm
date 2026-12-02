@@ -16,6 +16,42 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-115 — Stale model-load error stays after clicking a different model
+| | |
+|---|---|
+| **ID** | ISS-115 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (llama.cpp) |
+| **Severity** | HIGH (taskbar "GPU load failed" + toast stay on while the next model is healthy) |
+| **Status** | Open — In tree → bake v0.8.11. Seen live after PQ2_0 failed and Qwen2.5-7B Instruct Q4_K_M loaded fine: `/api/health` still reported `llama_load.error = "ggml_cuda_init: found 1 CUDA devices…"` with `fail_count=4`. Backend + UI fix is not on any stick or ISO yet. |
+| **Summary** | `llama-fail.txt` / `llama-fail-count` / systemd `NRestarts` / the UI `lastLlama` snapshot carried model A's failure and were shown for model B. The failure text could also be the `ggml_cuda_init: found …` info banner, because the journal grep treated any `cuda` line as an error. |
+| **Fix** | `model_activate` first clears the previous failure (`llama-fail*.txt`, fail count, `systemctl reset-failed stickllm-llama`, journal lookups bounded by `llama-load-since`, NRestarts baseline). Failures are attributed to the model file that failed (`llama-fail-model`); a failure for another model is dropped by `llama_service_snapshot` and the gateway `llama_load_info`; a healthy llama (`llama_ok`) clears failure state. Info banners (`ggml_cuda_init`, `Device N:`, `Total VRAM`) are never picked as errors (control, `stickllm-llama-start --capture-fail`, gateway, app.js). `beginModelLoadUi` drops `lastLlama`, the fewer-layers banner and the failed pill; `llamaView` ignores failure state until `model_activate` returns and ignores errors recorded for another model. New control action `llama_clear_error`. Short id **LE1**. |
+| **Tests** | `tests/test_llama_cpp_engine_and_load_state.py`. |
+
+### ISS-114 — Experimental tab: llama.cpp row with Update and Set default (no Delete)
+| | |
+|---|---|
+| **ID** | ISS-114 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (llama.cpp) |
+| **Severity** | MEDIUM (llama.cpp cannot be updated without a new ISO) |
+| **Status** | Open — In tree → bake v0.8.11 (live Update on a stick not yet exercised). |
+| **Summary** | Strata and NInfer have Update/Set default in Experimental; llama.cpp had none, and the baked build pin (b12617, commit 44c20b1c0, published 2026-11-21) was not visible. |
+| **Fix** | Experimental llama.cpp row shows the current build (tag, commit, published, baked vs updated, previous) and the latest release, with **Update** and **Set default** only (no Delete; the baked build is the rollback). Update downloads the latest ggml-org/llama.cpp Linux x64 archives (CUDA for the detected GPU, plus the CPU fallback `llama-server-cpu` when available), verifies the GitHub sha256 digest, extracts safely, probes `llama-server --version` for each build, then writes `llama-engine.env` (read by `stickllm-llama.service`) and `llama-cpp-version.json` and restarts `stickllm-llama`. Nothing switches unless every build probes OK. Set default writes `active-engine.json` = `{"engine":"llama.cpp"}`. Strata / ninfer behaviour unchanged. Short id **LC1**. |
+| **Tests** | `tests/test_llama_cpp_engine_and_load_state.py`. |
+
+### ISS-113 — Models list: false Load, hidden unfit, Strata under llama.cpp, slow starts (STI-8)
+| | |
+|---|---|
+| **ID** | ISS-113 |
+| **Date** | 2026-12-02 |
+| **Mode** | Local / all (llama.cpp) |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.11. |
+| **Summary** | (1) Strata packs listed under llama.cpp. (2) VRAM baseline used live free MiB, so 15.9 GB / 13.5 GB models showed unfit on a 24 GB card. (3) Dense partial offload was overwritten to unfit so Activate refused. (4) UI KV default f16 vs backend q8_0. (5) PQ2_0 (file_type 141) and dflash GGUFs showed Load but cannot run on stock llama.cpp. (6) 4K/8K native-context models showed Load but blamed VRAM. (7) `LD_PRELOAD` in `cuda.env` added ~12 s to ExecStartPre. (8) Baked USB models were not RAM-staged (73–104 s random-read stalls). |
+| **Fix** | Strata/packs/ninfer-models pruned from llama.cpp discovery and hidden in the UI; fit uses total VRAM; dense partial path kept (Activate refuses only with a RAM warning); KV default q8_0; **PQ2_0 stays cant_load: "PQ2_0 needs the Prism llama.cpp fork"**; **dflash (DFlash2 TQ8_0, segfaults in libggml-base even on b12617) stays cant_load**; native context < 32K is cant_load with that reason; `stickllm-pick-gpus` no longer writes `LD_PRELOAD` into `cuda.env`; RAM staging enabled for baked USB models. Short id **MS1**. |
+| **Tests** | `tests/test_llama_cpp_engine_and_load_state.py`. |
+
 ### ISS-112 — Vault creation on exFAT SSD stalls 12–30+ min with no stage or progress
 | | |
 |---|---|

@@ -883,6 +883,8 @@ _GGUF_PRUNE = {
     "Windows", "$Recycle.Bin", "System Volume Information", "Program Files",
     "Program Files (x86)", "ProgramData", "AppData", "lost+found", "venv",
     ".venv", ".git",
+    # Strata / NInfer payloads are not llama.cpp-loadable GGUFs.
+    "strata", "packs", "ninfer-models",
 }
 _GGUF_HIDDEN_OK = {".lmstudio", ".cache", "huggingface", ".ollama"}
 _gguf_index_lock = threading.Lock()
@@ -974,10 +976,36 @@ def find_file(name: str) -> Path | None:
 
 
 
-def classify_gguf_loadability(name: str, size_gb: float, arch: str = "") -> dict:
+def _meta_int(v) -> int | None:
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def classify_gguf_loadability(
+    name: str,
+    size_gb: float,
+    arch: str = "",
+    *,
+    file_type: int | None = None,
+    native_ctx: int = 0,
+) -> dict:
     """0.6.3: flag files that cannot usefully load on this StickLLM build."""
     low = (name or "").lower()
     reasons = []
+    if (arch or "").strip().lower() == "dflash":
+        reasons.append(
+            "dflash architecture is not a standalone llama.cpp model "
+            "(llama-server segfaults in libggml-base even on b12617)")
+    if file_type in UNSUPPORTED_GGUF_FILE_TYPES:
+        reasons.append(UNSUPPORTED_GGUF_FILE_TYPES[file_type])
+    elif "pq2_0" in low:
+        reasons.append(UNSUPPORTED_GGUF_FILE_TYPES[141])
+    if native_ctx and 0 < int(native_ctx) < LLAMA_CTX_FLOOR:
+        reasons.append(
+            f"native context {int(native_ctx) // 1024}K is below the {LLAMA_CTX_FLOOR // 1024}K "
+            "minimum StickLLM loads")
     if size_gb > 0 and size_gb < 0.1:
         reasons.append("tiny file (<0.1 GB)")
     if any(x in low for x in ("vocab", "tokenizer", "mmproj")) and not low.endswith(".gguf"):
@@ -986,7 +1014,7 @@ def classify_gguf_loadability(name: str, size_gb: float, arch: str = "") -> dict
         reasons.append("vocab / tokenizer GGUF")
     if re.search(r"(^|[^a-z])(mtp|nextn|expert)([^a-z]|$)", low) or "qwen4exp" in low:
         reasons.append("MTP / expert shard")
-    if arch and EXPERIMENTAL_ARCH_RE.search(arch):
+    if arch and EXPERIMENTAL_ARCH_RE.search(arch) and arch.strip().lower() != "dflash":
         reasons.append(f"unsupported architecture ({arch})")
     if "deepseek" in low and "flash" in low and ("v4" in low or "4.1" in low):
         reasons.append("unsupported DeepSeek Flash variant")
@@ -1040,6 +1068,10 @@ def discover_local_ggufs() -> list[dict]:
                 except (OSError, ValueError):
                     continue
                 if len(rel.parts) > 4:
+                    continue
+                if any(seg.lower() in ("strata", "packs", "ninfer-models") for seg in rel.parts[:-1]):
+                    continue
+                if any(seg.lower() == "strata" for seg in p.parts):
                     continue
                 name = p.name
                 # Skip projector / mmproj helpers as standalone "models"
@@ -1280,7 +1312,10 @@ def read_gguf_meta(path: str | Path, max_keys: int = 256) -> dict:
 
 # 0.6.2: llama.cpp stays pinned at fcac190. Architectures it may not load
 # (experimental / multi-token-prediction variants) are labelled, not blocked.
-EXPERIMENTAL_ARCH_RE = re.compile(r"(exp|mtp|qwen4)", re.I)
+EXPERIMENTAL_ARCH_RE = re.compile(r"(exp|mtp|qwen4|dflash)", re.I)
+# general.file_type values stock llama.cpp cannot load, even after an Experimental Update
+# (141 = PQ2_0, PrismML ggml type 142 tensors).
+UNSUPPORTED_GGUF_FILE_TYPES = {141: "PQ2_0 needs the Prism llama.cpp fork"}
 
 
 def gguf_arch_warning(arch: str) -> str:
@@ -1375,6 +1410,31 @@ _CUDA_ERR_LINE = re.compile(
     r"unable to allocate|allocation failed|ggml_backend",
     re.I,
 )
+# Informational CUDA / loader lines that are not failures (ggml_cuda_init banner etc.).
+_LLAMA_INFO_LINE = re.compile(
+    r"ggml_cuda_init:\s*(found|GGML_CUDA)|CUDA devices|Total VRAM|^\s*Device\s+\d+:|"
+    r"backend registered|stickllm-cuda-register|ggml_vulkan:\s*Found|load_backend:|"
+    r"STICKLLM_BACKEND=|using device|found \d+ (CUDA|Vulkan) devices",
+    re.I,
+)
+# Lines that actually say something broke.
+_LLAMA_REAL_ERR_LINE = re.compile(
+    r"out of memory|outofmemory|failed to allocate|unable to allocate|allocation failed|"
+    r"cudamalloc failed|cuda error|cublas[^ ]* (error|fail)|cudagetdevice|"
+    r"segfault|segmentation fault|core.dump|dumped core|status=11|sigsegv|"
+    r"unknown model architecture|failed to load|error loading|failed to open|unable to open|"
+    r"permission denied|fatal|\berror\b|exited \(code|llama-server exited|"
+    r"stickllm-llama-start:.*(fail|error|no usable|cannot)",
+    re.I,
+)
+
+
+def is_llama_error_line(line: str) -> bool:
+    """True for a real failure line; False for ggml_cuda_init-style info output."""
+    s = str(line or "").strip()
+    if not s or _SECRET_LINE.search(s) or _LLAMA_INFO_LINE.search(s):
+        return False
+    return bool(_LLAMA_REAL_ERR_LINE.search(s))
 
 
 def nvidia_gpu_rows() -> list[dict]:
@@ -1704,7 +1764,12 @@ def plan_gpu_fit(
             kv = kv_bpt * ctx
             cards = small
         elif fit_ctx < floor_ctx:
-            ctx_unfit = True
+            # Dense weights exceed VRAM even at the floor context: partial
+            # GPU+RAM offload at the floor context instead of refusing.
+            if ctx > floor_ctx:
+                ctx_shrunk_from = ctx
+                ctx = floor_ctx
+                kv = kv_bpt * ctx
 
     gpu_count = len(cards)
     devices = ",".join(str(g.get("device") or g["index"]) for g in cards)
@@ -1779,6 +1844,8 @@ def plan_gpu_fit(
         ngl = min(layers_that_fit(budget), n_layer)
         fit = "partial"
         offload_frac = min(1.0, ngl / full_ngl)
+        if ngl < 1:
+            ctx_unfit = True
 
     if ngl_override is not None and gpu_count > 0:
         ngl = max(1, min(int(ngl), int(ngl_override)))
@@ -1790,10 +1857,16 @@ def plan_gpu_fit(
     if ctx_unfit or (ctx_max > 0 and ctx_max < LLAMA_CTX_FLOOR) or ctx < LLAMA_CTX_FLOOR:
         ctx_unfit = True
         fit = "unfit"
-        caption = (
-            f"needs ≥{LLAMA_CTX_FLOOR} context; not enough VRAM for KV + usable offload "
-            f"(need more VRAM, q8/q4 KV, or a smaller model)"
-        )
+        if ctx_max > 0 and ctx_max < LLAMA_CTX_FLOOR:
+            caption = (
+                f"native context {ctx_max // 1024}K is below the {LLAMA_CTX_FLOOR // 1024}K "
+                f"minimum StickLLM loads (not a VRAM limit)"
+            )
+        else:
+            caption = (
+                f"needs ≥{LLAMA_CTX_FLOOR} context; not enough VRAM for KV + usable offload "
+                f"(need more VRAM, q8/q4 KV, or a smaller model)"
+            )
     elif gpu_count == 0:
         caption = "CPU"
     elif fit == "full":
@@ -1815,7 +1888,10 @@ def plan_gpu_fit(
             else f"1 GPU, partial offload, about {tok_s} tok/s"
         )
     if ctx_shrunk_from and not ctx_unfit:
-        caption = caption + f"; context reduced to {ctx} to keep the model on the GPU"
+        if fit == "partial":
+            caption = caption + f"; context reduced to {ctx}, remaining layers run from system RAM"
+        else:
+            caption = caption + f"; context reduced to {ctx} to keep the model on the GPU"
     gpu_bytes = 0
     if gpu_count and ngl > 0 and fit not in ("cpu", "unfit"):
         if fit == "full":
@@ -1971,11 +2047,78 @@ def emit_offload_plan() -> int:
     return 0
 
 
-def llama_journal_error() -> str:
-    """Short CUDA/llama error from the unit journal. Never a password line."""
+LLAMA_FAIL_STATE_FILES = ("llama-fail.txt", "llama-fail-model", "llama-restarts-base")
+
+
+def _model_file_key(path: str) -> str:
+    return str(path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def same_model_file(a: str, b: str) -> bool:
+    ka, kb = _model_file_key(a), _model_file_key(b)
+    return bool(ka) and ka == kb
+
+
+def _read_run_text(name: str) -> str:
+    try:
+        return (RUN / name).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def clear_llama_load_state(*, reset_unit: bool = True) -> dict:
+    """Forget the previous model's failed-load state (error text, fail count, systemd failure).
+
+    Called at the start of every model_activate so a crash of model A is never
+    shown for model B. ``llama-load-since`` bounds journal lookups to the new
+    attempt; ``llama-restarts-base`` is written after the restart.
+    """
+    removed: list[str] = []
+    for name in LLAMA_FAIL_STATE_FILES:
+        try:
+            (RUN / name).unlink()
+            removed.append(name)
+        except OSError:
+            pass
+    try:
+        RUN.mkdir(parents=True, exist_ok=True)
+        (RUN / "llama-fail-count").write_text("0\n", encoding="utf-8")
+        (RUN / "llama-load-since").write_text(f"{int(time.time())}\n", encoding="utf-8")
+        os.chmod(RUN / "llama-fail-count", 0o644)
+    except OSError:
+        pass
+    if reset_unit:
+        sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
+    return {"ok": True, "cleared": removed}
+
+
+def record_llama_restart_base(model_path: str) -> None:
+    """Remember systemd NRestarts after a fresh Activate so old restarts are not counted."""
     try:
         p = subprocess.run(
-            ["journalctl", "-u", "stickllm-llama", "-n", "160", "--no-pager", "-o", "cat"],
+            ["systemctl", "show", "stickllm-llama.service", "-p", "NRestarts", "--value"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        n = int((p.stdout or "0").strip() or 0)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return
+    try:
+        (RUN / "llama-restarts-base").write_text(
+            json.dumps({"model": model_path, "n": n}) + "\n", encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
+def llama_journal_error() -> str:
+    """Short CUDA/llama error from the unit journal. Never a password line."""
+    since = re.sub(r"[^0-9]", "", _read_run_text("llama-load-since"))
+    cmd = ["journalctl", "-u", "stickllm-llama", "-n", "160", "--no-pager", "-o", "cat"]
+    if since:
+        cmd += ["--since", f"@{since}"]
+    try:
+        p = subprocess.run(
+            cmd,
             capture_output=True,
             text=True,
             timeout=8,
@@ -1983,15 +2126,7 @@ def llama_journal_error() -> str:
         )
     except (OSError, subprocess.SubprocessError):
         return ""
-    picked: list[str] = []
-    for line in (p.stdout or "").splitlines():
-        s = line.strip()
-        if not s or _SECRET_LINE.search(s):
-            continue
-        if re.search(r"backend registered|stickllm-cuda-register", s, re.I):
-            continue
-        if _CUDA_ERR_LINE.search(s) or "stickllm-llama-start:" in s:
-            picked.append(s)
+    picked = [ln.strip() for ln in (p.stdout or "").splitlines() if is_llama_error_line(ln)]
     if not picked:
         return ""
     for s in reversed(picked):
@@ -2053,6 +2188,14 @@ def llama_service_snapshot(*, stop_loop: bool = True) -> dict:
                 k, v = line.split("=", 1)
                 vals[k] = v.strip()
         snap["n_restarts"] = int(vals.get("NRestarts") or 0)
+        try:
+            base = json.loads(_read_run_text("llama-restarts-base") or "{}")
+        except ValueError:
+            base = {}
+        if isinstance(base, dict) and base.get("model") and same_model_file(
+            str(base.get("model")), active_model_path()
+        ):
+            snap["n_restarts"] = max(0, snap["n_restarts"] - int(base.get("n") or 0))
         snap["active_state"] = vals.get("ActiveState") or ""
         snap["sub_state"] = vals.get("SubState") or ""
         snap["result"] = vals.get("Result") or ""
@@ -2067,18 +2210,38 @@ def llama_service_snapshot(*, stop_loop: bool = True) -> dict:
     fail_path = RUN / "llama-fail.txt"
     if fail_path.is_file():
         try:
-            err = fail_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1][:220]
+            lines = [ln.strip() for ln in fail_path.read_text(encoding="utf-8", errors="replace").splitlines()]
+            real = [ln for ln in lines if is_llama_error_line(ln)]
+            err = (real[-1] if real else "")[:220]
         except OSError:
             err = ""
     if _SECRET_LINE.search(err):
         err = ""
-    if not alive and (snap["n_restarts"] or snap["result"] not in ("", "success")):
+    cur_model = active_model_path()
+    fail_model = _read_run_text("llama-fail-model")
+    snap["error_model"] = fail_model
+    if (err or snap["fail_count"]) and fail_model and cur_model and not same_model_file(fail_model, cur_model):
+        # Failure belongs to a previously loaded model: never attribute it to the current one.
+        clear_llama_load_state(reset_unit=False)
+        err = ""
+        snap["fail_count"] = 0
+        snap["error_model"] = ""
+    if alive and (err or snap["fail_count"]) and llama_health_ok()[0]:
+        # The current model is serving: a successful load fully resets the error state.
+        clear_llama_load_state(reset_unit=False)
+        err = ""
+        snap["fail_count"] = 0
+        snap["error_model"] = ""
+    if not alive and not err and (snap["n_restarts"] or snap["result"] not in ("", "success")):
         journal = llama_journal_error()
         if journal:
             err = journal
             try:
                 RUN.mkdir(parents=True, exist_ok=True)
                 fail_path.write_text(err + "\n", encoding="utf-8")
+                if cur_model:
+                    (RUN / "llama-fail-model").write_text(cur_model + "\n", encoding="utf-8")
+                    snap["error_model"] = cur_model
             except OSError:
                 pass
     snap["error"] = err
@@ -4193,14 +4356,16 @@ def experimental_engine_download(params: dict | None = None) -> dict:
     engine = str(params.get("engine") or "").strip().lower()
     if engine in ("ninfer", "ninfer_all"):
         engine = "ninfer-all"
+    if engine in ("llama", "llamacpp", "llama-cpp"):
+        engine = "llama.cpp"
     # Allow future engine ids through to the helper; known ones are validated there.
     if not engine:
         return {"ok": False, "error": "engine required"}
-    if engine not in ("strata", "ninfer-all"):
+    if engine not in ("strata", "ninfer-all", "llama.cpp"):
         return {
             "ok": False,
             "error": f"unknown engine {engine!r}",
-            "hint": "Supported now: strata, ninfer-all. Progress UI is shared for future engines.",
+            "hint": "Supported now: strata, ninfer-all, llama.cpp. Progress UI is shared for future engines.",
         }
     bin_path = Path("/usr/local/bin/stickllm-experimental-engine")
     if not bin_path.is_file():
@@ -4234,6 +4399,14 @@ def experimental_engine_download(params: dict | None = None) -> dict:
             cuda = "cuda12"
     if cuda:
         cmd.extend(["--cuda", cuda])
+    if engine == "llama.cpp":
+        backends = params.get("backends")
+        if not isinstance(backends, (list, tuple)) or not backends:
+            primary = detect_backend()
+            backends = [primary] + (["cpu"] if primary != "cpu" else [])
+        cmd.extend(["--backend", ",".join(str(b) for b in backends)])
+        if params.get("restart_llama", True):
+            cmd.append("--restart-llama")
 
     # Synchronous path for lab verify / dry tooling.
     if params.get("wait"):
@@ -4685,12 +4858,83 @@ def experimental_engine_delete(params: dict | None = None) -> dict:
     }
 
 
+def _llama_cpp_latest(mod) -> tuple[dict, str, str]:
+    """(release, latest tag, published date); refreshes the /run cache."""
+    rel = mod.fetch_github_latest(mod.LLAMA_CPP_API)
+    latest = mod.normalize_llama_tag(str(rel.get("tag_name") or "")) or str(rel.get("tag_name") or "")
+    published = str(rel.get("published_at") or "")[:10]
+    mod.write_llama_latest_cache(latest, str(rel.get("html_url") or ""), published=published)
+    return rel, latest, published
+
+
+def experimental_llama_cpp_check(params: dict | None = None) -> dict:
+    """Latest upstream llama.cpp release vs the running build (no download)."""
+    mod = _experimental_mod()
+    if mod is None or not hasattr(mod, "llama_cpp_snapshot"):
+        return {"ok": False, "error": "experimental lib missing"}
+    try:
+        _llama_cpp_latest(mod)
+    except Exception as exc:
+        snap = mod.llama_cpp_snapshot()
+        return {"ok": False, "error": f"could not check latest version: {exc}", "llama_cpp": snap}
+    return {"ok": True, "llama_cpp": mod.llama_cpp_snapshot()}
+
+
+def experimental_llama_cpp_update(params: dict | None = None) -> dict:
+    """Download the newest llama.cpp Linux release, probe it, then switch the service to it.
+
+    The baked build stays on the ISO; deleting llama-engine.env rolls back. No
+    delete action exists for llama.cpp.
+    """
+    params = params or {}
+    mod = _experimental_mod()
+    if mod is None or not hasattr(mod, "llama_cpp_snapshot"):
+        return {"ok": False, "error": "experimental lib missing"}
+    try:
+        _rel, latest, published = _llama_cpp_latest(mod)
+    except Exception as exc:
+        return {"ok": False, "error": f"could not check latest version: {exc}", "engine": "llama.cpp"}
+    current = mod.llama_cpp_current_tag()
+    if latest and mod.llama_tag_number(latest) <= mod.llama_tag_number(current):
+        return {
+            "ok": True,
+            "up_to_date": True,
+            "engine": "llama.cpp",
+            "tag": current,
+            "latest": latest,
+            "llama_cpp": mod.llama_cpp_snapshot(),
+            "note": f"llama.cpp is already {current} (latest {latest})",
+        }
+    started = experimental_engine_download(
+        {
+            "engine": "llama.cpp",
+            "confirmed": True,
+            "backends": params.get("backends"),
+            "restart_llama": params.get("restart_llama", True),
+        }
+    )
+    if isinstance(started, dict):
+        started["latest"] = latest
+        started["previous"] = current
+        started["llama_cpp"] = mod.llama_cpp_snapshot()
+        if started.get("ok") and not started.get("already_running"):
+            started["note"] = (
+                f"Updating llama.cpp from {current} to {latest}"
+                + (f" (published {published})" if published else "")
+                + " — stickllm-llama restarts when the install is verified"
+            )
+        return started
+    return {"ok": False, "error": "update did not start", "engine": "llama.cpp", "latest": latest}
+
+
 def experimental_engine_update(params: dict | None = None) -> dict:
     """Check GitHub releases/latest and download when the installed tag differs."""
     params = params or {}
     mod = _experimental_mod()
     if mod is None:
         return {"ok": False, "error": "experimental lib missing"}
+    if mod.normalize_engine_id(str(params.get("engine") or "")) == "llama.cpp":
+        return experimental_llama_cpp_update(params)
     engine = _experimental_engine_id(mod, str(params.get("engine") or ""))
     if not engine:
         return {"ok": False, "error": "engine required"}
@@ -8153,11 +8397,20 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
                     mmproj_preview = int(Path(mm_path).stat().st_size)
                 except OSError:
                     mmproj_preview = 0
+            # Capacity baseline = total VRAM; live free_mib is lowered by the
+            # currently loaded model and would mark everything unfit.
+            preview_rows = []
+            for _gr in gpu_rows:
+                _r = dict(_gr)
+                _tot = int(_r.get("total_mib") or 0)
+                if _tot > 0:
+                    _r["free_mib"] = _tot
+                preview_rows.append(_r)
             preview = plan_gpu_fit(
                 file_bytes=nbytes,
                 ctx=preview_ctx,
                 meta=meta if first else {},
-                gpus=gpu_rows,
+                gpus=preview_rows,
                 extra_gpu_bytes=mmproj_preview,
                 kv_type="q8_0",
             )
@@ -8166,6 +8419,15 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
             offload_fit = str(preview.get("fit") or "")
             if preview.get("ctx_unfit") or not preview.get("ok", True):
                 budget["ctx_fits_floor"] = False
+            elif (
+                gpu
+                and offload_fit == "partial"
+                and not ram_warning
+                and (not model_max_ctx or model_max_ctx >= LLAMA_CTX_FLOOR)
+            ):
+                # Dense weights larger than VRAM: GPU+RAM partial offload at the floor.
+                budget["ctx_fits_floor"] = True
+                budget["ctx_max"] = max(int(budget.get("ctx_max") or 0), LLAMA_CTX_FLOOR)
         entry = {
             "installed": installed,
             "runnable": runnable,
@@ -8184,6 +8446,8 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
                 str(m.get("name") or m.get("id") or first or ""),
                 float(size_gb or 0),
                 str(meta.get("general.architecture") or ""),
+                file_type=_meta_int(meta.get("general.file_type")),
+                native_ctx=model_max_ctx,
             )),
             "path": first,
             "vram_gb": round(vram_gb, 1),
@@ -8477,6 +8741,9 @@ def gpu_power_set(params: dict) -> dict:
 
 
 def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | None = None) -> dict:
+    # Any Load click drops the previous model's failed state before anything else,
+    # so a refusal or a slow restart never leaves model A's error on model B.
+    clear_llama_load_state()
     models = enrich_models()
     m = next((x for x in models if x["id"] == model_id), None)
     if not m:
@@ -8633,6 +8900,8 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
             "ctx_size": ctx,
             "plan": {k: plan.get(k) for k in ("fit", "n_cpu_moe", "expected_gpu_mib", "ctx", "caption")},
         }
+    if m.get("backend") != "cpu" and plan.get("fit") == "partial" and m.get("ram_warning"):
+        return {"ok": False, "error": str(m.get("ram_warning")), "ctx_size": ctx}
     if plan.get("ctx") and int(plan["ctx"]) >= LLAMA_CTX_FLOOR:
         ctx = int(plan["ctx"])
     RUN.mkdir(parents=True, exist_ok=True)
@@ -8694,6 +8963,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
     # model.env now exists → ConditionPathExists passes; start/restart loads on demand.
     r = sh(["systemctl", "restart", "stickllm-llama.service"], timeout=60)
+    record_llama_restart_base(path)
     remember_last_model(model_id, ctx, kv)
     # 0.6.0 (bug 14): Agent Zero's Default preset follows the loaded model.
     # Runs in the background: waits for llama-server, then rewrites the A0
@@ -10795,6 +11065,12 @@ def handle(action: str, params: dict) -> dict:
         return experimental_engine_delete(params)
     if action == "experimental_engine_update":
         return experimental_engine_update(params)
+    if action == "experimental_llama_cpp_check":
+        return experimental_llama_cpp_check(params)
+    if action == "llama_clear_error":
+        out = clear_llama_load_state()
+        out["llama_service"] = llama_service_snapshot(stop_loop=False)
+        return out
     if action == "experimental_ninfer_model_download":
         return experimental_ninfer_model_download(params)
     if action == "experimental_ninfer_model_activate":

@@ -37,8 +37,8 @@ def _read_ram_stage_prefs(path: Path | None = None) -> dict:
         return {}
 
 
-def ram_cache_enabled() -> bool:
-    """ISS-094: opt-in RAM download land + Load stage. Default False (SSD-friendly)."""
+def _ram_cache_explicit() -> bool | None:
+    """True/False when the user or environment chose; None when unset."""
     env = str(os.environ.get("STICKLLM_RAM_CACHE", "") or "").strip().lower()
     if env in ("1", "true", "yes", "on"):
         return True
@@ -47,7 +47,33 @@ def ram_cache_enabled() -> bool:
     doc = _read_ram_stage_prefs()
     if "enabled" in doc:
         return bool(doc.get("enabled"))
-    return False
+    return None
+
+
+def ram_cache_enabled() -> bool:
+    """ISS-094: opt-in RAM download land + Load stage. Default False (SSD-friendly)."""
+    return bool(_ram_cache_explicit())
+
+
+BAKED_MODEL_ROOT = "/opt/stickllm/models"
+
+
+def ram_cache_enabled_for(path: str | Path | None) -> bool:
+    """Load-stage gate: honours an explicit choice, else on for baked USB models.
+
+    Baked models sit on the USB stick; random reads there stall Load for
+    minutes, so staging into RAM is the default for them (not for SSD models).
+    """
+    explicit = _ram_cache_explicit()
+    if explicit is not None:
+        return explicit
+    if path is None:
+        return False
+    try:
+        p = str(path)
+    except Exception:
+        return False
+    return p == BAKED_MODEL_ROOT or p.startswith(BAKED_MODEL_ROOT + "/")
 
 
 def set_ram_cache_enabled(enabled: bool, *, persist_path: Path | None = None) -> dict:
@@ -361,6 +387,8 @@ def path_on_usb(path: Path) -> bool:
     # Live StickLLM DATA / host USB mounts are almost always flash.
     s = str(resolved)
     if "/mnt/stickllm-data" in s or "/mnt/stickllm-host" in s or "/run/live/" in s:
+        return True
+    if s == BAKED_MODEL_ROOT or s.startswith(BAKED_MODEL_ROOT + "/") or str(path).startswith(BAKED_MODEL_ROOT + "/"):
         return True
     try:
         import subprocess
@@ -1138,7 +1166,7 @@ def persist_staged_to_usb(staged: Path, usb_dir: Path) -> dict:
 
 def should_stage(path: Path) -> tuple[bool, str]:
     # ISS-094: USB→RAM Load stage is opt-in (default off for SSD).
-    if not ram_cache_enabled():
+    if not ram_cache_enabled_for(path):
         return False, "ram-cache-disabled"
     busy = ram_busy_status()
     if busy.get("held") and "load" not in str(busy.get("reason") or "").lower():
@@ -1290,7 +1318,7 @@ def stage_model_to_ram(path: str | Path) -> dict:
 
     # Prefer an already-complete RAM copy in any tmpfs (download stage or prior Load).
     # ISS-094: skip reuse when RAM cache is disabled — Load from USB/SSD path instead.
-    if ram_cache_enabled():
+    if ram_cache_enabled_for(src):
         existing = find_existing_staged(parts)
         if existing is not None:
             STAGE_DIR = existing.parent
