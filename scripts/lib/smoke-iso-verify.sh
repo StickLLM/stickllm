@@ -13,18 +13,20 @@ xorriso -osirrox on -indev "$ISO" \
   -extract /live/filesystem.squashfs "$work/filesystem.squashfs" \
   -extract /boot/grub/grub.cfg "$work/grub.cfg" >/dev/null
 unsquashfs -f -d "$work/sq" "$work/filesystem.squashfs" \
-  /usr/local/bin/stickllm-bootstatus \
-  /usr/local/bin/stickllm-console-setup \
-  /usr/local/bin/stickllm-local-chat \
+  /usr/local/bin \
   /etc/systemd/system/stickllm-bootstatus.service \
   /etc/systemd/system/stickllm-ui.service \
   /etc/systemd/system/stickllm-ssh.service \
   /etc/systemd/system/stickllm-llama.service \
   /etc/systemd/system/stickllm-local.service \
+  /etc/systemd/system/stickllm-agent.service \
+  /etc/systemd/system/stickllm-dockerd.service \
+  /etc/systemd/system/multi-user.target.wants/stickllm-agent.service \
   /etc/systemd/system/getty@tty1.service.d/stickllm-conflict.conf \
   /etc/systemd/system/NetworkManager-wait-online.service \
   /etc/systemd/system/NetworkManager.service.d/stickllm-timeout.conf \
-  >/dev/null
+  /opt/stickllm/docker/stickllm-docker.json \
+  >/dev/null || true
 
 BS="$work/sq/usr/local/bin/stickllm-bootstatus"
 CS="$work/sq/usr/local/bin/stickllm-console-setup"
@@ -183,6 +185,84 @@ if grep -A20 'mode" == "local"' "$BS" | grep -q 'STICKLLM Network Loading'; then
 fi
 grep -q 'No phone/LAN pair\|not required for Local\|LOCAL_YIELD' "$BS" \
   && pass "local skips LAN pair dependency" || bad "local still LAN-coupled"
+
+# ISS-099 / Agent Zero startup gate inside built squashfs.
+bom_bad=0
+crlf_bad=0
+syntax_bad=0
+for f in "$work/sq/usr/local/bin"/stickllm-*; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
+  [[ "$magic" == "7f454c46" ]] && continue
+  b3="$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')"
+  if [[ "$b3" == "efbbbf" ]]; then
+    bad "$(basename "$f") has UTF-8 BOM (breaks shebang/ExecCondition)"
+    bom_bad=1
+  fi
+  first="$(head -n 1 "$f")"
+  if [[ "$first" == *$'\r'* ]]; then
+    bad "$(basename "$f") has CRLF on shebang line"
+    crlf_bad=1
+  fi
+  if [[ "$first" != '#!'* ]]; then
+    bad "$(basename "$f") missing byte-0 #! shebang"
+    syntax_bad=1
+  fi
+  if [[ ! -x "$f" ]]; then
+    bad "$(basename "$f") not executable (+x)"
+    syntax_bad=1
+  fi
+  if [[ "$first" == *bash* || "$first" == */sh ]]; then
+    if ! bash -n "$f" 2>/dev/null; then
+      bad "$(basename "$f") failed bash -n"
+      syntax_bad=1
+    fi
+  fi
+done
+[[ "$bom_bad" -eq 0 ]] && pass "all /usr/local/bin/stickllm-* BOM-free"
+[[ "$crlf_bad" -eq 0 ]] && pass "all /usr/local/bin/stickllm-* LF shebang"
+[[ "$syntax_bad" -eq 0 ]] && pass "all /usr/local/bin/stickllm-* +x and bash -n OK"
+
+A0B="$work/sq/usr/local/bin/stickllm-agent"
+A0E="$work/sq/usr/local/bin/stickllm-agent-entrypoint"
+A0D="$work/sq/usr/local/bin/stickllm-dockerd"
+A0U="$work/sq/etc/systemd/system/stickllm-agent.service"
+A0W="$work/sq/etc/systemd/system/multi-user.target.wants/stickllm-agent.service"
+for p in "$A0B" "$A0E" "$A0D"; do
+  [[ -x "$p" ]] && pass "$(basename "$p") present +x" || bad "$(basename "$p") missing or not +x"
+done
+if [[ -f "$A0B" ]]; then
+  if awk '/start_step health 6/,/\) 9>&- &/' "$A0B" | grep -Eq '^[[:space:]]*local[[:space:]]'; then
+    bad "stickllm-agent health subshell uses forbidden local (ISS-099)"
+  else
+    pass "stickllm-agent health subshell has no local (ISS-099)"
+  fi
+fi
+if [[ -f "$A0U" ]]; then
+  grep -q '^ExecCondition=/usr/local/bin/stickllm-agent image-ready' "$A0U" \
+    && pass "stickllm-agent.service ExecCondition image-ready" \
+    || bad "stickllm-agent.service missing ExecCondition image-ready"
+  grep -q '^ExecStart=/usr/local/bin/stickllm-agent run' "$A0U" \
+    && pass "stickllm-agent.service ExecStart run" \
+    || bad "stickllm-agent.service missing ExecStart run"
+  if grep -q 'ConditionPathIsMountPoint=/var/lib/stickllm/vault' "$A0U"; then
+    bad "stickllm-agent.service still gated on vault mount (ISS-076)"
+  else
+    pass "stickllm-agent.service not vault-gated (ISS-076)"
+  fi
+else
+  bad "stickllm-agent.service missing from squashfs"
+fi
+if [[ -L "$A0W" || -f "$A0W" ]]; then
+  pass "stickllm-agent.service enabled in multi-user.target.wants"
+else
+  bad "stickllm-agent.service NOT enabled in multi-user.target.wants"
+fi
+if [[ -f "$work/sq/opt/stickllm/docker/stickllm-docker.json" ]]; then
+  pass "baked Agent Zero docker seed (/opt/stickllm/docker/stickllm-docker.json)"
+else
+  bad "Agent Zero docker seed missing (/opt/stickllm/docker/stickllm-docker.json)"
+fi
 
 rm -rf "$work"
 exit "$fail"
