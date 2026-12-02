@@ -23,7 +23,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-01 |
 | **Mode** | Models / Downloads / Strata |
 | **Severity** | MED (a finished failed download cannot be cleared) |
-| **Status** | Open — In tree → bake v0.8.10 |
+| **Status** | Open — In tree + lab stick → bake v0.8.10. Hotfixed @ 10.0.0.165 2026-12-01. Delete cleared Inkling-2-Mini SQ-20. Queue empty. Ornith stayed ready. |
 | **Summary** | After Inkling-2-Mini SQ-20 failed, the row stayed in the download queue. Delete did not remove it. Strata keeps the finished error job, and every status refresh put that job back. Cancel only works while a job is still running. |
 | **Fix** | Delete records that finished job id and the queue stops showing it. A download that is still running is cancelled. Short id **SG5**. |
 
