@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-112 — Vault creation on exFAT SSD stalls 12–30+ min with no stage or progress
+| | |
+|---|---|
+| **ID** | ISS-112 |
+| **Date** | 2026-12-02 |
+| **Mode** | Setup wizard / Settings → Storage / `stickllm-vault` |
+| **Severity** | HIGH (creating a vault on an exFAT SSD appears hung for 12–30+ minutes and consumes 32 GiB immediately) |
+| **Status** | Open — In tree → bake v0.8.11. Seen on v0.8.10 Lexar boot creating a 32 GiB vault on `/dev/sda2` (`exfat`): `mkfs.ext4` forced a full 32 GiB physical zero-fill (~12m 10s), while UI polling stopped at 5 min with no stage or progress. |
+| **Summary** | `exfat` (and `vfat`) does not support sparse files. Allocating a 32 GiB logical blob causes `mkfs.ext4` to synchronously zero-fill the entire 32 GiB on disk, stalling setup for 12–30+ minutes with only a static spinner and no stage/progress or failure feedback. |
+| **Fix** | Detect target filesystem and sparse capability before vault creation (`stickllm-vault`, `stickllm-control` `storage_targets` + `vault_fs_info`, and UI). Offer **4–8 GiB** initial size on exFAT (4 GiB recommended default; 3 GiB max on FAT32; 32 GiB sparse kept on ext4/xfs/btrfs/sparse NTFS; no expansion promised until growth is tested). Pass `-E nodiscard,lazy_itable_init=1,lazy_journal_init=1` to `mkfs.ext4` and clean up mapper/blob on failure. Emit live structured stage + disk-write progress in `/run/stickllm/vault-setup-progress.json`, read non-blockingly in `setup_status` so the kiosk stays responsive, extend UI polling to 1800 s, show size/stage/progress bar, and show a clear error on failure. Short id **VT2**. |
+| **Tests** | `tests/test_vault_exfat_progress.py` (+ `tests/test_v0810_vault_size_a0_ssd.py`). |
+
 ### ISS-111 — Wi‑Fi password Enter should continue setup
 | | |
 |---|---|

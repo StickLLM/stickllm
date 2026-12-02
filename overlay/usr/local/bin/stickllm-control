@@ -65,13 +65,133 @@ def _data_mounted() -> bool:
         return False
 
 
+_NONSPARSE_FSTYPES = frozenset({"exfat", "vfat", "msdos", "fat", "fat32", "fuse.exfat", "fuse.vfat"})
+VAULT_SETUP_PROGRESS_FILE = RUN / "vault-setup-progress.json"
+
+
+def _fstype_is_sparse(fstype: str) -> bool:
+    ft = str(fstype or "").strip().lower()
+    if not ft:
+        return True
+    return ft not in _NONSPARSE_FSTYPES
+
+
+def _mount_fstype(mount_path: Path | str) -> str:
+    try:
+        p = subprocess.run(
+            ["findmnt", "-n", "-o", "FSTYPE", "--target", str(mount_path)],
+            capture_output=True, text=True, timeout=4, check=False,
+        )
+        lines = (p.stdout or "").strip().splitlines()
+        if lines and lines[0].strip():
+            return lines[0].strip().lower()
+    except Exception:
+        pass
+    return ""
+
+
+def _read_disk_write_sectors(disk: str) -> int | None:
+    d = str(disk or "").strip()
+    if not d or "/" in d or d.startswith("."):
+        return None
+    stat_path = Path("/sys/block") / d / "stat"
+    try:
+        fields = stat_path.read_text(encoding="utf-8").split()
+        if len(fields) >= 7:
+            return int(fields[6])
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _vault_setup_progress() -> dict:
+    """Read live vault creation stage and byte-level progress without blocking."""
+    empty = {"active": False, "stage": "", "stage_label": "", "percent": None}
+    if not VAULT_SETUP_PROGRESS_FILE.is_file():
+        return empty
+    try:
+        doc = json.loads(VAULT_SETUP_PROGRESS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            return empty
+    except (OSError, ValueError, TypeError):
+        return empty
+    now = int(time.time())
+    started = int(doc.get("started_at") or 0)
+    updated = int(doc.get("updated_at") or started or now)
+    active = bool(doc.get("active"))
+    stage = str(doc.get("stage") or "").strip().lower()
+    # Expire abandoned progress files older than 45 minutes.
+    if active and updated > 0 and (now - updated) > 2700:
+        active = False
+    size_gb = int(doc.get("size_gb") or 0)
+    size_bytes = int(doc.get("size_bytes") or (size_gb * (1024**3)))
+    sparse = bool(doc.get("sparse", True))
+    fstype = str(doc.get("fstype") or "").strip().lower()
+    elapsed_sec = max(0, now - started) if started > 0 else 0
+    written_bytes = None
+    percent = None
+    stage_pct = {
+        "preparing": 3.0,
+        "encrypting": 8.0,
+        "keys": 15.0,
+        "formatting": 55.0 if sparse else 18.0,
+        "mounting": 97.0,
+        "syncing": 99.0,
+        "done": 100.0,
+    }
+    percent = stage_pct.get(stage)
+    if active and stage == "formatting" and not sparse and size_bytes > 0:
+        disk = str(doc.get("disk") or "").strip()
+        start_sec = int(doc.get("format_start_sectors") or 0)
+        cur_sec = _read_disk_write_sectors(disk)
+        if cur_sec is not None and start_sec > 0 and cur_sec >= start_sec:
+            written_bytes = min(size_bytes, (cur_sec - start_sec) * 512)
+            # Map formatting I/O across 15%..96% of total progress.
+            frac = max(0.0, min(1.0, written_bytes / float(size_bytes)))
+            percent = round(15.0 + frac * 81.0, 1)
+    return {
+        "active": active,
+        "stage": stage,
+        "stage_label": str(doc.get("stage_label") or ""),
+        "error": str(doc.get("error") or ""),
+        "size_gb": size_gb,
+        "size_bytes": size_bytes,
+        "written_bytes": written_bytes,
+        "fstype": fstype,
+        "sparse": sparse,
+        "percent": percent,
+        "elapsed_sec": elapsed_sec,
+        "started_at": started,
+        "updated_at": updated,
+    }
+
+
+def _vault_status_fast_file() -> dict:
+    """Read /run/stickllm/vault.json directly when vault setup is active."""
+    p = RUN / "vault.json"
+    if p.is_file():
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                return doc
+        except (OSError, ValueError, TypeError):
+            pass
+    return {}
+
+
 def setup_status() -> dict:
     """0.6.6: did this stick already finish first-boot (survives reboot)?
 
     Sources (no secrets): stickllm-setup.json on STICKLLM-DATA, vault location
     pointer, vault-meta container path, or a live unlocked vault.
     """
-    vault = _vault_status_cached(force=False)
+    setup_prog = _vault_setup_progress()
+    if setup_prog.get("active"):
+        # Avoid spawning stickllm-vault status subprocesses while setup holds
+        # I/O so kiosk polling stays instant and responsive.
+        vault = _vault_status_fast_file()
+    else:
+        vault = _vault_status_cached(force=False)
     unlocked = str(vault.get("status") or "").lower() in ("unlocked", "open", "mounted")
     if vault.get("mounted") is True:
         unlocked = True
@@ -140,6 +260,7 @@ def setup_status() -> dict:
         "vault_unlocked": unlocked,
         "vault_skipped": vault_skipped,
         "vault_path": vault_path,
+        "vault_setup_progress": setup_prog,
         "blob": blob if blob_exists else "",
         "blob_exists": blob_exists,
         "data_mounted": _data_mounted(),
@@ -10127,12 +10248,15 @@ def list_storage_targets() -> dict:
     seen = set()
     # Stick DATA first-class
     if _path_is_dir(MNT):
+        ft_data = _mount_fstype(MNT)
         drives.append({
             "id": "stick-data",
             "label": "StickLLM stick",
             "path": str(MNT),
             "kind": "stick",
             "mounted": True,
+            "fstype": ft_data,
+            "sparse": _fstype_is_sparse(ft_data),
             "free_gb": round(_free_bytes(MNT) / (1024**3), 1),
             "writable": os.access(str(MNT), os.W_OK),
             "suggested_vault": str(MNT / "vault"),
@@ -10153,12 +10277,15 @@ def list_storage_targets() -> dict:
                 seen.add(p)
                 kind = _mount_source_kind(p)
                 kind_label = "USB drive" if kind == "usb" else "Host SSD"
+                ft_host = _mount_fstype(p)
                 drives.append({
                     "id": f"host:{ent.name}",
                     "label": f"{kind_label} — {ent.name}",
                     "path": p,
                     "kind": kind,
                     "mounted": True,
+                    "fstype": ft_host,
+                    "sparse": _fstype_is_sparse(ft_host),
                     "free_gb": round(_free_bytes(ent) / (1024**3), 1),
                     "writable": os.access(p, os.W_OK),
                     "suggested_vault": str(ent / "vault"),
@@ -10225,6 +10352,7 @@ def list_storage_targets() -> dict:
                         "label": " — ".join(bits[:2]) + f" ({', '.join(bits[2:])})",
                         "device": n.get("path") or f"/dev/{name}",
                         "fstype": ft,
+                        "sparse": _fstype_is_sparse(ft),
                         "kind": kind,
                         "mounted": False,
                         "free_gb": None,
@@ -10747,6 +10875,30 @@ def handle(action: str, params: dict) -> dict:
         return vault_action("mkdir", params)
     if action == "vault_mount":
         return vault_action("mount-host", params)
+    if action == "vault_fs_info":
+        raw_p = str(params.get("path") or "").strip()
+        if not raw_p:
+            return {"ok": False, "error": "path required"}
+        probe = Path(raw_p)
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        ft = _mount_fstype(probe)
+        sparse = _fstype_is_sparse(ft)
+        free_gb = round(_free_bytes(probe) / (1024**3), 1) if probe.exists() else None
+        fat32 = ft in ("vfat", "msdos", "fat", "fat32", "fuse.vfat")
+        rec = 3 if fat32 else (4 if not sparse else 32)
+        if free_gb is not None:
+            max_free = max(0, int(free_gb - 1))
+            rec = min(rec, max_free) if max_free >= 1 else 0
+        return {
+            "ok": True,
+            "path": raw_p,
+            "fstype": ft,
+            "sparse": sparse,
+            "free_gb": free_gb,
+            "recommended_gb": rec,
+            "options_gb": ([2, 3] if fat32 else ([4, 8] if not sparse else [32])),
+        }
     if action == "vault_setup":
         res = vault_action("setup", params)
         if res.get("ok"):
@@ -11239,6 +11391,10 @@ def vault_action(cmd: str, params: dict) -> dict:
         # Wipe stays off unless explicitly requested at setup.
         env.setdefault("STICKLLM_VAULT_WIPE_AFTER", "0")
         try:
+            VAULT_SETUP_PROGRESS_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
             p = subprocess.run(
                 [script, "setup", path, size_gb],
                 capture_output=True,
@@ -11253,6 +11409,8 @@ def vault_action(cmd: str, params: dict) -> dict:
             recovery = ""
             size_actual = size_gb
             size_req = size_gb_requested
+            target_fstype = ""
+            target_sparse = None
             for line in out.splitlines():
                 if line.startswith("RECOVERY_PHRASE:"):
                     recovery = line.split(":", 1)[1].strip()
@@ -11260,6 +11418,11 @@ def vault_action(cmd: str, params: dict) -> dict:
                     size_actual = line.split(":", 1)[1].strip() or size_actual
                 elif line.startswith("SIZE_GB_REQUESTED:"):
                     size_req = line.split(":", 1)[1].strip() or size_req
+                elif line.startswith("TARGET_FSTYPE:"):
+                    target_fstype = line.split(":", 1)[1].strip()
+                elif line.startswith("TARGET_SPARSE:"):
+                    val = line.split(":", 1)[1].strip()
+                    target_sparse = (val == "1")
             r = {
                 "ok": p.returncode == 0,
                 "code": p.returncode,
@@ -11267,6 +11430,8 @@ def vault_action(cmd: str, params: dict) -> dict:
                 "stderr": (p.stderr or "")[-3000:],
                 "recovery_phrase": recovery if p.returncode == 0 else "",
                 "path": path,
+                "fstype": target_fstype,
+                "sparse": target_sparse,
                 "size_gb": size_actual if p.returncode == 0 else size_gb,
                 "size_gb_requested": size_req,
                 "size_shrunk": (
@@ -11276,6 +11441,9 @@ def vault_action(cmd: str, params: dict) -> dict:
                     and int(size_actual) < int(size_req)
                 ),
             }
+            if p.returncode != 0:
+                err_txt = (p.stderr or "").strip().splitlines()
+                r["error"] = err_txt[-1] if err_txt else f"vault setup failed (exit {p.returncode})"
         except Exception as e:
             r = {"ok": False, "error": str(e)}
         return merge_vault_run(r)

@@ -47,6 +47,21 @@ DEFAULT_WIPE_AFTER=0
 RESERVE_MIB="${STICKLLM_VAULT_RESERVE_MIB:-1024}"
 MIN_SIZE_GB=1
 MAX_SIZE_GB=2000
+# ISS-112 / VT2: non-sparse filesystems (exFAT/vfat) physically zero-fill the
+# entire blob during mkfs.ext4. Default to 4 GiB (allow 4-8 GiB) so creation
+# finishes quickly without pre-allocating 32 GiB.
+NONSPARSE_DEFAULT_GB="${STICKLLM_VAULT_NONSPARSE_GB:-4}"
+NONSPARSE_MAX_INITIAL_GB="${STICKLLM_VAULT_NONSPARSE_MAX_GB:-8}"
+FAT32_MAX_GB=3
+SETUP_PROGRESS_FILE="$RUN/vault-setup-progress.json"
+SETUP_IN_PROGRESS=0
+SETUP_STARTED_AT=0
+SETUP_CUR_SIZE_GB=0
+SETUP_CUR_FSTYPE=""
+SETUP_CUR_SPARSE=1
+SETUP_CUR_BLOB=""
+SETUP_CUR_DISK=""
+SETUP_FMT_START_SECTORS=0
 # Survives ISO reflash when STICKLLM-DATA partition is kept (Claim USB free space).
 # Never stores passcode — path/disk hints only.
 LOCATION_FILE="${STICKLLM_VAULT_LOCATION:-$DATA_MNT/stickllm-vault-location.json}"
@@ -56,7 +71,14 @@ HOST_MNT_ROOT="${STICKLLM_HOST_MNT:-/mnt/stickllm-host}"
 
 mkdir -p "$RUN" 2>/dev/null || true
 
-die() { echo "stickllm-vault: $*" >&2; exit 1; }
+die() {
+  local msg="$*"
+  if [[ "${SETUP_IN_PROGRESS:-0}" == "1" ]] && declare -F write_setup_progress >/dev/null 2>&1; then
+    write_setup_progress 0 "error" "Vault creation failed" "$msg" || true
+  fi
+  echo "stickllm-vault: $msg" >&2
+  exit 1
+}
 
 need_root() {
   [[ "$(id -u)" -eq 0 ]] || die "run as root (sudo)"
@@ -421,6 +443,110 @@ assert_safe_vault_root() {
 free_bytes_for_path() {
   local p="$1"
   df -PB1 "$p" 2>/dev/null | awk 'NR==2{print $4}'
+}
+
+fstype_for_path() {
+  local p="$1" ft=""
+  if command -v findmnt >/dev/null 2>&1; then
+    ft="$(findmnt -n -o FSTYPE --target "$p" 2>/dev/null | head -n1 | tr '[:upper:]' '[:lower:]' || true)"
+  fi
+  if [[ -z "$ft" ]]; then
+    ft="$(stat -f -c %T "$p" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+  fi
+  printf '%s\n' "$ft"
+}
+
+is_nonsparse_fstype() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    exfat|vfat|msdos|fat|fat32|fuse.exfat|fuse.vfat) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+dir_supports_sparse() {
+  local d="$1" ft="${2:-}"
+  [[ -n "$ft" ]] || ft="$(fstype_for_path "$d")"
+  if is_nonsparse_fstype "$ft"; then
+    return 1
+  fi
+  # Runtime 4 MiB probe catches FUSE/NTFS/network mounts that ignore sparse holes.
+  local probe="$d/.stickllm-sparse-probe.$$"
+  if truncate -s 4M "$probe" 2>/dev/null \
+    && dd if=/dev/zero of="$probe" bs=4096 count=1 seek=1023 conv=notrunc status=none 2>/dev/null; then
+    local blocks
+    blocks="$(stat -c %b "$probe" 2>/dev/null || echo 0)"
+    rm -f "$probe" 2>/dev/null || true
+    if [[ "$blocks" =~ ^[0-9]+$ ]] && (( blocks * 512 >= 2 * 1024 * 1024 )); then
+      return 1
+    fi
+    return 0
+  fi
+  rm -f "$probe" 2>/dev/null || true
+  return 0
+}
+
+block_disk_for_path() {
+  local p="$1" src="" pk=""
+  if command -v findmnt >/dev/null 2>&1; then
+    src="$(findmnt -n -o SOURCE --target "$p" 2>/dev/null | head -n1 || true)"
+  fi
+  [[ "$src" == /dev/* ]] || { printf '\n'; return 0; }
+  if command -v lsblk >/dev/null 2>&1; then
+    pk="$(lsblk -no PKNAME "$src" 2>/dev/null | head -n1 | tr -d '[:space:]' || true)"
+  fi
+  if [[ -z "$pk" ]]; then
+    pk="$(basename "$src" | sed -E 's/p?[0-9]+$//')"
+  fi
+  printf '%s\n' "$pk"
+}
+
+disk_write_sectors() {
+  local disk="${1:-}"
+  [[ -n "$disk" && -r "/sys/block/$disk/stat" ]] || { echo 0; return 0; }
+  awk '{print ($7 ~ /^[0-9]+$/ ? $7 : 0)}' "/sys/block/$disk/stat" 2>/dev/null || echo 0
+}
+
+write_setup_progress() {
+  local active="${1:-1}" stage="${2:-preparing}" label="${3:-Preparing vault}" err="${4:-}"
+  local now
+  now="$(date +%s 2>/dev/null || echo 0)"
+  (( SETUP_STARTED_AT == 0 )) && SETUP_STARTED_AT="$now"
+  local tmp="${SETUP_PROGRESS_FILE}.tmp.$$"
+  STAGE_ACTIVE="$active" \
+  STAGE_NAME="$stage" \
+  STAGE_LABEL="$label" \
+  STAGE_ERR="$err" \
+  STAGE_SIZE_GB="$SETUP_CUR_SIZE_GB" \
+  STAGE_FSTYPE="$SETUP_CUR_FSTYPE" \
+  STAGE_SPARSE="$SETUP_CUR_SPARSE" \
+  STAGE_BLOB="$SETUP_CUR_BLOB" \
+  STAGE_DISK="$SETUP_CUR_DISK" \
+  STAGE_FMT_SECTORS="$SETUP_FMT_START_SECTORS" \
+  STAGE_STARTED="$SETUP_STARTED_AT" \
+  STAGE_NOW="$now" \
+  STAGE_OUT="$tmp" \
+  python3 - <<'PY' 2>/dev/null && mv -f "$tmp" "$SETUP_PROGRESS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+import json, os
+size_gb = int(os.environ.get("STAGE_SIZE_GB") or 0)
+doc = {
+    "active": os.environ.get("STAGE_ACTIVE") == "1",
+    "stage": os.environ.get("STAGE_NAME", ""),
+    "stage_label": os.environ.get("STAGE_LABEL", ""),
+    "error": os.environ.get("STAGE_ERR", ""),
+    "size_gb": size_gb,
+    "size_bytes": size_gb * 1024 * 1024 * 1024,
+    "fstype": os.environ.get("STAGE_FSTYPE", ""),
+    "sparse": os.environ.get("STAGE_SPARSE") == "1",
+    "blob": os.environ.get("STAGE_BLOB", ""),
+    "disk": os.environ.get("STAGE_DISK", ""),
+    "format_start_sectors": int(os.environ.get("STAGE_FMT_SECTORS") or 0),
+    "started_at": int(os.environ.get("STAGE_STARTED") or 0),
+    "stage_started_at": int(os.environ.get("STAGE_NOW") or 0),
+    "updated_at": int(os.environ.get("STAGE_NOW") or 0),
+}
+with open(os.environ["STAGE_OUT"], "w", encoding="utf-8") as f:
+    json.dump(doc, f)
+PY
 }
 
 confirm_phrase() {
@@ -2711,6 +2837,42 @@ cmd_setup() {
     echo "SIZE_GB: ${max_gb}"
     size_gb="$max_gb"
   fi
+
+  # ISS-112 / VT2: detect target filesystem and sparse capability before
+  # allocating the blob. On non-sparse filesystems (exFAT, FAT32, non-sparse
+  # FUSE), mkfs.ext4 forces a full physical zero-fill across the blob size
+  # (32 GiB takes 12-30+ minutes). Use 4 GiB default (allow 4-8 GiB) on exFAT
+  # and cap FAT32 at 3 GiB (4 GiB file limit).
+  local fs_type supports_sparse=1
+  fs_type="$(fstype_for_path "$parent")"
+  if ! dir_supports_sparse "$root" "$fs_type"; then
+    supports_sparse=0
+  fi
+  echo "TARGET_FSTYPE: ${fs_type:-unknown}"
+  echo "TARGET_SPARSE: ${supports_sparse}"
+  case "$fs_type" in
+    vfat|msdos|fat|fat32|fuse.vfat)
+      if (( size_gb > FAT32_MAX_GB )); then
+        echo "FAT32 filesystem (${fs_type}): capping vault size from ${size_gb} GiB to ${FAT32_MAX_GB} GiB (FAT32 4 GiB file limit)."
+        echo "SIZE_GB_REQUESTED: ${requested_gb}"
+        echo "SIZE_GB: ${FAT32_MAX_GB}"
+        size_gb="$FAT32_MAX_GB"
+      fi
+      ;;
+  esac
+  if (( supports_sparse == 0 )) && [[ "${STICKLLM_VAULT_ALLOW_LARGE_NONSPARSE:-0}" != "1" ]]; then
+    local cap_gb="$NONSPARSE_DEFAULT_GB"
+    local max_init_gb="$NONSPARSE_MAX_INITIAL_GB"
+    (( cap_gb < MIN_SIZE_GB )) && cap_gb="$MIN_SIZE_GB"
+    (( max_init_gb < cap_gb )) && max_init_gb="$cap_gb"
+    if (( size_gb > max_init_gb )); then
+      echo "Non-sparse filesystem (${fs_type:-unknown}): using ${cap_gb} GiB initial vault size instead of ${size_gb} GiB (models live outside the vault)."
+      echo "SIZE_GB_REQUESTED: ${requested_gb}"
+      echo "SIZE_GB: ${cap_gb}"
+      size_gb="$cap_gb"
+    fi
+  fi
+
   need=$((size_gb * gib))
   # After shrink, logical size + reserve must fit — never SPACE-OK a shortage.
   (( need + reserve <= free )) || die "not enough free space for ${size_gb} GiB vault + reserve (have $free bytes) — refuse"
@@ -2737,6 +2899,16 @@ cmd_setup() {
   [[ "$PASS" == "$PASS2" ]] || die "passcodes do not match"
   [[ ${#PASS} -ge 8 ]] || die "passcode must be at least 8 characters"
 
+  SETUP_IN_PROGRESS=1
+  SETUP_STARTED_AT="$(date +%s 2>/dev/null || echo 0)"
+  SETUP_CUR_SIZE_GB="$size_gb"
+  SETUP_CUR_FSTYPE="${fs_type:-unknown}"
+  SETUP_CUR_SPARSE="$supports_sparse"
+  SETUP_CUR_BLOB="$blob"
+  SETUP_CUR_DISK="$(block_disk_for_path "$parent")"
+  SETUP_FMT_START_SECTORS=0
+  write_setup_progress 1 "preparing" "Preparing ${size_gb} GiB vault file"
+
   local recovery
   recovery="$(gen_recovery)"
   echo
@@ -2760,10 +2932,12 @@ cmd_setup() {
   truncate -s "${size_gb}G" "$blob" || die "truncate failed"
 
   # LUKS format the FILE only (never a block device)
+  write_setup_progress 1 "encrypting" "Encrypting vault header"
   luks_pass "$PASS" luksFormat --type luks2 --pbkdf argon2id --batch-mode "$blob" \
     || { rm -f "$blob"; die "luksFormat failed — blob removed"; }
 
   mkdir -p "$META_DIR"
+  write_setup_progress 1 "keys" "Setting up recovery and key slots"
   # Optional stick keyfile slot (best-effort)
   luks_pass "$PASS" luksAddKey --batch-mode "$blob" "$keyfile" || true
   local rec_key
@@ -2780,7 +2954,14 @@ cmd_setup() {
   fi
   luks_pass "$PASS" open --type luks2 "$blob" "$MAPPER_NAME" \
     || { rm -f "$blob"; die "cryptsetup open failed"; }
-  mkfs.ext4 -F -L STICKVAULT "$MAPPER" || die "mkfs.ext4 failed on mapper (blob file only)"
+  SETUP_FMT_START_SECTORS="$(disk_write_sectors "$SETUP_CUR_DISK")"
+  write_setup_progress 1 "formatting" "Formatting encrypted vault (${size_gb} GiB)"
+  if ! mkfs.ext4 -F -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 -L STICKVAULT "$MAPPER"; then
+    cryptsetup close "$MAPPER_NAME" 2>/dev/null || true
+    rm -f "$blob" 2>/dev/null || true
+    die "mkfs.ext4 failed on mapper (blob file removed)"
+  fi
+  write_setup_progress 1 "mounting" "Mounting encrypted vault"
   mkdir -p "$MNT_POINT"
   mount "$MAPPER" "$MNT_POINT"
   ensure_dirs_in_vault
@@ -2795,11 +2976,14 @@ cmd_setup() {
   chmod 600 "$META_DIR/recovery.sha256"
   write_meta "$root" "$blob"
   # Same passcode. Formats the boot-USB settings slot only after this vault exists.
+  write_setup_progress 1 "syncing" "Syncing USB settings"
   sync_usb_settings "$PASS" 1
   printf 'models dir kept at %s; encrypted chats in blob; portable secrets on USB settings\n' "$models" >"$META_DIR/note"
   unset PASS PASS2 rec_key
   json_state unlocked "setup complete at $root"
   refresh_gateway_vault_view
+  write_setup_progress 0 "done" "Vault ready"
+  SETUP_IN_PROGRESS=0
   echo "Vault unlocked at $MNT_POINT"
   echo "Models folder (unchanged files): $models"
   echo "Encrypted blob: $blob"
@@ -2826,6 +3010,13 @@ cmd_grow() {
   local cur
   cur="$(stat -c%s "$blob")"
   local new=$((cur + need))
+  local fs_type
+  fs_type="$(fstype_for_path "$parent")"
+  case "$fs_type" in
+    vfat|msdos|fat|fat32|fuse.vfat)
+      (( new < 4294967295 )) || die "cannot grow vault past 4 GiB on FAT32 ($fs_type)"
+      ;;
+  esac
   truncate -s "$new" "$blob"
   # LUKS2 resize may re-ask for passphrase even when mapper is open.
   local pass="${STICKLLM_VAULT_PASS:-}"

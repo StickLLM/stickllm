@@ -2,6 +2,7 @@
 
 - **Docker bridge no longer looks like a LAN cable (ISS-110 / NM2).** First-boot setup could say “Connected via Ethernet · 172.17.0.1” when there was no LAN because `docker0` was treated as the first global/Ethernet address. Network and LAN-IP detection now use physical interfaces only; Ethernet requires carrier.
 - **Enter continues from the Wi‑Fi fields (ISS-111 / NM3).** Pressing Enter in the setup wizard Wi‑Fi SSID/password now clicks **Continue**; in Settings → Network it clicks **Join Wi‑Fi**.
+- **Vault creation detects target filesystem, offers 4–8 GiB on exFAT, and shows live stage/progress (ISS-112 / VT2).** Detects `exfat`/`vfat`/non-sparse drives before allocating a vault blob so exFAT defaults to 4 GiB (with 4–8 GiB choice; 3 GiB max on FAT32) instead of forcing a 12–30+ minute 32 GiB physical zero-fill. Uses `mkfs.ext4 -E nodiscard,lazy_itable_init=1,lazy_journal_init=1`, reports live size/stage/byte progress without blocking kiosk polling, and surfaces clear errors with cleanup on failure.
 
 ## Unreleased (→ v0.8.10)
 

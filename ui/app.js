@@ -5495,25 +5495,80 @@ $("#delModel").onclick = () => {
 
 
 /** Busy overlay for vault create vs open/unlock. mode: "create" | "open" */
-function showVaultCreating(on, mode) {
+function formatElapsedMMSS(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+function showVaultCreating(on, mode, info) {
   let el = $("#vaultCreatingOverlay");
   if (!el) {
     el = document.createElement("div");
     el.id = "vaultCreatingOverlay";
-    el.innerHTML = '<div class="vault-creating-card"><div class="spin" aria-hidden="true"></div><div><strong id="vaultBusyTitle">Creating vault, please wait…</strong><div class="muted small" id="vaultBusySub">This can take a few minutes on a USB stick.</div></div></div>';
+    el.innerHTML = '<div class="vault-creating-card"><div class="spin" aria-hidden="true"></div><div class="vault-creating-body"><strong id="vaultBusyTitle">Creating vault, please wait…</strong><div class="small" id="vaultBusyStage"></div><div class="vault-prog-track" id="vaultBusyTrack" hidden><div class="vault-prog-bar" id="vaultBusyBar"></div></div><div class="muted small" id="vaultBusySub">This can take a minute.</div></div></div>';
     document.body.appendChild(el);
   }
   const title = el.querySelector("#vaultBusyTitle");
+  const stageEl = el.querySelector("#vaultBusyStage");
+  const track = el.querySelector("#vaultBusyTrack");
+  const bar = el.querySelector("#vaultBusyBar");
   const sub = el.querySelector("#vaultBusySub");
   const opening = mode === "open" || mode === "unlock" || mode === "opening";
-  if (title) title.textContent = opening ? "Opening vault, please wait…" : "Creating vault, please wait…";
-  if (sub) sub.textContent = opening
-    ? "Unlocking the encrypted vault file."
-    : "This can take a few minutes on a USB stick.";
+  if (opening) {
+    if (title) title.textContent = "Opening vault, please wait…";
+    if (stageEl) stageEl.textContent = "";
+    if (track) track.hidden = true;
+    if (sub) sub.textContent = "Unlocking the encrypted vault file.";
+  } else {
+    const meta = info && typeof info === "object" ? info : {};
+    const sz = Number(meta.sizeGb || meta.size_gb || 0);
+    const fsLabel = meta.fstype ? formatFsLabel(meta.fstype) : "";
+    const titleBits = sz > 0
+      ? `Creating ${sz} GiB vault${fsLabel ? ` on ${fsLabel}` : ""}…`
+      : "Creating vault, please wait…";
+    if (title) title.textContent = titleBits;
+    if (stageEl) stageEl.textContent = meta.stageLabel || meta.stage_label || "Preparing vault…";
+    if (track) track.hidden = false;
+    const pct = meta.percent != null && Number.isFinite(Number(meta.percent))
+      ? Math.max(2, Math.min(100, Number(meta.percent)))
+      : 4;
+    if (bar) bar.style.width = `${pct}%`;
+    if (sub) {
+      const parts = [];
+      if (meta.written_bytes != null && meta.size_bytes > 0) {
+        const wGb = (Number(meta.written_bytes) / (1024 ** 3)).toFixed(1);
+        const tGb = (Number(meta.size_bytes) / (1024 ** 3)).toFixed(1);
+        parts.push(`${wGb} / ${tGb} GiB`);
+      } else if (sz > 0) {
+        parts.push(`${sz} GiB`);
+      }
+      if (meta.percent != null && Number.isFinite(Number(meta.percent))) {
+        parts.push(`${Math.round(Number(meta.percent))}%`);
+      }
+      if (meta.elapsed_sec != null && Number(meta.elapsed_sec) >= 0) {
+        parts.push(`${formatElapsedMMSS(meta.elapsed_sec)} elapsed`);
+      }
+      sub.textContent = parts.length ? parts.join(" · ") : "Preparing encrypted vault…";
+    }
+  }
   el.classList.toggle("show", !!on);
   el.setAttribute("aria-hidden", on ? "false" : "true");
   ["#createVault", "#pickCreate", "#np1", "#np2", "#setupNext"].forEach((sel) => {
     const n = $(sel); if (n) n.disabled = !!on;
+  });
+}
+function updateVaultCreatingProgress(prog, fallback) {
+  if (!prog || typeof prog !== "object") return;
+  const fb = fallback && typeof fallback === "object" ? fallback : {};
+  showVaultCreating(true, "create", {
+    size_gb: prog.size_gb || fb.sizeGb || 0,
+    size_bytes: prog.size_bytes || ((fb.sizeGb || 0) * (1024 ** 3)),
+    written_bytes: prog.written_bytes,
+    fstype: prog.fstype || fb.fstype || "",
+    stage_label: prog.stage_label || fb.stageLabel || "Creating vault…",
+    percent: prog.percent,
+    elapsed_sec: prog.elapsed_sec,
   });
 }
 /** Harden vault passcode inputs so browsers do not offer to save the passcode. */
@@ -5601,8 +5656,10 @@ async function refreshStorage() {
   }
 }
 let vaultStickData = false;  // 0.6.1: user confirmed "store vault on this drive"
-/** Free GiB on the folder/drive last chosen for vault create (ISS-097). */
+/** Free GiB and filesystem info on the folder/drive last chosen for vault create (ISS-097/ISS-112). */
 let vaultTargetFreeGb = null;
+let vaultTargetFstype = "";
+let vaultTargetSparse = true;
 async function refreshDrivesLive() {
   try {
     const res = await control("vault_devices");
@@ -5642,7 +5699,9 @@ async function refreshDrivesLive() {
         : (d.avail ? `${d.avail} free` : "");
       const warn = d.warn ? `<small class="muted">${esc(d.warn)}</small>` : "";
       const freeAttr = d.free_gb != null ? ` data-free-gb="${esc(d.free_gb)}"` : "";
-      html += `<button class="drive" data-path="${esc(path)}"${freeAttr} type="button">
+      const fsVal = d.fstype || d.fs || "";
+      const fsAttr = fsVal ? ` data-fstype="${esc(fsVal)}"` : "";
+      html += `<button class="drive" data-path="${esc(path)}"${freeAttr}${fsAttr} type="button">
         <div class="dh"><b>${esc(label)}</b></div>
         <small class="mono">${esc(path)}</small>
         <small>${esc(free)} · ${esc(isStick ? "STICKLLM-DATA" : (d.kind || d.fstype || d.fs || ""))}</small>
@@ -5676,9 +5735,14 @@ async function refreshDrivesLive() {
       vaultPickerMount = el.dataset.path;
       vaultBrowsePath = el.dataset.path;
       $("#vaultPath").value = el.dataset.path;
+      vaultTargetFstype = el.dataset.fstype || "";
+      vaultTargetSparse = !isNonSparseFstype(vaultTargetFstype);
       if (el.dataset.freeGb != null && el.dataset.freeGb !== "") {
         vaultTargetFreeGb = Number(el.dataset.freeGb);
-        applySuggestedVaultSize(vaultTargetFreeGb, VAULT_DEFAULT_GIB);
+        applySuggestedVaultSize(vaultTargetFreeGb, VAULT_DEFAULT_GIB, {
+          fstype: vaultTargetFstype,
+          sparse: vaultTargetSparse,
+        });
       }
       pickerPurpose = "vault";
       if ($("#fpTitle")) $("#fpTitle").textContent = "Choose folder / vault";
@@ -6195,55 +6259,112 @@ $("#unlockForm").onsubmit = async (e) => {
   }
 };
 
-/** ISS-097 / VS1: wizard default 32 GiB; shrink to free − 1 GiB reserve. 0 = too small. */
+/** ISS-097 / VS1 + ISS-112 / VT2: 32 GiB on sparse FS; 4-8 GiB on exFAT (3 GiB max on FAT32); shrink to free − 1 GiB reserve. 0 = too small. */
 const VAULT_DEFAULT_GIB = 32;
+const VAULT_NONSPARSE_DEFAULT_GIB = 4;
+const VAULT_NONSPARSE_MAX_GIB = 8;
+const VAULT_FAT32_MAX_GIB = 3;
 const VAULT_RESERVE_GIB = 1;
 const VAULT_MIN_GIB = 1;
-function suggestVaultSizeGiB(freeGb, want = VAULT_DEFAULT_GIB) {
+const NONSPARSE_FSTYPES = new Set(["exfat", "vfat", "msdos", "fat", "fat32", "fuse.exfat", "fuse.vfat"]);
+const FAT32_FSTYPES = new Set(["vfat", "msdos", "fat", "fat32", "fuse.vfat"]);
+function isNonSparseFstype(fstype) {
+  return NONSPARSE_FSTYPES.has(String(fstype || "").trim().toLowerCase());
+}
+function isFat32Fstype(fstype) {
+  return FAT32_FSTYPES.has(String(fstype || "").trim().toLowerCase());
+}
+function formatFsLabel(fstype) {
+  const f = String(fstype || "").trim().toLowerCase();
+  if (f === "exfat" || f === "fuse.exfat") return "exFAT";
+  if (FAT32_FSTYPES.has(f)) return "FAT32";
+  return f ? f.toUpperCase() : "";
+}
+function suggestVaultSizeGiB(freeGb, want = VAULT_DEFAULT_GIB, opts = null) {
   const free = Number(freeGb);
-  const wantN = Math.max(VAULT_MIN_GIB, Math.floor(Number(want) || VAULT_DEFAULT_GIB));
+  let wantN = Math.max(VAULT_MIN_GIB, Math.floor(Number(want) || VAULT_DEFAULT_GIB));
+  if (opts && typeof opts === "object") {
+    const ft = String(opts.fstype || "").trim().toLowerCase();
+    const nonSparse = opts.sparse === false || isNonSparseFstype(ft);
+    if (isFat32Fstype(ft)) {
+      wantN = Math.min(wantN, VAULT_FAT32_MAX_GIB);
+    } else if (nonSparse && !opts.explicit) {
+      wantN = Math.min(wantN, VAULT_NONSPARSE_DEFAULT_GIB);
+    } else if (nonSparse && opts.explicit) {
+      wantN = Math.min(wantN, VAULT_NONSPARSE_MAX_GIB);
+    }
+  }
   if (!(free > 0)) return wantN;
   const max = Math.floor(free - VAULT_RESERVE_GIB);
   if (max < VAULT_MIN_GIB) return 0;
   return Math.min(wantN, max);
 }
-function applySuggestedVaultSize(freeGb, want) {
+function applySuggestedVaultSize(freeGb, want, opts = null) {
   const el = $("#vaultSize");
-  const n = suggestVaultSizeGiB(freeGb, want != null ? want : (el && el.value) || VAULT_DEFAULT_GIB);
+  const n = suggestVaultSizeGiB(freeGb, want != null ? want : (el && el.value) || VAULT_DEFAULT_GIB, opts);
   if (el && n > 0) el.value = String(n);
   return n;
 }
 
-$("#createVault").onclick = () => {
+$("#createVault").onclick = async () => {
   let path = ($("#vaultPath").value || "").trim().replace(/\/+$/, "");
   if (path === "/mnt/stickllm-data") { path = "/mnt/stickllm-data/vault"; $("#vaultPath").value = path; }
   // 0.6.2 hotfix: DATA is first-class — no extra "Store vault on this drive" step.
   if (path === "/mnt/stickllm-data" || path.startsWith("/mnt/stickllm-data/")) vaultStickData = true;
-  // Prefer live free space when known (Settings picker); backend also shrinks.
+  if (!path) return toast("Choose a folder first");
+  // ISS-112: detect target filesystem before creating the vault.
+  let fsType = vaultTargetFstype || "";
+  let fsSparse = vaultTargetSparse;
+  let freeHint = Number(vaultTargetFreeGb);
+  try {
+    const fi = await control("vault_fs_info", { path });
+    if (fi && fi.ok) {
+      if (fi.fstype) fsType = fi.fstype;
+      if (typeof fi.sparse === "boolean") fsSparse = fi.sparse;
+      if (fi.free_gb != null) freeHint = Number(fi.free_gb);
+    }
+  } catch (_) {}
+  const nonSparse = fsSparse === false || isNonSparseFstype(fsType);
   let want = Number($("#vaultSize").value || VAULT_DEFAULT_GIB) || VAULT_DEFAULT_GIB;
-  const freeHint = Number(vaultTargetFreeGb);
-  const sizeN = suggestVaultSizeGiB(Number.isFinite(freeHint) ? freeHint : NaN, want);
+  const explicitSmall = nonSparse && want >= VAULT_MIN_GIB && want <= VAULT_NONSPARSE_MAX_GIB;
+  const fsOpts = { fstype: fsType, sparse: !nonSparse, explicit: explicitSmall };
+  const sizeN = suggestVaultSizeGiB(Number.isFinite(freeHint) ? freeHint : NaN, want, fsOpts);
   if (sizeN === 0) {
     return toast("Not enough free space for a usable vault (need at least ~2 GiB free). Free space or pick another drive.");
   }
-  if (Number.isFinite(freeHint) && sizeN < want) {
-    applySuggestedVaultSize(freeHint, want);
+  if (sizeN !== want) {
+    applySuggestedVaultSize(Number.isFinite(freeHint) ? freeHint : NaN, sizeN, { ...fsOpts, explicit: true });
   }
   const size = String(sizeN);
   const p1 = $("#np1").value, p2 = $("#np2").value;
-  if (!path) return toast("Choose a folder first");
   if (p1.length < 8) return toast("Passcode must be at least 8 characters");
   if (p1 !== p2) return toast("Passcodes don't match");
-  const shrinkNote = sizeN < VAULT_DEFAULT_GIB
-    ? ` Uses ${size} GiB to leave free-space reserve.`
-    : "";
+  const fsLabel = formatFsLabel(fsType);
+  const fsNote = nonSparse
+    ? ` Target filesystem is ${fsLabel || "non-sparse"} (allocates ${size} GiB up front; models live outside the vault).`
+    : (sizeN < VAULT_DEFAULT_GIB ? ` Uses ${size} GiB to leave free-space reserve.` : "");
   confirmBox({
     title: "Create vault?",
-    text: `Creates a ${size} GiB encrypted file in ${path}. Never formats your drive.${shrinkNote}`,
+    text: `Creates a ${size} GiB encrypted file in ${path}. Never formats your drive.${fsNote}`,
     ok: "Create vault", check: "I understand this creates an encrypted vault file (never formats the drive).",
     cb: async () => {
+      let createDone = false;
+      const pollProg = (async () => {
+        for (let i = 0; i < 900 && !createDone; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          if (createDone) break;
+          try {
+            const st = await control("setup_status");
+            if (st && st.vault_setup_progress && st.vault_setup_progress.active) {
+              updateVaultCreatingProgress(st.vault_setup_progress, { sizeGb: sizeN, fstype: fsType });
+            }
+          } catch (_) {}
+        }
+      })();
       try {
-        showVaultCreating(true, "create");
+        showVaultCreating(true, "create", {
+          sizeGb: sizeN, fstype: fsType, stageLabel: "Starting vault creation…", percent: 2, elapsed_sec: 0,
+        });
         const onStickData = path === "/mnt/stickllm-data" || path.startsWith("/mnt/stickllm-data/");
         // ISS-097: do not send space_confirm SPACE-OK — backend shrinks or refuses.
         const res = await control("vault_setup", {
@@ -6251,12 +6372,13 @@ $("#createVault").onclick = () => {
           recovery_confirm: "SHOW-ONCE", passcode: p1, passcode2: p2,
           ...(onStickData ? { stick_data_confirm: "STICK-DATA" } : {}),
         });
+        createDone = true;
         $("#np1").value = $("#np2").value = "";
         showVaultCreating(false);
         if (!res.ok) { const er = new Error(res.error || res.stderr || "setup failed"); er.title = "Could not create vault"; throw er; }
         // 0.6.7: enter vault mode immediately (backend already unlocked), then recovery.
         if (res.size_shrunk && res.size_gb) {
-          toast(`Vault created (${res.size_gb} GiB after free-space shrink)`);
+          toast(`Vault created (${res.size_gb} GiB)`);
         } else {
           toast("Vault created");
         }
@@ -6264,7 +6386,7 @@ $("#createVault").onclick = () => {
         await refreshStorage();
         await showRecoveryPhraseOnce(res.recovery_phrase || "");
         $("#np1").value = $("#np2").value = "";
-      } catch (e) { showVaultCreating(false); showError(e); }
+      } catch (e) { createDone = true; showVaultCreating(false); showError(e); }
     },
   });
 };
@@ -9103,11 +9225,46 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
       $("#setupSkip").hidden = false;
       $("#setupSkip").textContent = "Skip for now";
       wiz.wrongPassCount = wiz.wrongPassCount || 0;
+      const drvFs = String((wiz.drive && wiz.drive.fstype) || "").trim().toLowerCase();
+      const drvNonSparse = (wiz.drive && wiz.drive.sparse === false) || isNonSparseFstype(drvFs);
+      const drvFat32 = isFat32Fstype(drvFs);
+      const drvFree = wiz.drive && wiz.drive.free_gb != null ? Number(wiz.drive.free_gb) : NaN;
+      if (wiz.vaultMode !== "unlock") {
+        if (wiz.vaultSizeDrivePath !== wiz.vaultPath) {
+          wiz.vaultSizeDrivePath = wiz.vaultPath;
+          wiz.vaultSizeGb = suggestVaultSizeGiB(drvFree, VAULT_DEFAULT_GIB, {
+            fstype: drvFs,
+            sparse: !drvNonSparse,
+          }) || (drvFat32 ? VAULT_FAT32_MAX_GIB : (drvNonSparse ? VAULT_NONSPARSE_DEFAULT_GIB : VAULT_DEFAULT_GIB));
+          wiz.vaultSizeExplicit = drvNonSparse;
+        }
+      }
+      const fsLabel = formatFsLabel(drvFs);
+      let sizeBoxHtml = "";
+      if (wiz.vaultMode !== "unlock" && drvNonSparse) {
+        const rawOpts = drvFat32 ? [2, 3] : [4, 8];
+        const maxAvail = Number.isFinite(drvFree) && drvFree > 0 ? Math.floor(drvFree - VAULT_RESERVE_GIB) : 999;
+        const validOpts = rawOpts.filter((g) => g <= maxAvail);
+        const opts = validOpts.length ? validOpts : (maxAvail >= 1 ? [maxAvail] : [rawOpts[0]]);
+        if (!opts.includes(wiz.vaultSizeGb)) wiz.vaultSizeGb = opts[0];
+        const btns = opts.map((g, idx) =>
+          `<button type="button" class="vault-size-opt${wiz.vaultSizeGb === g ? " selected" : ""}" data-wiz-size="${g}">${g} GiB${idx === 0 ? " (recommended)" : ""}</button>`
+        ).join("");
+        sizeBoxHtml = `<div class="vault-size-box" id="wizSizeWrap">
+  <div class="small"><b>Target filesystem:</b> ${esc(fsLabel || "non-sparse")} (allocates full size during creation)</div>
+  <div class="vault-size-opts">${btns}</div>
+  <div class="muted small">Choosing ${esc(String(opts[0]))}–${esc(String(opts[opts.length - 1]))} GiB creates much faster than 32 GiB on ${esc(fsLabel || "this drive")}. Models are stored outside the vault.</div>
+</div>`;
+      } else if (wiz.vaultMode !== "unlock" && fsLabel) {
+        const sparseSz = suggestVaultSizeGiB(drvFree, VAULT_DEFAULT_GIB, { fstype: drvFs, sparse: true });
+        sizeBoxHtml = `<p class="muted small" id="wizSizeWrap">Target filesystem: <b>${esc(fsLabel)}</b> · ${esc(String(sparseSz || VAULT_DEFAULT_GIB))} GiB sparse encrypted vault (models stay outside the vault).</p>`;
+      }
       body.innerHTML = `
 <form autocomplete="off" onsubmit="return false">
 <p>${wiz.vaultMode === "unlock"
   ? "A vault file already exists at this path. Enter the passcode to unlock it."
   : "Encrypt chats and settings. Models can live beside the vault on the same drive."}</p>
+${sizeBoxHtml}
 <label class="field"><span>Passcode (8+ characters)</span><input id="wizP1" type="text" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly></label>
 <label class="field" ${wiz.vaultMode === "unlock" ? "hidden" : ""}><span>Confirm passcode</span><input id="wizP2" type="text" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly></label>
 ${wiz.vaultMode === "unlock" ? '<p class="muted small"><a href="#" id="wizForgotPass">Forgot password?</a></p>' : ""}
@@ -9122,6 +9279,34 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
       if ($("#wizP2")) $("#wizP2").value = wiz.pass2;
       hardenVaultPassFields($("#wizP1"), $("#wizP2"));
       wireVaultPassEnterToSetupNext(body);
+      $$("#wizSizeWrap [data-wiz-size]").forEach((btn) => {
+        btn.onclick = () => {
+          const g = Number(btn.dataset.wizSize);
+          if (g >= VAULT_MIN_GIB) {
+            wiz.vaultSizeGb = g;
+            wiz.vaultSizeExplicit = true;
+            $$("#wizSizeWrap [data-wiz-size]").forEach((b) => b.classList.toggle("selected", b === btn));
+          }
+        };
+      });
+      // Detect target filesystem before create if storage_targets didn't carry it.
+      if (wiz.vaultMode !== "unlock" && wiz.vaultPath && !drvFs) {
+        const probePath = wiz.vaultPath;
+        const paintStep = step;
+        control("vault_fs_info", { path: probePath }).then((fi) => {
+          if (!fi || !fi.ok || !fi.fstype) return;
+          if (!setupWizardShowing() || step !== paintStep || wiz.vaultPath !== probePath) return;
+          wiz.drive = Object.assign({}, wiz.drive || {}, {
+            fstype: fi.fstype,
+            sparse: fi.sparse,
+            free_gb: fi.free_gb != null ? fi.free_gb : (wiz.drive && wiz.drive.free_gb),
+          });
+          wiz.vaultSizeDrivePath = "";
+          wiz.pass1 = $("#wizP1")?.value || wiz.pass1;
+          wiz.pass2 = $("#wizP2")?.value || wiz.pass2;
+          render();
+        }).catch(() => {});
+      }
       const changeDrive = $("#wizChangeDrive");
       if (changeDrive) changeDrive.onclick = async () => {
         try { await refreshWizardStorage(wiz.drive && wiz.drive.path); } catch (_) {}
@@ -9427,25 +9612,29 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
               render();
               return;
             } else {
-              // Long create on USB: poll ONLY for unlocked (never for bare blob).
-              // Treating blob-exists as done flipped UI back to Vault passcode mid-create.
-              wiz.needsRecoveryPhrase = true;
-              wiz.createInFlight = true;
-              let createSettled = false;
-              const pollUnlocked = (async () => {
-                for (let i = 0; i < 120 && !createSettled; i++) {
-                  await new Promise((r) => setTimeout(r, 2500));
-                  if (createSettled) return null;
-                  try {
-                    const st = await refreshSetupState(true);
-                    if (st.vault_unlocked || state.vaultOpen) return { unlocked: true, st };
-                  } catch (_) {}
-                }
-                return null;
-              })();
-              // ISS-097 / VS1: shrink default 32 GiB to free − reserve when short.
-              const freeGb = wiz.drive && wiz.drive.free_gb != null ? Number(wiz.drive.free_gb) : NaN;
-              const sizeN = suggestVaultSizeGiB(freeGb, VAULT_DEFAULT_GIB);
+              // ISS-112 / VT2: detect target FS before create, pick 4-8 GiB on exFAT
+              // (3 GiB max on FAT32, 32 GiB on sparse FS), and poll live stage + progress
+              // across the full 1800s backend timeout while keeping kiosk responsive.
+              let fsType = String((wiz.drive && wiz.drive.fstype) || "").trim().toLowerCase();
+              let fsSparse = wiz.drive && typeof wiz.drive.sparse === "boolean" ? wiz.drive.sparse : !isNonSparseFstype(fsType);
+              let freeGb = wiz.drive && wiz.drive.free_gb != null ? Number(wiz.drive.free_gb) : NaN;
+              if (!fsType) {
+                try {
+                  const fi = await control("vault_fs_info", { path });
+                  if (fi && fi.ok) {
+                    if (fi.fstype) fsType = String(fi.fstype).trim().toLowerCase();
+                    if (typeof fi.sparse === "boolean") fsSparse = fi.sparse;
+                    if (fi.free_gb != null) freeGb = Number(fi.free_gb);
+                  }
+                } catch (_) {}
+              }
+              const nonSparse = fsSparse === false || isNonSparseFstype(fsType);
+              const wantGb = nonSparse && wiz.vaultSizeGb ? Number(wiz.vaultSizeGb) : VAULT_DEFAULT_GIB;
+              const sizeN = suggestVaultSizeGiB(freeGb, wantGb, {
+                fstype: fsType,
+                sparse: !nonSparse,
+                explicit: !!(nonSparse && wiz.vaultSizeExplicit),
+              });
               if (sizeN === 0) {
                 showVaultCreating(false);
                 wiz.createInFlight = false;
@@ -9454,6 +9643,34 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
                 showErr("Not enough free space for a usable vault on this drive (need at least ~2 GiB free). Free space or pick another drive.");
                 return;
               }
+              showVaultCreating(true, "create", {
+                sizeGb: sizeN,
+                fstype: fsType,
+                stageLabel: "Starting vault creation…",
+                percent: 2,
+                elapsed_sec: 0,
+              });
+              wiz.needsRecoveryPhrase = true;
+              wiz.createInFlight = true;
+              let createSettled = false;
+              const pollUnlocked = (async () => {
+                for (let i = 0; i < 900 && !createSettled; i++) {
+                  await new Promise((r) => setTimeout(r, 2000));
+                  if (createSettled) return null;
+                  try {
+                    const st = await refreshSetupState(true);
+                    const prog = st && st.vault_setup_progress;
+                    if (prog && prog.active) {
+                      updateVaultCreatingProgress(prog, { sizeGb: sizeN, fstype: fsType });
+                    }
+                    if (st.vault_unlocked || state.vaultOpen) return { unlocked: true, st };
+                    if (prog && prog.stage === "error" && !prog.active && prog.error) {
+                      return { failed: true, error: prog.error };
+                    }
+                  } catch (_) {}
+                }
+                return null;
+              })();
               const setupP = control("vault_setup", {
                 path, size_gb: String(sizeN), confirm: "CREATE-VAULT",
                 recovery_confirm: "SHOW-ONCE", passcode: wiz.pass1, passcode2: wiz.pass2,
@@ -9461,9 +9678,14 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
               }).then((r) => ({ kind: "setup", r }));
               const raced = await Promise.race([
                 setupP,
-                pollUnlocked.then((r) => (r ? { kind: "poll", r } : new Promise(() => {}))),
+                pollUnlocked.then((r) => (r ? { kind: r.failed ? "poll_error" : "poll", r } : new Promise(() => {}))),
               ]);
               createSettled = true;
+              if (raced.kind === "poll_error") {
+                showVaultCreating(false);
+                wiz.createInFlight = false;
+                throw new Error(raced.r.error || "Vault creation failed");
+              }
               if (raced.kind === "poll") {
                 // Vault is open — still prefer recovery_phrase from the create RPC.
                 let phrase = wiz.recoveryPhrase || "";
@@ -9552,6 +9774,8 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
                 showErr(msg + " — Use Forgot password? or Delete vault and start fresh.");
                 return;
               }
+              wiz.needsRecoveryPhrase = false;
+              wiz.createInFlight = false;
               throw e2;
             }
           } finally {
