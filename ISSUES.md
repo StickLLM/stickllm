@@ -16,6 +16,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-146 — Strata v0.2.24+ / engine 0.1.72 flat tarball not found by Set default
+
+| | |
+|---|---|
+| **ID** | ISS-146 |
+| **Date** | 2026-12-03 |
+| **Mode** | Experimental (Strata) |
+| **Severity** | HIGH |
+| **Status** | Open — In tree + lab stick → bake v0.8.12 |
+| **Summary** | Newer Strata engine packs extract flat into `extracted/` (beside `squashfs-root/`), not under `strata-engine-*/`, so `find_strata_engine_pack` returned nothing and Set default / component install failed. |
+| **Fix** | Commit `0d78fa5`: `find_strata_engine_pack` accepts the flat layout and the old nested layout (never inside `squashfs-root`); component install updated. **Hotfixed live on the lab stick on 2026-12-03** (not in any ISO; still must be baked). Short id **ST2**. |
+| **Tests** | `tests/test_experimental_detect.py` (`test_find_strata_engine_pack_supports_flat_and_nested_layouts`, flat Set-default end-to-end, flat manifest normalization). |
+
 ### ISS-139 … ISS-145 — A0 start-failure quick wins Q1–Q7 (follow-up to ISS-136; source: `agent-zero-start-root-cause.md`)
 
 A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portable`/`sync_model`. These close the remaining locked-boot and unlock-path failures. All are **Open — In tree → bake v0.8.12** (local commits; not in any ISO, not on any stick). R1–R4 supervisor redesign is **not** done.

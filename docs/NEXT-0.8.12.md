@@ -32,6 +32,7 @@ Post-v0.8.11 work. Not in any ISO yet.
 | **BT7** | Serialize Vault → Ephemeral switch, no dockerd halt (ISS-142, Q4) | In tree → bake v0.8.12 | `vault lock --keep-dockerd`. Needs HW check. |
 | **BT8** | `Restart=on-failure` for `stickllm-agent.service` (ISS-143, Q5) | In tree → bake v0.8.12 | Clean early exits don't loop. |
 | **BT9** | Atomic `write_status()`; HTTP readiness instead of raw TCP `:5099` (ISS-144, Q6) | In tree → bake v0.8.12 | |
+| **ST2** | Strata v0.2.24+/engine 0.1.72 flat tarball: `find_strata_engine_pack` + component install (ISS-146) | In tree + lab stick → bake v0.8.12 | Commit `0d78fa5`; hotfixed live on lab stick 2026-12-03; NOT in any ISO. |
 | **BT10** | Sentinel-gated overlay +x repair (ISS-145, Q7) | In tree → bake v0.8.12 | Not-yet: R1–R4 supervisor redesign (out of scope). |
 | **MP1** | One mode control + popup; Ephemeral locks the vault (ISS-127) | In tree → bake v0.8.12 | Tray shows the active mode as one item; click opens one popup (Ephemeral / Vault / Public). Vault: locked -> unlock form, unlocked -> lock. Ephemeral locks the vault. Hosted keys removed from Agent Zero outside Public; more cloud hosts blocked at egress. |
 | **KY1** | Settings > API keys tab; central key store; HF token moved (ISS-128) | In tree → bake v0.8.12 | `stickllm_keystore.py`; keys in LUKS settings (0600) + vault mirror. Downloads, NInfer/Strata, Agent Zero and cloud config read it. HF field removed from Models. Passphrase gate deferred (hook only). |
