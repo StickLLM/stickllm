@@ -16,6 +16,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-148 — Models list empty after vault unlock / SSD select until "Refresh models"
+
+| | |
+|---|---|
+| **ID** | ISS-148 |
+| **Date** | 2026-12-03 |
+| **Mode** | all (Models) |
+| **Severity** | MEDIUM (UX) |
+| **Status** | Open — In tree → bake v0.8.13 (not hotfixed on the lab stick `10.0.0.165`; not in any ISO) |
+| **Summary** | Lab v0.8.13 (vault unlocked): after selecting the SSD the Models list showed no models until **Refresh models** was clicked. Related earlier work: ISS-116 / DL1 (download completion) and 0.6.1 item 20 (vault change refresh); neither covered this path. |
+| **Cause** | (1) The UI refreshed with plain `refreshModels()` after unlock / mount / models-folder pick / setup; only the Refresh button sent `{fresh:true}` (status `refresh:true` → GGUF index invalidate). A plain call also joins any in-flight status request that started before the change (stale list). (2) `stickllm-control` invalidated the 20 s GGUF index only at the **start** of unlock / mode-switch / models-dir actions, so a status poll landing while they ran re-cached the old mounts; `vault_mount` / `mount_host_partition` never invalidated at all. |
+| **Fix** | Control: `handle()` invalidates the GGUF index before **and after** storage-changing actions; `vault_mount` and `mount_host_partition` added. UI (`ui/app.js` = overlay copy): `refreshModels({ fresh: true })` on vault open/close chrome change, at the end of `enterVaultModeNow` (after the mode switch), when the setup wizard closes, after Settings and wizard mounts, after the models-folder pick (Settings + wizard STEP_STOR), in the starter-model step, after Search-for-vault, and when the Models/Downloads tab opens. Short id **MR1**. |
+| **Tests** | `tests/test_models_list_auto_refresh.py` (post-action invalidation with a mid-action cache fill, mount actions in the invalidate set, every UI trigger uses `fresh:true`, `app.js` copies identical). |
+
 ### ISS-147 — Setup Wizard did not see an existing vault (read `hits`/`exists`, not find-vault's `best`/`candidates`)
 
 | | |

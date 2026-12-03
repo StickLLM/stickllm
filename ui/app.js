@@ -1532,7 +1532,7 @@ function setVaultChrome(open, absent = false) {
   const vaultChanged = !!open !== wasOpen;
   state.vaultOpen = open;
   // 0.6.1 (item 20): vault models appear/disappear without a manual refresh.
-  if (vaultChanged) setTimeout(() => { if (typeof refreshModels === "function") refreshModels().catch(() => {}); }, 300);
+  if (vaultChanged) setTimeout(() => { if (typeof refreshModels === "function") refreshModels({ fresh: true }).catch(() => {}); }, 300);
   // The mode tabs follow the vault: Vault is highlighted only while it is
   // unlocked, Ephemeral whenever it is locked (first load included).
   if (!open && sessionMode === "vault") applyModeUi("ephemeral");
@@ -3188,7 +3188,7 @@ function setNavMenuOpen(open) {
 }
 function pickSetSec(sec, { closeMenu = true } = {}) {
   showSec(sec);
-  if (sec === "models" || sec === "downloads") refreshModels().catch((e) => toast(e.message));
+  if (sec === "models" || sec === "downloads") refreshModels({ fresh: true }).catch((e) => toast(e.message));
   if (sec === "storage") refreshStorage().catch(() => {});
   if (["devices", "network", "system", "about"].includes(sec)) refreshStatus().catch(() => {});
   if (sec === "chats") { renderSaved(); refreshChatStore().catch(() => {}); }
@@ -3204,7 +3204,7 @@ function openSettings(sec = "general") {
   // Narrow Settings uses a hamburger drawer; always show the section body.
   showSec(sec === "__nav" ? "general" : sec, true);
   setNavMenuOpen(sec === "__nav" && settingsNarrow());
-  if (sec === "models" || sec === "downloads") refreshModels().catch((e) => toast(e.message));
+  if (sec === "models" || sec === "downloads") refreshModels({ fresh: true }).catch((e) => toast(e.message));
   if (sec === "storage") refreshStorage().catch((e) => showError(e, "Storage"));
   if (sec === "devices" || sec === "network" || sec === "system" || sec === "about")
     refreshStatus().catch(() => {});
@@ -3389,6 +3389,8 @@ function dismissSetupWizard() {
     const next = $("#setupNext");
     if (next) next.disabled = false;
   } catch (_) {}
+  // ISS-148: setup done / unlock-only closed — show the vault + SSD models now.
+  try { refreshModels({ fresh: true }).catch(() => {}); } catch (_) {}
 }
 /** Unstick create/unlock wizard when the vault is already open or create hung.
  * Never dismiss the wizard past recovery / System ready — that caused first-boot
@@ -3449,6 +3451,8 @@ async function enterVaultModeNow(opts) {
   setVaultChrome(true);
   state.vaultOpen = true;
   try { await setSessionMode("vault", { quiet: quiet || duringSetup || sessionMode === "vault" }); } catch (_) {}
+  // ISS-148: the vault's models appear only after unlock + mode switch finished.
+  try { await refreshModels({ fresh: true }); } catch (_) {}
   if (duringSetup || !setupDone()) return;
   try { window.dispatchEvent(new CustomEvent("stickllm:vault-unlocked")); } catch (_) {}
   try { await refreshAgentLink(); } catch (_) {}
@@ -5997,7 +6001,7 @@ async function refreshDrivesLive() {
           throw new Error(res.error || res.stderr || "Mount failed");
         }
         await refreshDrivesLive();
-        refreshModels().catch(() => {});  // 0.6.1 (item 20): models on the new mount
+        refreshModels({ fresh: true }).catch(() => {});  // 0.6.1 (item 20) + ISS-148: models on the new mount
         const mp = res.mount_path || "";
         toast(res.already_mounted ? (`Already mounted${mp ? " at " + mp : ""}`) : (`Mounted${mp ? " at " + mp : ""}`));
       } catch (err) { showError(err, "Mount failed"); }
@@ -6260,7 +6264,7 @@ async function searchForModels({ inPicker = false } = {}) {
     const jump = res.best?.path || res.jump_dir || res.start_dir || "";
     const mode = String(res.collapse_mode || "");
     // Remembered for Load; Change… remains the download write target.
-    refreshModels().catch(() => {});
+    refreshModels({ fresh: true }).catch(() => {});
     if (inPicker) {
       if (!hits.length) {
         // No list to show — jump into best folder if we have one.
@@ -6354,7 +6358,7 @@ $("#fpOk").onclick = async () => {
       if (!res.ok) throw new Error(res.error || "set models folder failed");
       if ($("#modelDir")) $("#modelDir").textContent = res.path || path;
       toast("Models will download to " + (res.path || path));
-      await refreshModels().catch(() => {});
+      await refreshModels({ fresh: true }).catch(() => {});
     } catch (e) { showError(e); }
     pickerPurpose = "vault";
     return;
@@ -9934,6 +9938,7 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
             toast("Mounted " + (r.path || b.dataset.mount));
             // Stay on Storage — refresh list and select the new mount (do not restart wizard).
             await refreshWizardStorage(r.path || b.dataset.mp);
+            refreshModels({ fresh: true }).catch(() => {});
             render();
           } catch (e) { showErr(String(e.message || e)); }
         };
@@ -10178,7 +10183,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
           body.appendChild(statusEl);
         } catch (_) {}
         try {
-          try { await refreshModels(); } catch (_) {}
+          try { await refreshModels({ fresh: true }); } catch (_) {}
           const m = starterModel();
           if (m) {
             try {
@@ -10249,6 +10254,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
         if (wiz.modelsPath) {
           const r = await control("set_models_dir", { path: wiz.modelsPath });
           if (r && r.ok === false) throw new Error(r.error || "Could not set models folder");
+          refreshModels({ fresh: true }).catch(() => {});
         }
         if ($("#vaultPath")) $("#vaultPath").value = wiz.vaultPath;
         try {

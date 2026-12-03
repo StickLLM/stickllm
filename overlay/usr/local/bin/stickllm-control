@@ -10632,6 +10632,7 @@ _GGUF_INVALIDATE_ACTIONS = {
     "vault_use", "vault_attach", "vault_setup", "vault_move_model", "vault_find_models",
     "vault_delete", "vault_destroy", "vault_erase_setup", "vault_migrate_start",
     "model_download", "mmproj_download",
+    "vault_mount", "mount_host_partition",
 }
 
 
@@ -10932,8 +10933,22 @@ def mount_host_partition(device: str, mountpoint: str | None = None) -> dict:
 
 
 def handle(action: str, params: dict) -> dict:
-    if action in _GGUF_INVALIDATE_ACTIONS:
+    """ISS-148: drop the GGUF index before AND after storage-changing actions.
+
+    A status poll that lands while unlock / mount / mode switch is still running
+    re-fills the 20 s index from the old mounts; invalidating only at the start
+    left the models list empty until a manual Refresh.
+    """
+    if action not in _GGUF_INVALIDATE_ACTIONS:
+        return _handle_action(action, params)
+    gguf_index_invalidate()
+    try:
+        return _handle_action(action, params)
+    finally:
         gguf_index_invalidate()
+
+
+def _handle_action(action: str, params: dict) -> dict:
     if action == "status_light":
         params = dict(params)
         params["light"] = True
