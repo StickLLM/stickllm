@@ -1,0 +1,67 @@
+# v0.8.13 — NEXT (not shipped)
+
+Post-v0.8.11 work, retargeted from [NEXT-0.8.12.md](NEXT-0.8.12.md) by Nink's decision: **v0.8.13** is the next version
+to ship and must include the Agent Zero start fixes and the Strata flat-tarball fix. Nothing here is in any ISO yet.
+
+## Truth (read this first)
+
+| Where | Notes |
+|-------|-------|
+| **`StickLLM-v0.8.11.iso`** | SHIPPED (N). Does **not** contain anything below. |
+| **Branch `cursor/v0.8.12-integration`** | Holds every row below as local commits (A0 boot fixes `b3502ba`…`c07ce81`, quick wins Q1–Q7 `39fcd56`…`5a7c5ee`, Strata flat tarball `0d78fa5` + layout test). Not pushed, not tagged, no ISO built. |
+| **Lab stick (10.0.0.165)** | Only **ST2** (Strata flat tarball) was hotfixed live there on 2026-12-03. Nothing else. Still **not** in an ISO. |
+| **This file** | Must-bake list for **v0.8.13** |
+
+## Release blockers (Nink: v0.8.13 must not ship without these)
+
+1. **Agent Zero not starting (ISS-136, ISS-139 … ISS-145; BT1, BT4 … BT10).** A0 not starting has recurred across versions. Needs the ISO **and** the hardware gate: locked boot, unlock after 60+ s, A0 healthy ([HW-BOOT-CHECKLIST.md](HW-BOOT-CHECKLIST.md)); also confirm the Vault → Ephemeral switch (BT7) on real hardware.
+2. **Strata flat-tarball loading (ISS-146, ST2).** Strata v0.2.24+ / engine 0.1.72 must load via Set default; commit `0d78fa5` + `tests/test_experimental_detect.py::test_find_strata_engine_pack_supports_flat_and_nested_layouts`. Hotfixed on the lab stick only; must be in the ISO checksum before it counts as shipped.
+
+## Beta gate
+
+- **ISS-135 / EN1** blocks beta: first-boot registration is gated by one shared static token embedded in the image and must be replaced by per-stick owner-approved enrollment before any beta image (private operator note).
+
+## Must bake — release-blocking
+
+| # | Item | Status | Notes |
+|---|------|--------|-------|
+| **BT1** | **RELEASE-BLOCKING.** A0 starts after locked-vault boot + late unlock (ISS-136) | In tree → bake v0.8.13 | `prepare_portable`/`sync_model` use `portable_root()` (ephemeral when locked); `stickllm-agent start` = `reset-failed` + `start`, 3-try bound. Tests: `tests/test_v0812_a0_boot_resilience.py`. Needs hardware gate. |
+| **BT2** | **RELEASE-BLOCKING.** exp-engine no crash-loop without model; StartLimit in `[Unit]` (ISS-137) | In tree → bake v0.8.13 | Serve exit 78 + `SuccessExitStatus`/`RestartPreventExitStatus`; also fixed `stickllm-sticklink-ensure-identity.service`. |
+| **BT3** | **RELEASE-BLOCKING.** Cheaper A0 start: no chmod on RO binds, single seed, After=usb (ISS-138) | In tree → bake v0.8.13 | See ISSUES ISS-138. |
+| **BT4** | **RELEASE-BLOCKING.** Locked boot: plugins/open-app token via `addon_root()`/`portable_root()` (ISS-139, Q1) | In tree → bake v0.8.13 | Part of BT1 gate. |
+| **BT5** | **RELEASE-BLOCKING.** Unlock restarts an ephemeral A0 onto the vault profile (ISS-140, Q2) | In tree → bake v0.8.13 | `/run/stickllm/agent-profile` marker. Part of BT1 gate. |
+| **BT6** | **RELEASE-BLOCKING.** Remove `403 vault_needed` + `desktop.js` locked-vault gates (ISS-141, Q3) | In tree → bake v0.8.13 | `ui/desktop.js` = overlay copy. |
+| **BT7** | **RELEASE-BLOCKING.** Serialize Vault → Ephemeral switch, no dockerd halt (ISS-142, Q4) | In tree → bake v0.8.13 | `vault lock --keep-dockerd`. Needs HW check. |
+| **BT8** | **RELEASE-BLOCKING.** `Restart=on-failure` for `stickllm-agent.service` (ISS-143, Q5) | In tree → bake v0.8.13 | Clean early exits don't loop. |
+| **BT9** | **RELEASE-BLOCKING.** Atomic `write_status()`; HTTP readiness instead of raw TCP `:5099` (ISS-144, Q6) | In tree → bake v0.8.13 | |
+| **BT10** | **RELEASE-BLOCKING.** Sentinel-gated overlay +x repair (ISS-145, Q7) | In tree → bake v0.8.13 | Not-yet: R1–R4 supervisor redesign (out of scope). |
+| **ST2** | **RELEASE-BLOCKING.** Strata v0.2.24+/engine 0.1.72 flat tarball: `find_strata_engine_pack` + component install (ISS-146) | In tree + lab stick → bake v0.8.13 | Commit `0d78fa5`; hotfixed live on lab stick 2026-12-03; NOT in any ISO. |
+
+## Must bake — carried over from NEXT-0.8.12 (unshipped)
+
+| # | Item | Status | Notes |
+|---|------|--------|-------|
+| **MP1** | One mode control + popup; Ephemeral locks the vault (ISS-127) | In tree → bake v0.8.13 | Tray shows the active mode as one item; click opens one popup (Ephemeral / Vault / Public). Vault: locked -> unlock form, unlocked -> lock. Ephemeral locks the vault. Hosted keys removed from Agent Zero outside Public; more cloud hosts blocked at egress. |
+| **KY1** | Settings > API keys tab; central key store; HF token moved (ISS-128) | In tree → bake v0.8.13 | `stickllm_keystore.py`; keys in LUKS settings (0600) + vault mirror. Downloads, NInfer/Strata, Agent Zero and cloud config read it. HF field removed from Models. Passphrase gate deferred (hook only). |
+| **KY2** | Remote write-only keys + two-way mode sync (ISS-129) | In tree → bake v0.8.13 | `/api/keys` over the mux and paired browser; reveal is kiosk-only. `stick_event` adds `vault_unlocked` and `source`; `session_mode_request` prompts the kiosk. See [STICKAPP-MODE-KEYS-CONTRACT.md](STICKAPP-MODE-KEYS-CONTRACT.md). |
+| **VM1** | Move the vault to the SSD or to the USB (ISS-130) | In tree → bake v0.8.13 | Two choices only: Move vault to SSD, Move vault to USB. Logical copy (new LUKS blob + fresh ext4 + rsync, passphrase re-test) so exFAT is safe. Background job with progress + cancel (cancel refused once cutover starts). Atomic cutover with a journal; boot/unlock reconcile rolls back or finishes forward. Existing vault at the destination is renamed `.backup-<ts>` and replaced; old source blob kept as `.migrated-<ts>`. Never two live vaults. Passphrase on stdin only. USB-first creation untouched. Engine: `stickllm_vault_migrate.py`; tests: `tests/test_vault_migrate.py`. No sync / merge / delete handling (deferred). |
+| **DC1** | Direct Chat restore + StickApp streaming & error contract (ISS-131) | In tree → bake v0.8.13 | Unified kiosk + StickApp Direct Chat (`/api/chat`, `/api/chat/status`, `/api/chat/stop`), stick-selected model, typed errors (`unsupported` 501, `busy` 409, `engine_unavailable` 503, `cloud_blocked_in_mode` 403), local-only Vault/Ephemeral, mid-reply mode/lock cancel + `session_mode` event, incremental `stick_event` / `http_chunk` streaming + `scripts/test-direct-chat-stream-lab.py`. See [STICKAPP-STICK-CONTRACT.md](STICKAPP-STICK-CONTRACT.md). |
+| **SM5** | StickApp mode state + Public confirm + Vault lock revocation (ISS-132) | In tree → bake v0.8.13 | `allowed_transitions`, `state` (`pending`/`confirmed`), `confirm_public: true` (`409 confirmation_required`), fresh chat on Public entry, `/api/keys` LLM validate/test blocked outside Public (`403 cloud_blocked_in_mode`), `stick_event` `vault_locked` + attachment revocation. See [STICKAPP-STICK-CONTRACT.md](STICKAPP-STICK-CONTRACT.md). |
+| **AT1** | Structured A0 attachments + Range downloads over StickLink (ISS-133) | In tree → bake v0.8.13 | Allowlisted (`png`, `jpg`, `pdf`, `pptx`, `xlsx`, `csv`) attachments registered from A0 polls + `/api/docs`, served via `/api/files/attachments/<id>[/content]` with `Range` (`206`/`416`) and open-time Vault-lock/mode enforcement (`423`/`403`). See [STICKAPP-STICK-CONTRACT.md](STICKAPP-STICK-CONTRACT.md). |
+| **UP1** | Read-only `/api/update/status` contract stub (ISS-134) | In tree → bake v0.8.13 | `GET /api/pair/status` `stick_version` + `api_capabilities`; `GET`/`HEAD /api/update/status` stub + `update_status` `stick_event`; write `/api/update/*` blocked over StickLink (`403 update_write_blocked`). See [STICKAPP-STICK-CONTRACT.md](STICKAPP-STICK-CONTRACT.md). |
+| **EN1** | Per-stick owner-approved enrollment; drop the shared lab provision token (ISS-135) | Agreed → implement | Blocks beta. Single-use code, new enroll endpoint, rate limit and removal of the old endpoint, token-free build, dev/lab switches off, production pairing path replacing `pair_qr_lab`. Detailed plan: private operator note (not in this repo). |
+
+## Needs hardware verification
+
+- **Release gate (BT1 / BT4 / BT5):** boot with the vault locked, wait 60+ s, unlock, confirm `systemctl is-active stickllm-agent` and `/api/health` + A0 `:5099` reach healthy without manual `reset-failed`; confirm `stickllm-exp-engine` has no restart loop with no NInfer model.
+- **BT7:** Vault → Ephemeral with a live A0: vault locks first, A0 restarts on the ephemeral profile, dockerd is not halted, no half-state.
+- **ST2:** Set default on a Strata v0.2.24+ / engine 0.1.72 download from a fresh ISO (not the hotfixed stick).
+- Carried-over checks from [NEXT-0.8.12.md](NEXT-0.8.12.md) (Direct Chat streaming, attachments, `/api/keys`, mode popup, real stick vault move).
+
+## Deferred
+
+Vault-passphrase gate for the keys tab (hook: `KEYS_REQUIRE_PASSPHRASE`, `keys_gate()`, `keysGate()`). R1–R4 A0 supervisor redesign (out of scope for the quick wins).
+
+## Product rules
+
+**Agreed fixes** → ISSUES + this file + CHANGELOG Unreleased same turn — `.cursor/rules/record-agreed-fixes.mdc`.

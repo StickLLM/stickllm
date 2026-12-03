@@ -1,4 +1,4 @@
-# StickLLM Issues Log
+﻿# StickLLM Issues Log
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 
@@ -24,14 +24,14 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-03 |
 | **Mode** | Experimental (Strata) |
 | **Severity** | HIGH |
-| **Status** | Open — In tree + lab stick → bake v0.8.12 |
+| **Status** | Open — In tree + lab stick → bake v0.8.13 |
 | **Summary** | Newer Strata engine packs extract flat into `extracted/` (beside `squashfs-root/`), not under `strata-engine-*/`, so `find_strata_engine_pack` returned nothing and Set default / component install failed. |
 | **Fix** | Commit `0d78fa5`: `find_strata_engine_pack` accepts the flat layout and the old nested layout (never inside `squashfs-root`); component install updated. **Hotfixed live on the lab stick on 2026-12-03** (not in any ISO; still must be baked). Short id **ST2**. |
 | **Tests** | `tests/test_experimental_detect.py` (`test_find_strata_engine_pack_supports_flat_and_nested_layouts`, flat Set-default end-to-end, flat manifest normalization). |
 
 ### ISS-139 … ISS-145 — A0 start-failure quick wins Q1–Q7 (follow-up to ISS-136; source: `agent-zero-start-root-cause.md`)
 
-A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portable`/`sync_model`. These close the remaining locked-boot and unlock-path failures. All are **Open — In tree → bake v0.8.12** (local commits; not in any ISO, not on any stick). R1–R4 supervisor redesign is **not** done.
+A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portable`/`sync_model`. These close the remaining locked-boot and unlock-path failures. All are **Open — In tree → bake v0.8.13** (local commits; not in any ISO, not on any stick). R1–R4 supervisor redesign is **not** done.
 
 | ID | Short id | Summary | Fix | Tests |
 |---|---|---|---|---|
@@ -50,7 +50,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **Date** | 2026-12-02 |
 | **Mode** | all |
 | **Severity** | MEDIUM |
-| **Status** | Open — In tree → bake v0.8.12 |
+| **Status** | Open — In tree → bake v0.8.13 |
 | **Summary** | Each A0 start spent 5–10 s CPU: `ensure_seeded()` ran twice (ExecCondition + start) and `chmod_overlay_exec()` walked ~23 read-only bind-mounted layer diffs (always EROFS). |
 | **Fix** | `ensure_seeded()` is a no-op when every seed diff is already bound; chmod skipped when layers are RO binds (and `diff` mount points pruned); `stickllm-agent.service` `After=stickllm-usb.service`. Short id **BT3**. |
 | **Tests** | `tests/test_v0812_a0_boot_resilience.py` (`TestSeedPerformance`, `TestSystemdUnits`). |
@@ -62,7 +62,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **Date** | 2026-12-02 |
 | **Mode** | Experimental |
 | **Severity** | MEDIUM |
-| **Status** | Open — In tree → bake v0.8.12 |
+| **Status** | Open — In tree → bake v0.8.13 |
 | **Summary** | With `ninfer-all` selected and no model, the unit exited 1 every ~8 s (82 restarts in 10 min) and kept `/api/health` on "Loading NInfer weights…". Its `StartLimit*` sat in `[Service]` (ignored by systemd). Same misplacement in `stickllm-sticklink-ensure-identity.service`. |
 | **Fix** | Limits moved to `[Unit]` in both; serve exits 78 when no model is selected/downloaded, unit has `SuccessExitStatus=78` + `RestartPreventExitStatus=78`. Unit scan test fails on any `StartLimit*` outside `[Unit]`. Short id **BT2**. |
 | **Tests** | `tests/test_v0812_a0_boot_resilience.py` (`TestSystemdUnits`). |
@@ -73,8 +73,8 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **ID** | ISS-136 |
 | **Date** | 2026-12-02 |
 | **Mode** | all |
-| **Severity** | HIGH — **release-blocking for v0.8.12** |
-| **Status** | Open — In tree → bake v0.8.12. Not in any ISO. |
+| **Severity** | HIGH — **release-blocking for v0.8.13** |
+| **Status** | Open — In tree → bake v0.8.13. Not in any ISO. |
 | **Summary** | **A0 not starting has recurred across versions** (see ISS-075, ISS-076, ISS-087, ISS-088, ISS-099; present in v0.8.10 and v0.8.12 trees). Locked-vault boot: `prepare-portable` demanded the settings partition and exited 1 five times, systemd hit `start-limit-hit`, then vault unlock ran `systemctl start` without `reset-failed` and was refused. A0 stayed dead. Diagnosis: `a0-slow-start.md`. |
 | **Fix** | `prepare_portable()` / `sync_model()` use `portable_root()` (ephemeral when locked) and fail only if the vault is mounted and settings are not. `stickllm-agent start` does `reset-failed` + `start` with a bounded 3-try retry (`start_agent_unit`), independent of earlier unit state. Release gate: locked boot, unlock after 60+ s, A0 healthy ([HW-BOOT-CHECKLIST.md](docs/HW-BOOT-CHECKLIST.md)). Short id **BT1**. |
 | **Tests** | `tests/test_v0812_a0_boot_resilience.py` (`TestLockedVaultPrepare`, `TestUnlockAfterStartLimit`). Hardware verification still required. |
@@ -98,7 +98,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **Date** | 2026-12-02 |
 | **Mode** | StickLink / all |
 | **Severity** | LOW |
-| **Status** | Open — In tree → bake v0.8.12. Stick side stub only (no updater implemented). |
+| **Status** | Open — In tree → bake v0.8.13. Stick side stub only (no updater implemented). |
 | **Summary** | StickApp needed a stable read-only update status endpoint, capabilities handshake, and `stick_event` schema ahead of the future OS updater while keeping all write `/api/update/*` routes blocked. |
 | **Fix** | `GET /api/pair/status` adds `stick_version` and `api_capabilities`. `GET`/`HEAD /api/update/status` returns running version, `update_in_progress`, `state: "idle"`, `last_trial_boot`, `last_rollback`, and `last_result` (`updater_implemented: false`). `methodc_peer.UpdateStatusWatcher` emits `stick_event` `update_status`. `app_mux_bridge.path_allowed` allows `GET`/`HEAD /api/update/status` and blocks all `/api/update/*` writes with `403 update_write_blocked` (loopback returns `501 updater_not_implemented`). Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **UP1**. |
 | **Tests** | `tests/test_v0812_stickapp_gaps.py`, `tests/test_app_mux_files_allow.py`. |
@@ -110,7 +110,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **Date** | 2026-12-02 |
 | **Mode** | StickLink / all |
 | **Severity** | MEDIUM |
-| **Status** | Open — In tree → bake v0.8.12. |
+| **Status** | Open — In tree → bake v0.8.13. |
 | **Summary** | Agent Zero generated files (charts, presentations, spreadsheets, PDFs) needed structured attachment metadata and open-time-enforced download/Range endpoints over StickLink. |
 | **Fix** | Reuses `stickllm_files` (ISS-095) safety rules with `ATTACHMENT_ALLOWLIST` (`png`, `jpg`/`jpeg`, `pdf`, `pptx`, `xlsx`, `csv`; 32 MiB limit) and `AttachmentRegistry`. Agent Zero polls (`/api/agent/poll`, `/agent-zero/api/poll`, `/agent-zero/chat_load`) and `POST /api/docs` automatically register and attach `file_id`, `display_name`, `mime_type`, `ext`, `file_type`, `size`, and download URLs. Adds `POST /api/files/attachments/register`, `GET`/`HEAD /api/files/attachments/<id>`, and `GET`/`HEAD /api/files/attachments/<id>/content` with `Range` (`206`/`416`) support and open-time mode + Vault-lock revocation (`423 vault_locked` / `403 access_revoked`); `stickllm-files` `/read` also gains `HEAD` and `Range`. Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **AT1**. |
 | **Tests** | `tests/test_v0812_stickapp_gaps.py`, `tests/test_app_mux_files_allow.py`. |
@@ -122,7 +122,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **Date** | 2026-12-02 |
 | **Mode** | StickLink / all |
 | **Severity** | HIGH (privacy) |
-| **Status** | Open — In tree → bake v0.8.12. |
+| **Status** | Open — In tree → bake v0.8.13. |
 | **Summary** | Paired phones needed allowed-transition hints, pending/confirmed state, explicit confirmation before entering Public mode, hard cloud key-validation blocking outside Public, and immediate private-state clearing on Vault lock. |
 | **Fix** | `session_mode_snapshot` and `stick_event` `session_mode` include `state` (`pending`/`confirmed`), `allowed_transitions`, `can_request_vault_unlock`, and `clear_private_state`. Entering `public` via `POST /api/session-mode` requires `confirm_public: true` (`409 confirmation_required` otherwise) and starts a fresh `chat_id`. Locking the Vault cancels active Direct Chat (`reason: "vault_locked"`), revokes all issued attachment `file_id`s, and emits `stick_event` `vault_locked` (`clear_private_chat: true`, `clear_attachments: true`). `POST /api/keys` `validate`/`test` on LLM providers returns `403 cloud_blocked_in_mode` outside `public` regardless of local engine state. Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **SM5**. |
 | **Tests** | `tests/test_v0812_stickapp_gaps.py`, `tests/test_iss127_keys_modes.py`, `tests/test_iss091_public_mode.py`. |
@@ -134,7 +134,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **Date** | 2026-12-02 |
 | **Mode** | StickLink / all |
 | **Severity** | MEDIUM |
-| **Status** | Open — In tree → bake v0.8.12. |
+| **Status** | Open — In tree → bake v0.8.13. |
 | **Summary** | Restore Direct Chat in the kiosk UI and unify stick-side `/api/chat` + StickLink streaming (`stick_event` / chunked SSE) with stick-selected models, typed errors, local-only enforcement, and mid-reply mode-change cancellation. |
 | **Fix** | Restored Direct Chat on kiosk + StickLink mux (`stream_events: true` `chat_meta`/`chat_delta`/`chat_done`/`chat_error` and incremental `http_res`+`http_chunk`). Gateway selects the configured local model, returns `supported` on `/api/chat/status` + `501 unsupported` when unsupported in Public, `409 busy`, `503 engine_unavailable` (never falls back to cloud in Vault/Ephemeral), and reports `cloud_provider` before cloud use. Mode changes or `/api/chat/stop` cancel generation immediately and emit `chat_done` (`stopped: true`, `reason: "mode_changed"` / `"user_stop"` / `"vault_locked"`). Includes documented live/mock streaming proof script `scripts/test-direct-chat-stream-lab.py`. Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **DC1**. |
 | **Tests** | `tests/test_direct_chat_restore.py`, `tests/test_v0812_stickapp_gaps.py`, `scripts/test-direct-chat-stream-lab.py --mock`. |
@@ -146,7 +146,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **Date** | 2026-12-02 |
 | **Mode** | Vault |
 | **Severity** | MEDIUM |
-| **Status** | Open — In tree → bake v0.8.12. Branch `cursor/vault-move-ssd-usb-b537` (merged into `cursor/v0.8.12-integration`); no ISO, not lab-tested on a real stick. |
+| **Status** | Open — In tree → bake v0.8.13. Branch `cursor/vault-move-ssd-usb-b537` (merged into `cursor/v0.8.12-integration`); no ISO, not lab-tested on a real stick. |
 | **Summary** | The vault is created USB-first, but there was no way to move it later to the SSD (or back to the USB). |
 | **Fix** | Two actions only: Move vault to SSD, Move vault to USB. `stickllm_vault_migrate.py` does a logical copy (new LUKS blob, fresh ext4, rsync, fsck, passphrase re-test), runs as a background job with progress and cancel, then cuts over atomically: backup of any destination vault (`.backup-<ts>`), rename into place, mount, update container/root/location pointers, old blob kept as `.migrated-<ts>`, computers json synced. A journal plus reconcile at boot/unlock rolls back or finishes forward after a crash. Preflight checks free space, FAT32 limit, locked vault, and unsafe or same destination. Passphrase travels on stdin only. Replacing an existing destination vault needs an explicit confirm. No sync/merge/delete handling (deferred). Short id **VM1**. |
 | **Tests** | `tests/test_vault_migrate.py` (fake host: preflight, moves both ways, backup, cancel, failure rollback, reconcile, stdin-only passphrase, UI ids). |
@@ -157,7 +157,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **ID** | ISS-129 |
 | **Date** | 2026-12-02 |
 | **Mode** | StickLink / all |
-| **Status** | Open — In tree → bake v0.8.12. Stick side only; StickApp not edited. |
+| **Status** | Open — In tree → bake v0.8.13. Stick side only; StickApp not edited. |
 | **Summary** | Keys are hard to paste on the kiosk, and mode changes made on the kiosk must reach the phone with vault state. |
 | **Fix** | `/api/keys` is mux-allowlisted; remote clients (StickLink, paired browser) can set / replace / delete and see masked status only; `reveal` is kiosk-only (403 `write_only_remote`; `keys_reveal` also local-UI-only in `/api/control`). `stick_event` `session_mode` adds `vault_unlocked` and `source`. Vault requested while locked returns 409 and publishes SSE `session_mode_request` so the kiosk prompts for the passcode. Contract: [docs/STICKAPP-MODE-KEYS-CONTRACT.md](docs/STICKAPP-MODE-KEYS-CONTRACT.md). Short id **KY2**. |
 | **Tests** | `tests/test_iss127_keys_modes.py`, `tests/test_iss091_public_mode.py`. |
@@ -168,7 +168,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **ID** | ISS-128 |
 | **Date** | 2026-12-02 |
 | **Mode** | all |
-| **Status** | Open — In tree → bake v0.8.12. Passphrase re-prompt deferred (hook only). |
+| **Status** | Open — In tree → bake v0.8.13. Passphrase re-prompt deferred (hook only). |
 | **Summary** | Cloud keys and the HF token were scattered (cloud-config.json, Models box, hf-token file) and not shared by other tools. |
 | **Fix** | New `stickllm_keystore.py`: one 0600 file on the LUKS settings partition, mirrored into the unlocked vault; legacy `hf-token` and `cloud-config.json` `api_key` migrate in. New Settings tab "API keys" (xAI, Gemini, Claude, OpenAI, OpenRouter, Groq, Mistral, DeepSeek, Together, Fireworks, Perplexity, Cohere, Hugging Face, GitHub, Brave, Tavily). HF field removed from Models; `read_hf_token()` (downloads, NInfer, Strata) reads the store. Hosted keys are pushed into Agent Zero `.env` only in Public and removed otherwise. Hook for a later passphrase gate: `KEYS_REQUIRE_PASSPHRASE` / `keys_gate()` / `keysGate()`. Short id **KY1**. |
 | **Tests** | `tests/test_iss127_keys_modes.py`, `tests/keys_tab.test.js`, `tests/test_iss091_public_mode.py`. |
@@ -179,7 +179,7 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **ID** | ISS-127 |
 | **Date** | 2026-12-02 |
 | **Mode** | all |
-| **Status** | Open — In tree → bake v0.8.12. |
+| **Status** | Open — In tree → bake v0.8.13. |
 | **Summary** | Public / Vault / Ephemeral showed as three side-by-side options, and Ephemeral left the vault open. |
 | **Fix** | `ui/desktop.js` tray is one item (active mode); click opens one popup with all choices. Ephemeral locks the vault; Vault toggles unlock/lock. Cloud model access is blocked outside Public in control, the agent proxy and egress (more provider hosts added); hosted keys are removed from Agent Zero outside Public. Short id **MP1**. |
 | **Tests** | `tests/test_iss127_keys_modes.py`, `tests/test_iss091_public_mode.py`. |

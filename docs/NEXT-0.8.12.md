@@ -1,4 +1,7 @@
-# v0.8.12 — NEXT (not shipped)
+# v0.8.12 — NEXT (not shipped; SUPERSEDED by [NEXT-0.8.13.md](NEXT-0.8.13.md))
+
+> **Retargeted to v0.8.13.** Nink set v0.8.13 as the next version; every row below that was still unshipped moved to
+> [NEXT-0.8.13.md](NEXT-0.8.13.md), which is now the must-bake source of truth. Kept for history only.
 
 Post-v0.8.11 work. Not in any ISO yet.
 
