@@ -161,7 +161,7 @@ for searx in /etc/searxng/settings.yml /per/etc/searxng/settings.yml; do
   # Google/DDG/Brave/Startpage often CAPTCHA; Yahoo returns HTTP errors;
   # Seznam is Czech-only and returns off-language/adult spam.
   if [ -f "$searx" ]; then
-    python3 - "$searx" <<'PYSEARX'
+    "$A0_PY" - "$searx" <<'PYSEARX' || true
 import re, sys
 from pathlib import Path
 

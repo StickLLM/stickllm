@@ -16,6 +16,32 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-156 — `stickllm-agent-entrypoint` used bare `python3` for SearXNG engine patching under `set -eu`
+
+| | |
+|---|---|
+| **ID** | ISS-156 (short id **A0E1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Agent Zero container startup (`stickllm-agent-entrypoint`) |
+| **Severity** | MEDIUM (can abort A0 container startup silently before `initialize.sh` if `/usr/bin/python3` loses `+x` on a fresh overlay) |
+| **Status** | Open — In tree → bake v0.8.14 |
+| **Summary** | The ISS-154 SearXNG engine-patching block in `overlay/usr/local/bin/stickllm-agent-entrypoint` invoked bare `python3 - "$searx"` under `set -eu` before `exec >>/tmp/a0-init.log`, whereas every other Python snippet in the entrypoint uses `"$A0_PY"` (`/opt/venv-a0/bin/python` fallback) specifically because bare `python3` can fail on fresh sticks. |
+| **Fix** | Switch the SearXNG engine patch block to `"$A0_PY" - "$searx" <<'PYSEARX' || true` so it uses the verified A0 interpreter and can never abort container boot. |
+| **Tests** | `tests/test_vault_wifi_restore.py`. |
+
+### ISS-155 — Saved Wi-Fi credentials lost on USB reflash (not persisted in or restored from vault)
+
+| | |
+|---|---|
+| **ID** | ISS-155 (short id **WF1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Local / Vault unlock (`stickllm-wifi-apply`, `stickllm-vault`) |
+| **Severity** | HIGH (user must re-enter Wi-Fi manually after reflashing USB even after unlocking an existing SSD vault) |
+| **Status** | Open — In tree → bake v0.8.14 |
+| **Summary** | `stickllm-wifi-apply` persisted `stickllm-wifi.nmconnection` only to `/mnt/stickllm-data/network/` (USB `STICKLLM-DATA`, wiped on every USB reflash) and `stickllm-bootstatus` restored only from there. Unlocking an existing SSD vault never saved or restored Wi-Fi profiles, so a freshly flashed v0.8.13 boot stayed offline after vault unlock until Wi-Fi was re-entered manually. |
+| **Fix** | `stickllm-wifi-apply` now mirrors `stickllm-wifi.nmconnection` (0600) into `$VAULT/settings/network/` whenever the vault is mounted. `stickllm-vault` adds `sync_vault_wifi()` (backgrounded from `start_agent_addon()` on unlock): on a fresh USB without a live NM profile it restores `$VAULT/settings/network/*.nmconnection` to `/etc/NetworkManager/system-connections/` and `/mnt/stickllm-data/network/`, reloads NetworkManager, brings up `stickllm-wifi` if offline, and refreshes LAN IP/NTP; if a live profile was already entered before unlock, it leaves it intact and backs it up to the vault so subsequent reflashes restore automatically. |
+| **Tests** | `tests/test_vault_wifi_restore.py`. |
+
 ### ISS-154 — Direct Chat web search returned Czech/adult junk (`seznam` + `safe_search: 0`), lacked observability, and allowed raw `<tool_call>` stops
 
 | | |

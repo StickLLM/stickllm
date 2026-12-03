@@ -13,6 +13,7 @@ fi
 
 RUN="${STICKLLM_RUN:-/run/stickllm}"
 DATA="${STICKLLM_DATA_MNT:-/mnt/stickllm-data}"
+VAULT="${STICKLLM_VAULT_MNT:-/var/lib/stickllm/vault}"
 CONN_NAME="stickllm-wifi"
 UUID="b2c3d4e5-f6a7-8901-bcde-f12345678901"
 
@@ -71,6 +72,13 @@ if [[ -d "$DATA" ]] && mountpoint -q "$DATA" 2>/dev/null; then
   install -d -m 700 "$DATA/network"
   install -m 600 "$tmpdir/${CONN_NAME}.nmconnection" \
     "$DATA/network/${CONN_NAME}.nmconnection"
+fi
+
+# Persist in encrypted vault when unlocked (survives USB reflashes).
+if [[ -d "$VAULT" && ! -L "$VAULT" ]] && mountpoint -q "$VAULT" 2>/dev/null; then
+  install -d -m 700 "$VAULT/settings/network"
+  install -m 600 "$tmpdir/${CONN_NAME}.nmconnection" \
+    "$VAULT/settings/network/${CONN_NAME}.nmconnection"
 fi
 
 mkdir -p "$RUN"

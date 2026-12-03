@@ -2139,7 +2139,74 @@ refresh_gateway_vault_view() {
   return 0
 }
 
+sync_vault_wifi() {
+  # Persist / restore Wi-Fi NetworkManager profiles across USB reflashes.
+  # Runs in background after vault unlock; never blocks unlock or clobbers an
+  # active profile entered earlier in the same boot.
+  local vnet="$MNT_POINT/settings/network"
+  local nm_dir="${STICKLLM_NM_SYS_DIR:-/etc/NetworkManager/system-connections}"
+  local data_dir="${STICKLLM_DATA_MNT:-/mnt/stickllm-data}"
+  local run_dir="${STICKLLM_RUN:-/run/stickllm}"
+  local log="$run_dir/vault-wifi-restore.log"
+  local live_prof="$nm_dir/stickllm-wifi.nmconnection"
+  local f base restored=0
+  mkdir -p "$run_dir" 2>/dev/null || true
+  [[ -d "$MNT_POINT/settings" && ! -L "$MNT_POINT/settings" ]] || return 0
+  if [[ -f "$live_prof" && ! -L "$live_prof" ]]; then
+    if [[ ! -f "$vnet/stickllm-wifi.nmconnection" || "$live_prof" -nt "$vnet/stickllm-wifi.nmconnection" ]]; then
+      install -d -m 700 "$vnet" 2>/dev/null || true
+      install -m 600 "$live_prof" "$vnet/stickllm-wifi.nmconnection" 2>/dev/null || true
+      echo "ts=$(date -Is) action=backup-live-to-vault" >>"$log" 2>/dev/null || true
+    fi
+    return 0
+  fi
+  if [[ -d "$vnet" && ! -L "$vnet" ]]; then
+    for f in "$vnet"/*.nmconnection; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      base="$(basename "$f")"
+      install -d -m 755 "$nm_dir" 2>/dev/null || true
+      if install -m 600 "$f" "$nm_dir/$base" 2>/dev/null; then
+        restored=1
+      fi
+      if [[ -d "$data_dir" && ! -L "$data_dir" ]] && mountpoint -q "$data_dir" 2>/dev/null; then
+        install -d -m 700 "$data_dir/network" 2>/dev/null || true
+        install -m 600 "$f" "$data_dir/network/$base" 2>/dev/null || true
+      fi
+    done
+  fi
+  if [[ "$restored" -eq 0 && -d "$data_dir/network" && ! -L "$data_dir/network" ]]; then
+    for f in "$data_dir/network"/*.nmconnection; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      base="$(basename "$f")"
+      install -d -m 700 "$vnet" 2>/dev/null || true
+      install -m 600 "$f" "$vnet/$base" 2>/dev/null || true
+    done
+    return 0
+  fi
+  [[ "$restored" -eq 1 ]] || return 0
+  echo "ts=$(date -Is) action=restore-vault-to-nm" >>"$log" 2>/dev/null || true
+  if command -v nmcli >/dev/null 2>&1; then
+    systemctl start --no-block NetworkManager.service 2>/dev/null || true
+    timeout 5 nmcli connection reload >/dev/null 2>&1 || true
+    local have_ip=0
+    if command -v stickllm-lan-ip >/dev/null 2>&1 && [[ -n "$(stickllm-lan-ip 2>/dev/null || true)" ]]; then
+      have_ip=1
+    fi
+    if [[ "$have_ip" -eq 0 ]]; then
+      timeout 15 nmcli connection up stickllm-wifi >>"$log" 2>&1 || true
+      if [[ -x /usr/local/bin/stickllm-lan-ip ]]; then
+        /usr/local/bin/stickllm-lan-ip --wait 25 >/dev/null 2>&1 || true
+      fi
+      if [[ -x /usr/local/bin/stickllm-clock-sync ]]; then
+        /usr/local/bin/stickllm-clock-sync >/dev/null 2>&1 &
+      fi
+    fi
+  fi
+}
+
 start_agent_addon() {
+  # Restore saved Wi-Fi credentials from vault (or back up live profile) on unlock.
+  sync_vault_wifi >/dev/null 2>&1 &
   # Docker, Agent Zero and ONLYOFFICE Docs stay down until this vault is mounted.
   if [[ -x /usr/local/bin/stickllm-agent ]]; then
     /usr/local/bin/stickllm-agent start >/run/stickllm/agent-start.log 2>&1 &
