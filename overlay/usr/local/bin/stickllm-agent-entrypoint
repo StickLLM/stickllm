@@ -152,30 +152,48 @@ for searx in /etc/searxng/settings.yml /per/etc/searxng/settings.yml; do
   if [ -f "$searx" ] && ! grep -q '172.30.0.1:18080' "$searx"; then
     printf '\n# StickLLM: route SearXNG engines through the host egress proxy.\noutgoing:\n  request_timeout: 12.0\n  proxies:\n    all://: http://172.30.0.1:18080\n' >>"$searx"
   fi
-  # Prefer engines that still answer through a shared egress IP. Google/DDG/
-  # Brave/Startpage often CAPTCHA or suspend the stick's uplink.
-  if [ -f "$searx" ] && ! grep -q 'StickLLM: preferred search engines' "$searx"; then
-    cat >>"$searx" <<'EOF'
+  # Enforce SafeSearch=1 so adult/spam hits never surface in Direct Chat or A0.
+  if [ -f "$searx" ]; then
+    sed -i 's/^\([[:space:]]*safe_search:[[:space:]]*\)0/\11/' "$searx"
+  fi
+  # Prefer clean English engines that answer through a shared egress IP.
+  # Google/DDG/Brave/Startpage often CAPTCHA; Yahoo returns HTTP errors;
+  # Seznam is Czech-only and returns off-language/adult spam.
+  if [ -f "$searx" ]; then
+    python3 - "$searx" <<'PYSEARX'
+import re, sys
+from pathlib import Path
 
-# StickLLM: preferred search engines (shared egress IP).
-engines:
-  - name: google
-    disabled: true
-  - name: brave
-    disabled: true
-  - name: duckduckgo
-    disabled: true
-  - name: startpage
-    disabled: true
-  - name: bing
-    disabled: false
-  - name: yahoo
-    disabled: false
-  - name: seznam
-    disabled: false
-  - name: wikipedia
-    disabled: false
-EOF
+p = Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8", errors="replace")
+marker = "# StickLLM: preferred search engines"
+block = (
+    "# StickLLM: preferred search engines (shared egress IP, English-clean).\n"
+    "engines:\n"
+    "  - name: google\n"
+    "    disabled: true\n"
+    "  - name: brave\n"
+    "    disabled: true\n"
+    "  - name: duckduckgo\n"
+    "    disabled: true\n"
+    "  - name: startpage\n"
+    "    disabled: true\n"
+    "  - name: yahoo\n"
+    "    disabled: true\n"
+    "  - name: seznam\n"
+    "    disabled: true\n"
+    "  - name: bing\n"
+    "    disabled: false\n"
+    "  - name: wikipedia\n"
+    "    disabled: false\n"
+)
+if marker in txt:
+    idx = txt.index(marker)
+    txt = txt[:idx].rstrip() + "\n\n" + block
+else:
+    txt = txt.rstrip() + "\n\n" + block
+p.write_text(txt, encoding="utf-8")
+PYSEARX
   fi
 done
 

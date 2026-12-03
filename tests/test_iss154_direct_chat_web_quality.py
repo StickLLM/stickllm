@@ -1,0 +1,258 @@
+"""Unit tests for ISS-154: Direct Chat web search quality, observability, and <tool_call> guard."""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+GATEWAY = REPO / "overlay" / "usr" / "local" / "bin" / "stickllm-gateway"
+ENTRYPOINT = REPO / "overlay" / "usr" / "local" / "bin" / "stickllm-agent-entrypoint"
+UI_APP = REPO / "ui" / "app.js"
+OVERLAY_UI_APP = REPO / "overlay" / "opt" / "stickllm" / "ui" / "app.js"
+
+
+@pytest.fixture(scope="module")
+def gw():
+    loader = importlib.machinery.SourceFileLoader("stickllm_gateway_iss154", str(GATEWAY))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class _FakeProc:
+    def __init__(self, rc: int = 0, out: bytes = b"", err: bytes = b""):
+        self.returncode = rc
+        self.stdout = out
+        self.stderr = err
+
+
+def test_searxng_uses_safesearch_and_clean_engines_and_filters_junk(gw, monkeypatch):
+    seen_cmd: list[str] = []
+
+    def fake_run(cmd, **_kw):
+        seen_cmd[:] = list(cmd)
+        payload = {
+            "results": [
+                {
+                    "title": "Free Porn Videos - XNXX.COM",
+                    "url": "https://www.xnxx.com/search/test",
+                    "content": "adult spam",
+                    "engine": "seznam",
+                },
+                {
+                    "title": "Počasí Markham - předpověď",
+                    "url": "https://www.slunecno.cz/mista/markham-147269",
+                    "content": "Aktuální počasí v Markham",
+                    "engine": "seznam",
+                },
+                {
+                    "title": "Markham, ON Current Weather",
+                    "url": "https://www.theweathernetwork.com/en/city/ca/ontario/markham/current",
+                    "content": "Current conditions 13C partly cloudy in Markham.",
+                    "engine": "bing",
+                },
+            ]
+        }
+        return _FakeProc(0, json.dumps(payload).encode())
+
+    monkeypatch.setattr(gw.os.path, "exists", lambda _p: True)
+    monkeypatch.setattr(gw.subprocess, "run", fake_run)
+
+    hits = gw.searxng_search("weather in markham", n=5)
+    assert "safesearch=1" in seen_cmd
+    assert "language=en" in seen_cmd
+    assert any(arg.startswith("engines=bing,wikipedia") for arg in seen_cmd)
+    assert len(hits) == 1
+    assert hits[0]["url"].startswith("https://www.theweathernetwork.com/")
+
+
+def test_searxng_all_junk_triggers_low_quality_and_bing_fallback(gw, monkeypatch, capsys):
+    junk_payload = {
+        "results": [
+            {
+                "title": "XNXX Free Porn",
+                "url": "https://www.xnxx.com/video/1",
+                "content": "junk",
+                "engine": "bing",
+            },
+            {
+                "title": "Počasí Ottawa",
+                "url": "https://www.meteobox.cz/kanada/ottawa/",
+                "content": "Předpověď počasí",
+                "engine": "seznam",
+            },
+        ]
+    }
+    monkeypatch.setattr(gw, "get_web_mode", lambda: "normal")
+    monkeypatch.setattr(gw.os.path, "exists", lambda _p: True)
+    monkeypatch.setattr(gw.subprocess, "run", lambda *_a, **_kw: _FakeProc(0, json.dumps(junk_payload).encode()))
+    monkeypatch.setattr(
+        gw,
+        "bing_search",
+        lambda q, n=5: [{"title": "Ottawa Weather", "url": "https://weather.gc.ca/en/location/ottawa", "snippet": "High 11C Low 2C"}],
+    )
+
+    res = gw.web_search("Ottawa weather today", n=5)
+    assert res["ok"] is True
+    assert res["backend"] == "bing"
+    assert res["results"][0]["url"] == "https://weather.gc.ca/en/location/ottawa"
+    err = capsys.readouterr().err
+    assert "searxng failed (low_quality)" in err
+    assert "engine=bing" in err
+    assert "weather.gc.ca" in err
+
+
+def test_fetch_url_blocks_adult_and_off_language_domains_before_network(gw, monkeypatch):
+    monkeypatch.setattr(gw, "get_web_mode", lambda: "normal")
+
+    def boom(*_a, **_kw):
+        raise AssertionError("network must not be called for blocked domains")
+
+    monkeypatch.setattr(gw, "_urlopen_web", boom)
+    assert gw.fetch_url("https://www.xnxx.com/search/test") == ""
+    assert gw.fetch_url("https://www.slunecno.cz/mista/markham-147269") == ""
+
+
+def test_needs_web_and_followup_query_resolution(gw):
+    assert gw.needs_web("what is high and low in ottawa") is True
+    assert gw.needs_web("what is cost of bitcoin") is True
+    assert gw.needs_web("today's top headlines") is True
+    assert gw.needs_web("Hello") is False
+    assert gw.needs_web("Write a Python for loop") is False
+
+    convo = [
+        {"role": "user", "content": "what is weather in markham'"},
+        {"role": "assistant", "content": "Here is the forecast."},
+        {"role": "user", "content": "check weather again"},
+    ]
+    assert gw.needs_web("check weather again", convo) is True
+    assert "markham" in gw._build_search_query(convo, "check weather again").lower()
+
+    btc_convo = [
+        {"role": "user", "content": "what is cost of bitcoin"},
+        {"role": "assistant", "content": "Around $54,000."},
+        {"role": "user", "content": "check price do a search"},
+    ]
+    q_btc = gw._build_search_query(btc_convo, "check price do a search").lower()
+    assert "bitcoin" in q_btc
+
+    q_ottawa = gw._build_search_query(
+        [{"role": "user", "content": "what is high and low in ottawa"}],
+        "what is high and low in ottawa",
+    ).lower()
+    assert "ottawa" in q_ottawa and "weather" in q_ottawa
+
+
+def test_augment_with_web_tries_multiple_urls_and_logs_summary_line(gw, monkeypatch, capsys):
+    monkeypatch.setattr(gw, "get_web_mode", lambda: "normal")
+    monkeypatch.setattr(
+        gw,
+        "web_search",
+        lambda q, n=5: {
+            "ok": True,
+            "backend": "searxng",
+            "results": [
+                {"title": "Blocked First", "url": "https://first.example/a", "snippet": "Bitcoin price live"},
+                {"title": "Working Second", "url": "https://second.example/b", "snippet": "BTC USD $54,495"},
+            ],
+            "errors": [],
+            "web_mode": "normal",
+            "reason": "",
+            "message": "",
+            "ms": 42,
+        },
+    )
+    fetched: list[str] = []
+
+    def fake_fetch(url: str) -> str:
+        fetched.append(url)
+        return "Live BTC price $54,495.20 USD" if "second.example" in url else ""
+
+    monkeypatch.setattr(gw, "fetch_url", fake_fetch)
+
+    out, meta = gw.augment_with_web([{"role": "user", "content": "What is the price of Bitcoin today?"}], force=False)
+    assert meta["used"] is True
+    assert meta["fetch"] == "ok"
+    assert fetched == ["https://first.example/a", "https://second.example/b"]
+    assert "Live BTC price $54,495.20 USD" in out[-1]["content"]
+    err = capsys.readouterr().err
+    assert "summary query=" in err
+    assert "engine=searxng" in err
+    assert "results=2" in err
+    assert "fetch=ok" in err
+    assert "ms=" in err
+
+
+def test_prepare_chat_messages_adds_no_tools_and_web_failed_notes(gw):
+    # Phone StickApp often sends no system message.
+    msgs = [{"role": "user", "content": "what is high and low in ottawa"}]
+    out_ok = gw._prepare_chat_messages(msgs, {"used": False})
+    assert out_ok[0]["role"] == "system"
+    assert "NO callable tools" in out_ok[0]["content"]
+    assert "web search failed" not in out_ok[0]["content"]
+
+    out_fail = gw._prepare_chat_messages(msgs, {"used": False, "unavailable": True})
+    assert out_fail[0]["role"] == "system"
+    assert "NO callable tools" in out_fail[0]["content"]
+    assert "web search failed" in out_fail[0]["content"].lower()
+
+
+def test_tool_call_detection_strip_stream_filter_and_retry(gw, monkeypatch):
+    raw = (
+        "Let me search specifically for today's temperature forecast in Ottawa.\n\n"
+        '<tool_call>\n{"name": "search", "arguments": {"q": "Ottawa weather today high low"}}\n</tool_call>'
+    )
+    tc = gw._should_retry_tool_call(raw)
+    assert tc is not None
+    assert tc["name"] == "search"
+    assert tc["query"] == "Ottawa weather today high low"
+    assert "<tool_call" not in gw._strip_tool_calls(raw)
+
+    # Stream filter suppresses split <tool_call>...</tool_call> across token boundaries.
+    flt = gw._ToolCallStreamFilter()
+    chunks = ["Hello ", "<to", "ol_call>", '{"name":"search"}', "</tool_", "call>", " world!"]
+    emitted = "".join(flt.feed(c) for c in chunks) + flt.flush()
+    assert emitted == "Hello  world!"
+
+    # One-shot retry runs augment_with_web with extracted query and injects results.
+    monkeypatch.setattr(
+        gw,
+        "augment_with_web",
+        lambda msgs, force=False: (
+            [{"role": "user", "content": "Live web results:\n1. Ottawa Weather — High 11C / Low 2C"}],
+            {"used": True, "results": [{"title": "Ottawa Weather", "url": "https://weather.gc.ca/ottawa"}], "backend": "searxng"},
+        ),
+    )
+    retry_up, retry_web = gw._build_tool_call_retry(
+        {"model": "stickllm", "messages": [{"role": "user", "content": "what is high and low in ottawa"}]},
+        tc,
+        allow_web=True,
+    )
+    assert retry_web["used"] is True
+    assert "High 11C / Low 2C" in retry_up["messages"][-1]["content"]
+    assert "Do NOT output <tool_call>" in retry_up["messages"][-1]["content"]
+
+
+def test_agent_entrypoint_disables_seznam_yahoo_and_enables_safesearch():
+    src = ENTRYPOINT.read_text(encoding="utf-8")
+    assert "safe_search:" in src
+    assert "- name: seznam" in src
+    idx_sez = src.index("- name: seznam")
+    assert "disabled: true" in src[idx_sez:idx_sez + 60]
+    idx_yah = src.index("- name: yahoo")
+    assert "disabled: true" in src[idx_yah:idx_yah + 60]
+
+
+def test_ui_shows_titles_urls_and_web_failure_notice_and_overlay_matches():
+    ui_txt = UI_APP.read_text(encoding="utf-8")
+    ov_txt = OVERLAY_UI_APP.read_text(encoding="utf-8")
+    assert ui_txt == ov_txt
+    assert "Web search failed / no results" in ui_txt
+    assert "m.webNotice" in ui_txt
+    assert "item?.title" in ui_txt

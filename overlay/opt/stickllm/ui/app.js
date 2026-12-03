@@ -1665,8 +1665,15 @@ function md(t) {
 }
 function msgHtml(m, i) {
   const src = m.src?.length
-    ? `<details class="sources"><summary>${m.src.length} web source${m.src.length > 1 ? "s" : ""}</summary>${m.src.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>`).join("")}</details>`
-    : "";
+    ? `<details class="sources"><summary>${m.src.length} web source${m.src.length > 1 ? "s" : ""}</summary>${m.src.map((item) => {
+        const u = typeof item === "string" ? item : (item?.url || "");
+        const title = typeof item === "string" ? "" : String(item?.title || "").trim();
+        const label = title ? `${title} — ${u}` : u;
+        return u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(label)}</a>` : "";
+      }).join("")}</details>`
+    : m.webNotice
+      ? `<div class="attWarn webNotice">${esc(m.webNotice)}</div>`
+      : "";
   const cls = m.r === "system" ? "system" : m.r;
   const av = m.r === "ai" ? "S" : m.r === "system" ? "!" : "";
   const pics = (m.imgs || []).map((u) => `<img class="msgImg" alt="" src="${esc(u)}">`).join("");
@@ -3044,10 +3051,18 @@ async function runSend(gen, abort, prev) {
     }
     const wallMs = performance.now() - t0;
     const webInfo = acc.web;
-    if (webInfo?.unavailable) toast("Web lookup is unavailable right now, so I answered without it.");
+    let webNotice = "";
+    if (webInfo?.unavailable) {
+      webNotice = webInfo.message
+        ? `Web search failed / no results: ${webInfo.message}`
+        : "Web search failed / no results — answered without live web data.";
+      toast("Web lookup is unavailable right now, so I answered without it.");
+    }
     let src = [];
     if (webInfo?.used && webInfo.results?.length) {
-      src = webInfo.results.slice(0, 3).map((x) => x.url).filter(Boolean);
+      src = webInfo.results.slice(0, 5)
+        .filter((x) => x && x.url)
+        .map((x) => ({ title: String(x.title || "").trim(), url: String(x.url) }));
     }
     const perfData = acc.usage ? { usage: acc.usage } : {};
     if (!reply) {
@@ -3055,6 +3070,7 @@ async function runSend(gen, abort, prev) {
       pend.r = "system";
       pend.t = BUDGET_NOTE;
       if (src.length) pend.src = src;
+      if (webNotice) pend.webNotice = webNotice;
       updatePerfStrip(perfFromChatResponse(perfData, wallMs, ""));
       return;
     }
@@ -3066,7 +3082,7 @@ async function runSend(gen, abort, prev) {
       }
     }
     messages.push({ role: "assistant", content: reply });
-    pend.pending = false; pend.thinking = false; pend.t = reply; if (acc.think) pend.think = acc.think; if (src.length) pend.src = src;
+    pend.pending = false; pend.thinking = false; pend.t = reply; if (acc.think) pend.think = acc.think; if (src.length) pend.src = src; if (webNotice) pend.webNotice = webNotice;
     updatePerfStrip(perfFromChatResponse(perfData, wallMs, reply));
     if (sessionMode === "vault" && state.vaultOpen) saveCurrentChat(true).catch(() => {});
   } catch (e) {

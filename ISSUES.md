@@ -16,6 +16,32 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-154 — Direct Chat web search returned Czech/adult junk (`seznam` + `safe_search: 0`), lacked observability, and allowed raw `<tool_call>` stops
+
+| | |
+|---|---|
+| **ID** | ISS-154 (short id **WS2**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Direct Chat (kiosk + StickApp, SearXNG config) |
+| **Severity** | HIGH (junk/adult search results, silent `<tool_call>` stops, low user confidence in web search) |
+| **Status** | Open — In tree → bake v0.8.13 |
+| **Summary** | Live kiosk vault chats and probes showed three compounding web-search defects: (1) `stickllm-agent-entrypoint` enabled `seznam` (Czech engine) with `safe_search: 0` while disabling google/ddg/brave/startpage, causing SearXNG to return Czech weather/spam (`slunecno.cz`, `meteobox.cz`, `price-check.cz`) and adult (`xnxx.com`) hits that bypassed Bing fallback and got fetched by `fetch_url(hits[0]["url"])`; (2) queries like `"what is high and low in ottawa"` missed `needs_web()`, and with no no-tools instruction in the system prompt Qwen emitted raw `<tool_call>{"name":"search",...}</tool_call>` and stopped; (3) the UI sources chip showed bare URLs without titles, gave no inline failure notice when search failed, and the gateway journal lacked a single per-search summary line. |
+| **Fix** | (1) `stickllm-agent-entrypoint`: idempotently disable `seznam` and `yahoo`, set `safe_search: 1`, keep `bing` + `wikipedia`. (2) `stickllm-gateway`: pass `engines=bing,wikipedia`, `safesearch=1`, `language=en` to SearXNG and `adlt=strict` to Bing; filter out `seznam`, adult/spam domains, off-language ccTLDs, and non-Latin spam for English queries in all backends AND inside `fetch_url()` before any HTTP request; raise `low_quality` so Bing fallback triggers if SearXNG returns only junk; try `fetch_url()` on up to top 3 hits; supplement weather queries with live Open-Meteo current+3-day high/low when snippets lack city temperatures; expand `needs_web()` + follow-up query cleanup (`_build_search_query`); log one structured summary line per search (`query`, `engine`, `results`, `domains`, `fetch=ok|fail|skip`, `ms`); always inject `DIRECT_CHAT_NO_TOOLS_NOTE` (and `DIRECT_CHAT_WEB_FAILED_NOTE` on failure) via `_prepare_chat_messages()`; wrap `augment_with_web()` non-fatally; intercept/suppress `<tool_call>` in both streaming (`_ToolCallStreamFilter`) and non-streaming paths with a one-shot search retry and clean strip. (3) `ui/app.js` (= overlay copy): render real `title — url` entries in `<details class="sources">` and show an inline `"Web search failed / no results"` notice when `webInfo?.unavailable`. |
+| **Tests** | `tests/test_iss154_direct_chat_web_quality.py` + `tests/test_iss150_direct_chat_web_search.py` + `tests/test_direct_chat_restore.py`. |
+
+### ISS-153 — StickLink `StickWS.req()` dropped live `sess.frame` messages during WSS resume-token rotation
+
+| | |
+|---|---|
+| **ID** | ISS-153 (short id **SL3**) |
+| **Date** | 2026-12-03 |
+| **Mode** | StickLink (`methodc_peer.py`) |
+| **Severity** | MED-HIGH (intermittent dropped phone frames / timeouts during resume-token rotation) |
+| **Status** | Open — In tree → bake v0.8.13 |
+| **Summary** | While `StickWS.req()` waited for a `resume.put` / control reply on the shared signalling WebSocket, interleaved `sess.frame` messages from an active phone session could be read and discarded instead of dispatched/buffered, causing intermittent client timeouts when token rotation overlapped a live request. |
+| **Fix** | `overlay/usr/local/lib/sticklink/methodc_peer.py`: route interleaved non-reply frames through the active reader / pending frame queue instead of discarding them, and fail fast when the WebSocket closes. |
+| **Tests** | `tests/test_stickws_no_drop.py`. |
+
 ### ISS-152 — StickLink mux logged nothing for forbidden or never-answered requests (Sun "http timeout" could not be traced)
 
 | | |
@@ -24,7 +50,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-03 |
 | **Mode** | StickLink (mux bridge, diagnostics) |
 | **Severity** | LOW (observability); found while tracing Sun readiness on the v0.8.13 lab stick |
-| **Status** | Open — In tree → bake v0.8.13 |
+| **Status** | Open — In tree + lab stick → bake v0.8.13 (lab stick `10.0.0.165` hotfixed 2026-12-03; verified with rolled-back StickApp; ISO bake on hold) |
 | **Summary** | On the lab stick Sun (Direct Chat) showed `http timeout /app/chat/status` and the input stayed blocked. The stick journal had no record of any `/api/chat/status` request, and `app_mux_bridge.py` answered a path outside `ALLOWED_PREFIXES` with an instant `403 forbidden path` **without logging it**, so "never arrived" and "refused" looked identical. The only per-request line was written after a successful upstream call. Deployed StickApp (`app.js` `stickapp-sun-direct.5`) calls `GET /api/chat/status` with a 12 s client timeout (`request("GET", "/api/chat/status")`); the stick code contains no `http timeout` text, so that error is StickApp's own timer. |
 | **Fix** | `AppMuxBridge._http_req` logs `http_req id=<24 chars> <METHOD> <path>` on arrival (query strings dropped), and `... -> 403 forbidden path (0ms)` for a refused path. The existing completion lines (`http ... -> <status> (<B>, up=<ms>ms)`, `http stream ... (<frames>, <ms>ms)`) now end with the same `id=`, and an upstream exception logs `-> 502 <ExceptionClass> (<ms>ms)`. No behaviour change; no path alias for `/app/chat/status` (StickApp does not send it, and `/app/*` is not a stick route). |
 | **Tests** | `tests/test_app_mux_trace_log.py` (arrival + forbidden + id on the reply, long ids truncated, query string never logged, no `/app/chat/status` alias). |
