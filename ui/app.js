@@ -7212,6 +7212,7 @@ function showPairQrPlaceholder(kind, title, sub) {
   if (!host) return;
   stopPairQrExpCountdown();
   pairQrLastUrl = "";
+  host.style.padding = "";
   const expired = kind === "expired";
   host.innerHTML =
     '<div class="pairQrPlaceholder' + (expired ? " expired" : "") + '" role="status">' +
@@ -7220,6 +7221,25 @@ function showPairQrPlaceholder(kind, title, sub) {
     (sub ? "<span>" + sub + "</span>" : "") +
     "</div>";
   if (urlEl) { urlEl.hidden = true; urlEl.textContent = ""; }
+}
+// ISS-151 / QR2: old phone cameras need whole-pixel modules, the spec's 4-module quiet
+// zone and the smallest symbol. Correction level L (the screen is clean), modules drawn at
+// an integer size, quiet zone as host padding.
+const PAIR_QR_MAX_PX = 260;
+const PAIR_QR_QUIET_MODULES = 4;
+function pairQrLayout(modules) {
+  const n = Math.max(1, Number(modules) || 0);
+  const cell = Math.max(3, Math.min(10, Math.floor(PAIR_QR_MAX_PX / n)));
+  return { cell, size: cell * n, quiet: cell * PAIR_QR_QUIET_MODULES };
+}
+function pairQrModuleCount(text) {
+  try {
+    const probe = new QRCode(document.createElement("div"), {
+      text, width: 128, height: 128, correctLevel: QRCode.CorrectLevel.L,
+    });
+    const n = probe && probe._oQRCode && probe._oQRCode.getModuleCount ? probe._oQRCode.getModuleCount() : 0;
+    return n > 0 ? n : 0;
+  } catch (_) { return 0; }
 }
 function paintSticklinkQr(url, meta) {
   const host = $("#pairQr");
@@ -7252,23 +7272,26 @@ function paintSticklinkQr(url, meta) {
   }
   host.innerHTML = "";
   try {
+    const modules = pairQrModuleCount(join);
+    const lay = modules ? pairQrLayout(modules) : { size: 200, quiet: 10 };
+    host.style.padding = lay.quiet + "px";
     new QRCode(host, {
       text: join,
-      width: 200,
-      height: 200,
+      width: lay.size,
+      height: lay.size,
       colorDark: "#000000",
       colorLight: "#ffffff",
-      correctLevel: QRCode.CorrectLevel.M,
+      correctLevel: QRCode.CorrectLevel.L,
     });
     // Library leaves a hidden canvas under the img; drop the canvas so CSS
     // cannot un-hide it and stack two QRs (looks like corrupt modules).
     host.querySelectorAll("canvas").forEach((el) => el.remove());
     const img = host.querySelector("img");
     if (img) {
-      img.width = 200;
-      img.height = 200;
-      img.style.width = "200px";
-      img.style.height = "200px";
+      img.width = lay.size;
+      img.height = lay.size;
+      img.style.width = lay.size + "px";
+      img.style.height = lay.size + "px";
       img.alt = "StickLink join QR";
     }
     pairQrLastUrl = join;

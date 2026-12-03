@@ -22,6 +22,7 @@ Environment=SL_WS=wss://link.stickllm.com/v1/ws
 # Public join host (CF static /browser/*). Env file can override.
 Environment=SL_JOIN_PUBLIC_BASE=https://link.stickllm.com
 Environment=SL_APP_JOIN_URL=https://stickllm.com/app/
+Environment=SL_JOIN_QR_FORMAT=fragment
 EnvironmentFile=-/etc/stickllm/methodc-peer.env
 EnvironmentFile=-/etc/stickllm/methodc-build.env
 # Call venv python directly (Debian venv is a symlink to system python; argv0 selects site-packages).

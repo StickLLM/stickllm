@@ -40,6 +40,12 @@ WS_URL = os.environ.get("SL_WS", "wss://link.stickllm.com/v1/ws")
 JOIN_PUBLIC_BASE = os.environ.get("SL_JOIN_PUBLIC_BASE", "").rstrip("/")
 # ISS-124: camera QR opens StickApp directly; relay/origin stays on JOIN_PUBLIC_BASE.
 APP_JOIN_URL = (os.environ.get("SL_APP_JOIN_URL") or "https://stickllm.com/app/").strip()
+# ISS-151 / QR2 kiosk QR format: fragment (default, `#sl1:…`), query (legacy long
+# `?ws=&qr=`) or short (`#p=<token>`, needs StickApp redeem + worker CORS; falls back to
+# fragment when the service refuses the offer).
+JOIN_QR_FORMAT = (os.environ.get("SL_JOIN_QR_FORMAT") or "fragment").strip().lower()
+if JOIN_QR_FORMAT not in ("fragment", "query", "short"):
+    JOIN_QR_FORMAT = "fragment"
 DEV_AUTH = os.environ.get("METHODC_DEV_AUTH", "0") == "1"
 SESSION_RETRY_SEC = int(os.environ.get("METHODC_RETRY_SEC", "5"))
 # Remint-only: cap sess.revoke / resume.clear waits before minting a new join.
@@ -480,14 +486,35 @@ class SessionModeWatcher:
         return events
 
 
-def kiosk_join_url(qr: str) -> str:
-    """URL encoded into the kiosk pairing QR (opens StickApp; payload intact)."""
+def kiosk_join_url_long(qr: str) -> str:
+    """Legacy long join URL (`?ws=…&qr=…`, percent-encoded). Every StickApp build parses it."""
     base = APP_JOIN_URL or "https://stickllm.com/app/"
     sep = "&" if "?" in base else "?"
     return (
         f"{base}{sep}ws={urllib.parse.quote(WS_URL, safe='')}"
         f"&qr={urllib.parse.quote(qr, safe='')}"
     )
+
+
+def kiosk_join_url(qr: str, fmt: str | None = None) -> str:
+    """URL encoded into the kiosk pairing QR (opens StickApp; payload intact).
+
+    ISS-151 / QR2: default `fragment` is `<app>#sl1:M=…&K=…&P=…&E=…`: no `ws=` (StickApp
+    defaults to the production relay), no percent-encoding, and the secret stays out of the
+    request line sent to the web host. `query` keeps the legacy long form. `short` is minted
+    by `offer_short_join`; here it degrades to `fragment`.
+    """
+    fmt = (fmt or JOIN_QR_FORMAT or "fragment").strip().lower()
+    base = APP_JOIN_URL or "https://stickllm.com/app/"
+    if fmt == "query" or "#" in base or WS_URL != "wss://link.stickllm.com/v1/ws":
+        return kiosk_join_url_long(qr)
+    return f"{base}#{qr}"
+
+
+def short_join_url(token: str) -> str:
+    """`<app>#p=<token>`: the ~50 char QR payload for the sealed short-link path."""
+    base = (APP_JOIN_URL or "https://stickllm.com/app/").split("#", 1)[0]
+    return f"{base}#p={token}"
 
 
 class UpdateStatusWatcher:
@@ -969,11 +996,13 @@ def clear_remint_req() -> None:
             remint_req.unlink()
 
 
-def publish_join(qr: str, join_url: str, mbx_b: str, home: str, exp_abs: int) -> None:
+def publish_join(qr: str, join_url: str, mbx_b: str, home: str, exp_abs: int, *, url_long: str = "") -> None:
     RUN.mkdir(parents=True, exist_ok=True)
     doc = {
         "qr": qr,
         "url": join_url,
+        "url_long": url_long or kiosk_join_url_long(qr),
+        "qr_format": "short" if "#p=" in join_url else ("fragment" if "#sl1:" in join_url else "query"),
         "mbx": mbx_b,
         "home": home,
         "exp": exp_abs,
@@ -1546,6 +1575,31 @@ class StickWS:
             return m
 
 
+async def offer_short_join(sw, *, mbx: bytes, stick_pub: bytes, invite: bytes, exp_abs: int) -> str | None:
+    """ISS-151 / QR2: park the sealed sl1 payload on the signalling service, return `#p=` URL.
+
+    Reuses `resume.put` (token -> https join string, 10 min) with a derived lookup id and a
+    sealed blob, so the service never holds M/K/P/E in clear. Returns None on any failure
+    and the caller keeps the `#sl1:` QR, so a refused offer never leaves a dead QR.
+    """
+    try:
+        token = pair_qr.short_token_new()
+        tid, _ = pair_qr.short_derive(token)
+        sealed = pair_qr.short_seal(
+            token, mailbox_id=mbx, stick_static_pub=stick_pub, invite_secret=invite, exp=exp_abs
+        )
+        base = (APP_JOIN_URL or "https://stickllm.com/app/").split("#", 1)[0]
+        join = f"{base}#{pair_qr.SHORT_SEALED_PREFIX}{sealed}"
+        await sw.req({"t": "resume.put", "id": 17, "token": tid, "join": join}, "ok")
+    except RateLimited:
+        raise
+    except Exception as e:  # noqa: BLE001
+        log(f"short join offer failed ({type(e).__name__}); keeping #sl1 QR")
+        return None
+    log("short join offered (QR carries #p= token only)")
+    return short_join_url(token)
+
+
 async def run_one_session(a0_https: str) -> None:
     from aiortc import RTCPeerConnection, RTCSessionDescription
 
@@ -1637,6 +1691,12 @@ async def run_one_session(a0_https: str) -> None:
         boot = pair_qr.boot_psk(invite, th)
 
         join_url = kiosk_join_url(qr)
+        if JOIN_QR_FORMAT == "short" and not resume_mint:
+            short_url = await offer_short_join(
+                sw, mbx=mbx, stick_pub=stick_pub, invite=invite, exp_abs=exp_abs
+            )
+            if short_url:
+                join_url = short_url
         legacy_join_url = (
             f"{JOIN_PUBLIC_BASE}/browser/agent_join.html"
             f"?ws={urllib.parse.quote(WS_URL, safe='')}"

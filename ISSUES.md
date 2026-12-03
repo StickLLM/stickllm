@@ -16,6 +16,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-151 — Kiosk pairing QR too dense for older phone cameras (shorten the join link)
+
+| | |
+|---|---|
+| **ID** | ISS-151 (short id **QR2**) |
+| **Date** | 2026-12-03 |
+| **Mode** | StickLink (kiosk QR, StickApp) |
+| **Severity** | MED (older phones cannot pair by camera) |
+| **Status** | Open — In tree → bake v0.8.13 (stick side: `fragment` default + integer-cell/quiet-zone/ECC L render, sealed `short` mode off by default). Worker CORS + StickApp `#p=` redeem still to ship before `short` can be enabled |
+| **Summary** | Nink: older phone cameras can't read the QR in detail. The kiosk QR encoded a 215-char URL (`?ws=<pct-encoded wss>&qr=<pct-encoded sl1>`) at ECC M: 61 modules drawn in 200 px (3.28 px/module, fractional) with about a 3-module margin. |
+| **Fix** | (1) `methodc_peer.kiosk_join_url` now emits `https://stickllm.com/app/#sl1:M=…&K=…&P=…&E=…` (153 chars; no `ws=`, no percent-encoding; the deployed StickApp already parses it). `SL_JOIN_QR_FORMAT=query` keeps the legacy long URL; the join document also carries `url_long` + `qr_format`. (2) Kiosk `paintSticklinkQr`: ECC L, whole-pixel modules (`pairQrLayout`), 4-module quiet zone: 49 modules at 5 px with a 20 px margin (was 61 at 3.28 px). (3) Opt-in `SL_JOIN_QR_FORMAT=short`: QR carries only `https://stickllm.com/app/#p=<22-char token>` (50 chars, 29 modules at 8 px); the stick parks a sealed (ChaCha20-Poly1305, key/id derived from the token) copy of the sl1 payload with the existing `resume.put`, so the worker never sees `P`; on any failure the stick keeps the `#sl1:` QR. Spec + exact worker/StickApp deliverables + rollout order: [docs/sticklink/SHORT-JOIN-LINK.md](docs/sticklink/SHORT-JOIN-LINK.md); test vector `vectors/short-join-v1.json`. |
+| **Not done (other repos)** | Worker: CORS + OPTIONS on `GET /v1/resume`. StickApp: parse `#p=`, redeem, decrypt, rebuild `sl1:`, cache bump. Do not enable `short` on shipped sticks until both are live. |
+| **Tests** | `tests/test_iss151_short_qr_link.py`, `tests/short_qr_layout.test.js` (real qrcode lib + `pairQrLayout`), `tests/test_iss124_pairing_qr_app_url.py` (legacy long form). |
+
 ### ISS-150 — Direct Chat web search returned "no results" (DuckDuckGo bot challenge) and trashed the prompt; Web defaulted to forced-On
 
 | | |

@@ -343,3 +343,17 @@ Emitted when stick update status changes on `/run/stickllm/update-status.json`:
 Any `POST` / `PUT` / `PATCH` / `DELETE` to `/api/update/*` (including `/api/update/status`, `/api/update/check`, `/api/update/install`, `/api/update/cancel`, `/api/update/reboot`, `/api/update/rollback`) over StickLink is blocked by the mux with:
 
 - **HTTP `403`**: `{"ok": false, "error": "update_write_blocked", "code": "update_write_blocked", "message": "Stick updates are read-only over StickLink."}`
+
+---
+
+## 5. Join QR Formats (kiosk -> StickApp)
+
+The kiosk shows one QR, a URL that opens StickApp (`https://stickllm.com/app/`). The drawn URL is `url` in `GET /api/pair/sticklink-join`; the on-stick join document (`/run/stickllm/sticklink-join.json`) additionally carries `url_long` (legacy long form) and `qr_format` (`short` | `fragment` | `query`). StickApp must accept all three; sticks differ by version and `SL_JOIN_QR_FORMAT`.
+
+| `qr_format` | URL | Notes |
+|---|---|---|
+| `query` | `https://stickllm.com/app/?ws=<pct wss relay>&qr=<pct sl1:…>` | Pre-v0.8.13 sticks. `ws` carries the relay. |
+| `fragment` | `https://stickllm.com/app/#sl1:M=<16 hex>&K=<b64u 32>&P=<b64u 32>&E=<unix s>` | v0.8.13 default. Relay is the production `wss://link.stickllm.com/v1/ws`. A stick with a different relay keeps `query`. |
+| `short` | `https://stickllm.com/app/#p=<22 b64u>` | Opt-in. StickApp redeems the token at `GET https://link.stickllm.com/v1/resume?t=<id>` and opens the sealed blob. Not enabled until StickApp and the worker support it. |
+
+Discrimination: after the app strips `#`, `p=` means short token, `sl1:` inline payload; otherwise parse the query (`qr=`). Full short-link protocol, deliverables and rollout order: [sticklink/SHORT-JOIN-LINK.md](sticklink/SHORT-JOIN-LINK.md).
