@@ -1049,7 +1049,12 @@ def chmod_overlay_exec(overlay: Path) -> int:
     fixed = 0
     if not overlay.is_dir():
         return 0
-    for dirpath, _dirnames, filenames in os.walk(overlay):
+    for dirpath, dirnames, filenames in os.walk(overlay):
+        # Seed layer diffs are RO bind-mounts: chmod always fails with EROFS.
+        dirnames[:] = [
+            d for d in dirnames
+            if not (d == "diff" and os.path.ismount(os.path.join(dirpath, d)))
+        ]
         for name in filenames:
             path = Path(dirpath) / name
             try:
@@ -1061,6 +1066,34 @@ def chmod_overlay_exec(overlay: Path) -> int:
             except OSError:
                 continue
     return fixed
+
+
+def seed_binds_attached(root: Path, seed: Path | None = None) -> int:
+    """Layer count when every seed layer diff is already bind-mounted under root.
+
+    0 unless *all* diffs are mounted: a partial attach must run the full path.
+    """
+    seed_overlay = (seed or SEED_DIR) / "overlay2"
+    if not seed_overlay.is_dir():
+        return 0
+    mounted = {
+        parts[1]
+        for parts in (ln.split() for ln in _read_mounts().splitlines())
+        if len(parts) >= 2
+    }
+    if not mounted:
+        return 0
+    total = 0
+    try:
+        for ent in seed_overlay.iterdir():
+            if ent.name == "l" or not (ent / "diff").is_dir():
+                continue
+            total += 1
+            if (root / "overlay2" / ent.name / "diff").as_posix() not in mounted:
+                return 0
+    except OSError:
+        return 0
+    return total
 
 
 def ensure_seeded(root: Path | None = None) -> dict:
@@ -1092,6 +1125,12 @@ def ensure_seeded(root: Path | None = None) -> dict:
         return out
     if not seed_matches_pin():
         out["error"] = "seed_pin_mismatch"
+        return out
+    # ExecCondition (image-ready) and ExecStart both seed; the second pass must
+    # not re-walk every layer when all diffs are already bound.
+    attached = seed_binds_attached(root)
+    if attached and (root / "image").is_dir():
+        out.update(ok=True, skipped=True, already_attached=True, mounted=True, mounts=attached)
         return out
     # Seed has no +x: RO binds would make every container exit 126. Prefer chmod
     # on the seed (writable overlays); if still broken, materialize onto the
@@ -1200,7 +1239,7 @@ def ensure_seeded(root: Path | None = None) -> dict:
         out["ok"] = (root / "image").is_dir()
         out["mounted"] = mounts > 0
         out["mounts"] = mounts
-        if out["ok"] and overlay_dst.is_dir():
+        if out["ok"] and overlay_dst.is_dir() and mounts == 0:
             try:
                 fixed = chmod_overlay_exec(overlay_dst)
                 if fixed:

@@ -190,3 +190,116 @@ class TestUnlockAfterStartLimit:
         assert "systemctl start stickllm-agent.service" not in body
         helper = _start_agent_unit_src()
         assert helper.index("reset-failed") < helper.index("systemctl start")
+
+
+class TestSystemdUnits:
+    LIMIT_KEYS = ("StartLimitIntervalSec", "StartLimitBurst", "StartLimitInterval")
+
+    @staticmethod
+    def _sections(path: Path) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        cur = ""
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line[0] in "#;":
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                cur = line[1:-1]
+                out.setdefault(cur, [])
+            else:
+                out.setdefault(cur, []).append(line)
+        return out
+
+    def test_no_unit_has_start_limits_outside_unit_section(self):
+        """systemd ignores them in [Service] ("Unknown key"), so units never give up."""
+        bad = []
+        for path in sorted(UNIT_DIR.rglob("*")):
+            if not path.is_file() or path.suffix not in {".service", ".conf", ".socket", ".timer"}:
+                continue
+            for sec, lines in self._sections(path).items():
+                if sec == "Unit":
+                    continue
+                for line in lines:
+                    if line.split("=", 1)[0] in self.LIMIT_KEYS:
+                        bad.append(f"{path.relative_to(ROOT)} [{sec}] {line}")
+        assert not bad, bad
+
+    def test_agent_unit_ordered_after_usb_claim(self):
+        unit = self._sections(UNIT_DIR / "stickllm-agent.service")["Unit"]
+        after = [ln for ln in unit if ln.startswith("After=")]
+        assert any("stickllm-usb.service" in ln for ln in after)
+
+    def test_exp_engine_does_not_respawn_without_a_model(self):
+        sec = self._sections(UNIT_DIR / "stickllm-exp-engine.service")
+        svc = "\n".join(sec["Service"])
+        assert "RestartPreventExitStatus=78" in svc
+        assert "SuccessExitStatus=78" in svc
+        serve = (ROOT / "overlay/usr/local/bin/stickllm-experimental-serve").read_text(encoding="utf-8")
+        assert "EX_NO_MODEL = 78" in serve
+
+    def test_exp_engine_serve_exits_78_without_a_model(self, monkeypatch):
+        serve = ROOT / "overlay/usr/local/bin/stickllm-experimental-serve"
+        loader = importlib.machinery.SourceFileLoader("stickllm_exp_serve_v0812", str(serve))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        monkeypatch.setattr(mod, "_load", lambda: object())
+        monkeypatch.setattr(mod, "_plan", lambda m: {"ok": False, "no_model": True, "error": "none"})
+        assert mod.main([]) == 78
+        monkeypatch.setattr(mod, "_plan", lambda m: {"ok": False, "error": "boom"})
+        assert mod.main([]) == 1
+
+
+class TestSeedPerformance:
+    def _seed(self, tmp_path: Path):
+        seed = tmp_path / "seed"
+        (seed / "image").mkdir(parents=True)
+        for n in ("aaa", "bbb"):
+            (seed / "overlay2" / n / "diff").mkdir(parents=True)
+            (seed / "overlay2" / n / "link").write_text("x", encoding="utf-8")
+        (seed / "overlay2" / "l").mkdir()
+        (seed / "stickllm-docker.json").write_text(
+            json.dumps({"format": 1, "config_digest": "sha256:a", "amd64_digest": "sha256:b"}),
+            encoding="utf-8",
+        )
+        return seed
+
+    def test_second_ensure_seeded_is_a_fast_noop_when_binds_exist(self, tmp_path, monkeypatch):
+        a = _load("stickllm_agent_v0812_seed")
+        seed = self._seed(tmp_path)
+        root = tmp_path / "docker"
+        (root / "image").mkdir(parents=True)
+        monkeypatch.setattr(a, "SEED_DIR", seed)
+        monkeypatch.setattr(a, "seed_ready", lambda: True)
+        monkeypatch.setattr(a, "seed_matches_pin", lambda: True)
+        mounts = "".join(f"x {(root / 'overlay2' / n / 'diff').as_posix()} ext4 ro 0 0\n" for n in ("aaa", "bbb"))
+        _mounts(tmp_path, monkeypatch, mounts)
+        monkeypatch.setattr(a, "seed_layers_executable", lambda *x, **k: pytest.fail("re-walked layers"))
+        monkeypatch.setattr(a, "_bind_ro", lambda *x: pytest.fail("rebound"))
+        res = a.ensure_seeded(root)
+        assert res["ok"] and res["already_attached"] and res["mounts"] == 2
+
+    def test_partial_attach_is_not_a_noop(self, tmp_path, monkeypatch):
+        a = _load("stickllm_agent_v0812_seed2")
+        seed = self._seed(tmp_path)
+        root = tmp_path / "docker"
+        monkeypatch.setattr(a, "SEED_DIR", seed)
+        mounts = f"x {(root / 'overlay2' / 'aaa' / 'diff').as_posix()} ext4 ro 0 0\n"
+        _mounts(tmp_path, monkeypatch, mounts)
+        assert a.seed_binds_attached(root) == 0
+
+    def test_chmod_skipped_when_layers_are_ro_binds(self, tmp_path, monkeypatch):
+        a = _load("stickllm_agent_v0812_seed3")
+        seed = self._seed(tmp_path)
+        root = tmp_path / "docker"
+        monkeypatch.setattr(a, "SEED_DIR", seed)
+        monkeypatch.setattr(a, "seed_ready", lambda: True)
+        monkeypatch.setattr(a, "seed_matches_pin", lambda: True)
+        monkeypatch.setattr(a, "seed_layers_executable", lambda *x, **k: True)
+        monkeypatch.setattr(a, "_bind_ro", lambda src, dst: dst.mkdir(parents=True, exist_ok=True))
+        _mounts(tmp_path, monkeypatch, "")
+        calls = []
+        monkeypatch.setattr(a, "chmod_overlay_exec", lambda p: calls.append(p) or 0)
+        res = a.ensure_seeded(root)
+        assert res["ok"] and res["mounted"]
+        assert calls == []
