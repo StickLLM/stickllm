@@ -1016,6 +1016,22 @@ cmd_stop() {
   fi
 }
 
+# Vault unlock must start A0 regardless of earlier unit state: a boot that ran
+# while the vault was locked can leave the unit failed / start-limit-hit, and
+# `systemctl start` is refused until reset-failed. Bounded retry, never a loop.
+start_agent_unit() {
+  local attempt
+  for attempt in 1 2 3; do
+    systemctl reset-failed stickllm-agent.service 2>/dev/null || true
+    if systemctl start stickllm-agent.service; then
+      return 0
+    fi
+    echo "stickllm-agent: systemctl start failed (attempt ${attempt}/3)" >&2
+    sleep 2
+  done
+  return 1
+}
+
 cmd_start() {
   if ! "$PYBIN" "$LIB" docker-may-start; then
     refuse_no_drive
@@ -1029,8 +1045,8 @@ cmd_start() {
     exit 0
   fi
   if use_systemd; then
-    systemctl start stickllm-agent.service
-    exit 0
+    start_agent_unit
+    exit $?
   fi
   cmd_run
 }

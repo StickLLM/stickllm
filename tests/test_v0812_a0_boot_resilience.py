@@ -89,3 +89,104 @@ class TestLockedVaultPrepare:
         _mounts(tmp_path, monkeypatch, f"/dev/mapper/v {agent.VAULT_MNT} ext4 rw 0 0\n")
         res = agent.sync_model(wait=0)
         assert res == {"ok": False, "error": "settings partition is not mounted"}
+
+
+def _bash() -> str | None:
+    for cand in (
+        shutil.which("bash"),
+        r"C:\Program Files\Git\bin\bash.exe",
+        "/bin/bash",
+    ):
+        if not cand or not Path(cand).exists():
+            continue
+        try:
+            r = subprocess.run([cand, "-c", "echo ok"], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0 and r.stdout.strip() == "ok":
+            return cand
+    return None
+
+
+def _start_agent_unit_src() -> str:
+    sh = AGENT_SH.read_text(encoding="utf-8")
+    m = re.search(r"^start_agent_unit\(\) \{\n.*?^\}\n", sh, re.S | re.M)
+    assert m, "start_agent_unit() missing from stickllm-agent"
+    return m.group(0)
+
+
+FAKE_SYSTEMD = r"""
+# Models systemd's start-limit: `start` is refused until `reset-failed`.
+FAILS_LEFT=$(cat fails_left 2>/dev/null || echo 0)
+sleep() { :; }
+systemctl() {
+  case "$1" in
+    reset-failed) rm -f limit_hit; echo reset >>calls ;;
+    start)
+      echo start >>calls
+      if [[ -f limit_hit ]]; then
+        echo "Failed to start: Start request repeated too quickly." >&2
+        return 1
+      fi
+      FAILS_LEFT=$(cat fails_left 2>/dev/null || echo 0)
+      if (( FAILS_LEFT > 0 )); then
+        echo $((FAILS_LEFT - 1)) >fails_left
+        return 1
+      fi
+      touch started
+      ;;
+  esac
+}
+"""
+
+
+def _run_unlock(tmp_path: Path, *, limit_hit: bool, fails: int = 0):
+    bash = _bash()
+    if bash is None:
+        pytest.skip("no usable bash")
+    if limit_hit:
+        (tmp_path / "limit_hit").write_text("1")
+    (tmp_path / "fails_left").write_text(str(fails))
+    script = "set -euo pipefail\n" + FAKE_SYSTEMD + _start_agent_unit_src() + "\nstart_agent_unit\n"
+    (tmp_path / "t.sh").write_text(script, encoding="utf-8", newline="\n")
+    return subprocess.run([bash, "t.sh"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+
+
+class TestUnlockAfterStartLimit:
+    def test_locked_boot_prepares_then_unlock_after_start_limit_starts_a0(
+        self, agent, tmp_path, monkeypatch
+    ):
+        """Whole story: crash-free locked boot, 60s+ later the unit sits in
+        start-limit-hit, vault unlock still brings A0 up."""
+        _mounts(tmp_path, monkeypatch, "")
+        for _ in range(6):
+            agent.prepare_portable()
+        r = _run_unlock(tmp_path, limit_hit=True)
+        assert r.returncode == 0, r.stderr
+        assert (tmp_path / "started").is_file()
+        assert (tmp_path / "calls").read_text().split()[:2] == ["reset", "start"]
+
+    def test_unlock_start_does_not_depend_on_unit_state(self, tmp_path):
+        r = _run_unlock(tmp_path, limit_hit=False)
+        assert r.returncode == 0, r.stderr
+        assert (tmp_path / "started").is_file()
+
+    def test_unlock_start_retries_a_transient_failure(self, tmp_path):
+        r = _run_unlock(tmp_path, limit_hit=True, fails=2)
+        assert r.returncode == 0, r.stderr
+        assert (tmp_path / "started").is_file()
+        assert (tmp_path / "calls").read_text().split().count("reset") == 3
+
+    def test_unlock_start_is_bounded(self, tmp_path):
+        r = _run_unlock(tmp_path, limit_hit=True, fails=99)
+        assert r.returncode == 1
+        assert not (tmp_path / "started").exists()
+        assert (tmp_path / "calls").read_text().split().count("start") == 3
+
+    def test_cmd_start_uses_reset_failed_helper(self):
+        sh = AGENT_SH.read_text(encoding="utf-8")
+        body = sh[sh.index("cmd_start() {"): sh.index("cmd_sync_model() {")]
+        assert "start_agent_unit" in body
+        assert "systemctl start stickllm-agent.service" not in body
+        helper = _start_agent_unit_src()
+        assert helper.index("reset-failed") < helper.index("systemctl start")
