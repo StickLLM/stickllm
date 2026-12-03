@@ -11812,7 +11812,10 @@ def vault_action(cmd: str, params: dict) -> dict:
             pass
         # 0.5.6: Office alone can take ~60-150s to flush and stop (TimeoutStopSec=150),
         # then Agent Zero, add-ons and dockerd stop; 120s killed the lock midway.
-        r = sh([script, "lock"], timeout=360)
+        lock_cmd = [script, "lock"]
+        if params.get("keep_dockerd"):
+            lock_cmd.append("--keep-dockerd")
+        r = sh(lock_cmd, timeout=360)
         return merge_vault_run(r)
     if cmd in ("destroy", "erase-setup"):
         # destroy: Settings → Delete vault (DELETE_VAULT + passcode).

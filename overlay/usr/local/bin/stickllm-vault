@@ -2173,7 +2173,10 @@ stop_vault_addons() {
   if [[ -x /usr/local/bin/stickllm-agent ]]; then
     /usr/local/bin/stickllm-agent stop >/run/stickllm/agent-stop.log 2>&1 || true
   fi
-  if [[ -x /usr/local/bin/stickllm-dockerd ]]; then
+  # Vault -> Ephemeral switch (lock --keep-dockerd): the gateway starts A0
+  # again right after the lock, so skip the explicit halt (cmd_lock halts and
+  # retries only if the umount turns out busy).
+  if [[ "${KEEP_DOCKERD:-0}" != 1 && -x /usr/local/bin/stickllm-dockerd ]]; then
     /usr/local/bin/stickllm-dockerd halt >/run/stickllm/dockerd-halt.log 2>&1 || true
   fi
 }
@@ -3182,6 +3185,10 @@ cmd_unlock() {
 
 cmd_lock() {
   need_root
+  KEEP_DOCKERD=0
+  if [[ "${1:-}" == "--keep-dockerd" ]]; then
+    KEEP_DOCKERD=1
+  fi
   mkdir -p /run/stickllm
   # Block kiosk downloads first, so none starts into the unmounted path.
   download_policy locked
@@ -3199,6 +3206,14 @@ cmd_lock() {
   if is_mounted; then
     sync || true
     if ! umount "$MNT_POINT"; then
+      if [[ "$KEEP_DOCKERD" == 1 ]]; then
+        # dockerd was kept warm and may still hold the vault: halt it, retry once.
+        /usr/local/bin/stickllm-dockerd halt >/run/stickllm/dockerd-halt.log 2>&1 || true
+        sleep 1
+      fi
+      is_mounted && ! umount "$MNT_POINT"
+    fi
+    if is_mounted; then
       # Put everything back the way it was: gateway view and add-ons.
       refresh_gateway_vault_view
       json_state unlocked "lock failed: vault busy"

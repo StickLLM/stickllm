@@ -2811,12 +2811,30 @@ def _allowed_mode_transitions(mode: str, vault_open: bool) -> list[str]:
     return out
 
 
+def _restart_agent_unit(*, try_only: bool) -> bool:
+    """Non-blocking (re)start of stickllm-agent.service; True when systemd took it.
+
+    try_only=False is for after a vault lock stopped A0: try-restart would be a
+    no-op on the now inactive unit, so reset-failed + restart instead.
+    """
+    try:
+        if not try_only:
+            subprocess.run(["systemctl", "reset-failed", "stickllm-agent.service"],
+                           capture_output=True, timeout=10, check=False)
+        verb = "try-restart" if try_only else "restart"
+        r = subprocess.run(["systemctl", verb, "--no-block", "stickllm-agent.service"],
+                           capture_output=True, timeout=15, check=False)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _lock_vault_for_ephemeral() -> dict:
     """Ephemeral means no open vault: ask the control daemon to lock it."""
     if not vault_unlocked():
         return {"ok": True, "locked": False}
     try:
-        res = control_call("vault_lock", {}, timeout=90)
+        res = control_call("vault_lock", {"keep_dockerd": True}, timeout=90)
     except Exception as exc:
         return {"ok": False, "error": f"vault_lock failed: {exc.__class__.__name__}"}
     return {"ok": bool(res.get("ok")), "locked": bool(res.get("ok")), "error": str(res.get("error") or "")}
@@ -2847,12 +2865,15 @@ def set_session_mode(
         doc["cloud_allowed"] = prev == "public"
         doc["provider"] = _session_cloud_provider(prev == "public")
         if mode == "ephemeral" and lock_vault:
+            was_up = _agent_http_ready(5099)
             lk = _lock_vault_for_ephemeral()
             doc["vault_lock"] = lk
             if lk.get("locked"):
                 _invalidate_attachments("vault_locked")
                 doc["vault_locked_event"] = True
                 doc["clear_private_state"] = True
+                if was_up:
+                    _restart_agent_unit(try_only=False)
         vault_open = vault_unlocked()
         doc["vault_unlocked"] = vault_open
         doc["allowed_transitions"] = _allowed_mode_transitions(prev, vault_open)
@@ -2923,16 +2944,9 @@ def set_session_mode(
         os.chmod(SESSION_MODE_PATH, 0o644)
     except Exception:
         pass
-    if _agent_port_open(5099):
-        try:
-            subprocess.Popen(
-                ["systemctl", "try-restart", "--no-block", "stickllm-agent.service"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            doc["agent_chats_remount"] = True
-        except OSError:
-            pass
+    agent_was_up = _agent_http_ready(5099)
+    if agent_was_up and mode != "ephemeral":
+        doc["agent_chats_remount"] = _restart_agent_unit(try_only=True)
     # Desktop Browser only — so next open matches Incognito (ephemeral) vs normal (vault).
     try:
         subprocess.run(
@@ -2966,11 +2980,17 @@ def set_session_mode(
     doc["cloud_allowed"] = doc["mode"] == "public"
     doc["provider"] = _session_cloud_provider(doc["cloud_allowed"])
     if mode == "ephemeral":
+        # Serialized: the vault lock (it stops the vault-bound A0 and unmounts)
+        # finishes first; only then does A0 come back, on the ephemeral profile.
+        # A try-restart before the lock raced it: the new A0 re-took the vault
+        # or the umount failed busy.
         doc["vault_lock"] = _lock_vault_for_ephemeral()
         if isinstance(doc["vault_lock"], dict) and doc["vault_lock"].get("locked"):
             doc["vault_locked_event"] = True
             doc["vault_locked_at"] = int(time.time())
             doc["clear_private_state"] = True
+        if agent_was_up:
+            doc["agent_chats_remount"] = _restart_agent_unit(try_only=False)
     doc["vault_unlocked"] = vault_unlocked()
     doc["allowed_transitions"] = _allowed_mode_transitions(doc["mode"], doc["vault_unlocked"])
     doc["can_request_vault_unlock"] = not doc["vault_unlocked"]
@@ -3500,13 +3520,9 @@ def set_chat_store(store: str, sync: bool) -> dict:
         except OSError as e:
             res["sync_error"] = e.__class__.__name__
     # Agent Zero binds the active store's agent-zero folder at start: rebind.
-    if _agent_port_open(5099):
-        try:
-            subprocess.Popen(["systemctl", "try-restart", "--no-block", "stickllm-agent.service"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if _agent_http_ready(5099):
+        if _restart_agent_unit(try_only=True):
             res["agent_restart"] = True
-        except OSError:
-            pass
     res.update({k: v for k, v in chat_store_info().items() if k not in ("ok",)})
     return res
 
@@ -3657,7 +3673,7 @@ def a0_speech(kind: str, value: str) -> dict | None:
 
     Returns None to mean "use the built-in engine" (A0 off, plugin disabled,
     model not downloaded, or any error)."""
-    if not _agent_port_open(5099):
+    if not _agent_http_ready(5099):
         return None
     try:
         client = a0client()
@@ -4328,7 +4344,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not isinstance(req, dict):
             self._json(400, {"ok": False, "error": "bad_json"})
             return
-        if not _agent_port_open(5099):
+        if not _agent_http_ready(5099):
             # stop while A0 is already down is success (vault lock / clear UI).
             if action == "stop":
                 self._json(200, {"ok": True, "stopped": False, "message": "already stopped"})
