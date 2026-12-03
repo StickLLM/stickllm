@@ -1,7 +1,6 @@
-# v0.8.13 — NEXT (not shipped)
+# v0.8.13 — SUPERSEDED by [NEXT-0.8.14.md](NEXT-0.8.14.md) (not shipped)
 
-Post-v0.8.11 work, retargeted from [NEXT-0.8.12.md](NEXT-0.8.12.md) by Nink's decision: **v0.8.13** is the next version
-to ship and must include the Agent Zero start fixes and the Strata flat-tarball fix. Nothing here is in any ISO yet.
+Lab ISO `StickLLM-v0.8.13.iso` (built from `07a80dc`, SHA-256 `89695700fbe913a869fcf8ed4ac2ee7083d83b3d355b3a192a0089e723e33f70`) hit ISS-155…ISS-158 on first lab hardware boot (`ISS-157 / NM3` release-blocking A0 container `veth*` hijack by NetworkManager). Retargeted to **v0.8.14** ([NEXT-0.8.14.md](NEXT-0.8.14.md)) so the rebuilt ISO cannot be confused with `v0.8.13`. Do not overwrite `StickLLM-v0.8.13.iso`.
 
 ## Truth (read this first)
 

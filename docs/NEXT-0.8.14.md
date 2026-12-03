@@ -1,0 +1,55 @@
+# v0.8.14 — NEXT (not shipped)
+
+Retargeted from [NEXT-0.8.13.md](NEXT-0.8.13.md) after lab hardware boot of `StickLLM-v0.8.13.iso` (`07a80dc`, SHA-256 `89695700…`) surfaced **ISS-155 … ISS-158** (including release-blocking **ISS-157 / NM3** where NetworkManager detached Agent Zero's Docker `veth*` from `stickllm-a0`). Using a fresh version number (`v0.8.14`) guarantees the rebuilt ISO cannot be confused with `v0.8.13`.
+
+## Truth (read this first)
+
+| Where | Notes |
+|-------|-------|
+| **`StickLLM-v0.8.11.iso`** | SHIPPED (N). Does **not** contain anything below. |
+| **`StickLLM-v0.8.13.iso`** | Lab ISO only (`07a80dc`, SHA-256 `89695700fbe913a869fcf8ed4ac2ee7083d83b3d355b3a192a0089e723e33f70`). Superseded by `v0.8.14`; do not overwrite. |
+| **Branch `cursor/v0.8.12-integration`** | Holds every row below as local commits through the `v0.8.14` version bump (all carried `v0.8.13` fixes plus `ISS-155`…`ISS-158`). Not pushed, not tagged. |
+| **Lab ISO (`StickLLM-v0.8.14.iso`)** | Building now in `C:\Users\peter\stickllm-v0812-build-wt\out\v0.8.14\StickLLM-v0.8.14.iso`. **Not shipped.** |
+| **This file** | Must-bake list for **v0.8.14** |
+
+## Release blockers (must pass hardware verification before shipping)
+
+1. **Agent Zero container network drop / dead input (`ISS-157 / NM3`).** NetworkManager must leave `veth*` / `stickllm-a0` / `docker*` unmanaged and `stickllm-bootstatus` must restrict Ethernet auto-connect to physical NICs (`/sys/class/net/<dev>/device`). Confirm A0 accepts typing & replies, and `bridge link show` / `nmcli device status` show no `veth*` hijack.
+2. **Offline A0 `numpy` preservation (`ISS-158 / A0N1`).** `stickllm-agent-entrypoint` downloads replacement `numpy` wheel before uninstalling existing `numpy`.
+3. **Vault Wi-Fi persistence across reflashes (`ISS-155 / WF1`).** Saved Wi-Fi in vault restores automatically on vault unlock and connects.
+4. **Agent Zero locked-vault boot + late unlock (`ISS-136`, `ISS-139`…`ISS-145`; `BT1`, `BT4`…`BT10`)** and **Vault → Ephemeral switch (`BT7`)**.
+5. **Strata flat-tarball loading (`ISS-146 / ST2`).** Strata v0.2.24+ / engine 0.1.72 loads via Set default.
+
+## Must bake — new in v0.8.14 (post-`07a80dc`)
+
+| # | Item | Status | Notes |
+|---|------|--------|-------|
+| **NM3** | **RELEASE-BLOCKING.** NetworkManager no longer hijacks Docker `veth*` with `stickllm-ethernet` (which detached `veth*` from `stickllm-a0` and broke Agent Zero `:5099` with `503` / dead input) (ISS-157) | In tree → bake v0.8.14 | `overlay/etc/NetworkManager/conf.d/stickllm-no-block.conf` (`unmanaged-devices`) + `overlay/usr/local/bin/stickllm-bootstatus` (`is_physical_eth()`). Test: `tests/test_vault_wifi_restore.py`. |
+| **A0N1** | Offline A0 startup downloads replacement `numpy` wheel before uninstalling existing `numpy` (ISS-158) | In tree → bake v0.8.14 | Prevents offline `stickllm-agent-entrypoint` from stripping `numpy` out of `/opt/venv-a0`. Test: `tests/test_vault_wifi_restore.py`. |
+| **WF1** | Persist Wi-Fi `.nmconnection` in encrypted vault + auto-restore on vault unlock across USB reflashes (ISS-155) | In tree → bake v0.8.14 | `stickllm-wifi-apply` mirrors to `$VAULT/settings/network/`; `stickllm-vault` `sync_vault_wifi()` restores to NM + `STICKLLM-DATA/network/` and connects `stickllm-wifi` on unlock (or backs up a pre-unlock live profile). Test: `tests/test_vault_wifi_restore.py`. |
+| **A0E1** | `stickllm-agent-entrypoint` SearXNG engine patch uses `"$A0_PY" ... \|\| true` instead of bare `python3` under `set -eu` (ISS-156) | In tree → bake v0.8.14 | Test: `tests/test_vault_wifi_restore.py`. |
+
+## Must bake — carried over from v0.8.13 (unshipped)
+
+All items from [NEXT-0.8.13.md](NEXT-0.8.13.md) are included in `v0.8.14`:
+- **BT1–BT10** (`ISS-136`…`ISS-145`): Agent Zero locked-vault boot / late unlock / Vault→Ephemeral / HTTP readiness / sentinel chmod
+- **ST2** (`ISS-146`): Strata flat-tarball loading
+- **VF1** (`ISS-147`): Setup Wizard finds existing vault (`best`/`candidates`)
+- **MR1** (`ISS-148`): Models list auto-refresh after unlock / mount / SSD select
+- **JK1** (`ISS-149`): Create join key retry on Wi-Fi-only boot
+- **WS1 / WS2** (`ISS-150`, `ISS-154`): Direct Chat web search (SearXNG/Bing/DDG Lite/Open-Meteo, apostrophe cleanup, SSE `chat_meta`, `<tool_call>` guard)
+- **QR2 / MX1 / SL3** (`ISS-151`, `ISS-152`, `ISS-153`): Shorter `#sl1:` QR, mux tracing, `StickWS.req()` frame preservation
+- **MP1 / KY1 / KY2 / VM1 / DC1 / SM5 / AT1 / UP1** (`ISS-127`…`ISS-134`): Mode popup, central API key store, vault move, Direct Chat contract, structured attachments, read-only update stub
+- **EN1** (`ISS-135`, internal operator gate — kept out of customer-facing notes)
+
+## Hardware retest checklist for v0.8.14
+
+1. **A0 accepts typing & replies** (kiosk Agent Zero window responds to input + Enter; no `503 agent_not_running`).
+2. **Wi-Fi restores automatically after vault unlock** (using the profile saved in `$VAULT/settings/network/stickllm-wifi.nmconnection`).
+3. **Model loads** (`Qwen2.5-7B Instruct Q4_K_M` or chosen vault model loads cleanly to `Running`).
+4. **No `veth*` drop** (`nmcli device status` lists `veth*` / `stickllm-a0` as `unmanaged`, `bridge link show` keeps the container `veth` attached to `stickllm-a0`).
+5. Use the **F10 SSH password** from this boot if SSH inspection is needed.
+
+## Product rules
+
+**Agreed fixes** → ISSUES + this file + CHANGELOG Unreleased same turn — `.cursor/rules/record-agreed-fixes.mdc`.
