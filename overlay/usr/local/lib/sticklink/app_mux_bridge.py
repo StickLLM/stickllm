@@ -358,8 +358,10 @@ class AppMuxBridge:
         rid = str(msg.get("id") or "")
         method = str(msg.get("method") or "GET").upper()
         path = normalize_path(str(msg.get("path") or "/"))
+        p_only = path.split("?", 1)[0]
+        self.log(f"http_req id={rid[:24]} {method} {p_only}")
         if not path_allowed(path, method=method):
-            p_only = path.split("?", 1)[0]
+            self.log(f"http_req id={rid[:24]} {method} {p_only} -> 403 forbidden path (0ms)")
             if p_only.startswith("/api/update"):
                 err_body = json.dumps(
                     {
@@ -685,7 +687,7 @@ class AppMuxBridge:
                     }
                 )
             ms = int((time.perf_counter() - t_up) * 1000)
-            self.log(f"http stream {mode} {method} {path} -> {status} ({seq} frames, {ms}ms)")
+            self.log(f"http stream {mode} {method} {path} -> {status} ({seq} frames, {ms}ms) id={rid[:24]}")
         except asyncio.CancelledError:
             stop_ev.set()
             if stream_resp is not None:
@@ -801,6 +803,10 @@ class AppMuxBridge:
             try:
                 res = await asyncio.to_thread(self.http.request, method, path, hdrs, body)
             except Exception as e:
+                self.log(
+                    f"http {method} {path} -> 502 {e.__class__.__name__} "
+                    f"({int((time.perf_counter() - t_up) * 1000)}ms) id={rid[:24]}"
+                )
                 self.send_pt(
                     {
                         "t": "http_res",
@@ -899,12 +905,12 @@ class AppMuxBridge:
                     headers["x-sticklink-plain-len"] = str(plain_len)
                     self.log(
                         f"http {method} {path} -> {res['status']} "
-                        f"({plain_len} B → gz {len(gz)} B, up={upstream_ms}ms)"
+                        f"({plain_len} B → gz {len(gz)} B, up={upstream_ms}ms) id={rid[:24]}"
                     )
                     await self._send_http_res(rid, int(res["status"]), headers, gz)
                     return
             headers["x-sticklink-compress"] = "none"
-            self.log(f"http {method} {path} -> {res['status']} ({plain_len} B, up={upstream_ms}ms)")
+            self.log(f"http {method} {path} -> {res['status']} ({plain_len} B, up={upstream_ms}ms) id={rid[:24]}")
             await self._send_http_res(rid, int(res["status"]), headers, raw)
 
     async def _send_http_res(self, rid: str, status: int, headers: dict, raw: bytes) -> None:

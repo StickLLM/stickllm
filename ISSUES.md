@@ -16,6 +16,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-152 — StickLink mux logged nothing for forbidden or never-answered requests (Sun "http timeout" could not be traced)
+
+| | |
+|---|---|
+| **ID** | ISS-152 (short id **MX1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | StickLink (mux bridge, diagnostics) |
+| **Severity** | LOW (observability); found while tracing Sun readiness on the v0.8.13 lab stick |
+| **Status** | Open — In tree → bake v0.8.13 |
+| **Summary** | On the lab stick Sun (Direct Chat) showed `http timeout /app/chat/status` and the input stayed blocked. The stick journal had no record of any `/api/chat/status` request, and `app_mux_bridge.py` answered a path outside `ALLOWED_PREFIXES` with an instant `403 forbidden path` **without logging it**, so "never arrived" and "refused" looked identical. The only per-request line was written after a successful upstream call. Deployed StickApp (`app.js` `stickapp-sun-direct.5`) calls `GET /api/chat/status` with a 12 s client timeout (`request("GET", "/api/chat/status")`); the stick code contains no `http timeout` text, so that error is StickApp's own timer. |
+| **Fix** | `AppMuxBridge._http_req` logs `http_req id=<24 chars> <METHOD> <path>` on arrival (query strings dropped), and `... -> 403 forbidden path (0ms)` for a refused path. The existing completion lines (`http ... -> <status> (<B>, up=<ms>ms)`, `http stream ... (<frames>, <ms>ms)`) now end with the same `id=`, and an upstream exception logs `-> 502 <ExceptionClass> (<ms>ms)`. No behaviour change; no path alias for `/app/chat/status` (StickApp does not send it, and `/app/*` is not a stick route). |
+| **Tests** | `tests/test_app_mux_trace_log.py` (arrival + forbidden + id on the reply, long ids truncated, query string never logged, no `/app/chat/status` alias). |
+
 ### ISS-151 — Kiosk pairing QR too dense for older phone cameras (shorten the join link)
 
 | | |
