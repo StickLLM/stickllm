@@ -14,6 +14,7 @@ API keys, vault passcodes, or chat text.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -3642,8 +3643,6 @@ def ensure_open_app_plugin(root: Path | None = None) -> None:
 
     The assembled dir (ADDON/plugins) is mounted read-only at /a0/usr/plugins.
     """
-    if not vault_mounted():
-        return
     if root is None:
         root = PLUGINS_RO / "stickllm_apps"
     egress_scan = ""
@@ -3710,38 +3709,36 @@ def ensure_apps_instructions() -> None:
     /git/agent-zero/usr/skills (A0's files.get_abs_path base). A baked copy
     ships in the ISO so the skill exists before the first agent start.
     """
-    if vault_mounted():
-        prompt_dir = ADDON / "state" / "agents" / "agent0" / "prompts"
-        prompt_dir.mkdir(parents=True, exist_ok=True)
-        prompt_path = prompt_dir / "agent.system.main.specifics.md"
-        text = apps_prompt_text()
-        current = ""
-        if prompt_path.is_file():
-            current = prompt_path.read_text(encoding="utf-8", errors="replace")
-        if current != text:
-            prompt_path.write_text(text, encoding="utf-8")
-    if settings_mounted():
-        skill_dir = PORTABLE / "skills" / "stickllm-apps"
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        skill_path = skill_dir / "SKILL.md"
-        text = apps_skill_text()
-        current = ""
-        if skill_path.is_file():
-            current = skill_path.read_text(encoding="utf-8", errors="replace")
-        if current != text:
-            skill_path.write_text(text, encoding="utf-8")
-            try:
-                os.chmod(skill_path, 0o644)
-            except OSError:
-                pass
-        elif not skill_path.is_file() and BAKED_APPS_SKILL.is_file():
-            skill_path.write_text(
-                BAKED_APPS_SKILL.read_text(encoding="utf-8"), encoding="utf-8"
-            )
-            try:
-                os.chmod(skill_path, 0o644)
-            except OSError:
-                pass
+    prompt_dir = addon_root() / "state" / "agents" / "agent0" / "prompts"
+    prompt_dir.mkdir(parents=True, exist_ok=True)
+    prompt_path = prompt_dir / "agent.system.main.specifics.md"
+    text = apps_prompt_text()
+    current = ""
+    if prompt_path.is_file():
+        current = prompt_path.read_text(encoding="utf-8", errors="replace")
+    if current != text:
+        prompt_path.write_text(text, encoding="utf-8")
+    skill_dir = portable_root() / "skills" / "stickllm-apps"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    skill_path = skill_dir / "SKILL.md"
+    text = apps_skill_text()
+    current = ""
+    if skill_path.is_file():
+        current = skill_path.read_text(encoding="utf-8", errors="replace")
+    if current != text:
+        skill_path.write_text(text, encoding="utf-8")
+        try:
+            os.chmod(skill_path, 0o644)
+        except OSError:
+            pass
+    elif not skill_path.is_file() and BAKED_APPS_SKILL.is_file():
+        skill_path.write_text(
+            BAKED_APPS_SKILL.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        try:
+            os.chmod(skill_path, 0o644)
+        except OSError:
+            pass
     # The stickllm_apps plugin is written by assemble_plugins (read-only dir).
 
 
@@ -3823,8 +3820,7 @@ def open_app_token_file() -> Path:
     raw = os.environ.get("STICKLLM_OPEN_APP_TOKEN_FILE", "").strip()
     if raw:
         return Path(raw)
-    settings = Path(os.environ.get("STICKLLM_SETTINGS_MNT", str(SETTINGS_MNT)))
-    return settings / "agent-zero" / "open-app.token"
+    return portable_root() / "open-app.token"
 
 
 def ensure_open_app_token(path: Path | None = None) -> Path:
@@ -4993,7 +4989,7 @@ def embedding_cache_root() -> Path:
     override = os.environ.get("STICKLLM_EMBED_CACHE", "").strip()
     if override:
         return Path(override)
-    return ADDON / "state" / ".cache" / "sentence-transformers"
+    return addon_root() / "state" / ".cache" / "sentence-transformers"
 
 
 def embedding_cached(root: Path | None = None) -> bool:
@@ -5037,7 +5033,7 @@ def seed_embedding(root: Path | None = None, hf_home: Path | None = None,
     rev = str(doc["revision"])
     folder = "models--" + MINILM_REPO.replace("/", "--")
     targets = [root or embedding_cache_root()]
-    hub = (hf_home or (ADDON / "state" / ".cache" / "huggingface")) / "hub"
+    hub = (hf_home or (addon_root() / "state" / ".cache" / "huggingface")) / "hub"
     targets.append(hub)
     ok = False
     for base in targets:
@@ -5664,9 +5660,7 @@ def sanitize_model_config() -> list[str]:
     Only data files may live there. A plugin.yaml there would replace the
     built-in plugin's code, so anything else goes to quarantine."""
     moved: list[str] = []
-    if not settings_mounted():
-        return moved
-    root = PORTABLE / "model-config"
+    root = portable_root() / "model-config"
     if not root.is_dir():
         return moved
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -5772,11 +5766,33 @@ def _carry_user_plugins(stage: Path) -> list[str]:
     return kept
 
 
+@contextlib.contextmanager
+def _addon_scope():
+    """Point the vault add-on paths at the ephemeral tree while the vault is locked."""
+    global ADDON, PLUGINS_RO, PLUGIN_DATA, QUARANTINE, EMPTY_RO
+    root = addon_root()
+    if root == ADDON:
+        yield root
+        return
+    ensure_ephemeral_addon_tree(root)
+    saved = (ADDON, PLUGINS_RO, PLUGIN_DATA, QUARANTINE, EMPTY_RO)
+    ADDON = root
+    PLUGINS_RO, PLUGIN_DATA = root / "plugins", root / "plugin-data"
+    QUARANTINE, EMPTY_RO = root / "quarantine", root / "empty-ro"
+    try:
+        yield root
+    finally:
+        ADDON, PLUGINS_RO, PLUGIN_DATA, QUARANTINE, EMPTY_RO = saved
+
+
 def assemble_plugins() -> Path:
     """Rebuild ADDON/plugins (mounted at /a0/usr/plugins; read-write since
     v0.5.9 when PLUGINS_UNLOCKED, read-only before)."""
-    if not vault_mounted():
-        raise SystemExit("vault locked")
+    with _addon_scope():
+        return _assemble_plugins_scoped()
+
+
+def _assemble_plugins_scoped() -> Path:
     ADDON.mkdir(parents=True, exist_ok=True)
     migrate_user_plugins()
     sanitize_model_config()
