@@ -146,7 +146,8 @@ A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portab
 | **Status** | Open — Agreed → implement. Blocks beta. |
 | **Summary** | First-boot registration is gated by a single shared static token embedded in the image. |
 | **Fix** | Replace it with per-stick owner-approved enrollment before beta: a single-use code, a new enroll endpoint, a rate limit and removal of the old endpoint, a token-free build, dev/lab switches off, and the production pairing path replacing `pair_qr_lab`. Detailed plan is only in the private operator note (not in this repository). Short id **EN1**. |
-| **Tests** | Not landed. |
+| **Status check 2026-12-03** | Commit `8c300ea` (this issue's record + `.gitignore` for `sticklink-factory.env` / `sticklink-secrets/`) is already an ancestor of `cursor/v0.8.12-integration`; it is **record only**, no enrollment code exists in this repo or in `stickllm-sticklink-private` (worker still has only the shared-token `/v1/lab/device-provision`). Current stick behaviour is unchanged: `stickllm-sticklink-ensure-identity` needs `STICKLINK_LAB_PROVISION_TOKEN` (baked into `/etc/stickllm/sticklink-factory.env`, 0600, in the v0.8.11 and v0.8.12 ISOs). A build without the token fails closed (ensure-identity exits 1 every 15 s per ISS-149, no identity, no pairing) and the kiosk would then show the ISS-149 "connect to the internet" message, which would be misleading; EN1 must add a distinct "needs enrollment" status. Open decisions for Nink and the stick/worker work split are in the EN1 row of `docs/NEXT-0.8.13.md`. Status stays **Agreed → implement**. |
+| **Tests** | Not landed. Related existing tests: `tests/test_sticklink_identity_retry.py` (ISS-149 retry) pass. |
 
 ### ISS-134 — Read-only `/api/update/status` contract stub for StickApp
 | | |

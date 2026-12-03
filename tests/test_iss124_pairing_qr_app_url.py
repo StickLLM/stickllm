@@ -14,7 +14,7 @@ LIB = ROOT / "overlay" / "usr" / "local" / "lib"
 PEER = LIB / "sticklink" / "methodc_peer.py"
 STICKAPP_PARSE = Path(r"C:\Users\peter\stickapp\app\js\join-parse.js")
 
-QR = "sl1:M=" + "0123456789abcdef" + "&K=" + "A" * 43 + "&P=" + "B" * 43 + "&E=1796200000"
+QR = "sl1:M=" + "0123456789abcdef" + "&K=" + "A" * 43 + "&P=" + "B" * 43 + "&E=4102444800"
 
 
 def _kiosk_join_url(qr: str, app: str = "https://stickllm.com/app/", ws: str = "wss://link.stickllm.com/v1/ws") -> str:
