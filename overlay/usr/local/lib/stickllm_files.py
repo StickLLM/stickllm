@@ -18,16 +18,37 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import secrets
 import shutil
+import threading
+import time
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
 HOME_ROOT = Path(os.environ.get("STICKLLM_HOME", "/home/stickllm"))
 VAULT_MNT = Path(os.environ.get("STICKLLM_VAULT_MNT", "/var/lib/stickllm/vault"))
+EPHEMERAL_A0_WORK = Path(os.environ.get("STICKLLM_A0_EPHEMERAL", "/run/stickllm/a0-ephemeral")) / "work"
 HOST_MNT = Path(os.environ.get("STICKLLM_HOST_MNT", "/mnt/stickllm-host"))
 MODELS_FILE = Path(os.environ.get("STICKLLM_MODELS_DIR_FILE", "/run/stickllm/models-dir.json"))
 MOUNTS_FILE = Path(os.environ.get("STICKLLM_MOUNTS_FILE", "/proc/mounts"))
 MAX_BYTES = 32 * 1024 * 1024
 TEXT_MAX = 1024 * 1024
+
+# Allowlisted file types for structured A0/chat attachments (never HTML/JS/SVG/scripts).
+ATTACHMENT_ALLOWLIST: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".pdf": "application/pdf",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".csv": "text/csv; charset=utf-8",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".txt": "text/plain; charset=utf-8",
+}
 
 # Notepad may save only under these ids. The SSD apps folder is for the
 # file manager and the media player, not for notepad's save button.
@@ -509,3 +530,376 @@ def grant_vault_to_user(user: str = "stickllm") -> dict:
             except OSError:
                 continue
     return {"ok": True, "changed": True, "paths": changed}
+
+
+# ---------------------------------------------------------------------------
+# Structured Attachments + Byte-Range Helpers (StickApp / Direct Chat-free A0)
+# ---------------------------------------------------------------------------
+
+_RANGE_RE = re.compile(r"^\s*bytes=(\d*)-(\d*)\s*$", re.IGNORECASE)
+_FILE_TOKEN_RE = re.compile(
+    r"(?:(?:/a0/(?:usr/)?(?:workdir|work_dir)|vault/Documents|Documents)/)?[A-Za-z0-9._/-]+\.(?:png|jpe?g|pdf|pptx|xlsx|csv|docx|txt|webp|gif)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_http_range(header: str | None, total_size: int) -> tuple[int, int] | None:
+    """Parse single HTTP Range header into inclusive ``(start, end)``.
+
+    Returns ``None`` when no Range header was sent.
+    Raises ``FilesError(..., 416)`` if invalid or out of bounds.
+    """
+    if not header or not str(header).strip():
+        return None
+    raw = str(header).strip()
+    if "," in raw:
+        raise FilesError("range_not_satisfiable", "Multiple byte ranges are not supported.", 416)
+    m = _RANGE_RE.match(raw)
+    if not m:
+        raise FilesError("range_not_satisfiable", "Invalid byte range.", 416)
+    s_raw, e_raw = m.group(1), m.group(2)
+    if total_size <= 0:
+        raise FilesError("range_not_satisfiable", "Requested byte range is out of bounds.", 416)
+    if not s_raw and not e_raw:
+        raise FilesError("range_not_satisfiable", "Invalid byte range.", 416)
+    if not s_raw:
+        suffix = int(e_raw)
+        if suffix <= 0:
+            raise FilesError("range_not_satisfiable", "Requested byte range is out of bounds.", 416)
+        start = max(0, total_size - suffix)
+        end = total_size - 1
+        return start, end
+    start = int(s_raw)
+    if start >= total_size:
+        raise FilesError("range_not_satisfiable", "Requested byte range is out of bounds.", 416)
+    end = int(e_raw) if e_raw else (total_size - 1)
+    if end < start:
+        raise FilesError("range_not_satisfiable", "Requested byte range is out of bounds.", 416)
+    end = min(end, total_size - 1)
+    return start, end
+
+
+def attachment_type_info(path_or_name: str | Path) -> tuple[str, str]:
+    """Return ``(mime_type, ext_without_dot)`` for an allowlisted file type."""
+    suffix = Path(str(path_or_name)).suffix.lower()
+    mime = ATTACHMENT_ALLOWLIST.get(suffix)
+    if not mime:
+        raise FilesError("unsupported_file_type", "That file type is not allowlisted for attachment transfer.", 403)
+    return mime, suffix.lstrip(".")
+
+
+def a0_attachment_roots(
+    *,
+    mode: str,
+    vault_open: bool,
+    mounts_text: str | None = None,
+    ephemeral_work: Path | None = None,
+    vault_mnt: Path | None = None,
+) -> list[tuple[str, Path, bool]]:
+    """Return active safe ``(root_kind, root_path, vault_required)`` tuples for A0 files."""
+    roots: list[tuple[str, Path, bool]] = []
+    vmnt = vault_mnt if vault_mnt is not None else VAULT_MNT
+    m = str(mode or "ephemeral").strip().lower()
+    if m == "vault" and vault_open and (mounts_text is None or vault_is_open(mounts_text) or vmnt.is_dir()):
+        if vmnt.is_dir() and not vmnt.is_symlink():
+            a0w = vmnt / "addons" / "agent-zero" / "work"
+            if a0w.is_dir() and not a0w.is_symlink():
+                roots.append(("a0work", a0w, True))
+            vdocs = vmnt / "Documents"
+            if vdocs.is_dir() and not vdocs.is_symlink():
+                roots.append(("vault_docs", vdocs, True))
+            roots.append(("vault", vmnt, True))
+        return roots
+    eph = ephemeral_work if ephemeral_work is not None else EPHEMERAL_A0_WORK
+    if eph.is_dir() and not eph.is_symlink():
+        roots.append(("ephemeral_a0work", eph, False))
+    return roots
+
+
+class AttachmentRegistry:
+    """In-memory + revocable registry mapping opaque ``file_id`` to safe files."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._epoch = 1
+        self._entries: dict[str, dict] = {}
+        self._by_key: dict[tuple[str, str, int], str] = {}
+
+    @property
+    def epoch(self) -> int:
+        with self._lock:
+            return self._epoch
+
+    def invalidate_all(self, reason: str = "mode_changed") -> int:
+        with self._lock:
+            self._epoch += 1
+            for entry in self._entries.values():
+                if not entry.get("revoked"):
+                    entry["revoked"] = True
+                    entry["revoked_reason"] = str(reason or "mode_changed")
+            self._by_key.clear()
+            return self._epoch
+
+    def register(
+        self,
+        *,
+        root_kind: str,
+        root_path: Path,
+        rel_path: str,
+        mode: str,
+        vault_required: bool,
+        display_name: str | None = None,
+        context_id: str = "",
+    ) -> dict:
+        target = resolve_inside(root_path, rel_path)
+        if target.is_symlink() or not target.is_file():
+            raise FilesError("not_found", "Attachment file is missing.", 404)
+        size = int(target.stat().st_size)
+        if size > MAX_BYTES:
+            raise FilesError("too_large", "Attachment exceeds the 32 MB limit.", 413)
+        mime, ext = attachment_type_info(target)
+        norm_rel = str(target.relative_to(root_path.resolve())).replace("\\", "/")
+        name = (display_name or target.name).strip() or target.name
+        m = str(mode or "ephemeral").strip().lower()
+        with self._lock:
+            key = (str(target.resolve()), m, self._epoch)
+            existing_id = self._by_key.get(key)
+            if existing_id and existing_id in self._entries and not self._entries[existing_id].get("revoked"):
+                entry = self._entries[existing_id]
+                entry["size"] = size
+                return self._format_meta(entry)
+            file_id = "att_" + secrets.token_hex(12)
+            entry = {
+                "file_id": file_id,
+                "root_kind": root_kind,
+                "root_path": root_path,
+                "rel_path": norm_rel,
+                "display_name": name,
+                "mime_type": mime,
+                "ext": ext,
+                "size": size,
+                "mode": m,
+                "vault_required": bool(vault_required),
+                "epoch": self._epoch,
+                "context_id": str(context_id or ""),
+                "created_at": int(time.time()),
+                "revoked": False,
+                "revoked_reason": "",
+            }
+            self._entries[file_id] = entry
+            self._by_key[key] = file_id
+            return self._format_meta(entry)
+
+    @staticmethod
+    def _format_meta(entry: dict) -> dict:
+        fid = entry["file_id"]
+        mime = entry["mime_type"]
+        ext = entry["ext"]
+        return {
+            "file_id": fid,
+            "display_name": entry["display_name"],
+            "mime_type": mime,
+            "ext": ext,
+            "file_type": {"mime": mime, "ext": ext},
+            "size": int(entry["size"]),
+            "mode": entry["mode"],
+            "accept_ranges": True,
+            "url": f"/api/files/attachments/{fid}/content",
+            "meta_url": f"/api/files/attachments/{fid}",
+        }
+
+    def resolve_open(
+        self,
+        file_id: str,
+        *,
+        current_mode: str,
+        vault_open: bool,
+        mounts_text: str | None = None,
+    ) -> tuple[Path, dict]:
+        fid = str(file_id or "").strip()
+        if not fid:
+            raise FilesError("not_found", "Unknown attachment.", 404)
+        with self._lock:
+            entry = self._entries.get(fid)
+            cur_epoch = self._epoch
+            entry_copy = dict(entry) if entry else None
+        if not entry_copy:
+            raise FilesError("not_found", "Attachment was not found.", 404)
+        if entry_copy.get("vault_required") and not vault_open:
+            raise FilesError("vault_locked", "Vault is locked.", 423)
+        if entry_copy.get("revoked") or entry_copy.get("epoch") != cur_epoch:
+            reason = entry_copy.get("revoked_reason") or "mode_changed"
+            raise FilesError("access_revoked", f"Attachment access expired ({reason}).", 403)
+        if entry_copy.get("mode") != str(current_mode or "").strip().lower():
+            raise FilesError("access_revoked", "Attachment access expired after mode change.", 403)
+        if entry_copy.get("vault_required") and mounts_text is not None and not vault_is_open(mounts_text):
+            raise FilesError("vault_locked", "Vault is locked.", 423)
+        root_path: Path = entry_copy["root_path"]
+        if not root_path.is_dir() or root_path.is_symlink():
+            raise FilesError("not_found", "Attachment folder is unavailable.", 404)
+        target = resolve_inside(root_path, entry_copy["rel_path"])
+        if target.is_symlink() or not target.is_file():
+            raise FilesError("not_found", "Attachment file is missing.", 404)
+        mime, ext = attachment_type_info(target)
+        size = int(target.stat().st_size)
+        if size > MAX_BYTES:
+            raise FilesError("too_large", "Attachment exceeds the 32 MB limit.", 413)
+        entry_copy["size"] = size
+        entry_copy["mime_type"] = mime
+        entry_copy["ext"] = ext
+        return target, self._format_meta(entry_copy)
+
+
+def _extract_candidate_refs(text: str) -> list[tuple[str | None, str]]:
+    """Extract ``(explicit_root_hint, relative_path)`` candidates from A0 text."""
+    out: list[tuple[str | None, str]] = []
+    if not text:
+        return out
+    for m in re.finditer(r"/api/files/read\?([^\s\"')>]+)", text):
+        qs = parse_qs(m.group(1))
+        root_hint = (qs.get("root") or [""])[0].strip() or None
+        rel = unquote((qs.get("path") or [""])[0]).strip().lstrip("/")
+        if rel:
+            out.append((root_hint, rel))
+    for m in re.finditer(r"download_work_dir_file\?([^\s\"')>]+)", text):
+        qs = parse_qs(m.group(1))
+        rel = unquote((qs.get("path") or [""])[0]).strip().lstrip("/")
+        if rel:
+            out.append(("a0work", rel))
+    for m in re.finditer(r"img:///a0/(?:usr/)?(?:workdir|work_dir)/([^\s\"')>]+)", text):
+        rel = unquote(m.group(1)).strip().lstrip("/")
+        if rel:
+            out.append(("a0work", rel))
+    for m in _FILE_TOKEN_RE.finditer(text):
+        tok = m.group(0).strip()
+        if tok.startswith("/a0/usr/workdir/"):
+            out.append(("a0work", tok[len("/a0/usr/workdir/"):]))
+        elif tok.startswith("/a0/workdir/"):
+            out.append(("a0work", tok[len("/a0/workdir/"):]))
+        elif tok.startswith("/a0/work_dir/"):
+            out.append(("a0work", tok[len("/a0/work_dir/"):]))
+        elif tok.startswith("vault/Documents/"):
+            out.append(("vault_docs", tok[len("vault/Documents/"):]))
+        elif tok.startswith("Documents/"):
+            out.append(("vault_docs", tok[len("Documents/"):]))
+        else:
+            out.append((None, tok.lstrip("/")))
+    return out
+
+
+def _resolve_candidate_attachment(
+    root_hint: str | None,
+    rel_path: str,
+    roots: list[tuple[str, Path, bool]],
+    *,
+    mode: str,
+    registry: AttachmentRegistry,
+    context_id: str = "",
+) -> dict | None:
+    suffix = Path(rel_path).suffix.lower()
+    if suffix not in ATTACHMENT_ALLOWLIST:
+        return None
+    for root_kind, root_path, vault_req in roots:
+        if root_hint == "vault_docs" and root_kind not in ("vault_docs", "vault"):
+            continue
+        if root_hint == "vault" and root_kind not in ("vault", "vault_docs"):
+            continue
+        if root_hint == "a0work" and root_kind not in ("a0work", "ephemeral_a0work"):
+            continue
+        candidates = [rel_path]
+        if root_kind in ("a0work", "ephemeral_a0work") and "/" not in rel_path:
+            candidates.append(f"documents/{rel_path}")
+        if root_kind == "vault" and not rel_path.startswith("Documents/"):
+            candidates.append(f"Documents/{rel_path}")
+        for cand in candidates:
+            try:
+                return registry.register(
+                    root_kind=root_kind,
+                    root_path=root_path,
+                    rel_path=cand,
+                    mode=mode,
+                    vault_required=vault_req,
+                    context_id=context_id,
+                )
+            except FilesError:
+                continue
+    return None
+
+
+def extract_and_register_a0_attachments(
+    payload: dict,
+    *,
+    mode: str,
+    vault_open: bool,
+    registry: AttachmentRegistry,
+    roots_override: list[tuple[str, Path, bool]] | None = None,
+    mounts_text: str | None = None,
+    ephemeral_work: Path | None = None,
+    vault_mnt: Path | None = None,
+) -> tuple[dict, list[dict]]:
+    """Scan an A0 poll/response payload and attach structured attachment metadata."""
+    if not isinstance(payload, dict):
+        return payload, []
+    roots = (
+        list(roots_override)
+        if roots_override is not None
+        else a0_attachment_roots(
+            mode=mode,
+            vault_open=vault_open,
+            mounts_text=mounts_text,
+            ephemeral_work=ephemeral_work,
+            vault_mnt=vault_mnt,
+        )
+    )
+    if not roots:
+        return payload, []
+    ctx = str(payload.get("context") or payload.get("chat_id") or "")
+    collected: list[dict] = []
+    seen_ids: set[str] = set()
+
+    def _collect_from_text(text: str) -> list[dict]:
+        found: list[dict] = []
+        local_seen: set[str] = set()
+        for hint, rel in _extract_candidate_refs(text):
+            meta = _resolve_candidate_attachment(
+                hint, rel, roots, mode=mode, registry=registry, context_id=ctx
+            )
+            if meta is None:
+                continue
+            fid = meta["file_id"]
+            if fid not in local_seen:
+                local_seen.add(fid)
+                found.append(meta)
+            if fid not in seen_ids:
+                seen_ids.add(fid)
+                collected.append(meta)
+        return found
+
+    if isinstance(payload.get("logs"), list):
+        for item in payload["logs"]:
+            if not isinstance(item, dict):
+                continue
+            parts = [str(item.get("heading") or ""), str(item.get("content") or "")]
+            if isinstance(item.get("kvps"), dict):
+                parts.append(json.dumps(item["kvps"], default=str))
+            item_atts = _collect_from_text("\n".join(parts))
+            if item_atts:
+                item["attachments"] = item_atts
+
+    if isinstance(payload.get("steps"), list):
+        for step in payload["steps"]:
+            if not isinstance(step, dict):
+                continue
+            text = f"{step.get('heading') or ''}\n{step.get('content') or ''}"
+            step_atts = _collect_from_text(text)
+            if step_atts:
+                step["attachments"] = step_atts
+
+    for top_key in ("final", "response", "text", "content"):
+        val = payload.get(top_key)
+        if isinstance(val, str) and val:
+            _collect_from_text(val)
+
+    if collected:
+        payload["attachments"] = list(collected)
+    return payload, collected

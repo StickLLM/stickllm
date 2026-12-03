@@ -371,12 +371,14 @@ class ReplyQueue:
 
 
 class SessionModeWatcher:
-    """ISS-125: turn session-mode.json changes into Noise `stick_event` frames."""
+    """ISS-125 / ISS-132: turn session-mode.json changes into Noise `stick_event` frames."""
 
     def __init__(self, path: Path | None = None) -> None:
         run = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
         self.path = path or Path(os.environ.get("STICKLLM_SESSION_MODE_PATH", str(run / "session-mode.json")))
         self._sig: tuple | None = None
+        self._last_vault_unlocked: bool | None = None
+        self._last_vault_lock_seq: object = None
 
     def _read(self) -> dict | None:
         try:
@@ -384,6 +386,19 @@ class SessionModeWatcher:
         except (OSError, ValueError):
             return None
         return doc if isinstance(doc, dict) else None
+
+    @staticmethod
+    def _allowed_transitions(mode: str, vault_unlocked: bool) -> list[str]:
+        out: list[str] = []
+        for target in ("ephemeral", "vault", "public"):
+            if target == mode:
+                if target == "ephemeral" and vault_unlocked:
+                    out.append(target)
+                continue
+            if target == "vault" and not vault_unlocked:
+                continue
+            out.append(target)
+        return out
 
     def poll(self) -> dict | None:
         doc = self._read()
@@ -408,6 +423,62 @@ class SessionModeWatcher:
             "source": str(doc.get("source") or "")[:16],
         }
 
+    def poll_events(self) -> list[dict]:
+        """Emit enriched `session_mode` and `vault_locked` stick_event frames."""
+        doc = self._read()
+        if doc is None:
+            return []
+        mode = str(doc.get("mode") or "").strip().lower()
+        if mode not in ("ephemeral", "vault", "public"):
+            return []
+        vault_open = bool(doc.get("vault_unlocked"))
+        lock_seq = doc.get("vault_locked_at") or doc.get("vault_locked_event")
+        sig = (mode, doc.get("updated"), vault_open, lock_seq)
+        prev, self._sig = self._sig, sig
+        prev_v, self._last_vault_unlocked = self._last_vault_unlocked, vault_open
+        prev_l, self._last_vault_lock_seq = self._last_vault_lock_seq, lock_seq
+        if prev is None or prev == sig:
+            return []
+        events: list[dict] = []
+        state = str(doc.get("state") or "confirmed").strip().lower()
+        if state not in ("pending", "confirmed"):
+            state = "confirmed"
+        allowed = doc.get("allowed_transitions")
+        if not isinstance(allowed, list):
+            allowed = self._allowed_transitions(mode, vault_open)
+        mode_evt = {
+            "t": "stick_event",
+            "event": "session_mode",
+            "mode": mode,
+            "state": state,
+            "fresh_chat": bool(doc.get("fresh_chat")),
+            "chat_id": str(doc.get("chat_id") or ""),
+            "cloud_allowed": mode == "public",
+            "provider": str(doc.get("provider") or ""),
+            "vault_unlocked": vault_open,
+            "allowed_transitions": allowed,
+            "can_request_vault_unlock": not vault_open,
+            "clear_private_state": bool(doc.get("clear_private_state")),
+            "source": str(doc.get("source") or "")[:16],
+        }
+        events.append(mode_evt)
+        vault_just_locked = (prev_v is True and not vault_open) or (
+            bool(lock_seq) and lock_seq != prev_l and not vault_open
+        )
+        if vault_just_locked:
+            events.append(
+                {
+                    "t": "stick_event",
+                    "event": "vault_locked",
+                    "mode": mode,
+                    "vault_unlocked": False,
+                    "clear_private_chat": True,
+                    "clear_attachments": True,
+                    "source": str(doc.get("source") or "")[:16],
+                }
+            )
+        return events
+
 
 def kiosk_join_url(qr: str) -> str:
     """URL encoded into the kiosk pairing QR (opens StickApp; payload intact)."""
@@ -417,6 +488,45 @@ def kiosk_join_url(qr: str) -> str:
         f"{base}{sep}ws={urllib.parse.quote(WS_URL, safe='')}"
         f"&qr={urllib.parse.quote(qr, safe='')}"
     )
+
+
+class UpdateStatusWatcher:
+    """Read-only update-status.json -> Noise `stick_event` (`update_status`)."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        run = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
+        self.path = path or Path(os.environ.get("STICKLLM_UPDATE_STATUS_PATH", str(run / "update-status.json")))
+        baseline = self._read()
+        self._sig: str = json.dumps(baseline, sort_keys=True, default=str) if baseline is not None else ""
+
+    def _read(self) -> dict | None:
+        try:
+            doc = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def poll(self) -> dict | None:
+        doc = self._read()
+        if doc is None:
+            return None
+        raw_sig = json.dumps(doc, sort_keys=True, default=str)
+        prev, self._sig = self._sig, raw_sig
+        if prev is None or prev == raw_sig:
+            return None
+        return {
+            "t": "stick_event",
+            "event": "update_status",
+            "read_only": True,
+            "running_version": str(doc.get("running_version") or ""),
+            "update_in_progress": bool(doc.get("update_in_progress")),
+            "state": str(doc.get("state") or "idle"),
+            "phase": str(doc.get("phase") or "idle"),
+            "progress_percent": doc.get("progress_percent"),
+            "last_trial_boot": doc.get("last_trial_boot"),
+            "last_rollback": doc.get("last_rollback"),
+            "last_result": doc.get("last_result"),
+        }
 
 
 def sess_resume_join_url() -> str:
@@ -2140,17 +2250,25 @@ async def run_one_session(a0_https: str) -> None:
         dc_task = asyncio.create_task(_dc_to_mux())
         sig_task = asyncio.create_task(_signalling_mux())
         mode_watch = SessionModeWatcher()
-        mode_watch.poll()
+        mode_watch.poll_events()
+        update_watch = UpdateStatusWatcher()
+        update_watch.poll()
         try:
             while True:
                 if phone_live and (wss_mux or dc.readyState == "open"):
-                    mode_evt = mode_watch.poll()
-                    if mode_evt:
+                    for mode_evt in mode_watch.poll_events():
                         try:
                             send_pt(mode_evt)
-                            log(f"stick_event session_mode={mode_evt['mode']}")
+                            log(f"stick_event {mode_evt.get('event')} mode={mode_evt.get('mode')}")
                         except Exception as e:
                             log(f"stick_event send failed: {e}")
+                    upd_evt = update_watch.poll()
+                    if upd_evt:
+                        try:
+                            send_pt(upd_evt)
+                            log(f"stick_event update_status={upd_evt.get('state')}")
+                        except Exception as e:
+                            log(f"stick_event update_status send failed: {e}")
                 if remint_requested():
                     force_remint = True
                     publish_remint_status(

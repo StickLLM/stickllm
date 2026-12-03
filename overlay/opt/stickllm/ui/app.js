@@ -1392,10 +1392,17 @@ async function setSessionMode(m, opts) {
     const r = await fetch("/api/session-mode", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(next === "ephemeral" ? { mode: next, lock_vault: true } : { mode: next }),
+      body: JSON.stringify(
+        next === "public"
+          ? { mode: next, confirm_public: true }
+          : next === "ephemeral"
+          ? { mode: next, lock_vault: true }
+          : { mode: next }
+      ),
     });
     const j = await r.json().catch(() => ({}));
     if (r.status === 409 && j.error === "vault_locked") throw new Error("Unlock the vault first");
+    if (r.status === 409 && j.error === "confirmation_required") throw new Error(j.message || "Confirmation required for Public mode");
     if (!r.ok || j.ok === false) throw new Error(j.error || j.message || `HTTP ${r.status}`);
     const confirmed = (j.mode === "vault" || j.mode === "public" || j.mode === "ephemeral") ? j.mode : null;
     if (!confirmed) throw new Error("stick did not confirm the mode");
@@ -12845,6 +12852,15 @@ function startOpenAppEvents() {
       let data = {};
       try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
       onRemoteSessionMode(data);
+    });
+    es.addEventListener("vault_locked", (ev) => {
+      let data = {};
+      try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
+      if (state.vaultOpen) setVaultChrome(false);
+      if (data && data.clear_private_chat) {
+        try { newChat(); } catch (_) {}
+      }
+      renderConvs();
     });
     es.addEventListener("session_mode_request", (ev) => {
       let data = {};

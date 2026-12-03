@@ -16,6 +16,54 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-134 — Read-only `/api/update/status` contract stub for StickApp
+| | |
+|---|---|
+| **ID** | ISS-134 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | LOW |
+| **Status** | Open — In tree → bake v0.8.12. Stick side stub only (no updater implemented). |
+| **Summary** | StickApp needed a stable read-only update status endpoint, capabilities handshake, and `stick_event` schema ahead of the future OS updater while keeping all write `/api/update/*` routes blocked. |
+| **Fix** | `GET /api/pair/status` adds `stick_version` and `api_capabilities`. `GET`/`HEAD /api/update/status` returns running version, `update_in_progress`, `state: "idle"`, `last_trial_boot`, `last_rollback`, and `last_result` (`updater_implemented: false`). `methodc_peer.UpdateStatusWatcher` emits `stick_event` `update_status`. `app_mux_bridge.path_allowed` allows `GET`/`HEAD /api/update/status` and blocks all `/api/update/*` writes with `403 update_write_blocked` (loopback returns `501 updater_not_implemented`). Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **UP1**. |
+| **Tests** | `tests/test_v0812_stickapp_gaps.py`, `tests/test_app_mux_files_allow.py`. |
+
+### ISS-133 — Structured Agent Zero attachments + Range downloads over StickLink
+| | |
+|---|---|
+| **ID** | ISS-133 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.12. |
+| **Summary** | Agent Zero generated files (charts, presentations, spreadsheets, PDFs) needed structured attachment metadata and open-time-enforced download/Range endpoints over StickLink. |
+| **Fix** | Reuses `stickllm_files` (ISS-095) safety rules with `ATTACHMENT_ALLOWLIST` (`png`, `jpg`/`jpeg`, `pdf`, `pptx`, `xlsx`, `csv`; 32 MiB limit) and `AttachmentRegistry`. Agent Zero polls (`/api/agent/poll`, `/agent-zero/api/poll`, `/agent-zero/chat_load`) and `POST /api/docs` automatically register and attach `file_id`, `display_name`, `mime_type`, `ext`, `file_type`, `size`, and download URLs. Adds `POST /api/files/attachments/register`, `GET`/`HEAD /api/files/attachments/<id>`, and `GET`/`HEAD /api/files/attachments/<id>/content` with `Range` (`206`/`416`) support and open-time mode + Vault-lock revocation (`423 vault_locked` / `403 access_revoked`); `stickllm-files` `/read` also gains `HEAD` and `Range`. Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **AT1**. |
+| **Tests** | `tests/test_v0812_stickapp_gaps.py`, `tests/test_app_mux_files_allow.py`. |
+
+### ISS-132 — StickApp mode state (`allowed_transitions`, Public confirm) & Vault lock revocation
+| | |
+|---|---|
+| **ID** | ISS-132 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | HIGH (privacy) |
+| **Status** | Open — In tree → bake v0.8.12. |
+| **Summary** | Paired phones needed allowed-transition hints, pending/confirmed state, explicit confirmation before entering Public mode, hard cloud key-validation blocking outside Public, and immediate private-state clearing on Vault lock. |
+| **Fix** | `session_mode_snapshot` and `stick_event` `session_mode` include `state` (`pending`/`confirmed`), `allowed_transitions`, `can_request_vault_unlock`, and `clear_private_state`. Entering `public` via `POST /api/session-mode` requires `confirm_public: true` (`409 confirmation_required` otherwise) and starts a fresh `chat_id`. Locking the Vault cancels active Direct Chat (`reason: "vault_locked"`), revokes all issued attachment `file_id`s, and emits `stick_event` `vault_locked` (`clear_private_chat: true`, `clear_attachments: true`). `POST /api/keys` `validate`/`test` on LLM providers returns `403 cloud_blocked_in_mode` outside `public` regardless of local engine state. Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **SM5**. |
+| **Tests** | `tests/test_v0812_stickapp_gaps.py`, `tests/test_iss127_keys_modes.py`, `tests/test_iss091_public_mode.py`. |
+
+### ISS-131 — Direct Chat restore + unified stick-side streaming & error contract
+| | |
+|---|---|
+| **ID** | ISS-131 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.12. |
+| **Summary** | Restore Direct Chat in the kiosk UI and unify stick-side `/api/chat` + StickLink streaming (`stick_event` / chunked SSE) with stick-selected models, typed errors, local-only enforcement, and mid-reply mode-change cancellation. |
+| **Fix** | Restored Direct Chat on kiosk + StickLink mux (`stream_events: true` `chat_meta`/`chat_delta`/`chat_done`/`chat_error` and incremental `http_res`+`http_chunk`). Gateway selects the configured local model, returns `supported` on `/api/chat/status` + `501 unsupported` when unsupported in Public, `409 busy`, `503 engine_unavailable` (never falls back to cloud in Vault/Ephemeral), and reports `cloud_provider` before cloud use. Mode changes or `/api/chat/stop` cancel generation immediately and emit `chat_done` (`stopped: true`, `reason: "mode_changed"` / `"user_stop"` / `"vault_locked"`). Includes documented live/mock streaming proof script `scripts/test-direct-chat-stream-lab.py`. Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **DC1**. |
+| **Tests** | `tests/test_direct_chat_restore.py`, `tests/test_v0812_stickapp_gaps.py`, `scripts/test-direct-chat-stream-lab.py --mock`. |
+
 ### ISS-130 — Move the vault to the SSD or to the USB
 | | |
 |---|---|

@@ -730,15 +730,46 @@ class _UiOpenBus:
 
     def publish_session_mode(self, doc: dict) -> dict:
         """Session mode changed: every main screen (kiosk + paired browsers) syncs."""
+        mode = str(doc.get("mode") or "")
+        vault_open = bool(doc.get("vault_unlocked"))
+        allowed = doc.get("allowed_transitions")
+        if not isinstance(allowed, list):
+            allowed = _allowed_mode_transitions(mode, vault_open)
         event = {
             "kind": "session_mode",
-            "mode": str(doc.get("mode") or ""),
+            "mode": mode,
+            "state": str(doc.get("state") or "confirmed"),
             "fresh_chat": bool(doc.get("fresh_chat")),
             "chat_id": str(doc.get("chat_id") or ""),
             "cloud_allowed": bool(doc.get("cloud_allowed")),
             "provider": str(doc.get("provider") or ""),
-            "vault_unlocked": bool(doc.get("vault_unlocked")),
+            "vault_unlocked": vault_open,
+            "allowed_transitions": allowed,
+            "can_request_vault_unlock": not vault_open,
+            "clear_private_state": bool(doc.get("clear_private_state")),
             "source": str(doc.get("source") or "")[:16],
+            "target": "",
+            "conn": None,
+            "published_at": time.time(),
+        }
+        with self._cond:
+            self._seq += 1
+            event["seq"] = self._seq
+            self._events.append(dict(event))
+            del self._events[:-40]
+            self._cond.notify_all()
+        return event
+
+    def publish_vault_locked(self, doc: dict | None = None) -> dict:
+        """Vault locked: tell clients to clear private chat and attachment previews."""
+        info = doc if isinstance(doc, dict) else {}
+        event = {
+            "kind": "vault_locked",
+            "mode": str(info.get("mode") or get_session_mode()),
+            "vault_unlocked": False,
+            "clear_private_chat": True,
+            "clear_attachments": True,
+            "source": str(info.get("source") or "")[:16],
             "target": "",
             "conn": None,
             "published_at": time.time(),
@@ -756,6 +787,9 @@ class _UiOpenBus:
         event = {
             "kind": "session_mode_request",
             "mode": str(mode or ""),
+            "requested_mode": str(mode or ""),
+            "confirmed_mode": get_session_mode(),
+            "state": "pending",
             "reason": str(reason or "")[:32],
             "source": str(source or "")[:16],
             "target": "",
@@ -1030,6 +1064,7 @@ class _LlamaCancel:
         self._born: dict[int, int] = {}
         self._llama_epoch = 0
         self._inflight = 0
+        self._reason = ""
         self._idle = threading.Event()
         self._idle.set()
 
@@ -1038,6 +1073,8 @@ class _LlamaCancel:
             self._epoch += 1
             epoch = self._epoch
             self._born[epoch] = self._stop_id
+            if self._inflight == 0:
+                self._reason = ""
             self._inflight += 1
             self._idle.clear()
             if len(self._born) > 8:
@@ -1075,14 +1112,19 @@ class _LlamaCancel:
         if kill:
             _close_http_conn(conn)
 
-    def cancel(self) -> bool:
+    def cancel(self, reason: str = "stopped") -> bool:
         with self._lock:
             self._stop_id += 1
+            self._reason = str(reason or "stopped")[:32]
             conn = self._conn
         if conn is None:
             return False
         _close_http_conn(conn)
         return True
+
+    def cancel_reason(self) -> str:
+        with self._lock:
+            return self._reason or "stopped"
 
     def take_cancelled(self) -> bool:
         return self.is_cancelled()
@@ -2736,6 +2778,39 @@ def get_session_mode() -> str:
     return mode if mode in SESSION_MODES else "ephemeral"
 
 
+_ATTACHMENT_REGISTRY = None
+_ATTACHMENT_REGISTRY_LOCK = threading.Lock()
+
+
+def _attachment_registry():
+    global _ATTACHMENT_REGISTRY
+    with _ATTACHMENT_REGISTRY_LOCK:
+        if _ATTACHMENT_REGISTRY is None:
+            _ATTACHMENT_REGISTRY = files_lib().AttachmentRegistry()
+        return _ATTACHMENT_REGISTRY
+
+
+def _invalidate_attachments(reason: str = "revoked") -> int:
+    try:
+        return int(_attachment_registry().invalidate_all(reason=reason))
+    except Exception:
+        return 0
+
+
+def _allowed_mode_transitions(mode: str, vault_open: bool) -> list[str]:
+    mode = str(mode or "ephemeral").strip().lower()
+    if mode not in SESSION_MODES:
+        mode = "ephemeral"
+    out = []
+    for candidate in ("ephemeral", "vault", "public"):
+        if candidate == mode:
+            continue
+        if candidate == "vault" and not vault_open:
+            continue
+        out.append(candidate)
+    return out
+
+
 def _lock_vault_for_ephemeral() -> dict:
     """Ephemeral means no open vault: ask the control daemon to lock it."""
     if not vault_unlocked():
@@ -2747,11 +2822,18 @@ def _lock_vault_for_ephemeral() -> dict:
     return {"ok": bool(res.get("ok")), "locked": bool(res.get("ok")), "error": str(res.get("error") or "")}
 
 
-def set_session_mode(mode: str, *, lock_vault: bool = False, source: str = "") -> dict:
+def set_session_mode(
+    mode: str,
+    *,
+    lock_vault: bool = False,
+    source: str = "",
+    confirm_public: bool | None = None,
+) -> dict:
     mode = str(mode or "").strip().lower()
     if mode not in SESSION_MODES:
-        return {"ok": False, "error": "mode must be ephemeral, vault, or public"}
+        return {"ok": False, "error": "mode must be ephemeral, vault, or public", "code": "invalid_mode"}
     prev = get_session_mode()
+    vault_open = vault_unlocked()
     # Idempotent: re-selecting the same mode must not re-fire side effects
     # (UI health poll was toasting "Vault mode · starting your apps" forever).
     if prev == mode:
@@ -2760,21 +2842,57 @@ def set_session_mode(mode: str, *, lock_vault: bool = False, source: str = "") -
         doc["addons_restart"] = False
         doc["unchanged"] = True
         doc["mode"] = prev
+        doc["state"] = "confirmed"
         doc["fresh_chat"] = False
         doc["cloud_allowed"] = prev == "public"
+        doc["provider"] = _session_cloud_provider(prev == "public")
         if mode == "ephemeral" and lock_vault:
             lk = _lock_vault_for_ephemeral()
             doc["vault_lock"] = lk
-        doc["vault_unlocked"] = vault_unlocked()
+            if lk.get("locked"):
+                _invalidate_attachments("vault_locked")
+                doc["vault_locked_event"] = True
+                doc["clear_private_state"] = True
+        vault_open = vault_unlocked()
+        doc["vault_unlocked"] = vault_open
+        doc["allowed_transitions"] = _allowed_mode_transitions(prev, vault_open)
+        doc["can_request_vault_unlock"] = not vault_open
         return doc
-    if mode == "vault" and not vault_unlocked():
+    if mode == "vault" and not vault_open:
         return {
             "ok": False,
             "error": "vault_locked",
+            "code": "vault_locked",
             "mode": prev,
+            "requested_mode": "vault",
+            "state": "pending",
             "vault_locked": True,
+            "vault_unlocked": False,
+            "allowed_transitions": _allowed_mode_transitions(prev, False),
+            "can_request_vault_unlock": True,
             "message": "Unlock the vault on the stick first.",
         }
+    if mode == "public" and confirm_public is False:
+        prov = _session_cloud_provider(True)
+        return {
+            "ok": False,
+            "error": "confirmation_required",
+            "code": "confirmation_required",
+            "mode": prev,
+            "requested_mode": "public",
+            "state": "pending",
+            "provider": prov,
+            "vault_unlocked": vault_open,
+            "allowed_transitions": _allowed_mode_transitions(prev, vault_open),
+            "can_request_vault_unlock": not vault_open,
+            "message": "Confirm switching to Public mode (starts a fresh chat and allows BYO cloud keys).",
+        }
+    # Cancel any in-flight Direct Chat request and revoke active attachments before switching.
+    try:
+        LLAMA_CANCEL.cancel(reason="mode_changed")
+    except Exception:
+        pass
+    _invalidate_attachments("mode_changed")
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     notes = {
         "vault": "Vault mode: chats/settings in LUKS blob; local models only.",
@@ -2783,9 +2901,11 @@ def set_session_mode(mode: str, *, lock_vault: bool = False, source: str = "") -
     }
     doc = {
         "mode": mode,
+        "state": "confirmed",
         "updated": int(time.time()),
         "note": notes.get(mode, ""),
         "fresh_chat": mode == "public" or prev == "public",
+        "clear_private_state": bool(prev == "vault" or prev == "public" or mode == "ephemeral"),
         "cloud_allowed": mode == "public",
         "chat_id": secrets.token_hex(8) if (mode == "public" or prev == "public") else "",
     }
@@ -2847,7 +2967,13 @@ def set_session_mode(mode: str, *, lock_vault: bool = False, source: str = "") -
     doc["provider"] = _session_cloud_provider(doc["cloud_allowed"])
     if mode == "ephemeral":
         doc["vault_lock"] = _lock_vault_for_ephemeral()
+        if isinstance(doc["vault_lock"], dict) and doc["vault_lock"].get("locked"):
+            doc["vault_locked_event"] = True
+            doc["vault_locked_at"] = int(time.time())
+            doc["clear_private_state"] = True
     doc["vault_unlocked"] = vault_unlocked()
+    doc["allowed_transitions"] = _allowed_mode_transitions(doc["mode"], doc["vault_unlocked"])
+    doc["can_request_vault_unlock"] = not doc["vault_unlocked"]
     if source:
         doc["source"] = source
     doc["a0_restarting"] = bool(doc.get("agent_chats_remount"))
@@ -2858,6 +2984,8 @@ def set_session_mode(mode: str, *, lock_vault: bool = False, source: str = "") -
         pass
     try:
         UI_OPEN.publish_session_mode(doc)
+        if doc.get("vault_locked_event"):
+            UI_OPEN.publish_vault_locked(doc)
     except Exception:
         pass
     return {"ok": True, **doc}
@@ -2873,7 +3001,7 @@ def _session_cloud_provider(cloud_allowed: bool) -> str:
     if not cloud_allowed:
         return "local"
     try:
-        res = control_call("cloud_config_get", {})
+        res = control_call("cloud_config_get", {}, timeout=2)
         return str(res.get("provider") or "") if isinstance(res, dict) else ""
     except Exception:
         return ""
@@ -2893,6 +3021,98 @@ def stickllm_version() -> str:
     except Exception:
         pass
     return "unknown"
+
+
+def session_mode_snapshot(state: str = "confirmed") -> dict:
+    """Current session mode + vault lock state + allowed transitions for StickApp & UI."""
+    mode = get_session_mode()
+    vault_open = vault_unlocked()
+    saved = read_json_safe(SESSION_MODE_PATH) or {}
+    return {
+        "ok": True,
+        "mode": mode,
+        "modes": sorted(SESSION_MODES),
+        "default": "ephemeral",
+        "state": str(state or saved.get("state") or "confirmed"),
+        "vault_unlocked": vault_open,
+        "cloud_allowed": mode == "public",
+        "provider": _session_cloud_provider(mode == "public"),
+        "allowed_transitions": _allowed_mode_transitions(mode, vault_open),
+        "can_request_vault_unlock": not vault_open,
+        "updated": saved.get("updated"),
+    }
+
+
+def _on_vault_locked(source: str = "") -> dict:
+    """Revoke attachments, cancel private chat, and notify paired clients on Vault lock."""
+    try:
+        LLAMA_CANCEL.cancel(reason="vault_locked")
+    except Exception:
+        pass
+    _invalidate_attachments("vault_locked")
+    prev = get_session_mode()
+    next_mode = "ephemeral" if prev == "vault" else prev
+    now = int(time.time())
+    doc = {
+        "mode": next_mode,
+        "state": "confirmed",
+        "updated": now,
+        "vault_unlocked": False,
+        "vault_locked_event": True,
+        "vault_locked_at": now,
+        "fresh_chat": True,
+        "clear_private_state": True,
+        "cloud_allowed": next_mode == "public",
+        "provider": _session_cloud_provider(next_mode == "public"),
+        "chat_id": secrets.token_hex(8),
+        "allowed_transitions": _allowed_mode_transitions(next_mode, False),
+        "can_request_vault_unlock": True,
+        "source": str(source or "")[:16],
+    }
+    try:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        SESSION_MODE_PATH.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        UI_OPEN.publish_session_mode(doc)
+        UI_OPEN.publish_vault_locked(doc)
+    except Exception:
+        pass
+    return doc
+
+
+def update_status_snapshot() -> dict:
+    """Read-only update status stub (no updater implemented in this build)."""
+    running = stickllm_version()
+    status_path = Path(os.environ.get("STICKLLM_UPDATE_STATUS_PATH") or str(RUN_DIR / "update-status.json"))
+    raw = read_json_safe(status_path) or {}
+    in_prog = bool(raw.get("update_in_progress", False))
+    state = str(raw.get("state") or ("updating" if in_prog else "idle")).strip().lower() or "idle"
+    last_trial = raw.get("last_trial_boot") if isinstance(raw.get("last_trial_boot"), dict) else None
+    last_rollback = raw.get("last_rollback") if isinstance(raw.get("last_rollback"), dict) else None
+    last_result = raw.get("last_result") if isinstance(raw.get("last_result"), dict) else {
+        "status": "none",
+        "from_version": None,
+        "to_version": None,
+        "rolled_back": False,
+        "reason": "",
+        "at": None,
+    }
+    return {
+        "ok": True,
+        "read_only": True,
+        "updater_implemented": False,
+        "running_version": running,
+        "stick_version": running,
+        "update_in_progress": in_prog,
+        "state": state,
+        "phase": str(raw.get("phase") or state),
+        "progress_percent": raw.get("progress_percent"),
+        "last_trial_boot": last_trial,
+        "last_rollback": last_rollback,
+        "last_result": last_result,
+    }
 
 
 def vault_host_mounted() -> bool:
@@ -3082,16 +3302,41 @@ _DIRECT_CHAT_LOCAL_PROVIDERS = frozenset(
 )
 
 
+def _direct_chat_supported() -> bool:
+    raw = os.environ.get("STICKLLM_DIRECT_CHAT_SUPPORTED", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _direct_chat_upstream_model() -> str:
+    """Stick selects the configured local model instead of trusting arbitrary client models."""
+    try:
+        model_name, model_path, model_id, _ = resolve_model()
+        if model_id:
+            return str(model_id)
+        if model_path:
+            return Path(model_path).name
+        if model_name:
+            return str(model_name)
+    except Exception:
+        pass
+    return "stickllm"
+
+
 def _direct_chat_session_meta() -> dict:
     mode = get_session_mode()
     vault_doc = vault_health()
     if mode == "vault" and not vault_doc.get("mounted"):
         mode = "ephemeral"
     chats_ok, _ = chats_available()
+    cloud_allowed = mode == "public"
+    cloud_prov = _session_cloud_provider(True) if cloud_allowed else ""
     return {
         "mode": mode,
         "provider": "local",
-        "cloud_allowed": mode == "public",
+        "cloud_provider": cloud_prov,
+        "session_provider": cloud_prov or "local",
+        "cloud_allowed": cloud_allowed,
+        "local_only": not cloud_allowed,
         "history_saved": bool(mode == "vault" and chats_ok),
     }
 
@@ -3109,35 +3354,68 @@ def _direct_chat_cloud_rejected(req: dict) -> dict | None:
         return {
             "ok": False,
             "error": "cloud_blocked_in_mode",
+            "code": "cloud_blocked_in_mode",
             "mode": mode,
             "message": "Cloud providers are blocked outside Public mode. Direct Chat uses the local model on this stick.",
         }
     return None
 
 
+def _direct_chat_unsupported(req: dict) -> dict | None:
+    """Return a typed unsupported error when Direct Chat or requested routing is unsupported."""
+    if not _direct_chat_supported():
+        return {
+            "ok": False,
+            "error": "unsupported",
+            "code": "unsupported",
+            "message": "Direct Chat is not supported on this StickLLM build.",
+        }
+    if isinstance(req, dict):
+        want_cloud = bool(req.get("cloud") is True)
+        prov = str(req.get("provider") or "").strip().lower()
+        if (want_cloud or prov not in _DIRECT_CHAT_LOCAL_PROVIDERS) and get_session_mode() == "public":
+            return {
+                "ok": False,
+                "error": "unsupported",
+                "code": "unsupported",
+                "mode": "public",
+                "cloud_provider": _session_cloud_provider(True),
+                "message": "Direct Chat uses the stick's local model on this build; use Agent Zero for cloud providers.",
+            }
+    return None
+
+
 def direct_chat_status() -> dict:
     """Safe Direct Chat readiness/model/session status (no secrets, no Agent Zero dependency)."""
+    supported = _direct_chat_supported()
     llama_ok = False
-    try:
-        llama = http_json(LLAMA + "/health", timeout=3)
-        st = str(llama.get("status") or "").lower()
-        llama_ok = st in ("ok", "healthy") and not llama.get("error")
-    except Exception:
-        llama_ok = False
+    if supported:
+        try:
+            llama = http_json(LLAMA + "/health", timeout=3)
+            st = str(llama.get("status") or "").lower()
+            llama_ok = st in ("ok", "healthy") and not llama.get("error")
+        except Exception:
+            llama_ok = False
     engine = _active_experimental_engine()
     model_name, model_path, model_id, _ = resolve_model()
     sess = _direct_chat_session_meta()
     vault_doc = vault_health()
+    selected = model_name or model_id or (Path(model_path).name if model_path else "")
     return {
         "ok": True,
-        "ready": bool(llama_ok),
+        "supported": supported,
+        "ready": bool(supported and llama_ok),
         "llama_ok": bool(llama_ok),
         "engine": engine,
-        "model": model_name or model_id or (Path(model_path).name if model_path else ""),
+        "model": selected,
+        "selected_model": _direct_chat_upstream_model(),
         "model_id": model_id,
         "session_mode": sess["mode"],
         "cloud_allowed": sess["cloud_allowed"],
+        "local_only": sess["local_only"],
         "provider": "local",
+        "cloud_provider": sess["cloud_provider"],
+        "session_provider": sess["session_provider"],
         "history_saved": sess["history_saved"],
         "vault_unlocked": bool(vault_doc.get("mounted")),
         "busy": bool(_CHAT_GATE.locked()),
@@ -4076,6 +4354,17 @@ class Handler(SimpleHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "no_context"})
                     return
                 out = client.poll(ctx, int(req.get("from") or 0))
+                if isinstance(out, dict):
+                    try:
+                        files_lib().extract_and_register_a0_attachments(
+                            out,
+                            mode=get_session_mode(),
+                            vault_open=vault_unlocked(),
+                            registry=_attachment_registry(),
+                            vault_mnt=VAULT_MNT,
+                        )
+                    except Exception:
+                        pass
             else:
                 client.pause(ctx)
                 out = {}
@@ -4815,6 +5104,20 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(500, {"ok": False, "error": "docs_failed"})
             return
         out = {"ok": True, "path": rel, "folder": "vault/Documents"}
+        try:
+            doc_path = lib.resolve_doc(rel.removeprefix("Documents/"))
+            if doc_path.is_file() and get_session_mode() == "vault" and vault_unlocked():
+                att_meta = _attachment_registry().register(
+                    root_kind="vault_docs",
+                    root_path=VAULT_MNT / "Documents",
+                    rel_path=str(doc_path.relative_to((VAULT_MNT / "Documents").resolve())).replace("\\", "/"),
+                    mode="vault",
+                    vault_required=True,
+                    display_name=doc_path.name,
+                )
+                out["attachment"] = att_meta
+        except Exception:
+            pass
         if req.get("open") is False:
             out["opened"] = False
             out["message"] = f"Saved {rel} in vault/Documents."
@@ -5198,11 +5501,26 @@ class Handler(SimpleHTTPRequestHandler):
                         return
                     payload = {
                         "mode": event.get("mode") or "",
+                        "state": event.get("state") or "confirmed",
                         "fresh_chat": bool(event.get("fresh_chat")),
                         "chat_id": event.get("chat_id") or "",
                         "cloud_allowed": bool(event.get("cloud_allowed")),
                         "provider": event.get("provider") or "",
                         "vault_unlocked": bool(event.get("vault_unlocked")),
+                        "allowed_transitions": event.get("allowed_transitions") or [],
+                        "can_request_vault_unlock": bool(event.get("can_request_vault_unlock")),
+                        "clear_private_state": bool(event.get("clear_private_state")),
+                        "source": event.get("source") or "",
+                        "seq": event.get("seq"),
+                    }
+                elif kind == "vault_locked":
+                    if app or time.time() - float(event.get("published_at") or 0) > 30:
+                        return
+                    payload = {
+                        "mode": event.get("mode") or "",
+                        "vault_unlocked": False,
+                        "clear_private_chat": True,
+                        "clear_attachments": True,
                         "source": event.get("source") or "",
                         "seq": event.get("seq"),
                     }
@@ -5211,6 +5529,9 @@ class Handler(SimpleHTTPRequestHandler):
                         return
                     payload = {
                         "mode": event.get("mode") or "",
+                        "requested_mode": event.get("requested_mode") or event.get("mode") or "",
+                        "confirmed_mode": event.get("confirmed_mode") or "",
+                        "state": event.get("state") or "pending",
                         "reason": event.get("reason") or "",
                         "source": event.get("source") or "",
                         "seq": event.get("seq"),
@@ -5239,6 +5560,144 @@ class Handler(SimpleHTTPRequestHandler):
         finally:
             UI_OPEN.disconnect(ip, conn)
 
+    def _serve_attachment_api(self, method: str, upstream: str) -> bool:
+        """Structured attachment metadata, streaming/range download, and registration."""
+        if upstream == "/attachments/register" and method == "POST":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 64 * 1024:
+                self._json(413, {"ok": False, "error": "too_large"})
+                return True
+            raw = self.rfile.read(length) if length else b""
+            try:
+                req = json.loads(raw.decode("utf-8") or "{}") if raw else {}
+            except Exception:
+                self._json(400, {"ok": False, "error": "bad_json"})
+                return True
+            if not isinstance(req, dict):
+                self._json(400, {"ok": False, "error": "bad_json"})
+                return True
+            root_id = str(req.get("root") or "").strip()
+            rel_path = str(req.get("path") or "").strip()
+            display_name = str(req.get("display_name") or "").strip()
+            mode = get_session_mode()
+            vault_open = vault_unlocked()
+            lib = files_lib()
+            roots_list = lib.a0_attachment_roots(mode=mode, vault_open=vault_open, vault_mnt=VAULT_MNT)
+            roots = {rk: (rp, vreq) for rk, rp, vreq in roots_list}
+            if root_id not in roots:
+                if root_id in ("a0work", "vault_docs", "vault") and not vault_open:
+                    self._json(423, {"ok": False, "error": "vault_locked", "code": "vault_locked", "message": "Vault is locked."})
+                else:
+                    self._json(403, {"ok": False, "error": "root_unavailable", "code": "root_unavailable"})
+                return True
+            root_path, vault_req = roots[root_id]
+            try:
+                att = _attachment_registry().register(
+                    root_kind=root_id,
+                    root_path=root_path,
+                    rel_path=rel_path,
+                    mode=mode,
+                    vault_required=vault_req,
+                    display_name=display_name or None,
+                )
+            except lib.FilesError as exc:
+                self._json(exc.status, {"ok": False, "error": exc.code, "code": exc.code, "message": str(exc)})
+                return True
+            self._json(200, {"ok": True, "attachment": att})
+            return True
+
+        m_content = re.fullmatch(r"/attachments/([A-Za-z0-9_-]{8,80})/content", upstream)
+        m_meta = re.fullmatch(r"/attachments/([A-Za-z0-9_-]{8,80})", upstream)
+        if not (m_content or m_meta):
+            return False
+        if method not in ("GET", "HEAD"):
+            self._json(405, {"ok": False, "error": "method_not_allowed"})
+            return True
+        file_id = (m_content or m_meta).group(1)
+        lib = files_lib()
+        mode = get_session_mode()
+        vault_open = vault_unlocked()
+        try:
+            resolved, entry = _attachment_registry().resolve_open(
+                file_id,
+                current_mode=mode,
+                vault_open=vault_open,
+            )
+        except lib.FilesError as exc:
+            self._json(exc.status, {"ok": False, "error": exc.code, "code": exc.code, "message": str(exc)})
+            return True
+
+        meta = {
+            "ok": True,
+            "file_id": entry["file_id"],
+            "display_name": entry["display_name"],
+            "mime_type": entry["mime_type"],
+            "ext": entry["ext"],
+            "file_type": dict(entry["file_type"]),
+            "size": entry["size"],
+            "mode": entry["mode"],
+            "accept_ranges": True,
+            "url": entry["url"],
+            "meta_url": entry["meta_url"],
+        }
+        if m_meta:
+            if method == "HEAD":
+                body = json.dumps(meta).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return True
+            self._json(200, meta)
+            return True
+
+        total = int(resolved.stat().st_size)
+        range_hdr = self.headers.get("Range")
+        try:
+            byte_range = lib.parse_http_range(range_hdr, total)
+        except lib.FilesError as exc:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{total}")
+            self.send_header("Content-Type", "application/json")
+            err_body = json.dumps({"ok": False, "error": exc.code, "code": exc.code, "message": str(exc)}).encode("utf-8")
+            self.send_header("Content-Length", str(len(err_body)))
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(err_body)
+            return True
+
+        if byte_range is None:
+            start, end = 0, total - 1
+            status = 200
+        else:
+            start, end = byte_range
+            status = 206
+        length = (end - start + 1) if total > 0 else 0
+        self.send_response(status)
+        self.send_header("Content-Type", entry["mime_type"])
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Disposition", f'attachment; filename="{entry["display_name"]}"')
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        if method == "HEAD" or length == 0:
+            return True
+        with resolved.open("rb") as fh:
+            if start:
+                fh.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+        return True
+
     def _proxy_files(self, method: str) -> None:
         if not self._desktop_allowed():
             length = int(self.headers.get("Content-Length") or 0)
@@ -5249,6 +5708,14 @@ class Handler(SimpleHTTPRequestHandler):
         upstream = parsed.path[len("/api/files") :] or "/"
         if not upstream.startswith("/"):
             upstream = "/" + upstream
+        if self._serve_attachment_api(method, upstream):
+            return
+        if upstream in ("/read", "/list") and method in ("GET", "HEAD"):
+            qs = urllib.parse.parse_qs(parsed.query)
+            req_root = (qs.get("root") or [""])[0].strip()
+            if req_root in ("vault", "a0work") and not vault_unlocked():
+                self._json(423, {"ok": False, "error": "vault_locked", "code": "vault_locked", "message": "Vault is locked."})
+                return
         target = upstream + (("?" + parsed.query) if parsed.query else "")
         length = int(self.headers.get("Content-Length") or 0)
         if length > 33 * 1024 * 1024:
@@ -5264,6 +5731,9 @@ class Handler(SimpleHTTPRequestHandler):
             ctype = self.headers.get("Content-Type")
             if ctype:
                 headers["Content-Type"] = ctype
+            rng = self.headers.get("Range")
+            if rng:
+                headers["Range"] = rng
             conn.request(method, target, body=body, headers=headers)
             resp = conn.getresponse()
             self.send_response(resp.status)
@@ -5277,6 +5747,8 @@ class Handler(SimpleHTTPRequestHandler):
             if size and size.isdigit():
                 self.send_header("Content-Length", size)
                 self.end_headers()
+                if method == "HEAD":
+                    return
                 remaining = int(size)
                 while remaining > 0:
                     chunk = resp.read(min(65536, remaining))
@@ -5288,7 +5760,7 @@ class Handler(SimpleHTTPRequestHandler):
                 data = resp.read()
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                if data:
+                if method != "HEAD" and data:
                     self.wfile.write(data)
         except Exception:
             self._json(503, {"ok": False, "error": "files_down", "message": "The file helper is not running."})
@@ -5419,6 +5891,21 @@ class Handler(SimpleHTTPRequestHandler):
         finally:
             conn.close()
         ctype = resp.getheader("Content-Type") or ""
+        if resp.status == 200 and "application/json" in ctype.lower() and upstream in ("/api/poll", "/poll", "/api/chat_load", "/chat_load"):
+            try:
+                parsed_json = json.loads(data.decode("utf-8"))
+                if isinstance(parsed_json, dict):
+                    _payload, atts = files_lib().extract_and_register_a0_attachments(
+                        parsed_json,
+                        mode=get_session_mode(),
+                        vault_open=vault_unlocked(),
+                        registry=_attachment_registry(),
+                        vault_mnt=VAULT_MNT,
+                    )
+                    if atts:
+                        data = json.dumps(parsed_json, ensure_ascii=False).encode("utf-8")
+            except Exception:
+                pass
         rewritten = rewrite_agent_embed_payload(data, ctype)
         changed = rewritten != data
         self._skip_stick_headers = True
@@ -5984,6 +6471,40 @@ class Handler(SimpleHTTPRequestHandler):
         except OSError:
             pass
 
+    def _serve_update_status_head(self) -> None:
+        doc, ok = self._auth()
+        if doc.get("require_pair") and not ok and not self._is_loopback():
+            self._json(401, {"ok": False, "error": "pair_required"})
+            return
+        body = json.dumps(update_status_snapshot()).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _reject_update_write(self) -> None:
+        if self._is_sticklink_proxy() or not self._is_loopback():
+            self._json(
+                403,
+                {
+                    "ok": False,
+                    "error": "update_write_blocked",
+                    "code": "update_write_blocked",
+                    "message": "Stick updates are read-only over StickLink and LAN.",
+                },
+            )
+            return
+        self._json(
+            501,
+            {
+                "ok": False,
+                "error": "updater_not_implemented",
+                "code": "updater_not_implemented",
+                "message": "Stick updater is not implemented on this build.",
+            },
+        )
+
     def do_HEAD(self) -> None:  # noqa: N802
         if self._addon_id():
             self._serve_addon("HEAD")
@@ -6004,6 +6525,15 @@ class Handler(SimpleHTTPRequestHandler):
         if self._agent_embed_requested():
             self._agent_embed_proxy("HEAD")
             return
+        if path.startswith("/api/files"):
+            self._proxy_files("HEAD")
+            return
+        if path == "/api/update/status":
+            self._serve_update_status_head()
+            return
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
+            return
         super().do_HEAD()
 
     def do_PUT(self) -> None:  # noqa: N802
@@ -6018,6 +6548,10 @@ class Handler(SimpleHTTPRequestHandler):
         if self._agent_embed_requested():
             self._agent_embed_proxy("PUT")
             return
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
+            return
         self._json(405, {"error": "method not allowed"})
 
     def do_DELETE(self) -> None:  # noqa: N802
@@ -6031,6 +6565,10 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._agent_embed_requested():
             self._agent_embed_proxy("DELETE")
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
             return
         self._json(405, {"error": "method not allowed"})
 
@@ -6188,10 +6726,26 @@ class Handler(SimpleHTTPRequestHandler):
                 data = control_call("keys_reveal", {"id": pid})
             elif req.get("sync"):
                 data = control_call("keys_sync", {})
-            elif req.get("test"):
-                if pid != "huggingface":
+            elif req.get("validate") or (req.get("test") and pid != "huggingface"):
+                mode_now = get_session_mode()
+                if mode_now != "public":
+                    self._json(
+                        403,
+                        {
+                            "ok": False,
+                            "error": "cloud_blocked_in_mode",
+                            "code": "cloud_blocked_in_mode",
+                            "mode": mode_now,
+                            "message": "Cloud key validation is blocked outside Public mode.",
+                        },
+                    )
+                    return
+                if req.get("validate"):
+                    data = control_call("cloud_config_validate", {})
+                else:
                     self._json(400, {"ok": False, "error": "test_unsupported"})
                     return
+            elif req.get("test"):
                 data = control_call("test_hf_token", {}, timeout=30)
             else:
                 data = control_call(
@@ -6644,6 +7198,14 @@ class Handler(SimpleHTTPRequestHandler):
             auth = load_auth()
             # Pair skip is loopback-only; Chat serves LAN with pair.
             local_mode = self._is_loopback()
+            caps = {
+                "direct_chat": _direct_chat_supported(),
+                "session_mode": True,
+                "attachments": True,
+                "attachment_ranges": True,
+                "update_status_readonly": True,
+                "update_write": False,
+            }
             if local_mode:
                 self._json(
                     200,
@@ -6653,6 +7215,8 @@ class Handler(SimpleHTTPRequestHandler):
                         "local": True,
                         "hint": "On-stick browser — no pair for this screen. LAN clients still pair.",
                         "session_mode": get_session_mode(),
+                        "stick_version": stickllm_version(),
+                        "api_capabilities": caps,
                     },
                 )
                 return
@@ -6666,6 +7230,8 @@ class Handler(SimpleHTTPRequestHandler):
                     # "this_paired" = this request (Bearer or HttpOnly cookie) is it.
                     "this_paired": bool(this_ok),
                     "session_mode": get_session_mode(),
+                    "stick_version": stickllm_version(),
+                    "api_capabilities": caps,
                 },
             )
             return
@@ -6673,16 +7239,17 @@ class Handler(SimpleHTTPRequestHandler):
             self._keys_get()
             return
         if path == "/api/session-mode":
-            self._json(
-                200,
-                {
-                    "ok": True,
-                    "mode": get_session_mode(),
-                    "modes": sorted(SESSION_MODES),
-                    "default": "ephemeral",
-                    "vault_unlocked": vault_unlocked(),
-                },
-            )
+            self._json(200, session_mode_snapshot())
+            return
+        if path == "/api/update/status":
+            doc, ok = self._auth()
+            if doc.get("require_pair") and not ok and not self._is_loopback():
+                self._json(401, {"ok": False, "error": "pair_required"})
+                return
+            self._json(200, update_status_snapshot())
+            return
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
             return
         if path == "/api/cloud-config":
             doc, ok = self._auth()
@@ -7321,6 +7888,10 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(200, {"ok": True, "t": ticket, "ttl": UI_EVENTS_TICKET_TTL})
             return
 
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
+            return
+
         if path == "/api/session-mode":
             if not stickllm_ui_client(self.headers):
                 self._json(403, {"error": "ui_only", "message": "Session mode is StickLLM UI only."})
@@ -7330,10 +7901,12 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(401, {"error": "pair_required"})
                 return
             source = self._client_kind()
+            confirm_public = bool(req.get("confirm_public") is True or req.get("confirm") is True)
             result = set_session_mode(
                 str(req.get("mode") or ""),
                 lock_vault=bool(req.get("lock_vault")) or source != "kiosk",
                 source=source,
+                confirm_public=confirm_public,
             )
             if result.get("error") == "vault_locked" and source != "kiosk":
                 # The phone cannot enter the passphrase; ask the kiosk to prompt for it.
@@ -7342,7 +7915,12 @@ class Handler(SimpleHTTPRequestHandler):
                     result["kiosk_notified"] = True
                 except Exception:
                     pass
-            code = 200 if result.get("ok") else (409 if result.get("error") == "vault_locked" else 400)
+            if result.get("ok"):
+                code = 200
+            elif result.get("error") == "confirmation_required":
+                code = 409
+            else:
+                code = 409 if result.get("error") == "vault_locked" else 400
             self._json(code, result)
             return
 
@@ -7740,6 +8318,11 @@ class Handler(SimpleHTTPRequestHandler):
                     {"action": action, "params": params},
                     timeout=timeout,
                 )
+                if action == "vault_lock" and isinstance(data, dict) and data.get("ok"):
+                    try:
+                        _on_vault_locked(source=self._client_kind())
+                    except Exception:
+                        pass
                 self._json(200, data)
             except urllib.error.HTTPError as e:
                 # Forward control JSON (vault_mount, etc.) — never label as "Model error".
@@ -7906,6 +8489,11 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(403, denied)
             return
 
+        unsupported = _direct_chat_unsupported(req)
+        if unsupported:
+            self._json(501, unsupported)
+            return
+
         chat_epoch = LLAMA_CANCEL.enter()
         try:
             self._finish_chat(req, messages_in=req.get("messages") or [], chat_epoch=chat_epoch)
@@ -7926,24 +8514,43 @@ class Handler(SimpleHTTPRequestHandler):
             resp = opener.open(req, timeout=300)
         except urllib.error.HTTPError as e:
             if LLAMA_CANCEL.take_cancelled() or LLAMA_CANCEL.superseded(chat_epoch):
-                self._json(200, {"stopped": True, "choices": []})
+                self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                 return
             body = e.read()[:2000]
             try:
                 err = json.loads(body.decode())
                 if isinstance(err, dict):
-                    err["error"] = friendly_llama_error(Exception(str(err.get("error") or e)))
+                    msg = friendly_llama_error(Exception(str(err.get("error") or e)))
+                    err["error"] = "engine_unavailable" if e.code in (502, 503, 504) else msg
+                    if e.code in (502, 503, 504):
+                        err["code"] = "engine_unavailable"
+                        err["message"] = msg
                     self._json(e.code, err)
                     return
             except Exception:
                 pass
-            self._json(e.code, {"error": friendly_llama_error(e)})
+            msg = friendly_llama_error(e)
+            if e.code in (502, 503, 504):
+                self._json(e.code, {"ok": False, "error": "engine_unavailable", "code": "engine_unavailable", "message": msg})
+            else:
+                self._json(e.code, {"ok": False, "error": msg, "message": msg})
             return
         except Exception as e:
             if LLAMA_CANCEL.take_cancelled() or LLAMA_CANCEL.superseded(chat_epoch):
-                self._json(200, {"stopped": True, "choices": []})
+                self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                 return
-            self._json(502, {"error": friendly_llama_error(e)})
+            msg = friendly_llama_error(e)
+            self._json(
+                503,
+                {
+                    "ok": False,
+                    "error": "engine_unavailable",
+                    "code": "engine_unavailable",
+                    "mode": get_session_mode(),
+                    "local_only": get_session_mode() != "public",
+                    "message": msg,
+                },
+            )
             return
 
         content_parts: list[str] = []
@@ -7990,7 +8597,7 @@ class Handler(SimpleHTTPRequestHandler):
             headers_sent = True
             meta: dict = {
                 "stickllm_web": {"used": bool(hits), "results": hits or []},
-                "stickllm_session": _direct_chat_session_meta(),
+                "stickllm_session": {**_direct_chat_session_meta(), "model": upstream.get("model") or "stickllm"},
             }
             if attach_meta.get("used"):
                 meta["stickllm_attachments"] = {
@@ -8005,6 +8612,7 @@ class Handler(SimpleHTTPRequestHandler):
                     send_obj({
                         "done": True,
                         "stopped": True,
+                        "reason": LLAMA_CANCEL.cancel_reason(),
                         "content": "".join(content_parts),
                         "reasoning": "".join(reason_parts),
                     })
@@ -8044,6 +8652,8 @@ class Handler(SimpleHTTPRequestHandler):
                 "content": "".join(content_parts),
                 "reasoning": "".join(reason_parts),
             }
+            if done["stopped"]:
+                done["reason"] = LLAMA_CANCEL.cancel_reason()
             if usage:
                 done["usage"] = usage
             send_obj(done)
@@ -8055,6 +8665,7 @@ class Handler(SimpleHTTPRequestHandler):
                     send_obj({
                         "done": True,
                         "error": "The model did not answer.",
+                        "code": "engine_unavailable",
                         "content": "".join(content_parts),
                         "reasoning": "".join(reason_parts),
                     })
@@ -8123,8 +8734,9 @@ class Handler(SimpleHTTPRequestHandler):
         if max_tokens > 4096:
             max_tokens = 4096
         want_stream = req.get("stream") is True
+        selected_model = _direct_chat_upstream_model()
         upstream = {
-            "model": req.get("model") or "stickllm",
+            "model": selected_model,
             "messages": out_messages,
             "temperature": _sampling_num(req.get("temperature"), 0.7, 0.0, 2.0),
             "stream": want_stream,
@@ -8144,29 +8756,29 @@ class Handler(SimpleHTTPRequestHandler):
         if isinstance(think, dict) and "enable_thinking" in think:
             upstream["chat_template_kwargs"] = {"enable_thinking": bool(think.get("enable_thinking"))}
         if LLAMA_CANCEL.superseded(chat_epoch):
-            self._json(200, {"stopped": True, "choices": []})
+            self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
             return
         if not _CHAT_GATE.acquire(blocking=False):
-            self._json(409, {"error": "busy", "message": "Still answering. Press Stop first."})
+            self._json(409, {"ok": False, "error": "busy", "code": "busy", "message": "Still answering. Press Stop first."})
             return
         LLAMA_CANCEL.arm(chat_epoch)
         try:
             try:
                 if LLAMA_CANCEL.superseded(chat_epoch):
-                    self._json(200, {"stopped": True, "choices": []})
+                    self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
                 if want_stream:
                     self._relay_chat_stream(upstream, hits, attach_meta, chat_epoch)
                     return
                 data = http_json_llama(LLAMA + "/v1/chat/completions", upstream, timeout=300)
                 if LLAMA_CANCEL.superseded(chat_epoch):
-                    self._json(200, {"stopped": True, "choices": []})
+                    self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
                 if hits:
                     data["stickllm_web"] = {"used": True, "results": hits}
                 else:
                     data["stickllm_web"] = {"used": False, "results": []}
-                data["stickllm_session"] = _direct_chat_session_meta()
+                data["stickllm_session"] = {**_direct_chat_session_meta(), "model": selected_model}
                 if attach_meta.get("used"):
                     data["stickllm_attachments"] = {
                         "truncated": bool(attach_meta.get("truncated")),
@@ -8177,23 +8789,42 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(200, data)
             except urllib.error.HTTPError as e:
                 if LLAMA_CANCEL.take_cancelled():
-                    self._json(200, {"stopped": True, "choices": []})
+                    self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
                 body = e.read()[:2000]
                 try:
                     err = json.loads(body.decode())
                     if isinstance(err, dict):
-                        err["error"] = friendly_llama_error(Exception(str(err.get("error") or e)))
+                        msg = friendly_llama_error(Exception(str(err.get("error") or e)))
+                        err["error"] = "engine_unavailable" if e.code in (502, 503, 504) else msg
+                        if e.code in (502, 503, 504):
+                            err["code"] = "engine_unavailable"
+                            err["message"] = msg
                         self._json(e.code, err)
                         return
                 except Exception:
                     pass
-                self._json(e.code, {"error": friendly_llama_error(e)})
+                msg = friendly_llama_error(e)
+                if e.code in (502, 503, 504):
+                    self._json(e.code, {"ok": False, "error": "engine_unavailable", "code": "engine_unavailable", "message": msg})
+                else:
+                    self._json(e.code, {"ok": False, "error": msg, "message": msg})
             except Exception as e:
                 if LLAMA_CANCEL.take_cancelled():
-                    self._json(200, {"stopped": True, "choices": []})
+                    self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
-                self._json(502, {"error": friendly_llama_error(e)})
+                msg = friendly_llama_error(e)
+                self._json(
+                    503,
+                    {
+                        "ok": False,
+                        "error": "engine_unavailable",
+                        "code": "engine_unavailable",
+                        "mode": get_session_mode(),
+                        "local_only": get_session_mode() != "public",
+                        "message": msg,
+                    },
+                )
         finally:
             _CHAT_GATE.release()
 

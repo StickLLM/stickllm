@@ -129,8 +129,13 @@ def normalize_path(path: str) -> str:
     return path + q
 
 
-def path_allowed(path: str) -> bool:
+def path_allowed(path: str, method: str = "GET") -> bool:
     p = normalize_path(path).split("?", 1)[0]
+    m = str(method or "GET").upper()
+    if p == "/api/update/status":
+        return m in ("GET", "HEAD")
+    if p.startswith("/api/update"):
+        return False
     if p.startswith("/agent-zero") or p.startswith("/socket.io"):
         return True
     return any(p == pref or p.startswith(pref + "/") for pref in ALLOWED_PREFIXES)
@@ -353,7 +358,27 @@ class AppMuxBridge:
         rid = str(msg.get("id") or "")
         method = str(msg.get("method") or "GET").upper()
         path = normalize_path(str(msg.get("path") or "/"))
-        if not path_allowed(path):
+        if not path_allowed(path, method=method):
+            p_only = path.split("?", 1)[0]
+            if p_only.startswith("/api/update"):
+                err_body = json.dumps(
+                    {
+                        "ok": False,
+                        "error": "update_write_blocked",
+                        "code": "update_write_blocked",
+                        "message": "Stick updates are read-only over StickLink.",
+                    }
+                ).encode("utf-8")
+                self.send_pt(
+                    {
+                        "t": "http_res",
+                        "id": rid,
+                        "status": 403,
+                        "headers": {"content-type": "application/json"},
+                        "body_b64": b64u(err_body),
+                    }
+                )
+                return
             self.send_pt(
                 {
                     "t": "http_res",
@@ -716,8 +741,25 @@ class AppMuxBridge:
                 out["content_omitted"] = True
             if isinstance(ev.get("usage"), dict):
                 out["usage"] = ev["usage"]
+            if ev.get("reason"):
+                out["reason"] = str(ev["reason"])
             if ev.get("error"):
                 out["error"] = str(ev["error"])
+            if ev.get("code"):
+                out["code"] = str(ev["code"])
+            return out
+        if ev.get("error") and not ev.get("done"):
+            out = {
+                "t": "stick_event",
+                "event": "chat_error",
+                "stream_id": stream_id,
+                "seq": seq,
+                "error": str(ev["error"]),
+            }
+            if ev.get("code"):
+                out["code"] = str(ev["code"])
+            if ev.get("message"):
+                out["message"] = str(ev["message"])
             return out
         if "content" in ev or "reasoning" in ev:
             out = {
@@ -822,9 +864,14 @@ class AppMuxBridge:
             plain_len = len(raw)
             cd = str(headers.get("content-disposition") or "")
             # ISS-064: A0 work-dir download_work_dir_file. ISS-095: StickLLM /api/files/read.
-            is_attachment = bool(_ATTACHMENT_RE.search(cd)) or (
-                "download_work_dir_file" in path_only
-            ) or path_only.rstrip("/").endswith("/api/files/read") or path_only == "/api/files/read"
+            # ISS-132: /api/files/attachments/<id>/content streaming/chunked download.
+            is_attachment = (
+                bool(_ATTACHMENT_RE.search(cd))
+                or ("download_work_dir_file" in path_only)
+                or path_only.rstrip("/").endswith("/api/files/read")
+                or path_only == "/api/files/read"
+                or (path_only.startswith("/api/files/attachments/") and path_only.rstrip("/").endswith("/content"))
+            )
             if is_attachment:
                 # Preserve filename for phone WebView save; keep identity body.
                 headers["x-sticklink-download"] = "1"
