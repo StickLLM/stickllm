@@ -41,7 +41,8 @@ body.deskMode .wallLabel{font-size:12.5px;font-weight:560;line-height:1.2;text-s
 html[data-theme="light"] body.deskMode .wallLabel{text-shadow:none}
 
 /* App colours (same as the Apps page icons). */
-body.deskMode [data-app="chat"] .deskGlyph{background:var(--accent)}
+body.deskMode [data-app="chat"] .deskGlyph,
+body.deskMode [data-app="directchat"] .deskGlyph{background:var(--accent)}
 body.deskMode [data-app="files"] .deskGlyph{background:#2563eb}
 body.deskMode [data-app="notepad"] .deskGlyph{background:#eab308}
 body.deskMode [data-app="minesweeper"] .deskGlyph{background:#6b7280}
@@ -50,7 +51,8 @@ body.deskMode [data-app="tetris"] .deskGlyph{background:#0891b2}
 body.deskMode [data-app="calculator"] .deskGlyph{background:#f97316}
 body.deskMode [data-app="media"] .deskGlyph{background:#dc2626}
 body.deskMode [data-app="monitor"] .deskGlyph{background:#7c3aed}
-body.deskMode [data-app="chat"] .deskGlyph svg{stroke:var(--accent-ink)}
+body.deskMode [data-app="chat"] .deskGlyph svg,
+body.deskMode [data-app="directchat"] .deskGlyph svg{stroke:var(--accent-ink)}
 
 /* ---- Windows (WinBox) ---- */
 /* 0.5.9: no box-shadow transition and no 1px cyan ring outside the box. On
@@ -147,19 +149,17 @@ body.deskMode #app #lockBtn,
 body.deskMode #app #themeBtn,
 body.deskMode #app .top [data-open],
 body.deskMode #app #appsView,
+body.deskMode #app #a0Toggle,
+body.deskMode #app .a0Toggle,
+body.deskMode #app .a0Full,
+body.deskMode #app #appAgentRow,
 body.deskMode #app #thread > .empty{display:none!important}
-/* 0.6.5: Agent Zero is Chat — do not show StickLLM #app chrome through the desk.
-   Legacy menuBtn rule removed (it forced the chat-slide control visible). */
-html.a0-main-chat body.deskMode > #app,
-html.a0-main-chat body.deskMode #app > .sidebar,
-html.a0-main-chat body.deskMode #app > .main > .top,
-html.a0-main-chat body.deskMode #app > .main > .thread,
-html.a0-main-chat body.deskMode #app > .main > #thread,
-html.a0-main-chat body.deskMode #app > .main > .composer,
-html.a0-main-chat body.deskMode #app #menuBtn,
-html.a0-main-chat body.deskMode #app #collapseBtn,
-html.a0-main-chat body.deskMode #app #chatTitle,
-html.a0-main-chat body.deskMode #app.collapsed #menuBtn{display:none!important}
+/* ISS-078 / CW1: Direct Chat mounts #app inside its own WinBox (.dk-directchat).
+   Keep #app hidden when directly under <body> or parked in #deskHold so it
+   never paints through the desktop wall. */
+body.deskMode > #app{display:none!important}
+body.deskMode .dk-directchat .wb-body > #app{display:flex;height:100%;width:100%}
+body.deskMode #app.collapsed #menuBtn{display:inline-grid}
 body.deskMode #app .sidebar{overflow:hidden}
 body.deskMode #settings{display:none!important}
 body.deskMode #deskHold{display:none!important}

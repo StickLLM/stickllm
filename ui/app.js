@@ -1191,7 +1191,7 @@ $$("#themeSeg button").forEach((b) => (b.onclick = () => setTheme(b.dataset.them
 
 function heroModeLine(m) {
   if (m === "vault") return "Everything runs on this stick. Chats are saved encrypted in your vault.";
-  if (m === "public") return "Public mode — messages may go to a cloud provider you configured.";
+  if (m === "public") return "Public mode — Direct Chat uses the loaded local model. Not saved to vault.";
   return "Everything runs on this stick. Ephemeral — lost at reboot.";
 }
 let publicCloudDisclosed = false;
@@ -1794,7 +1794,20 @@ function leaveApps() {
   const btn = $("#appsLink");
   if (btn) { btn.classList.remove("on"); btn.removeAttribute("aria-current"); }
 }
-function openChat(c) { leaveApps(); state.current = c; activeChatId = c?.id || null; renderThread(); renderConvs(); }
+function openChat(c) {
+  leaveApps();
+  state.current = c || null;
+  activeChatId = c?.id || null;
+  messages.length = 1;
+  messages[0] = { role: "system", content: "You are StickLLM, a local assistant on a Privacy AI USB. Be concise and helpful." };
+  for (const m of (c && c.msgs) || []) {
+    if (!m || m.pending) continue;
+    if (m.r === "user") messages.push({ role: "user", content: m.t || "" });
+    else if (m.r === "ai") messages.push({ role: "assistant", content: m.t || "" });
+  }
+  renderThread();
+  renderConvs();
+}
 function newChat() {
   leaveApps();
   state.current = null; activeChatId = null;
@@ -2184,7 +2197,7 @@ function agentZeroStatusNote(installed, s) {
   if (!installed) return "Agent Zero (the autonomous agent app on this stick) is not installed; it can be installed from Apps.";
   const st = String((s && s.state) || "");
   const how = st === "running" || st === "ready" ? "running" : (st ? "installed (" + st + ")" : "installed");
-  return "Agent Zero (the autonomous agent app on this stick) is " + how + ". For multi-step work on files, code or the web, suggest the Agent Zero button next to Web, which sends the message to Agent Zero.";
+  return "Agent Zero (the autonomous agent app on this stick) is " + how + ". For multi-step work on files, code or the web, suggest opening the separate Agent Zero app on the desktop.";
 }
 function withAgentZeroNote(list) {
   if (!agentZeroNote) return list;
@@ -2835,15 +2848,21 @@ async function send() {
       toast("Opened " + openFastPathId(raw));
       return;
     }
-    if (!(await ensurePublicCloudDisclosure())) return;
-    if (state.a0 && raw.trim() && !state.attach.length) {
-      $("#input").value = "";
-      autosize();
-      return sendToAgentZero(raw.trim());
+    // ISS-078 / CW1: Direct Chat in desktop mode stays strictly local-model
+    // chat and separate from Agent Zero / App Agent.
+    if (!deskOn()) {
+      if (!(await ensurePublicCloudDisclosure())) return;
+      if (state.a0 && raw.trim() && !state.attach.length) {
+        $("#input").value = "";
+        autosize();
+        return sendToAgentZero(raw.trim());
+      }
+    } else {
+      state.a0 = false;
     }
   }
   {
-    const route = appAgentOn ? appAgentRoute($("#input").value) : null;
+    const route = (!deskOn() && appAgentOn) ? appAgentRoute($("#input").value) : null;
     appAgentSkipOnce = false;
     if (route && !state.attach.length) return sendToApp(route.app, route.text);
   }
@@ -7017,6 +7036,9 @@ async function openVaultChat(id) {
     }
     leaveApps();
     state.current = c; renderThread(); renderConvs(); closeSettings();
+    if (deskOn() && window.stickDesk && window.stickDesk.openApp) {
+      window.stickDesk.openApp("directchat");
+    }
   } catch (e) { showError(e); }
 }
 async function saveCurrentChat(quiet) {
@@ -7033,7 +7055,11 @@ async function saveCurrentChat(quiet) {
   const j = await r.json();
   if (!r.ok || j.ok === false) throw new Error(j.error || "save failed");
   activeChatId = j.id;
-  if (state.current) { state.current.id = j.id; state.current.title = j.title || title; }
+  if (state.current) {
+    state.ephemeral = state.ephemeral.filter((c) => c !== state.current);
+    state.current.id = j.id;
+    state.current.title = j.title || title;
+  }
   if (!quiet) toast("Saved to vault");
   loadVaultChats().catch(() => {});
 }
@@ -13033,6 +13059,7 @@ window.stickApp = Object.freeze({
   ensureAgentZeroStarted, moveAgentDrive, renderA0Drive, agentHttpReady,
   deskAppUrl, deskCatalog, deskAgent, control, agentFastPoll, authHeaders,
   ensurePaired, primeAppsSession, refreshStatus, startAppStatus, afterPairSuccess,
+  loadVaultChats, renderConvs, newChat,
   sessionMode: () => state.mode, webMode: () => webMode, vaultOpen: () => !!state.vaultOpen,
   setupDone: () => setupDone(), setupBlocksAgent: () => setupBlocksAgent(),
 });
@@ -13337,46 +13364,20 @@ window.stickApp = Object.freeze({
   load();
 })();
 
-/* 0.6.5: StickLLM chat UI + Chat icon retired — Agent Zero is the only chat.
-   Hide composer / New chat / chat-slide chrome (not merely disable). In deskMode
-   #app is no longer mounted as Chat, so park/hide the whole shell so it cannot
-   paint through the transparent desktop wall. */
+/* ISS-078 / CW1: Direct Chat restored as its own desktop window (.dk-directchat),
+   kept separate from Agent Zero. Keep #app hidden when unmounted directly under
+   body.deskMode, keep #a0Toggle hidden inside Direct Chat, and keep legacy
+   wallIcon[data-app="chat"] hidden (Direct Chat uses data-app="directchat"). */
 (function hideStickllmChatChrome() {
   try {
     document.documentElement.classList.add("a0-main-chat");
     const style = document.createElement("style");
     style.id = "a0-main-chat-hide";
     style.textContent = `
-      html.a0-main-chat #app .thread,
-      html.a0-main-chat #app #thread,
-      html.a0-main-chat #app .chatThread,
-      html.a0-main-chat #app .composer,
-      html.a0-main-chat #app #composer,
-      html.a0-main-chat #app #composerNote,
-      html.a0-main-chat #app #composerPerf,
-      html.a0-main-chat #app .composerNote,
-      html.a0-main-chat #app .top,
-      html.a0-main-chat #app .chatTitle,
-      html.a0-main-chat #app #chatTitle,
-      html.a0-main-chat #app #menuBtn,
-      html.a0-main-chat #app #collapseBtn,
-      html.a0-main-chat #app .sidebar,
-      html.a0-main-chat #app #sidebar,
-      html.a0-main-chat #app #newChatBtn,
-      html.a0-main-chat #app #convList,
-      html.a0-main-chat #app .convList,
-      html.a0-main-chat #app .sideHint,
-      html.a0-main-chat #app .modeSeg,
       html.a0-main-chat #app .a0Toggle,
-      html.a0-main-chat #a0Toggle,
+      html.a0-main-chat #app #a0Toggle,
       html.a0-main-chat .a0Full,
       html.a0-main-chat body.deskMode > #app,
-      html.a0-main-chat body.deskMode #app.collapsed #menuBtn,
-      body.deskMode #app > .main > .thread,
-      body.deskMode #app > .main > #thread,
-      body.deskMode #app > .main > .composer,
-      body.deskMode #app > .main > .top,
-      body.deskMode #app > .sidebar,
       body.deskMode .wallIcon[data-app="chat"] { display: none !important; }
       .sshDetails{margin-top:10px;padding-top:10px;border-top:1px solid var(--line,rgba(255,255,255,.12))}
       .sshDetails .mono{font-size:13px;word-break:break-all;margin:6px 0}

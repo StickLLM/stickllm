@@ -275,14 +275,18 @@ def test_direct_chat_never_routes_to_cloud_or_reads_keys():
 # ---- Remote switching: mux allowlist + Noise stick_event --------------------------------
 
 
-def test_mux_allows_session_mode_but_not_cloud_config():
+def test_mux_allows_session_mode_and_direct_chat_but_not_cloud_config():
     from sticklink.app_mux_bridge import path_allowed
 
     assert path_allowed("/api/session-mode")
     assert path_allowed("/api/keys")  # write-only for remote clients (ISS-127)
+    assert path_allowed("/api/chat")
+    assert path_allowed("/api/chat/stop")
+    assert path_allowed("/api/chat/status")
+    assert path_allowed("/api/chats")
     assert not path_allowed("/api/cloud-config")
+    assert not path_allowed("/api/system")
     assert not path_allowed("/api/control")
-    assert not path_allowed("/api/chat")
 
 
 def test_peer_session_mode_watcher_emits_stick_event_on_change(tmp_path):
