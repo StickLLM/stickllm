@@ -5181,9 +5181,10 @@ def prepare_portable(model_name: str | None = None) -> None:
     The active chat and utility models are merged into settings.json. Other
     keys the user already saved stay as they are.
     """
-    if not settings_mounted():
+    settings_open = settings_mounted()
+    if vault_mounted() and not settings_open:
         raise SystemExit("settings partition is not mounted")
-    root = PORTABLE
+    root = portable_root(settings_open=settings_open)
     for sub in ("prompts", "instruments", "skills", "model-config"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     model = (model_name or "").strip() or llama_model_id()
@@ -5346,7 +5347,8 @@ def sync_model(wait: float = 300.0, poll: float = 2.0, model_name: str | None = 
     http://172.30.0.1:8080/v1. Agent Zero reads these files per call, so a
     running agent picks the new name up without a restart.
     """
-    if not settings_mounted():
+    settings_open = settings_mounted()
+    if vault_mounted() and not settings_open:
         return {"ok": False, "error": "settings partition is not mounted"}
     model = (model_name or "").strip()
     deadline = time.time() + max(0.0, wait)
@@ -5365,7 +5367,7 @@ def sync_model(wait: float = 300.0, poll: float = 2.0, model_name: str | None = 
         patch_a0_llama_cpp_api_base()
     except Exception:
         pass
-    root = PORTABLE
+    root = portable_root(settings_open=settings_open)
     (root / "model-config").mkdir(parents=True, exist_ok=True)
     preset = root / "model-config" / "presets.yaml"
     text = preset_text(model)
