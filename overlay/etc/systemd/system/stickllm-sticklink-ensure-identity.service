@@ -5,8 +5,9 @@ DefaultDependencies=no
 After=network-online.target
 Wants=network-online.target
 Before=stickllm-methodc-peer.service
-StartLimitBurst=12
-StartLimitIntervalSec=120
+# Never give up: the Wi-Fi-only lab PC joins Wi-Fi in the Setup Wizard well after
+# boot, so a finite burst (ISS-137) left the stick without an identity (ISS-149).
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -14,9 +15,9 @@ RemainAfterExit=yes
 Environment=STICKLINK_ROOT=/var/lib/sticklink
 EnvironmentFile=-/etc/stickllm/sticklink-factory.env
 ExecStart=/usr/local/bin/stickllm-sticklink-ensure-identity
-# Retry a few times if DNS/WSS path is not ready yet at early boot.
+# Retry until the network is up; "already provisioned" ends the loop.
 Restart=on-failure
-RestartSec=5
+RestartSec=15
 
 [Install]
 WantedBy=multi-user.target

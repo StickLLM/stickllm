@@ -723,6 +723,34 @@ def load_identity() -> tuple[dict, bytes]:
     return ids, seed
 
 
+def identity_present() -> bool:
+    try:
+        if not (ROOT / "device-auth-seed").is_file():
+            return False
+        return (ROOT / "device.ids.json").is_file() or any(ROOT.glob("*.ids.json"))
+    except OSError:
+        return False
+
+
+IDENTITY_WAIT_POLL_SEC = 5.0
+NO_IDENTITY_MESSAGE = (
+    "StickLink identity is not registered yet — connect this PC to the internet "
+    "(registration retries automatically), then try Generate again."
+)
+
+
+async def wait_for_identity() -> None:
+    """ISS-149: park (no crash-loop) until first-boot registration writes the identity."""
+    if identity_present():
+        return
+    log("no StickLink identity yet — waiting for stickllm-sticklink-ensure-identity (needs internet)")
+    while not identity_present():
+        publish_remint_status("idle", no_identity=True, message=NO_IDENTITY_MESSAGE)
+        await asyncio.sleep(IDENTITY_WAIT_POLL_SEC)
+    publish_remint_status("idle")
+    log("StickLink identity registered — continuing")
+
+
 # Boot-scoped Bearer (tmpfs /run). Survives Method C remints / new QRs; cleared on reboot.
 BOOT_BEARER = RUN / "sticklink-methodc-bearer"
 
@@ -1530,6 +1558,7 @@ async def run_one_session(a0_https: str) -> None:
             "(Worker/Pages; not lab PC; CF must not proxy A0)"
         )
 
+    await wait_for_identity()
     ids, seed = load_identity()
     dev = unb64u(ids["dev"], 16)
     home = unb64u(ids["home"], 16)

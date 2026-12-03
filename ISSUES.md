@@ -16,6 +16,21 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-149 — "Create join key" does nothing: StickLink identity never registered (ensure-identity hit start limit on a Wi-Fi-only boot)
+
+| | |
+|---|---|
+| **ID** | ISS-149 |
+| **Date** | 2026-12-03 |
+| **Mode** | StickLink |
+| **Severity** | HIGH (blocks QR pairing / StickApp) |
+| **Status** | Open — In tree + lab stick → bake v0.8.13 (code not on the stick; the **live stick `10.0.0.165` was unstuck by a manual `reset-failed` + `restart`**, see Lab action; not in any ISO) |
+| **Summary** | Lab v0.8.13: selecting **Create join key** showed "Creating join key…" then timed out. Related: ISS-137 / BT2 (`b030ee2`), ISS-135 / EN1. |
+| **Cause** | `b030ee2` moved `StartLimitBurst=12` / `StartLimitIntervalSec=120` for `stickllm-sticklink-ensure-identity` into `[Unit]` (now effective). The lab PC is Wi-Fi only and joins Wi-Fi in the Setup Wizard after boot, so all 12 attempts (RestartSec=5) failed with `URLError` inside ~60 s → `start-limit-hit`, no `/var/lib/sticklink/device.ids.json`. `methodc_peer` then raised `FileNotFoundError('no device ids')` and spun in its 5 s retry loop while consuming `remint.req` instantly, so `systemctl is-active` passed and the UI waited forever. Confirmed on the stick (journal: 12× `provision failed: URLError`, `Start request repeated too quickly`, empty `/var/lib/sticklink`). |
+| **Fix** | (1) ensure-identity unit: `StartLimitIntervalSec=0` (still in `[Unit]`), `Restart=on-failure`, `RestartSec=15` — retries until the network is up. (2) Gateway: `request_sticklink_join_remint()` and `GET /api/pair/sticklink-join` check for identity (`device.ids.json`/`*.ids.json` + `device-auth-seed`); when missing they kick ensure-identity (`reset-failed` + `start --no-block`, rate-limited 10 s), drop any stuck `remint.req`, and return `no_identity` (503 on refresh) with "connect this PC to the internet…". (3) `methodc_peer.py`: `wait_for_identity()` parks (no crash-loop, publishes the no-identity message) until the identity exists. (4) UI (`ui/app.js` = overlay copy): `paintSticklinkQrNoIdentity` shows the message instead of a spinner/timeout. Short id **JK1**. |
+| **Lab action (stick only)** | 2026-12-03 ~01:35 EST on `10.0.0.165`: `systemctl reset-failed stickllm-sticklink-ensure-identity && systemctl restart …` → registered (`device.ids.json`, `device-auth-seed`, `device-auth-pub` created); peer minted a join key (`sticklink-join-remint.json` status `done`). Nothing else on the stick was changed. Lasts until reboot only if identity persists on that stick; **not** a shipped fix. |
+| **Tests** | `tests/test_sticklink_identity_retry.py` (unit never gives up + limits in `[Unit]`, gateway kick + message + no `remint.req`, kick rate limit, no kick when identity exists, peer waits instead of raising). |
+
 ### ISS-148 — Models list empty after vault unlock / SSD select until "Refresh models"
 
 | | |

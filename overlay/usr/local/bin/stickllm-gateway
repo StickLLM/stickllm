@@ -2174,6 +2174,53 @@ def _sticklink_peer_active() -> bool:
         return False
 
 
+STICKLINK_ROOT = Path(os.environ.get("STICKLINK_ROOT", "/var/lib/sticklink"))
+STICKLINK_IDENTITY_UNIT = "stickllm-sticklink-ensure-identity.service"
+STICKLINK_NO_IDENTITY_MSG = (
+    "StickLink identity is not registered yet — connect this PC to the internet "
+    "(registration retries automatically), then try Generate again."
+)
+_sticklink_identity_kick_at = 0.0
+
+
+def _sticklink_identity_present() -> bool:
+    """device.ids.json (or *.ids.json) + device-auth-seed, as methodc_peer.load_identity needs."""
+    try:
+        if not (STICKLINK_ROOT / "device-auth-seed").is_file():
+            return False
+        if (STICKLINK_ROOT / "device.ids.json").is_file():
+            return True
+        return any(STICKLINK_ROOT.glob("*.ids.json"))
+    except OSError:
+        return False
+
+
+def _sticklink_kick_identity(min_gap: float = 10.0) -> bool:
+    """ISS-149: re-run first-boot registration (reset-failed + start --no-block)."""
+    global _sticklink_identity_kick_at
+    now = time.monotonic()
+    if now - _sticklink_identity_kick_at < min_gap:
+        return False
+    _sticklink_identity_kick_at = now
+    try:
+        subprocess.run(["systemctl", "reset-failed", STICKLINK_IDENTITY_UNIT],
+                       capture_output=True, timeout=5, check=False)
+        subprocess.run(["systemctl", "start", "--no-block", STICKLINK_IDENTITY_UNIT],
+                       capture_output=True, timeout=5, check=False)
+        return True
+    except Exception:
+        return False
+
+
+def _sticklink_no_identity_status() -> dict:
+    return {
+        "status": "idle",
+        "at": time.time(),
+        "message": STICKLINK_NO_IDENTITY_MSG,
+        "no_identity": True,
+    }
+
+
 def _sticklink_clear_stuck_remint(message: str) -> dict:
     """Drop remint.req / requested status so the UI can leave the minting spinner."""
     try:
@@ -2226,6 +2273,15 @@ def request_sticklink_join_remint() -> dict:
         if left:
             out["retry"] = left
         return out
+    if not _sticklink_identity_present():
+        # No device identity: the peer cannot mint, so a queued remint.req would
+        # spin forever. Kick registration and say why.
+        _sticklink_kick_identity()
+        try:
+            STICKLINK_JOIN_REMINT_REQ.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return _sticklink_no_identity_status()
     if not _sticklink_peer_active():
         return _sticklink_clear_stuck_remint(
             "StickLink Method C peer is not running — start it (or reboot), then try Generate again."
@@ -7021,6 +7077,23 @@ class Handler(SimpleHTTPRequestHandler):
                                 break
                     except Exception:
                         pass
+            if not _sticklink_identity_present() and not ((doc or {}).get("url") or (doc or {}).get("join")):
+                _sticklink_kick_identity()
+                nid = _sticklink_no_identity_status()
+                self._json(
+                    200,
+                    {
+                        "ok": False,
+                        "no_identity": True,
+                        "minting": False,
+                        "connected": False,
+                        "url": "",
+                        "via": "sticklink",
+                        "message": nid["message"],
+                        "remint": nid,
+                    },
+                )
+                return
             remint = _sticklink_remint_status()
             remint_st = str((remint or {}).get("status") or "")
             req_present = STICKLINK_JOIN_REMINT_REQ.is_file()
@@ -8082,6 +8155,19 @@ class Handler(SimpleHTTPRequestHandler):
                 status = request_sticklink_join_remint()
             except Exception as e:
                 self._json(500, {"ok": False, "error": "remint_request_failed", "message": str(e)})
+                return
+            if bool((status or {}).get("no_identity")):
+                self._json(
+                    503,
+                    {
+                        "ok": False,
+                        "no_identity": True,
+                        "peer_active": _sticklink_peer_active(),
+                        "remint": status,
+                        "message": str(status.get("message") or STICKLINK_NO_IDENTITY_MSG),
+                        "error": "no_identity",
+                    },
+                )
                 return
             if bool((status or {}).get("peer_dead")):
                 self._json(

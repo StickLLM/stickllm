@@ -7424,6 +7424,23 @@ function sticklinkPeerDead(j) {
   return !!(j && (j.peer_dead || j.peer_active === false || (j.remint && j.remint.peer_dead)
     || String(j.error || "") === "peer_dead"));
 }
+function sticklinkNoIdentity(j) {
+  return !!(j && (j.no_identity || String(j.error || "") === "no_identity"
+    || (j.remint && j.remint.no_identity)));
+}
+function paintSticklinkQrNoIdentity(j) {
+  const msg = (j && (j.message || (j.remint && j.remint.message)))
+    || "StickLink identity is not registered yet — connect to the internet, then try again.";
+  pairQrAwaitingPhone = false;
+  showPairQrPlaceholder(
+    "expired",
+    "StickLink not registered yet",
+    "Connect to the internet — it retries automatically",
+  );
+  const hint = $("#pairQrHint");
+  if (hint) hint.textContent = msg;
+  setPairQrButton("generate");
+}
 function paintSticklinkQrPeerDead(j) {
   const msg = (j && (j.message || (j.remint && j.remint.message)))
     || "StickLink Method C peer is not running.";
@@ -7468,6 +7485,10 @@ async function refreshSticklinkQr(force) {
           paintSticklinkQrRateLimited(preJ);
           return;
         }
+        if (sticklinkNoIdentity(preJ)) {
+          paintSticklinkQrNoIdentity(preJ);
+          return;
+        }
         if (sticklinkPeerDead(preJ)) {
           paintSticklinkQrPeerDead(preJ);
           return;
@@ -7485,6 +7506,10 @@ async function refreshSticklinkQr(force) {
           body: "{}",
         });
         const reqJ = await req.json().catch(() => ({}));
+        if (sticklinkNoIdentity(reqJ)) {
+          paintSticklinkQrNoIdentity(reqJ);
+          return;
+        }
         if (sticklinkPeerDead(reqJ) || req.status === 503) {
           paintSticklinkQrPeerDead(reqJ);
           return;
@@ -7536,6 +7561,10 @@ async function refreshSticklinkQr(force) {
     if (pairQrMinting) return;
     const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
+    if (sticklinkNoIdentity(j)) {
+      paintSticklinkQrNoIdentity(j);
+      return;
+    }
     // Rate-limit before minting — remint.status can stick on requested/minting.
     if (sticklinkJoinIsRateLimited(j)) {
       paintSticklinkQrRateLimited(j);
