@@ -8,8 +8,9 @@ to ship and must include the Agent Zero start fixes and the Strata flat-tarball 
 | Where | Notes |
 |-------|-------|
 | **`StickLLM-v0.8.11.iso`** | SHIPPED (N). Does **not** contain anything below. |
-| **Branch `cursor/v0.8.12-integration`** | Holds every row below as local commits (A0 boot fixes `b3502ba`…`c07ce81`, quick wins Q1–Q7 `39fcd56`…`5a7c5ee`, Strata flat tarball `0d78fa5` + layout test). Not pushed, not tagged, no ISO built. |
-| **Lab stick (10.0.0.165)** | Only **ST2** (Strata flat tarball) was hotfixed live there on 2026-12-03. Nothing else. Still **not** in an ISO. |
+| **Branch `cursor/v0.8.12-integration`** | Holds every row below as local commits (A0 boot fixes `b3502ba`…`c07ce81`, quick wins Q1–Q7 `39fcd56`…`5a7c5ee`, Strata flat tarball `0d78fa5` + layout test, `0.8.13` version bump + commit/build_time stamp `f025bd3`). Not pushed, not tagged. |
+| **Lab ISO (`StickLLM-v0.8.13.iso`)** | Built locally from `f025bd3` at `C:\Users\peter\stickllm-v0812-build-wt\out\v0.8.13\StickLLM-v0.8.13.iso` (`9,466,785,792` bytes, SHA-256 `c15703285f37d785d28a6ee6bcedea59f7e8e28466efc46f3bb25507d49967c9`; `build_time`: `2026-12-03T05:25:56Z`). Squashfs verified (31/31 checks PASS). Flashed with full readback verify onto 64 GB `Lexar USB Flash Drive` (`Disk2`, serial `0000000005\x06\x18`). **Not yet booted/verified on lab hardware (`10.0.0.165` still on `0.8.10`) — not shipped.** |
+| **Lab stick (`10.0.0.165`)** | Currently running `0.8.10` with **ST2** hotfixed live on 2026-12-03. Awaiting insertion + boot of the newly flashed `0.8.13` Lexar stick. |
 | **This file** | Must-bake list for **v0.8.13** |
 
 ## Release blockers (Nink: v0.8.13 must not ship without these)
