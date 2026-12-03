@@ -843,7 +843,7 @@ class Mover:
 
     def _take_lock(self) -> Any:
         self.cfg.run.mkdir(parents=True, exist_ok=True)
-        if fcntl is None:
+        if fcntl is None or not hasattr(fcntl, "flock") or not hasattr(fcntl, "LOCK_EX"):
             return None
         f = open(self.cfg.lock_file, "a+")
         fcntl.flock(f, fcntl.LOCK_EX)
