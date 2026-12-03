@@ -16,6 +16,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-147 — Setup Wizard did not see an existing vault (read `hits`/`exists`, not find-vault's `best`/`candidates`)
+
+| | |
+|---|---|
+| **ID** | ISS-147 |
+| **Date** | 2026-12-03 |
+| **Mode** | all (Setup Wizard) |
+| **Severity** | HIGH |
+| **Status** | Open — In tree → bake v0.8.13 (not hotfixed on the lab stick `10.0.0.165`; not in any ISO) |
+| **Summary** | `stickllm-vault find-vault` answers `{ best, candidates[] }` (ISS-096 already moved Settings / Delete / Erase onto it). The Setup Wizard callers `probeBootVault`, STEP_STOR Continue and STEP_VAULT still tested only `found.vaults \|\| found.hits \|\| found.paths` and `found.exists \|\| found.blob`, which `find-vault` never emits, so an existing SSD vault was invisible. On a fresh stick (no `stickllm-vault-location.json` for the `setup_status` fallback) the wizard set `vaultMode = "create"` and offered a new 4 GiB SSD vault (ISS-112 non-sparse default on exFAT) instead of unlock. Lab case: intact 32 GiB + 16 GiB LUKS2 blobs on the internal SSD (`/dev/sda2`). |
+| **Fix** | Shared `vaultFindList` / `vaultFindMatch` in `ui/app.js` (= overlay copy) normalise `best`, `candidates` (matching `.blob` / `.root` / `.path`) and the legacy `hits` / `vaults` / `paths` / `blob` shapes; healthy LUKS first, damaged blobs still listed. `probeBootVault` asks once (find-vault is machine-wide) and prefers a hit on the best-ranked drive, else the overall best candidate, and sets path/blob from the candidate. STEP_STOR and STEP_VAULT unlock only when a candidate lives at the chosen vault folder. Short id **VF1**. Every other `vault_find` caller (Settings search, Delete list, Erase) already read `best`/`candidates`. |
+| **Tests** | `tests/test_vault_find_wizard_schema.py` (both `app.js` identical, backend schema pinned, every `vault_find` caller reads the schema, wizard uses helpers) + `tests/vault_find_schema.test.js` (real lab payload; `probeBootVault` finds the SSD vault). |
+
 ### ISS-146 — Strata v0.2.24+ / engine 0.1.72 flat tarball not found by Set default
 
 | | |

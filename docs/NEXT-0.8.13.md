@@ -37,6 +37,7 @@ to ship and must include the Agent Zero start fixes and the Strata flat-tarball 
 | **BT9** | **RELEASE-BLOCKING.** Atomic `write_status()`; HTTP readiness instead of raw TCP `:5099` (ISS-144, Q6) | In tree → bake v0.8.13 | |
 | **BT10** | **RELEASE-BLOCKING.** Sentinel-gated overlay +x repair (ISS-145, Q7) | In tree → bake v0.8.13 | Not-yet: R1–R4 supervisor redesign (out of scope). |
 | **ST2** | **RELEASE-BLOCKING.** Strata v0.2.24+/engine 0.1.72 flat tarball: `find_strata_engine_pack` + component install (ISS-146) | In tree + lab stick → bake v0.8.13 | Commit `0d78fa5`; hotfixed live on lab stick 2026-12-03; NOT in any ISO. |
+| **VF1** | **RELEASE-BLOCKING.** Setup Wizard finds an existing vault: read find-vault `best`/`candidates`, not `hits`/`exists` (ISS-147) | In tree → bake v0.8.13 | `vaultFindList`/`vaultFindMatch` in `ui/app.js` (= overlay copy); fixes `probeBootVault`, STEP_STOR, STEP_VAULT. Found on lab stick `10.0.0.165` (v0.8.13 offered a 4 GiB SSD vault over an intact 32 GiB one). **Not hotfixed on any stick; not in the flashed `c1570328…` ISO** (needs a rebuild). Tests: `tests/test_vault_find_wizard_schema.py`, `tests/vault_find_schema.test.js`. |
 
 ## Must bake — carried over from NEXT-0.8.12 (unshipped)
 

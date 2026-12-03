@@ -9285,6 +9285,45 @@ async function refreshSetupState(force) {
   return setupStateCache;
 }
 
+/**
+ * ISS-147: `stickllm-vault find-vault` answers `{ best, candidates[] }` (each with
+ * blob / root / luks). Setup callers must read that schema (plus the legacy
+ * hits / vaults / paths / blob shapes) instead of only `hits` / `exists`.
+ */
+function vaultFindList(found) {
+  if (!found || typeof found !== "object") return [];
+  const out = [];
+  const seen = new Set();
+  const add = (h) => {
+    const raw = typeof h === "string" ? { blob: h } : (h && typeof h === "object" ? h : null);
+    if (!raw) return;
+    let blob = String(raw.blob || raw.path || "").trim();
+    let root = String(raw.root || "").trim().replace(/\/+$/, "");
+    if (!blob && root) blob = root + "/stickllm-vault.img";
+    if (!blob) return;
+    if (!root) root = blob.replace(/\/[^/]*\.img$/i, "").replace(/\/+$/, "");
+    if (seen.has(blob)) return;
+    seen.add(blob);
+    out.push({ blob, root, luks: raw.luks !== false, size: raw.size, source: raw.source || "" });
+  };
+  if (Array.isArray(found.candidates)) found.candidates.forEach(add);
+  if (found.best) add(found.best);
+  for (const k of ["hits", "vaults", "paths", "found"]) {
+    if (Array.isArray(found[k])) found[k].forEach(add);
+  }
+  if (found.blob) add({ blob: found.blob, root: found.root });
+  // Healthy LUKS vaults first; damaged headers stay listed (ISS-096) but never lead.
+  return out.sort((a, b) => (b.luks ? 1 : 0) - (a.luks ? 1 : 0));
+}
+
+/** First find-vault hit that lives in one of `dirs` (vault folder or its stickllm-vault.img). */
+function vaultFindMatch(found, dirs) {
+  const want = (dirs || []).map((d) => String(d || "").replace(/\/+$/, "")).filter(Boolean);
+  if (!want.length) return null;
+  return vaultFindList(found).find((h) => want.some((d) =>
+    h.root === d || h.blob === d || h.blob === d + "/stickllm-vault.img")) || null;
+}
+
 /** Mount host SSDs (never format) and look for stickllm-vault.img. */
 async function probeBootVault() {
   const out = { found: false, path: "", blob: "", drives: [], unmounted: [] };
@@ -9305,27 +9344,28 @@ async function probeBootVault() {
       const rank = (d) => (d.kind === "ssd" ? 0 : d.kind === "usb" ? 1 : d.kind === "stick" ? 2 : 3);
       return rank(a) - rank(b);
     });
-    for (const d of order) {
-      const base = String(d.suggested_vault || d.path || "").replace(/\/+$/, "");
-      if (!base) continue;
-      try {
-        const found = await control("vault_find", { path: base });
-        const hits = (found && (found.vaults || found.hits || found.paths)) || [];
-        const blob = base + "/stickllm-vault.img";
-        const parentBlob = String(d.path || "").replace(/\/+$/, "") + "/stickllm-vault.img";
-        const exists = !!(found && (found.exists || found.blob)) || hits.some((h) => {
-          const p = typeof h === "string" ? h : (h.path || h.blob || "");
-          return p === blob || p === parentBlob || p === base || String(p).endsWith("stickllm-vault.img");
-        });
-        if (exists) {
-          out.found = true;
-          out.path = base;
-          out.blob = String((found && found.blob) || blob);
-          if ($("#vaultPath")) $("#vaultPath").value = base;
-          return out;
+    // find-vault is machine-wide (the path argument is ignored): ask once, then
+    // prefer a hit on the best-ranked drive, else the overall best candidate.
+    try {
+      const found = await control("vault_find", {});
+      let hit = null;
+      for (const d of order) {
+        hit = vaultFindMatch(found, [d.suggested_vault, d.path]);
+        if (!hit) {
+          const dp = String(d.path || "").replace(/\/+$/, "");
+          hit = dp ? vaultFindList(found).find((h) => h.blob.startsWith(dp + "/")) || null : null;
         }
-      } catch (_) {}
-    }
+        if (hit) break;
+      }
+      if (!hit) hit = vaultFindList(found)[0] || null;
+      if (hit) {
+        out.found = true;
+        out.path = hit.root;
+        out.blob = hit.blob;
+        if ($("#vaultPath")) $("#vaultPath").value = hit.root;
+        return out;
+      }
+    } catch (_) {}
     // Only trust a live blob path from setup_status — never orphan setup_complete.
     const st = await refreshSetupState(true);
     if (st && st.blob && (st.blob_exists !== false) && (st.vault_path || st.blob)) {
@@ -10213,15 +10253,8 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
         if ($("#vaultPath")) $("#vaultPath").value = wiz.vaultPath;
         try {
           const found = await control("vault_find", { path: wiz.vaultPath });
-          const hits = (found && (found.vaults || found.hits || found.paths)) || [];
-          const path = wiz.vaultPath.replace(/\/+$/, "");
-          const blob = path + "/stickllm-vault.img";
-          const exists = hits.some((h) => {
-            const p = typeof h === "string" ? h : (h.path || h.blob || "");
-            return p === blob || p === path || String(p).endsWith("stickllm-vault.img");
-          }) || !!(found && found.exists);
-          if (exists || (found && found.ok && found.blob)) wiz.vaultMode = "unlock";
-          else wiz.vaultMode = "create";
+          const hit = vaultFindMatch(found, [wiz.vaultPath]);
+          wiz.vaultMode = hit ? "unlock" : "create";
         } catch (_) { wiz.vaultMode = "create"; }
       }
       if (step === STEP_RECOVERY) {
@@ -10270,13 +10303,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
           if (wiz.vaultMode !== "unlock") {
             try {
               const found = await control("vault_find", { path });
-              const hits = (found && (found.vaults || found.hits || found.paths)) || [];
-              const blob = path + "/stickllm-vault.img";
-              const exists = hits.some((h) => {
-                const p = typeof h === "string" ? h : (h.path || h.blob || "");
-                return p === blob || p === path || String(p).endsWith("stickllm-vault.img");
-              }) || !!(found && (found.exists || found.blob));
-              if (exists) wiz.vaultMode = "unlock";
+              if (vaultFindMatch(found, [path])) wiz.vaultMode = "unlock";
             } catch (_) {}
           }
           vaultStepBusy = true;
