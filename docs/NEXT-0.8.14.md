@@ -9,7 +9,7 @@ Retargeted from [NEXT-0.8.13.md](NEXT-0.8.13.md) after lab hardware boot of `Sti
 | **`StickLLM-v0.8.11.iso`** | SHIPPED (N). Does **not** contain anything below. |
 | **`StickLLM-v0.8.13.iso`** | Lab ISO only (`07a80dc`, SHA-256 `89695700fbe913a869fcf8ed4ac2ee7083d83b3d355b3a192a0089e723e33f70`). Superseded by `v0.8.14`; do not overwrite. |
 | **Branch `cursor/v0.8.12-integration`** | Holds every row below as local commits through the `v0.8.14` version bump (all carried `v0.8.13` fixes plus `ISS-155`…`ISS-158`). Not pushed, not tagged. |
-| **Lab ISO (`StickLLM-v0.8.14.iso`)** | Building now in `C:\Users\peter\stickllm-v0812-build-wt\out\v0.8.14\StickLLM-v0.8.14.iso`. **Not shipped.** |
+| **Lab ISO (`StickLLM-v0.8.14.iso`)** | Built cleanly from `f88f8a8` at `C:\Users\peter\stickllm-v0812-build-wt\out\v0.8.14\StickLLM-v0.8.14.iso` (`9,466,773,504` bytes, SHA-256 `6e1b8c557e291acd049412b223ffced3504522d22ff416bff9edc02b8f85fefe`; `build_time`: `2026-12-03T23:00:24Z`). `iso-integrity` PASS, `lab secret check` PASS (pre/post-build + squashfs `/etc/stickllm/sticklink-factory.env` absent), squashfs verified (16/16 critical overlay files match `f88f8a8` byte-for-byte; `stickllm.json` stamped `0.8.14`/`f88f8a8`; `/opt/stickllm/docker`, `llama-server` + vulkan/cpu, `qwen2.5-7b` split GGUFs, `speech`, `vmlinuz`, `initrd.img` present). **Awaiting go-ahead to flash USB; not shipped.** |
 | **This file** | Must-bake list for **v0.8.14** |
 
 ## Release blockers (must pass hardware verification before shipping)
