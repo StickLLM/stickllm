@@ -15,10 +15,17 @@ Post-v0.8.11 work. Not in any ISO yet.
 
 - **ISS-135** blocks beta: first-boot registration is gated by one shared static token embedded in the image and must be replaced by per-stick owner-approved enrollment before any beta image (private operator note).
 
+## Release blockers
+
+- **BT1 / ISS-136**: A0 not starting after a locked-vault boot has recurred across versions. v0.8.12 must not ship without BT1 in the ISO **and** the hardware gate passed (locked boot, unlock after 60+ s, A0 healthy; see [HW-BOOT-CHECKLIST.md](HW-BOOT-CHECKLIST.md)).
+
 ## Must bake
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
+| **BT1** | **RELEASE-BLOCKING.** A0 starts after locked-vault boot + late unlock (ISS-136) | In tree → bake v0.8.12 | `prepare_portable`/`sync_model` use `portable_root()` (ephemeral when locked); `stickllm-agent start` = `reset-failed` + `start`, 3-try bound. Tests: `tests/test_v0812_a0_boot_resilience.py`. Needs hardware gate. |
+| **BT2** | exp-engine no crash-loop without model; StartLimit in `[Unit]` (ISS-137) | In tree → bake v0.8.12 | Serve exit 78 + `SuccessExitStatus`/`RestartPreventExitStatus`; also fixed `stickllm-sticklink-ensure-identity.service`. |
+| **BT3** | Cheaper A0 start: no chmod on RO binds, single seed, After=usb (ISS-138) | In tree → bake v0.8.12 | See ISSUES ISS-138. |
 | **MP1** | One mode control + popup; Ephemeral locks the vault (ISS-127) | In tree → bake v0.8.12 | Tray shows the active mode as one item; click opens one popup (Ephemeral / Vault / Public). Vault: locked -> unlock form, unlocked -> lock. Ephemeral locks the vault. Hosted keys removed from Agent Zero outside Public; more cloud hosts blocked at egress. |
 | **KY1** | Settings > API keys tab; central key store; HF token moved (ISS-128) | In tree → bake v0.8.12 | `stickllm_keystore.py`; keys in LUKS settings (0600) + vault mirror. Downloads, NInfer/Strata, Agent Zero and cloud config read it. HF field removed from Models. Passphrase gate deferred (hook only). |
 | **KY2** | Remote write-only keys + two-way mode sync (ISS-129) | In tree → bake v0.8.12 | `/api/keys` over the mux and paired browser; reveal is kiosk-only. `stick_event` adds `vault_unlocked` and `source`; `session_mode_request` prompts the kiosk. See [STICKAPP-MODE-KEYS-CONTRACT.md](STICKAPP-MODE-KEYS-CONTRACT.md). |
@@ -36,6 +43,8 @@ Post-v0.8.11 work. Not in any ISO yet.
 - Needs a lab run on a real stick (SSD to USB, USB to SSD, existing destination, cancel, power-pull during copy) before it ships.
 
 ## Needs hardware verification
+
+- **Release gate (BT1):** boot with the vault locked, wait 60+ s (A0 unit may fail/park), unlock the vault, confirm `systemctl is-active stickllm-agent` and `/api/health` + A0 `:5099` reach healthy without manual `reset-failed`; also confirm `stickllm-exp-engine` shows no restart loop with no NInfer model.
 
 - Live Direct Chat token streaming timing over StickLink (`python3 scripts/test-direct-chat-stream-lab.py --stick https://10.0.0.165:8443 ...`) with a real loaded `:8080` model and live mode-switch cancellation mid-stream.
 - End-to-end Vault lock/unlock + Agent Zero generated chart/pptx/xlsx attachment downloads over paired StickApp.

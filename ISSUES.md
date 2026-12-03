@@ -16,6 +16,42 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-138 — A0 boot cost: chmod walks RO bind-mounts, double seed, agent not ordered after USB claim
+| | |
+|---|---|
+| **ID** | ISS-138 |
+| **Date** | 2026-12-02 |
+| **Mode** | all |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.12 |
+| **Summary** | Each A0 start spent 5–10 s CPU: `ensure_seeded()` ran twice (ExecCondition + start) and `chmod_overlay_exec()` walked ~23 read-only bind-mounted layer diffs (always EROFS). |
+| **Fix** | `ensure_seeded()` is a no-op when every seed diff is already bound; chmod skipped when layers are RO binds (and `diff` mount points pruned); `stickllm-agent.service` `After=stickllm-usb.service`. Short id **BT3**. |
+| **Tests** | `tests/test_v0812_a0_boot_resilience.py` (`TestSeedPerformance`, `TestSystemdUnits`). |
+
+### ISS-137 — `stickllm-exp-engine` crash-loops with no NInfer model; StartLimit in `[Service]`
+| | |
+|---|---|
+| **ID** | ISS-137 |
+| **Date** | 2026-12-02 |
+| **Mode** | Experimental |
+| **Severity** | MEDIUM |
+| **Status** | Open — In tree → bake v0.8.12 |
+| **Summary** | With `ninfer-all` selected and no model, the unit exited 1 every ~8 s (82 restarts in 10 min) and kept `/api/health` on "Loading NInfer weights…". Its `StartLimit*` sat in `[Service]` (ignored by systemd). Same misplacement in `stickllm-sticklink-ensure-identity.service`. |
+| **Fix** | Limits moved to `[Unit]` in both; serve exits 78 when no model is selected/downloaded, unit has `SuccessExitStatus=78` + `RestartPreventExitStatus=78`. Unit scan test fails on any `StartLimit*` outside `[Unit]`. Short id **BT2**. |
+| **Tests** | `tests/test_v0812_a0_boot_resilience.py` (`TestSystemdUnits`). |
+
+### ISS-136 — A0 never starts after locked-vault boot (start-limit-hit); RELEASE-BLOCKING, recurring
+| | |
+|---|---|
+| **ID** | ISS-136 |
+| **Date** | 2026-12-02 |
+| **Mode** | all |
+| **Severity** | HIGH — **release-blocking for v0.8.12** |
+| **Status** | Open — In tree → bake v0.8.12. Not in any ISO. |
+| **Summary** | **A0 not starting has recurred across versions** (see ISS-075, ISS-076, ISS-087, ISS-088, ISS-099; present in v0.8.10 and v0.8.12 trees). Locked-vault boot: `prepare-portable` demanded the settings partition and exited 1 five times, systemd hit `start-limit-hit`, then vault unlock ran `systemctl start` without `reset-failed` and was refused. A0 stayed dead. Diagnosis: `a0-slow-start.md`. |
+| **Fix** | `prepare_portable()` / `sync_model()` use `portable_root()` (ephemeral when locked) and fail only if the vault is mounted and settings are not. `stickllm-agent start` does `reset-failed` + `start` with a bounded 3-try retry (`start_agent_unit`), independent of earlier unit state. Release gate: locked boot, unlock after 60+ s, A0 healthy ([HW-BOOT-CHECKLIST.md](docs/HW-BOOT-CHECKLIST.md)). Short id **BT1**. |
+| **Tests** | `tests/test_v0812_a0_boot_resilience.py` (`TestLockedVaultPrepare`, `TestUnlockAfterStartLimit`). Hardware verification still required. |
+
 ### ISS-135 — Shared lab provision token baked into ISOs (security, beta blocker)
 | | |
 |---|---|
