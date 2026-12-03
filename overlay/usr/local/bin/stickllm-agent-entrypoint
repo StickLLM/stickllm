@@ -150,11 +150,12 @@ for searx in /etc/searxng/settings.yml /per/etc/searxng/settings.yml; do
   # Engine fetches must use the stick egress proxy — nft drops direct internet
   # from the container, and SearXNG's httpx client does not honor HTTP_PROXY.
   if [ -f "$searx" ] && ! grep -q '172.30.0.1:18080' "$searx"; then
-    printf '\n# StickLLM: route SearXNG engines through the host egress proxy.\noutgoing:\n  request_timeout: 12.0\n  proxies:\n    all://: http://172.30.0.1:18080\n' >>"$searx"
+    printf '\n# StickLLM: route SearXNG engines through the host egress proxy.\noutgoing:\n  request_timeout: 3.5\n  proxies:\n    all://: http://172.30.0.1:18080\n' >>"$searx"
   fi
-  # Enforce SafeSearch=1 so adult/spam hits never surface in Direct Chat or A0.
+  # Enforce SafeSearch=1 and tight upstream timeout so slow engines never stall Direct Chat or A0.
   if [ -f "$searx" ]; then
     sed -i 's/^\([[:space:]]*safe_search:[[:space:]]*\)0/\11/' "$searx"
+    sed -i 's/^\([[:space:]]*request_timeout:[[:space:]]*\)[0-9.][0-9.]*/\13.5/' "$searx"
   fi
   # Prefer clean English engines that answer through a shared egress IP.
   # Google/DDG/Brave/Startpage often CAPTCHA; Yahoo returns HTTP errors;

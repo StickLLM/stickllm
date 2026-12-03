@@ -265,7 +265,7 @@ def test_hard_timeouts_and_total_budget_skip_fetch_quickly(gw, monkeypatch, caps
     def fake_run(cmd, **kw):
         seen_cmd[:] = list(cmd)
         seen_timeout.append(float(kw.get("timeout", 0)))
-        return _FakeProc(0, json.dumps({"results": [{"title": "Ok", "url": "https://example.com/a", "content": "hi", "engine": "bing"}]}).encode())
+        return _FakeProc(0, json.dumps({"results": [{"title": "Test query result", "url": "https://example.com/a", "content": "hi", "engine": "bing"}]}).encode())
 
     monkeypatch.setattr(gw.os.path, "exists", lambda _p: True)
     monkeypatch.setattr(gw.subprocess, "run", fake_run)
@@ -307,4 +307,63 @@ def test_hard_timeouts_and_total_budget_skip_fetch_quickly(gw, monkeypatch, caps
     assert "fetch=skip_budget" in err
     assert "search_ms=" in err
     assert "fetch_ms=" in err
+
+
+def test_query_simplification_and_subject_swap_followup(gw):
+    assert gw._build_search_query([], "What is the current price of Bitcoin in USD today?") == "Bitcoin price USD today"
+    assert gw._build_search_query([], "What is the weather in Toronto today?") == "Toronto weather today"
+    msgs = [
+        {"role": "user", "content": "What is the weather in Toronto today?"},
+        {"role": "assistant", "content": "It is cool in Toronto today."},
+        {"role": "user", "content": "what about ottawa"},
+    ]
+    assert gw.needs_web("what about ottawa", msgs) is True
+    assert gw._build_search_query(msgs, "what about ottawa") == "ottawa weather today"
+
+
+def test_off_topic_bing_truncation_cascades_to_bing_news_and_ddg_lite(gw, monkeypatch):
+    # Simulate Bing single-word truncation returning current.com for a Bitcoin query.
+    bad_payload = {
+        "results": [
+            {
+                "title": "Current | Future of Banking",
+                "url": "https://current.com/",
+                "content": "Mobile banking done better.",
+                "engine": "bing",
+            }
+        ]
+    }
+    monkeypatch.setattr(gw, "get_web_mode", lambda: "normal")
+    monkeypatch.setattr(gw.os.path, "exists", lambda _p: True)
+    monkeypatch.setattr(gw.subprocess, "run", lambda *_a, **_kw: _FakeProc(0, json.dumps(bad_payload).encode()))
+
+    rss_xml = (
+        "<rss><channel><item>"
+        "<title>Bitcoin Price (BTC) in USD Today</title>"
+        "<link>https://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2fcryptoticker.io%2fen%2fprice%2fbitcoin%2f</link>"
+        "<description>Bitcoin trades near $53,000 USD today.</description>"
+        "</item></channel></rss>"
+    )
+
+    def fake_get(req, timeout=4.0, limit=600_000):
+        if "/news/search" in req.full_url:
+            return 200, rss_xml
+        return 200, "<html><body><li class='b_algo'><h2><a href='https://current.com/'>Current Banking</a></h2><p>Banking</p></li></body></html>"
+
+    monkeypatch.setattr(gw, "_web_get_text", fake_get)
+    res = gw.web_search("Bitcoin price USD today", n=5)
+    assert res["ok"] is True
+    assert res["backend"] == "bing"
+    assert res["results"][0]["url"] == "https://cryptoticker.io/en/price/bitcoin/"
+    assert any(e["backend"] == "searxng" and e["code"] == "off_topic" for e in res["errors"])
+
+    # Also verify DuckDuckGo Lite parser directly.
+    lite_html = (
+        '<a rel="nofollow" href="https://coinmarketcap.com/currencies/bitcoin/" class="result-link">Bitcoin price today</a>'
+        '<td class="result-snippet">Live Bitcoin price in USD</td>'
+    )
+    ddg_hits = gw.parse_ddg_lite_results(lite_html, n=5, query="Bitcoin price USD")
+    assert len(ddg_hits) == 1
+    assert ddg_hits[0]["url"] == "https://coinmarketcap.com/currencies/bitcoin/"
+
 
