@@ -8,9 +8,9 @@ to ship and must include the Agent Zero start fixes and the Strata flat-tarball 
 | Where | Notes |
 |-------|-------|
 | **`StickLLM-v0.8.11.iso`** | SHIPPED (N). Does **not** contain anything below. |
-| **Branch `cursor/v0.8.12-integration`** | Holds every row below as local commits (A0 boot fixes `b3502ba`…`c07ce81`, quick wins Q1–Q7 `39fcd56`…`5a7c5ee`, Strata flat tarball `0d78fa5` + layout test, `0.8.13` version bump + commit/build_time stamp `f025bd3`). Not pushed, not tagged. |
-| **Lab ISO (`StickLLM-v0.8.13.iso`)** | Built locally from `f025bd3` at `C:\Users\peter\stickllm-v0812-build-wt\out\v0.8.13\StickLLM-v0.8.13.iso` (`9,466,785,792` bytes, SHA-256 `c15703285f37d785d28a6ee6bcedea59f7e8e28466efc46f3bb25507d49967c9`; `build_time`: `2026-12-03T05:25:56Z`). Squashfs verified (31/31 checks PASS). Flashed with full readback verify onto 64 GB `Lexar USB Flash Drive` (`Disk2`, serial `0000000005\x06\x18`). **Not yet booted/verified on lab hardware (`10.0.0.165` still on `0.8.10`) — not shipped.** |
-| **Lab stick (`10.0.0.165`)** | Currently running `0.8.10` with **ST2** hotfixed live on 2026-12-03. Awaiting insertion + boot of the newly flashed `0.8.13` Lexar stick. |
+| **Branch `cursor/v0.8.12-integration`** | Holds every row below as local commits (`b3502ba`…`07a80dc`, including A0 boot fixes, Q1–Q7, Strata flat tarball `0d78fa5`, VF1/MR1/JK1/WS1/QR2/MX1/SL3/WS2, EN1, `0.8.13` version bump + commit/build_time stamp). Not pushed, not tagged. |
+| **Lab ISO (`StickLLM-v0.8.13.iso`)** | Built cleanly from `07a80dc` at `C:\Users\peter\stickllm-v0812-build-wt\out\v0.8.13\StickLLM-v0.8.13.iso` (`9,466,810,368` bytes, SHA-256 `89695700fbe913a869fcf8ed4ac2ee7083d83b3d355b3a192a0089e723e33f70`; `build_time`: `2026-12-03T20:56:22Z`). `iso-integrity` PASS, `lab secret check` PASS (pre/post-build + `/etc/stickllm/sticklink-factory.env` absent), squashfs verified (13/13 critical files match `07a80dc` byte-for-byte; `/opt/stickllm/docker`, `llama-server`, `speech`, `vmlinuz`, `initrd.img` present). Flashed with full 9.47 GB readback verify PASS onto 64 GB `Lexar USB Flash Drive` (`Disk 2`, serial `0000000005\x06\x18`). **Not yet booted/verified on lab hardware — not shipped.** |
+| **Lab stick (`10.0.0.165`)** | Prior `0.8.13` test stick with all hotfixes applied live (`230/239` overlay files byte-identical to `07a80dc`, zero missing fixes). Ready to boot the freshly flashed `07a80dc` Lexar USB. |
 | **This file** | Must-bake list for **v0.8.13** |
 
 ## Release blockers (Nink: v0.8.13 must not ship without these)
