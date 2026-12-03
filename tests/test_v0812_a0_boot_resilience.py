@@ -43,7 +43,12 @@ def _mounts(tmp_path: Path, monkeypatch, text: str) -> None:
 def agent(tmp_path, monkeypatch):
     a = _load("stickllm_agent_v0812_boot")
     monkeypatch.setattr(a, "PORTABLE", tmp_path / "settings" / "agent-zero")
+    monkeypatch.setattr(a, "EPHEMERAL_ADDON", tmp_path / "run")
     monkeypatch.setattr(a, "EPHEMERAL_PORTABLE", tmp_path / "run" / "portable")
+    monkeypatch.setattr(a, "ADDON", tmp_path / "vault" / "addons" / "agent-zero")
+    for name, sub in (("PLUGINS_RO", "plugins"), ("PLUGIN_DATA", "plugin-data"),
+                      ("QUARANTINE", "quarantine"), ("EMPTY_RO", "empty-ro")):
+        monkeypatch.setattr(a, name, a.ADDON / sub)
     monkeypatch.setattr(a, "VAULT_MNT", tmp_path / "vault")
     monkeypatch.setattr(a, "SETTINGS_MNT", tmp_path / "settings")
     monkeypatch.setattr(a, "llama_model_id", lambda: "m.gguf")
@@ -52,6 +57,44 @@ def agent(tmp_path, monkeypatch):
                "_sync_plugin_model_config", "patch_a0_llama_cpp_api_base"):
         monkeypatch.setattr(a, fn, lambda *a_, **k: None)
     return a
+
+
+class TestLockedVaultPlugins:
+    """Q1: assemble-plugins / open-app token must not need the vault or settings."""
+
+    def test_assemble_plugins_locked_uses_ephemeral_addon(self, agent, tmp_path, monkeypatch):
+        _mounts(tmp_path, monkeypatch, "")
+        before = (agent.ADDON, agent.PLUGINS_RO, agent.PLUGIN_DATA, agent.QUARANTINE, agent.EMPTY_RO)
+        plugins = agent.assemble_plugins()
+        assert plugins == agent.EPHEMERAL_ADDON / "plugins"
+        assert (plugins / "stickllm_apps" / "plugin.yaml").is_file()
+        assert not agent.ADDON.exists()
+        assert (agent.ADDON, agent.PLUGINS_RO, agent.PLUGIN_DATA, agent.QUARANTINE, agent.EMPTY_RO) == before
+
+    def test_assemble_plugins_unlocked_uses_vault_addon(self, agent, tmp_path, monkeypatch):
+        _mounts(tmp_path, monkeypatch, f"/dev/mapper/v {agent.VAULT_MNT} ext4 rw 0 0\n")
+        plugins = agent.assemble_plugins()
+        assert plugins == agent.ADDON / "plugins"
+        assert (plugins / "stickllm_apps" / "plugin.yaml").is_file()
+
+    def test_open_app_token_follows_portable_root(self, agent, tmp_path, monkeypatch):
+        monkeypatch.delenv("STICKLLM_OPEN_APP_TOKEN_FILE", raising=False)
+        _mounts(tmp_path, monkeypatch, "")
+        assert agent.open_app_token_file() == agent.EPHEMERAL_PORTABLE / "open-app.token"
+        _mounts(
+            tmp_path, monkeypatch,
+            f"/dev/mapper/v {agent.VAULT_MNT} ext4 rw 0 0\n"
+            f"/dev/mapper/s {agent.SETTINGS_MNT} ext4 rw 0 0\n",
+        )
+        assert agent.open_app_token_file() == agent.PORTABLE / "open-app.token"
+
+    def test_open_app_token_written_where_docker_mounts_it_when_locked(self, agent, tmp_path, monkeypatch):
+        monkeypatch.delenv("STICKLLM_OPEN_APP_TOKEN_FILE", raising=False)
+        _mounts(tmp_path, monkeypatch, "")
+        dest = agent.ensure_open_app_token()
+        assert dest == agent.EPHEMERAL_PORTABLE / "open-app.token"
+        assert len(dest.read_text().strip()) >= 24
+        assert not agent.PORTABLE.exists()
 
 
 class TestLockedVaultPrepare:
@@ -108,22 +151,29 @@ def _bash() -> str | None:
     return None
 
 
-def _start_agent_unit_src() -> str:
+def _fn_src(name: str) -> str:
     sh = AGENT_SH.read_text(encoding="utf-8")
-    m = re.search(r"^start_agent_unit\(\) \{\n.*?^\}\n", sh, re.S | re.M)
-    assert m, "start_agent_unit() missing from stickllm-agent"
+    m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", sh, re.S | re.M)
+    assert m, f"{name}() missing from stickllm-agent"
     return m.group(0)
+
+
+def _start_agent_unit_src() -> str:
+    return _fn_src("start_agent_unit")
 
 
 FAKE_SYSTEMD = r"""
 # Models systemd's start-limit: `start` is refused until `reset-failed`.
 FAILS_LEFT=$(cat fails_left 2>/dev/null || echo 0)
 sleep() { :; }
+AGENT_PROFILE_FILE=profile_have
+desired_profile() { cat profile_want 2>/dev/null || echo ephemeral; }
 systemctl() {
   case "$1" in
+    show) cat active_state 2>/dev/null || echo inactive ;;
     reset-failed) rm -f limit_hit; echo reset >>calls ;;
-    start)
-      echo start >>calls
+    start|restart)
+      echo "$1" >>calls
       if [[ -f limit_hit ]]; then
         echo "Failed to start: Start request repeated too quickly." >&2
         return 1
@@ -189,7 +239,41 @@ class TestUnlockAfterStartLimit:
         assert "start_agent_unit" in body
         assert "systemctl start stickllm-agent.service" not in body
         helper = _start_agent_unit_src()
-        assert helper.index("reset-failed") < helper.index("systemctl start")
+        assert helper.index("reset-failed") < helper.index('systemctl "$verb"')
+
+
+class TestUnlockMovesEphemeralAgentToVault:
+    """Q2: an A0 that booted ephemeral is already active; unlock must restart it."""
+
+    def _run(self, tmp_path, *, state, have, want):
+        (tmp_path / "active_state").write_text(state)
+        if have is not None:
+            (tmp_path / "profile_have").write_text(have)
+        (tmp_path / "profile_want").write_text(want)
+        r = _run_unlock(tmp_path, limit_hit=False)
+        assert r.returncode == 0, r.stderr
+        return (tmp_path / "calls").read_text().split()
+
+    def test_active_ephemeral_agent_is_restarted_on_unlock(self, tmp_path):
+        assert self._run(tmp_path, state="active", have="ephemeral", want="vault") == ["reset", "restart"]
+
+    def test_activating_ephemeral_agent_is_restarted_on_unlock(self, tmp_path):
+        assert self._run(tmp_path, state="activating", have="ephemeral", want="vault") == ["reset", "restart"]
+
+    def test_active_agent_already_on_vault_is_not_restarted(self, tmp_path):
+        assert self._run(tmp_path, state="active", have="vault", want="vault") == ["reset", "start"]
+
+    def test_inactive_agent_is_started(self, tmp_path):
+        assert self._run(tmp_path, state="inactive", have="ephemeral", want="vault") == ["reset", "start"]
+
+    def test_unknown_running_profile_is_not_restarted(self, tmp_path):
+        assert self._run(tmp_path, state="active", have=None, want="vault") == ["reset", "start"]
+
+    def test_run_container_records_its_profile(self):
+        sh = AGENT_SH.read_text(encoding="utf-8")
+        body = sh[sh.index("cmd_run_container() {"): sh.index("cmd_run() {")]
+        assert 'desired_profile >"$AGENT_PROFILE_FILE"' in body
+        assert body.index('desired_profile >"$AGENT_PROFILE_FILE"') < body.index("assemble-plugins")
 
 
 class TestSystemdUnits:
@@ -228,6 +312,19 @@ class TestSystemdUnits:
         unit = self._sections(UNIT_DIR / "stickllm-agent.service")["Unit"]
         after = [ln for ln in unit if ln.startswith("After=")]
         assert any("stickllm-usb.service" in ln for ln in after)
+
+    def test_agent_unit_does_not_respawn_after_a_clean_early_exit(self):
+        """Q5: settings_missing / needs_install / no_ssd / smoke error all
+        `exit 0`. Restart=always respawned each every 5 s, burned the start
+        limit and parked the unit; on-failure leaves it inactive instead."""
+        svc = self._sections(UNIT_DIR / "stickllm-agent.service")["Service"]
+        assert "Restart=on-failure" in svc
+        assert "Restart=always" not in svc
+        sh = AGENT_SH.read_text(encoding="utf-8")
+        body = sh[sh.index("cmd_run_container() {"): sh.index("cmd_run() {")]
+        for state in ("settings_missing", "needs_install"):
+            i = body.index(f"--state {state}")
+            assert "exit 0" in body[i: i + 400], state
 
     def test_exp_engine_does_not_respawn_without_a_model(self):
         sec = self._sections(UNIT_DIR / "stickllm-exp-engine.service")

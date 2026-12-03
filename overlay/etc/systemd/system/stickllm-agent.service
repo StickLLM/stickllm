@@ -16,7 +16,12 @@ Type=simple
 ExecCondition=/usr/local/bin/stickllm-agent image-ready
 ExecStart=/usr/local/bin/stickllm-agent run
 ExecStop=/usr/local/bin/stickllm-agent stop
-Restart=always
+# on-failure, not always: every deliberate early exit (settings_missing,
+# needs_install, no_ssd, smoke/run error) is `exit 0` with the reason in
+# agent-status.json. Restart=always turned each of those into a 5 s respawn
+# loop that burned the start limit and parked the unit in start-limit-hit.
+# A real crash (exit != 0) still restarts; unlock and Retry reset-failed + start.
+Restart=on-failure
 RestartSec=5
 # Host mount namespace so the vault, settings, and host SSD mounts are visible.
 # Docker data-root is a folder on the host SSD. The daemon is not started by docker.service.
