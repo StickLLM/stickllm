@@ -215,10 +215,29 @@ mkdir -p config/includes.chroot/opt/stickllm/ui
 rsync -a /stickllm/ui/ config/includes.chroot/opt/stickllm/ui/
 # Third-party licence index (WinBox.js, bundled apps); each licence file ships in ui/.
 install -m 644 /stickllm/THIRD_PARTY_NOTICES.md config/includes.chroot/opt/stickllm/ui/THIRD_PARTY_NOTICES.md
-# ui/ has no stickllm.json — restore version stamp from overlay after the rsync.
+# ui/ has no stickllm.json — restore version stamp from overlay after the rsync,
+# and stamp build version/commit/build_time when provided by scripts/build.sh.
 if [[ -f /stickllm/overlay/opt/stickllm/ui/stickllm.json ]]; then
   install -m 644 /stickllm/overlay/opt/stickllm/ui/stickllm.json \
     config/includes.chroot/opt/stickllm/ui/stickllm.json
+  python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+p = Path("config/includes.chroot/opt/stickllm/ui/stickllm.json")
+doc = json.loads(p.read_text(encoding="utf-8"))
+ver = (os.environ.get("STICKLLM_VERSION") or "").strip()
+commit = (os.environ.get("STICKLLM_BUILD_COMMIT") or "").strip()
+built = (os.environ.get("STICKLLM_BUILD_TIME") or "").strip()
+if ver:
+    doc["version"] = ver
+if commit:
+    doc["commit"] = commit
+if built:
+    doc["build_time"] = built
+p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+PY
 fi
 
 mkdir -p config/includes.chroot/opt/stickllm/models

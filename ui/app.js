@@ -10787,7 +10787,11 @@ async function refreshStatus() {
       const m = await fetch("/stickllm.json", { cache: "no-store" });
       if (m.ok) {
         const meta = await m.json();
-        if (meta.version && $("#aboutVer")) $("#aboutVer").textContent = "StickLLM v" + String(meta.version).replace(/^v/, "");
+        if (meta.version && $("#aboutVer")) {
+          const ver = String(meta.version).replace(/^v/, "");
+          const tag = meta.commit ? ` (${String(meta.commit)})` : "";
+          $("#aboutVer").textContent = "StickLLM v" + ver + tag;
+        }
         const boot = String(meta.mode || "").toLowerCase();
         if (boot === "local" || boot === "chat") isLocalMode = true;
       }
