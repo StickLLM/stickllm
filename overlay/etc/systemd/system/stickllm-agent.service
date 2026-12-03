@@ -1,6 +1,6 @@
 [Unit]
 Description=StickLLM Agent Zero (host SSD image, loopback UI only)
-After=local-fs.target
+After=local-fs.target stickllm-usb.service
 # ISS-076: vault lock is ephemeral-only — do not skip this unit when LUKS is
 # closed. ExecCondition / stickllm-agent still require DATA or host SSD for the
 # docker graph. Settings are required only while the vault is unlocked.

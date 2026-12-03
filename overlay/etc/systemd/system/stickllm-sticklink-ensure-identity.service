@@ -5,6 +5,8 @@ DefaultDependencies=no
 After=network-online.target
 Wants=network-online.target
 Before=stickllm-methodc-peer.service
+StartLimitBurst=12
+StartLimitIntervalSec=120
 
 [Service]
 Type=oneshot
@@ -15,8 +17,6 @@ ExecStart=/usr/local/bin/stickllm-sticklink-ensure-identity
 # Retry a few times if DNS/WSS path is not ready yet at early boot.
 Restart=on-failure
 RestartSec=5
-StartLimitBurst=12
-StartLimitIntervalSec=120
 
 [Install]
 WantedBy=multi-user.target
