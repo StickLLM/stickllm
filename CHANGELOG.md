@@ -1,6 +1,10 @@
 ## Unreleased (→ v0.8.12)
 
-- **Move the vault to the SSD or the USB (ISS-127 / VM1).** Two choices only, run as a background job with progress and cancel. Logical copy with a passphrase re-test, atomic cutover with a crash-safe journal, existing destination vault backed up first, old blob kept as `.migrated-<ts>`. Passphrase on stdin only. No sync/merge/delete handling yet.
+Not in any ISO. See [docs/NEXT-0.8.12.md](docs/NEXT-0.8.12.md) and [docs/STICKAPP-MODE-KEYS-CONTRACT.md](docs/STICKAPP-MODE-KEYS-CONTRACT.md).
+- **Move the vault to the SSD or the USB (ISS-130 / VM1).** Two choices only, run as a background job with progress and cancel. Logical copy with a passphrase re-test, atomic cutover with a crash-safe journal, existing destination vault backed up first, old blob kept as `.migrated-<ts>`. Passphrase on stdin only. No sync/merge/delete handling yet.
+- **One mode control + popup; Ephemeral locks the vault (ISS-127 / MP1).** The status bar shows the active mode as one item; clicking opens one popup with Ephemeral / Vault / Public. Outside Public hosted keys are removed from Agent Zero and more cloud hosts are blocked at egress.
+- **Settings > API keys, one central key store (ISS-128 / KY1).** Hosted-provider keys and tokens (xAI, Gemini, Claude, OpenAI, others, Hugging Face, GitHub, search) live in the vault only. The HF token field leaves the Models page; downloads, NInfer, Strata and Agent Zero read the same store.
+- **Remote write-only keys + two-way mode sync (ISS-129 / KY2).** A paired phone or browser can set, replace or delete keys and sees only masked status; full values are kiosk-only. `stick_event` `session_mode` gains `vault_unlocked` and `source`; Vault requested while locked prompts the kiosk.
 
 ## 0.8.11 - hardware-confirmed (first-run setup completed, Agent Zero opened)
 

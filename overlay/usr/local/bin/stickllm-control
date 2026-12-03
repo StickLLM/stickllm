@@ -420,6 +420,15 @@ def _is_cloud_provider(name: str) -> bool:
 
 
 def enforce_session_providers(mode: str | None = None) -> dict:
+    """ISS-091 + ISS-127: local providers outside Public; hosted keys reach A0 only in Public."""
+    res = _enforce_session_providers_impl(mode)
+    push = keys_push_runtime(mode)
+    if isinstance(res, dict):
+        res["keys_synced"] = bool(push.get("ok"))
+    return res
+
+
+def _enforce_session_providers_impl(mode: str | None = None) -> dict:
     """ISS-091: Vault/Ephemeral force local A0 providers; Public may use BYO cloud.
 
     Saved cloud keys are preserved in a sidecar and restored when entering Public.
@@ -589,17 +598,38 @@ def _cloud_config_blocked() -> dict | None:
     }
 
 
+def _cloud_key_store():
+    try:
+        return central_keystore()
+    except Exception:
+        return None
+
+
+def _migrate_cloud_cfg_key(cfg: dict, store) -> bool:
+    """Move a legacy plaintext ``api_key`` out of cloud-config.json into the key store."""
+    legacy = cfg.pop("api_key", None)
+    if not legacy:
+        return False
+    prov = str(cfg.get("provider") or "").strip().lower()
+    if store is not None and prov and store.available and not store.is_set(prov):
+        store.set(prov, str(legacy))
+    return True
+
+
 def cloud_config_get() -> dict:
     """Provider / model / key_present for the Public panel. Never returns the key."""
     mode = session_mode()
     cfg = read_json(_cloud_config_path())
+    store = _cloud_key_store()
+    prov = str(cfg.get("provider") or "").strip().lower()
+    present = bool(cfg.get("api_key")) or bool(store is not None and prov and store.is_set(prov))
     return {
         "ok": True,
         "mode": mode,
         "allowed": mode == "public",
-        "provider": str(cfg.get("provider") or "") if mode == "public" else "",
+        "provider": prov if mode == "public" else "",
         "model": str(cfg.get("model") or "") if mode == "public" else "",
-        "key_present": bool(cfg.get("api_key")),
+        "key_present": present,
         "providers_supported": list(CLOUD_CONFIG_PROVIDERS),
     }
 
@@ -610,15 +640,21 @@ def cloud_config_set(params: dict) -> dict:
         return blocked
     path = _cloud_config_path()
     cfg = read_json(path)
+    store = _cloud_key_store()
+    _migrate_cloud_cfg_key(cfg, store)
     provider = str(params.get("provider") or cfg.get("provider") or "").strip().lower()
     if provider and provider not in CLOUD_CONFIG_PROVIDERS:
         return {"ok": False, "error": "unknown_provider", "providers_supported": list(CLOUD_CONFIG_PROVIDERS)}
     model = str(params.get("model") if params.get("model") is not None else cfg.get("model") or "").strip()[:200]
     key = params.get("api_key")
-    if isinstance(key, str) and key.strip():
-        cfg["api_key"] = key.strip()
-    elif params.get("clear_key"):
-        cfg.pop("api_key", None)
+    if provider and isinstance(key, str) and key.strip():
+        if store is None:
+            return {"ok": False, "error": "locked", "message": "Unlock the vault to save keys."}
+        res = store.set(provider, key)
+        if not res.get("ok"):
+            return res
+    elif provider and params.get("clear_key") and store is not None:
+        store.set(provider, "")
     cfg["provider"] = provider
     cfg["model"] = model
     cfg["updated"] = int(time.time())
@@ -633,7 +669,9 @@ def cloud_config_set(params: dict) -> dict:
             pass
     except OSError as exc:
         return {"ok": False, "error": f"write_failed:{exc.__class__.__name__}"}
-    return {"ok": True, "mode": "public", "provider": provider, "model": model, "key_present": bool(cfg.get("api_key"))}
+    keys_push_runtime()
+    present = bool(store is not None and provider and store.is_set(provider))
+    return {"ok": True, "mode": "public", "provider": provider, "model": model, "key_present": present}
 
 
 def cloud_config_validate() -> dict:
@@ -643,13 +681,104 @@ def cloud_config_validate() -> dict:
         return blocked
     cfg = read_json(_cloud_config_path())
     provider = str(cfg.get("provider") or "")
+    store = _cloud_key_store()
     key = str(cfg.get("api_key") or "")
+    if store is not None and provider:
+        key = store.get(provider) or key
     problems = []
     if provider not in CLOUD_CONFIG_PROVIDERS:
         problems.append("provider")
     if len(key) < 8:
         problems.append("api_key")
     return {"ok": not problems, "mode": "public", "provider": provider, "problems": problems, "network_checked": False}
+
+
+# ---- Settings > API keys (central key store; ISS-127) -----------------------------------
+#
+# Remote clients (paired LAN browser, StickApp over StickLink) are WRITE-ONLY:
+# set / replace / delete + masked status. Only the stick's own kiosk may reveal
+# a full value (``keys_reveal``, gated again in the gateway). Hook for a future
+# passphrase prompt: flip KEYS_REQUIRE_PASSPHRASE and implement keys_gate().
+KEYS_REQUIRE_PASSPHRASE = False
+
+
+def keys_gate(action: str, params: dict) -> dict | None:
+    """Return an error dict to refuse a keys_* action, else None (allowed).
+
+    Future: when KEYS_REQUIRE_PASSPHRASE is True, verify a short-lived unlock
+    token (issued after checking the vault passphrase) here. Never store or log
+    the passphrase.
+    """
+    if KEYS_REQUIRE_PASSPHRASE:
+        return {"ok": False, "error": "keys_locked", "message": "Enter the vault passphrase to open API keys."}
+    return None
+
+
+def keys_status() -> dict:
+    """Masked status per provider (set + last 4). Safe for every paired client."""
+    try:
+        store = central_keystore()
+    except Exception:
+        return {"ok": False, "error": "keystore_unavailable"}
+    mod = _keystore_mod()
+    mode = session_mode()
+    rows = store.status() if store.available else [
+        {"id": r["id"], "label": r["label"], "kind": r["kind"], "hint": r["hint"], "set": False, "masked": ""}
+        for r in mod.catalog()
+    ]
+    return {
+        "ok": True,
+        "unlocked": bool(store.available),
+        "mode": mode,
+        "cloud_allowed": mode == "public",
+        "providers": rows,
+    }
+
+
+def keys_set(params: dict) -> dict:
+    gate = keys_gate("keys_set", params)
+    if gate:
+        return gate
+    pid = str(params.get("id") or "").strip().lower()
+    value = params.get("value")
+    if params.get("delete"):
+        value = ""
+    try:
+        res = central_keystore().set(pid, str(value if value is not None else ""))
+    except Exception:
+        return {"ok": False, "error": "keystore_unavailable"}
+    if not res.get("ok"):
+        return res
+    push = keys_push_runtime()
+    out = {"ok": True, "id": pid, "action": res.get("action"), "set": bool(res.get("set"))}
+    out["agent_synced"] = bool(push.get("ok"))
+    return out
+
+
+def keys_reveal(params: dict) -> dict:
+    """Full value of one key. Kiosk-only: the gateway refuses this for every remote client."""
+    gate = keys_gate("keys_reveal", params)
+    if gate:
+        return gate
+    pid = str(params.get("id") or "").strip().lower()
+    try:
+        store = central_keystore()
+        if pid not in _keystore_mod().PROVIDERS:
+            return {"ok": False, "error": "unknown_provider"}
+        return {"ok": True, "id": pid, "value": store.get(pid)}
+    except Exception:
+        return {"ok": False, "error": "keystore_unavailable"}
+
+
+def keys_push_runtime(mode: str | None = None) -> dict:
+    """Push hosted-provider keys and tool tokens into Agent Zero's .env for the mode."""
+    try:
+        import stickllm_agent as ag  # type: ignore
+
+        return ag.sync_hosted_keys_env(str(mode or session_mode()))
+    except Exception as exc:
+        return {"ok": False, "error": exc.__class__.__name__}
+
 
 def vault_host_root() -> str:
     """Vault setup folder on the host SSD (may hold stickllm-vault.img)."""
@@ -6613,111 +6742,72 @@ def _write_token_file(path: Path, token: str) -> None:
     os.chmod(path, 0o600)
 
 
-def _vault_token_path() -> Path | None:
-    d = vault_settings_dir()
-    if d is None:
-        return None
-    return d / HF_TOKEN_NAME
+def _keystore_mod():
+    cached = getattr(_keystore_mod, "_mod", None)
+    if cached is not None:
+        return cached
+    import importlib.util
+
+    cands = []
+    env = os.environ.get("STICKLLM_LIB_DIR", "").strip()
+    if env:
+        cands.append(Path(env))
+    cands.append(Path("/usr/local/lib"))
+    cands.append(Path(__file__).resolve().parent.parent / "lib")
+    for d in cands:
+        lib = d / "stickllm_keystore.py"
+        if not lib.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location("stickllm_keystore", lib)
+        if spec is None or spec.loader is None:
+            continue
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("stickllm_keystore", mod)
+        spec.loader.exec_module(mod)
+        _keystore_mod._mod = mod
+        return mod
+    raise RuntimeError("stickllm_keystore.py missing")
+
+
+def central_keystore():
+    """The one key/token store (LUKS USB settings + vault mirror). See stickllm_keystore."""
+    return _keystore_mod().store_for(portable_secrets_dir(), vault_settings_dir())
 
 
 def read_hf_token() -> str:
-    secrets = portable_secrets_dir()
-    if secrets is not None:
-        current = _read_token_file(secrets / HF_TOKEN_NAME)
-        legacy_path = _vault_token_path()
-        legacy = _read_token_file(legacy_path) if legacy_path is not None else ""
-        if current:
-            if legacy_path is not None and legacy:
-                try:
-                    legacy_path.unlink()
-                except OSError:
-                    pass
-            return current
-        if legacy:
-            try:
-                _write_token_file(secrets / HF_TOKEN_NAME, legacy)
-                if legacy_path is not None:
-                    legacy_path.unlink()
-            except OSError:
-                return legacy
-            return legacy
+    """Hugging Face token from the central store (downloads, Strata, NInfer)."""
+    try:
+        return central_keystore().get("huggingface")
+    except Exception:
         return ""
-    legacy_path = _vault_token_path()
-    if legacy_path is None:
-        return ""
-    return _read_token_file(legacy_path)
 
 
 def write_hf_token(token: str) -> dict:
+    """Compatibility wrapper: the HF token now lives in the central key store."""
     token = _clean_token(token)
-    secrets = portable_secrets_dir()
-    settings_open = secrets is not None
-    if secrets is None:
-        d = vault_settings_dir()
-        if d is None:
-            return {
-                "ok": False,
-                "saved": False,
-                "settings_mounted": False,
-                "error": "Unlock the vault to save the Hugging Face token",
-            }
-        path = d / HF_TOKEN_NAME
-        if not token:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-            return {
-                "ok": True,
-                "saved": False,
-                "settings_mounted": False,
-                "note": "Hugging Face token removed from the vault",
-            }
-        if not token.startswith("hf_") or len(token) < 10:
-            return {"ok": False, "saved": False, "settings_mounted": False, "error": "Token should look like hf_…"}
-        _write_token_file(path, token)
+    store = central_keystore()
+    settings_open = portable_secrets_dir() is not None
+    if not store.available:
         return {
-            "ok": True,
-            "saved": True,
-            "settings_mounted": False,
-            "note": "USB settings partition is not open; token saved in the vault until that partition is available",
-        }
-    path = secrets / HF_TOKEN_NAME
-    legacy = _vault_token_path()
-    if not token:
-        try:
-            path.unlink()
-        except OSError:
-            pass
-        if legacy is not None:
-            try:
-                legacy.unlink()
-            except OSError:
-                pass
-        return {
-            "ok": True,
+            "ok": False,
             "saved": False,
-            "settings_mounted": True,
-            "note": "Hugging Face token removed from USB stick settings",
+            "settings_mounted": False,
+            "error": "Unlock the vault to save the Hugging Face token",
         }
-    if not token.startswith("hf_") or len(token) < 10:
-        return {"ok": False, "saved": False, "settings_mounted": True, "error": "Token should look like hf_…"}
-    mod = _settings_api()
-    if mod is not None:
-        ok, why = mod.validate_secret_name(HF_TOKEN_NAME)
-        if not ok:
-            return {"ok": False, "saved": False, "settings_mounted": True, "error": why}
-    _write_token_file(path, token)
-    if legacy is not None:
-        try:
-            legacy.unlink()
-        except OSError:
-            pass
+    res = store.set("huggingface", token)
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "saved": False,
+            "settings_mounted": settings_open,
+            "error": res.get("message") or res.get("error") or "Could not save the token",
+        }
+    saved = bool(res.get("set"))
     return {
         "ok": True,
-        "saved": True,
+        "saved": saved,
         "settings_mounted": settings_open,
-        "note": "Hugging Face token saved on the USB stick settings partition",
+        "note": "Hugging Face token saved in the encrypted vault" if saved else "Hugging Face token removed",
     }
 
 
@@ -11141,6 +11231,14 @@ def handle(action: str, params: dict) -> dict:
         return {"ok": True, "mode": session_mode(), "modes": sorted(SESSION_MODES)}
     if action == "set_session_mode":
         return set_session_mode(str(params.get("mode") or ""))
+    if action == "keys_status":
+        return keys_status()
+    if action == "keys_set":
+        return keys_set(params)
+    if action == "keys_reveal":
+        return keys_reveal(params)
+    if action == "keys_sync":
+        return keys_push_runtime()
     if action == "cloud_config_get":
         return cloud_config_get()
     if action == "cloud_config_set":

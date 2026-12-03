@@ -404,6 +404,8 @@ class SessionModeWatcher:
             "chat_id": str(doc.get("chat_id") or ""),
             "cloud_allowed": mode == "public",
             "provider": str(doc.get("provider") or ""),
+            "vault_unlocked": bool(doc.get("vault_unlocked")),
+            "source": str(doc.get("source") or "")[:16],
         }
 
 

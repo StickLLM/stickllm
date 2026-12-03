@@ -1,4 +1,4 @@
-"""VM1 / ISS-127: vault move between USB and SSD (engine, wiring, UI)."""
+"""VM1 / ISS-130: vault move between USB and SSD (engine, wiring, UI)."""
 import hashlib
 import importlib.machinery
 import importlib.util

@@ -737,6 +737,27 @@ class _UiOpenBus:
             "chat_id": str(doc.get("chat_id") or ""),
             "cloud_allowed": bool(doc.get("cloud_allowed")),
             "provider": str(doc.get("provider") or ""),
+            "vault_unlocked": bool(doc.get("vault_unlocked")),
+            "source": str(doc.get("source") or "")[:16],
+            "target": "",
+            "conn": None,
+            "published_at": time.time(),
+        }
+        with self._cond:
+            self._seq += 1
+            event["seq"] = self._seq
+            self._events.append(dict(event))
+            del self._events[:-40]
+            self._cond.notify_all()
+        return event
+
+    def publish_session_mode_request(self, mode: str, reason: str, source: str = "") -> dict:
+        """A remote client asked for a mode the kiosk must finish (Vault while locked)."""
+        event = {
+            "kind": "session_mode_request",
+            "mode": str(mode or ""),
+            "reason": str(reason or "")[:32],
+            "source": str(source or "")[:16],
             "target": "",
             "conn": None,
             "published_at": time.time(),
@@ -2671,11 +2692,13 @@ def _model_env_engine() -> str:
 
 
 LOCAL_ONLY_CONTROL_PREFIXES = ("browser_", "terminal_")
+# Value-returning key actions: the stick's own screen only (remote keys are write-only).
+LOCAL_ONLY_CONTROL_ACTIONS = ("keys_reveal",)
 
 
 def control_action_allowed(action: str, loopback: bool, ui_client: bool) -> bool:
     """Control actions that act on the stick's screen are local-UI only."""
-    if str(action or "").startswith(LOCAL_ONLY_CONTROL_PREFIXES):
+    if str(action or "").startswith(LOCAL_ONLY_CONTROL_PREFIXES) or str(action or "") in LOCAL_ONLY_CONTROL_ACTIONS:
         return bool(loopback and ui_client)
     return True
 
@@ -2713,7 +2736,18 @@ def get_session_mode() -> str:
     return mode if mode in SESSION_MODES else "ephemeral"
 
 
-def set_session_mode(mode: str) -> dict:
+def _lock_vault_for_ephemeral() -> dict:
+    """Ephemeral means no open vault: ask the control daemon to lock it."""
+    if not vault_unlocked():
+        return {"ok": True, "locked": False}
+    try:
+        res = control_call("vault_lock", {}, timeout=90)
+    except Exception as exc:
+        return {"ok": False, "error": f"vault_lock failed: {exc.__class__.__name__}"}
+    return {"ok": bool(res.get("ok")), "locked": bool(res.get("ok")), "error": str(res.get("error") or "")}
+
+
+def set_session_mode(mode: str, *, lock_vault: bool = False, source: str = "") -> dict:
     mode = str(mode or "").strip().lower()
     if mode not in SESSION_MODES:
         return {"ok": False, "error": "mode must be ephemeral, vault, or public"}
@@ -2728,6 +2762,10 @@ def set_session_mode(mode: str) -> dict:
         doc["mode"] = prev
         doc["fresh_chat"] = False
         doc["cloud_allowed"] = prev == "public"
+        if mode == "ephemeral" and lock_vault:
+            lk = _lock_vault_for_ephemeral()
+            doc["vault_lock"] = lk
+        doc["vault_unlocked"] = vault_unlocked()
         return doc
     if mode == "vault" and not vault_unlocked():
         return {
@@ -2807,6 +2845,11 @@ def set_session_mode(mode: str) -> dict:
     doc["mode"] = get_session_mode()
     doc["cloud_allowed"] = doc["mode"] == "public"
     doc["provider"] = _session_cloud_provider(doc["cloud_allowed"])
+    if mode == "ephemeral":
+        doc["vault_lock"] = _lock_vault_for_ephemeral()
+    doc["vault_unlocked"] = vault_unlocked()
+    if source:
+        doc["source"] = source
     doc["a0_restarting"] = bool(doc.get("agent_chats_remount"))
     doc["a0_context_id"] = None
     try:
@@ -5092,6 +5135,17 @@ class Handler(SimpleHTTPRequestHandler):
                         "chat_id": event.get("chat_id") or "",
                         "cloud_allowed": bool(event.get("cloud_allowed")),
                         "provider": event.get("provider") or "",
+                        "vault_unlocked": bool(event.get("vault_unlocked")),
+                        "source": event.get("source") or "",
+                        "seq": event.get("seq"),
+                    }
+                elif kind == "session_mode_request":
+                    if app or time.time() - float(event.get("published_at") or 0) > 120:
+                        return
+                    payload = {
+                        "mode": event.get("mode") or "",
+                        "reason": event.get("reason") or "",
+                        "source": event.get("source") or "",
                         "seq": event.get("seq"),
                     }
                 elif kind in ("app_state", "app_act"):
@@ -6018,6 +6072,80 @@ class Handler(SimpleHTTPRequestHandler):
         ua = (self.headers.get("User-Agent") or "").lower()
         return "sticklink-methodc-peer" in ua or "sticklink-lab-ws-mux" in ua
 
+    def _client_kind(self) -> str:
+        """kiosk (the stick's own screen) | sticklink (phone via mux) | browser (paired LAN)."""
+        if self._is_sticklink_proxy():
+            return "sticklink"
+        if self._is_loopback():
+            return "kiosk"
+        return "browser"
+
+    def _keys_authorized(self) -> bool:
+        """Pair auth + StickLLM UI marker for /api/keys. Writes the 401/403 reply on failure."""
+        if not stickllm_ui_client(self.headers):
+            self._json(403, {"ok": False, "error": "ui_only"})
+            return False
+        doc, ok = self._auth()
+        if doc.get("require_pair") and not ok and not self._is_loopback():
+            self._json(401, {"ok": False, "error": "pair_required"})
+            return False
+        return True
+
+    def _can_reveal_keys(self) -> bool:
+        """Full key values are readable on the stick's own screen only."""
+        return self._client_kind() == "kiosk"
+
+    def _keys_get(self) -> None:
+        if not self._keys_authorized():
+            return
+        try:
+            data = control_call("keys_status", {})
+        except Exception as exc:
+            self._json(502, {"ok": False, "error": f"keys failed: {exc.__class__.__name__}"})
+            return
+        data["can_reveal"] = self._can_reveal_keys()
+        data["write_only"] = not data["can_reveal"]
+        self._json(200 if data.get("ok") else 503, data)
+
+    def _keys_post(self, req: dict) -> None:
+        """Set / replace / delete one key. Never echoes a value except kiosk reveal."""
+        if not self._keys_authorized():
+            return
+        pid = str(req.get("id") or "").strip().lower()
+        try:
+            if req.get("reveal"):
+                if not self._can_reveal_keys():
+                    self._json(403, {"ok": False, "error": "write_only_remote",
+                                     "message": "Keys cannot be read back from a phone or browser."})
+                    return
+                data = control_call("keys_reveal", {"id": pid})
+            elif req.get("sync"):
+                data = control_call("keys_sync", {})
+            elif req.get("test"):
+                if pid != "huggingface":
+                    self._json(400, {"ok": False, "error": "test_unsupported"})
+                    return
+                data = control_call("test_hf_token", {}, timeout=30)
+            else:
+                data = control_call(
+                    "keys_set",
+                    {"id": pid, "value": req.get("value"), "delete": bool(req.get("delete"))},
+                )
+        except Exception as exc:
+            self._json(502, {"ok": False, "error": f"keys failed: {exc.__class__.__name__}"})
+            return
+        if not isinstance(data, dict):
+            data = {"ok": False, "error": "bad_control"}
+        if not (req.get("reveal") and self._can_reveal_keys()):
+            data.pop("value", None)
+        try:
+            status = control_call("keys_status", {})
+            if status.get("ok"):
+                data["providers"] = status.get("providers")
+        except Exception:
+            pass
+        self._json(200 if data.get("ok") else 400, data)
+
     def _https_public_location(self) -> str | None:
         """https://<lan-host><path> when TLS is up; None for loopback / no TLS."""
         if self._is_tls() or self._is_loopback():
@@ -6473,6 +6601,9 @@ class Handler(SimpleHTTPRequestHandler):
                     "session_mode": get_session_mode(),
                 },
             )
+            return
+        if path == "/api/keys":
+            self._keys_get()
             return
         if path == "/api/session-mode":
             self._json(
@@ -7124,9 +7255,25 @@ class Handler(SimpleHTTPRequestHandler):
             if doc.get("require_pair") and not ok and not self._is_loopback():
                 self._json(401, {"error": "pair_required"})
                 return
-            result = set_session_mode(str(req.get("mode") or ""))
+            source = self._client_kind()
+            result = set_session_mode(
+                str(req.get("mode") or ""),
+                lock_vault=bool(req.get("lock_vault")) or source != "kiosk",
+                source=source,
+            )
+            if result.get("error") == "vault_locked" and source != "kiosk":
+                # The phone cannot enter the passphrase; ask the kiosk to prompt for it.
+                try:
+                    UI_OPEN.publish_session_mode_request("vault", "unlock", source)
+                    result["kiosk_notified"] = True
+                except Exception:
+                    pass
             code = 200 if result.get("ok") else (409 if result.get("error") == "vault_locked" else 400)
             self._json(code, result)
+            return
+
+        if path == "/api/keys":
+            self._keys_post(req)
             return
 
         if path in ("/api/cloud-config", "/api/cloud-config/validate"):
@@ -7466,6 +7613,9 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             action = str(req.get("action") or "")
             params = req.get("params") if isinstance(req.get("params"), dict) else {}
+            if action in LOCAL_ONLY_CONTROL_ACTIONS and self._is_sticklink_proxy():
+                self._json(403, {"ok": False, "error": "write_only_remote"})
+                return
             if not control_action_allowed(action, self._is_loopback(), stickllm_ui_client(self.headers)):
                 # 0.5.6: browser windows open on the stick's own screen, so
                 # only the stick's own StickLLM UI may ask for one.

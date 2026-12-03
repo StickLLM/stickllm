@@ -827,3 +827,15 @@ body.setup-active #setupWizard.show {
 .cloudForm select,.cloudForm input{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:13px;min-width:0}
 .cloudForm input{width:150px}
 .cloudForm[data-off="1"]{opacity:.55}
+
+/* ---- Settings > API keys (ISS-127) ---- */
+.keysList h3{margin:18px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.keyRow{border:1px solid var(--line);border-radius:var(--r);background:var(--bg2);padding:10px 12px;margin-bottom:8px;display:flex;flex-direction:column;gap:6px}
+.keyRow .keyHead{display:flex;align-items:center;gap:10px}
+.keyRow .keyHead b{flex:1}
+.keyRow .keyAct{display:flex;gap:6px;flex-wrap:wrap}
+.keyRow .keyAct input{flex:1;min-width:160px}
+.keyRow .keyMasked{font-family:var(--mono,monospace);font-size:12.5px;color:var(--muted)}
+.keyRow .keyShown{font-family:var(--mono,monospace);font-size:12.5px;word-break:break-all}
+.keyRow small{font-size:12px}
+.keysList[data-locked="1"] .keyAct input,.keysList[data-locked="1"] .keyAct button{opacity:.5;pointer-events:none}

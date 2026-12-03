@@ -137,8 +137,18 @@ def test_control_cloud_config_blocked_outside_public(control, tmp_path, monkeypa
     assert not (tmp_path / "cloud-config.json").exists()
 
 
+def _central_store(control, tmp_path, monkeypatch):
+    import stickllm_keystore as ks
+
+    store = ks.KeyStore(tmp_path / "settings-secrets", tmp_path / "vault-secrets")
+    monkeypatch.setattr(control, "central_keystore", lambda: store)
+    monkeypatch.setattr(control, "keys_push_runtime", lambda mode=None: {"ok": True})
+    return store
+
+
 def test_control_cloud_config_public_roundtrip_preserves_key(control, tmp_path, monkeypatch):
     mode_file = _control_cfg(control, tmp_path, monkeypatch, "public")
+    store = _central_store(control, tmp_path, monkeypatch)
     res = control.handle("cloud_config_set", {"provider": "openai", "model": "gpt-x", "api_key": "sk-test-1234567890"})
     assert res["ok"] and res["key_present"] and "sk-test" not in json.dumps(res)
     got = control.handle("cloud_config_get", {})
@@ -146,19 +156,33 @@ def test_control_cloud_config_public_roundtrip_preserves_key(control, tmp_path, 
     assert "sk-test" not in json.dumps(got)
     assert control.handle("cloud_config_validate", {})["ok"] is True
     cfg_path = tmp_path / "cloud-config.json"
-    assert json.loads(cfg_path.read_text())["api_key"] == "sk-test-1234567890"
-    # leaving Public keeps the saved key on disk but hides it
+    # the key lives only in the central store, never in cloud-config.json
+    assert "api_key" not in json.loads(cfg_path.read_text())
+    assert "sk-test" not in cfg_path.read_text()
+    assert store.get("openai") == "sk-test-1234567890"
+    # leaving Public keeps the saved key but hides provider/model
     mode_file.write_text(json.dumps({"mode": "vault"}), encoding="utf-8")
     hidden = control.handle("cloud_config_get", {})
     assert hidden["key_present"] is True and hidden["provider"] == "" and hidden["allowed"] is False
-    assert json.loads(cfg_path.read_text())["api_key"] == "sk-test-1234567890"
+    assert store.get("openai") == "sk-test-1234567890"
     mode_file.write_text(json.dumps({"mode": "public"}), encoding="utf-8")
     again = control.handle("cloud_config_get", {})
     assert again["provider"] == "openai" and again["key_present"]
-    # updating the provider without a key does not erase the saved key
+    # switching provider without a key does not erase the other provider's key
     control.handle("cloud_config_set", {"provider": "anthropic"})
-    assert json.loads(cfg_path.read_text())["api_key"] == "sk-test-1234567890"
+    assert store.get("openai") == "sk-test-1234567890"
+    assert control.handle("cloud_config_get", {})["key_present"] is False
 
+
+def test_control_cloud_config_migrates_legacy_plaintext_key(control, tmp_path, monkeypatch):
+    _control_cfg(control, tmp_path, monkeypatch, "public")
+    store = _central_store(control, tmp_path, monkeypatch)
+    cfg_path = tmp_path / "cloud-config.json"
+    cfg_path.write_text(json.dumps({"provider": "openai", "api_key": "sk-legacy-1234567890"}), encoding="utf-8")
+    assert control.handle("cloud_config_get", {})["key_present"] is True
+    control.handle("cloud_config_set", {"provider": "openai", "model": "m"})
+    assert store.get("openai") == "sk-legacy-1234567890"
+    assert "sk-legacy" not in cfg_path.read_text()
 
 def test_control_cloud_config_rejects_unknown_provider(control, tmp_path, monkeypatch):
     _control_cfg(control, tmp_path, monkeypatch, "public")
@@ -255,7 +279,9 @@ def test_mux_allows_session_mode_but_not_cloud_config():
     from sticklink.app_mux_bridge import path_allowed
 
     assert path_allowed("/api/session-mode")
+    assert path_allowed("/api/keys")  # write-only for remote clients (ISS-127)
     assert not path_allowed("/api/cloud-config")
+    assert not path_allowed("/api/control")
     assert not path_allowed("/api/chat")
 
 
@@ -280,8 +306,14 @@ def test_peer_session_mode_watcher_emits_stick_event_on_change(tmp_path):
         "chat_id": "c0ffee",
         "cloud_allowed": True,
         "provider": "openai",
+        "vault_unlocked": False,
+        "source": "",
     }
     assert w.poll() is None
+    p.write_text(json.dumps({"mode": "vault", "updated": 4, "vault_unlocked": True, "source": "kiosk"}), encoding="utf-8")
+    evt = w.poll()
+    assert evt["mode"] == "vault" and evt["vault_unlocked"] is True and evt["source"] == "kiosk"
+    assert evt["cloud_allowed"] is False
     p.write_text("not json", encoding="utf-8")
     assert w.poll() is None
     p.write_text(json.dumps({"mode": "bogus", "updated": 3}), encoding="utf-8")
@@ -307,6 +339,9 @@ def test_status_bar_has_single_three_way_selector():
     for m in ("ephemeral", "vault", "public"):
         assert f'data-tmode="{m}"' in desk
     assert 'sm === "vault" || sm === "public"' in desk
+    # ISS-127: ONE tray item (active mode) opens ONE popup holding all three choices.
+    assert 'id="trayVault"' not in desk and "tmCur" in desk and "mpOpts" in desk
+    assert "chooseMode(" in desk and "lockVault()" in desk
     html = (UI / "index.html").read_text(encoding="utf-8")
     assert "modeSeg2" not in html and "modeSeg3" not in html
     assert 'id="modeNow"' in html and 'id="cloudForm"' in html
@@ -332,7 +367,7 @@ def test_cloud_panel_disabled_outside_public_and_never_prefilled():
     fn = js[js.index("function paintCloudPanel("):]
     fn = fn[: fn.index("\n}\n")]
     assert 'm === "public"' in fn and "n.disabled = !on" in fn
-    assert 'cloudKey").value =' not in js and "key.value = \"\"" in js
+    assert 'cloudKey")' not in js and "cloudKey" not in (UI / "index.html").read_text(encoding="utf-8")
     assert "/api/cloud-config" in js
 
 

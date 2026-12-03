@@ -128,6 +128,13 @@ CLOUD_LLM_HOST_SUFFIXES = (
     "api.deepseek.com",
     "openai.azure.com",
     "cognitiveservices.azure.com",
+    "x.ai",
+    "mistral.ai",
+    "deepseek.com",
+    "perplexity.ai",
+    "fireworks.ai",
+    "cohere.com",
+    "cohere.ai",
 )
 LLAMA_BRIDGE_SUBNET = "172.30.0.0/24"
 LLAMA_BRIDGE_IFACE = "stickllm-a0"
@@ -2278,6 +2285,72 @@ def sync_email_credentials_env(
             os.chmod(path, 0o600)
         except OSError:
             pass
+
+
+def _keystore_mod():
+    import importlib.util
+
+    cached = getattr(_keystore_mod, "_mod", None)
+    if cached is not None:
+        return cached
+    lib = Path(__file__).resolve().parent / "stickllm_keystore.py"
+    spec = importlib.util.spec_from_file_location("stickllm_keystore", lib)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("stickllm_keystore missing")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("stickllm_keystore", mod)
+    spec.loader.exec_module(mod)
+    _keystore_mod._mod = mod
+    return mod
+
+
+def central_keystore():
+    mod = _keystore_mod()
+    primary = (SETTINGS_MNT / "secrets") if settings_mounted() else None
+    vault_settings = (VAULT_MNT / "settings") if vault_mounted() else None
+    return mod.store_for(primary, vault_settings)
+
+
+def sync_hosted_keys_env(
+    mode: str | None = None, root: Path | None = None, store=None
+) -> dict:
+    """ISS-127: mirror central-store keys into agent-zero/.env.
+
+    Hosted LLM keys are written only in Public; in Vault/Ephemeral they are
+    removed so the A0 container never holds a live copy. Tool tokens flagged
+    for A0 (GitHub, search) stay. The Hugging Face token is never pushed.
+    Never prints or logs values.
+    """
+    base = root if root is not None else PORTABLE
+    if root is None and not settings_mounted():
+        return {"ok": False, "error": "settings_locked"}
+    try:
+        mod = _keystore_mod()
+        ks = store if store is not None else central_keystore()
+        keys = ks.keys() if ks.available else {}
+    except Exception as exc:
+        return {"ok": False, "error": exc.__class__.__name__}
+    want = mod.env_for_agent(keys, str(mode or "ephemeral"))
+    path = base / ".env"
+    existing = ""
+    if path.is_file():
+        try:
+            existing = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            existing = ""
+    text = existing
+    for name in mod.all_agent_env_names():
+        text = _remove_env_key(text, name)
+    for name, val in want.items():
+        text = _upsert_env_key(text, name, val)
+    if text != existing:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return {"ok": True, "pushed": len(want), "changed": text != existing}
 
 
 def _remove_env_key(text: str, key: str) -> str:
@@ -5136,6 +5209,10 @@ def prepare_portable(model_name: str | None = None) -> None:
     ensure_env_file(root / ".env")
     try:
         sync_email_credentials_env(root=root)
+    except Exception:
+        pass
+    try:
+        sync_hosted_keys_env("public" if session_mode_cloud_allowed() else "vault", root=root)
     except Exception:
         pass
     egress = root / "egress.json"

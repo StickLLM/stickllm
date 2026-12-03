@@ -78,6 +78,9 @@ ALLOWED_PREFIXES = (
     "/api/pair/status",
     # ISS-125: read / switch Public | Vault | Ephemeral from the phone.
     "/api/session-mode",
+    # ISS-127: API keys tab from the phone. WRITE-ONLY here: set / replace / delete +
+    # masked status; the gateway refuses reveal for sticklink-proxied requests.
+    "/api/keys",
     # open_app + app pages on the StickLink client (same StickLLM pairing).
     "/api/ui",
     # Desktop Files helper (a0work / home / vault / ssd) — ISS-095 / FD1.
