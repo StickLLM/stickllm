@@ -1240,7 +1240,10 @@ def ensure_seeded(root: Path | None = None) -> dict:
         out["ok"] = (root / "image").is_dir()
         out["mounted"] = mounts > 0
         out["mounts"] = mounts
-        if out["ok"] and overlay_dst.is_dir() and mounts == 0:
+        # Sentinels first (bash / python3 / venv-a0 python): a full os.walk of
+        # every layer on each start is minutes on a USB stick. Walk the writable
+        # layers only when a sentinel is not executable.
+        if out["ok"] and overlay_dst.is_dir() and mounts == 0 and not seed_layers_executable(root):
             try:
                 fixed = chmod_overlay_exec(overlay_dst)
                 if fixed:
@@ -1282,7 +1285,7 @@ def materialize_seed(root: Path) -> dict:
     out["ok"] = (root / "image").is_dir() and (root / "overlay2").is_dir()
     out["copied"] = True
     if out["ok"]:
-        out["chmod_fixed"] = chmod_overlay_exec(root / "overlay2")
+        out["chmod_fixed"] = 0 if seed_layers_executable(root) else chmod_overlay_exec(root / "overlay2")
     if not out["ok"]:
         out["error"] = "materialize_incomplete"
     return out

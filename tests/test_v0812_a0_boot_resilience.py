@@ -546,6 +546,54 @@ class TestSeedPerformance:
         _mounts(tmp_path, monkeypatch, mounts)
         assert a.seed_binds_attached(root) == 0
 
+    def _writable_root(self, tmp_path, monkeypatch, name, *, sentinel_ok, no_layers=False):
+        a = _load(name)
+        seed = self._seed(tmp_path)
+        bash = seed / "overlay2" / "aaa" / "diff" / "usr" / "bin" / "bash"
+        bash.parent.mkdir(parents=True)
+        bash.write_text("#!/bin/sh\n")
+        monkeypatch.setattr(a, "_layer_file_executable", lambda p: sentinel_ok)
+        monkeypatch.setattr(a, "SEED_DIR", seed)
+        monkeypatch.setattr(a, "seed_ready", lambda: True)
+        monkeypatch.setattr(a, "seed_matches_pin", lambda: True)
+        monkeypatch.setattr(a, "_bind_ro", lambda src, dst: dst.mkdir(parents=True, exist_ok=True))
+        monkeypatch.setattr(a, "seed_binds_attached", lambda *x, **k: 0)
+        if no_layers:
+            # chmod of the writable root is only reachable with zero RO binds.
+            for n in ("aaa", "bbb"):
+                shutil.rmtree(seed / "overlay2" / n)
+        calls: list = []
+        monkeypatch.setattr(a, "chmod_overlay_exec", lambda p: calls.append(p) or 0)
+        _mounts(tmp_path, monkeypatch, "")
+        return a, calls
+
+    def test_sentinel_ok_means_no_overlay_walk(self, tmp_path, monkeypatch):
+        a, calls = self._writable_root(tmp_path, monkeypatch, "stickllm_agent_v0812_sent1", sentinel_ok=True, no_layers=True)
+        sentinel_calls = []
+        real = a.seed_layers_executable
+        monkeypatch.setattr(a, "seed_layers_executable", lambda *x, **k: sentinel_calls.append(x) or real(*x, **k))
+        a.ensure_seeded(tmp_path / "docker")
+        assert calls == []
+        assert sentinel_calls, "the sentinel check must run"
+
+    def test_materialize_seed_skips_walk_when_sentinels_executable(self, tmp_path, monkeypatch):
+        a, calls = self._writable_root(tmp_path, monkeypatch, "stickllm_agent_v0812_sent2", sentinel_ok=True)
+        root = tmp_path / "mat"
+        def fake_rsync(cmd, **k):
+            shutil.copytree(a.SEED_DIR, root, dirs_exist_ok=True)
+            return types.SimpleNamespace(returncode=0, stderr="")
+
+        monkeypatch.setattr(a.subprocess, "run", fake_rsync)
+        res = a.materialize_seed(root)
+        assert res["ok"] and res["chmod_fixed"] == 0 and calls == []
+
+    def test_walk_runs_only_when_a_sentinel_fails(self, tmp_path, monkeypatch):
+        a, calls = self._writable_root(tmp_path, monkeypatch, "stickllm_agent_v0812_sent3", sentinel_ok=False, no_layers=True)
+        # The seed itself is fine; only the writable data-root layers fail the sentinel.
+        monkeypatch.setattr(a, "seed_layers_executable", lambda root=None: root is None)
+        a.ensure_seeded(tmp_path / "docker")
+        assert calls
+
     def test_chmod_skipped_when_layers_are_ro_binds(self, tmp_path, monkeypatch):
         a = _load("stickllm_agent_v0812_seed3")
         seed = self._seed(tmp_path)
