@@ -4467,12 +4467,20 @@ def write_status(state: str, **extra: object) -> dict:
         if key in ("api_key", "token", "password", "passcode"):
             continue
         doc[key] = value
+    # Atomic: the gateway polls this file about once a second while the start
+    # script rewrites it from several processes; a plain write_text can be read
+    # half-written (truncated JSON reads as "no status").
+    tmp = STATUS_PATH.with_name(f".{STATUS_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        STATUS_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
-        os.chmod(STATUS_PATH, 0o644)
+        tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, STATUS_PATH)
     except OSError:
-        pass
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
     return doc
 
 

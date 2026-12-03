@@ -340,6 +340,7 @@ def _mode_env(gateway, tmp_path, monkeypatch, prev, vault_open):
     state = {"open": vault_open}
     monkeypatch.setattr(gateway, "vault_unlocked", lambda: state["open"])
     monkeypatch.setattr(gateway, "_agent_port_open", lambda port: False)
+    monkeypatch.setattr(gateway, "_agent_http_ready", lambda port=5099: False)
     monkeypatch.setattr(gateway.subprocess, "run", lambda *a, **k: None)
     monkeypatch.setattr(gateway.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError("no control")))
     locks = []

@@ -199,6 +199,7 @@ def test_direct_chat_mode_change_mid_reply_cancels_and_streams_incrementally_ove
     monkeypatch.setattr(gw, "vault_unlocked", lambda: mode_state["vault_open"])
     monkeypatch.setattr(gw, "control_call", lambda action, params=None, timeout=20: {"ok": True, "provider": "openai"})
     monkeypatch.setattr(gw, "_agent_port_open", lambda port=5099: False)
+    monkeypatch.setattr(gw, "_agent_http_ready", lambda port=5099: False)
 
     class SlowLlama(BaseHTTPRequestHandler):
         def log_message(self, fmt, *a):
@@ -293,6 +294,7 @@ def test_mode_confirmation_cloud_key_block_and_vault_lock_event(isolated_gateway
     monkeypatch.setattr(gw, "vault_unlocked", lambda: state["vault_open"])
     monkeypatch.setattr(gw, "vault_health", lambda: {"mounted": state["vault_open"]})
     monkeypatch.setattr(gw, "_agent_port_open", lambda port=5099: False)
+    monkeypatch.setattr(gw, "_agent_http_ready", lambda port=5099: False)
 
     def _ctl(action, params=None, timeout=20):
         if action == "vault_lock":
@@ -417,6 +419,7 @@ def test_structured_attachments_allowlist_ranges_and_a0_poll_registration(isolat
     monkeypatch.setattr(gw, "vault_health", lambda: {"mounted": False})
     monkeypatch.setattr(gw, "get_session_mode", lambda: "ephemeral")
     monkeypatch.setattr(gw, "_agent_port_open", lambda port=5099: True)
+    monkeypatch.setattr(gw, "_agent_http_ready", lambda port=5099: True)
 
     class FakeA0Client:
         def poll(self, ctx, log_from=0):

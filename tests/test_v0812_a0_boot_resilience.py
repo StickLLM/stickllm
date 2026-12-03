@@ -10,10 +10,12 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -309,6 +311,130 @@ class TestLockedVaultIsNotAGate:
 
     def test_overlay_ui_copy_is_in_sync(self):
         assert (ROOT / "ui/desktop.js").read_bytes() == (ROOT / "overlay/opt/stickllm/ui/desktop.js").read_bytes()
+
+
+@pytest.fixture(scope="module")
+def gateway():
+    sys.path.insert(0, str(ROOT / "overlay/usr/local/lib"))
+    loader = importlib.machinery.SourceFileLoader("stickllm_gateway_v0812_boot", str(GATEWAY))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class TestEphemeralSwitchSerialization:
+    """Q4: Vault -> Ephemeral locks first, then starts A0 ephemeral; never races."""
+
+    def _env(self, gateway, tmp_path, monkeypatch, *, prev, vault_open, a0_up):
+        mode_file = tmp_path / "session-mode.json"
+        mode_file.write_text(json.dumps({"mode": prev}), encoding="utf-8")
+        monkeypatch.setattr(gateway, "SESSION_MODE_PATH", mode_file)
+        monkeypatch.setattr(gateway, "RUN_DIR", tmp_path)
+        state = {"vault_open": vault_open}
+        monkeypatch.setattr(gateway, "vault_unlocked", lambda: state["vault_open"])
+        monkeypatch.setattr(gateway, "_agent_http_ready", lambda port=5099: a0_up)
+        monkeypatch.setattr(gateway.urllib.request, "urlopen",
+                            lambda *a, **k: (_ for _ in ()).throw(OSError("no control")))
+        monkeypatch.setattr(gateway.UI_OPEN, "publish_session_mode", lambda doc: None)
+        monkeypatch.setattr(gateway.UI_OPEN, "publish_vault_locked", lambda doc: None)
+        events: list[str] = []
+
+        def control_call(action, params=None, timeout=20):
+            if action == "vault_lock":
+                events.append(f"lock:{json.dumps(params, sort_keys=True)}")
+                state["vault_open"] = False
+                return {"ok": True}
+            return {"ok": True, "provider": "openai"}
+
+        def run(cmd, *a, **k):
+            if cmd and cmd[0] == "systemctl":
+                events.append("systemctl:" + " ".join(cmd[1:]))
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(gateway, "control_call", control_call)
+        monkeypatch.setattr(gateway.subprocess, "run", run)
+        return events
+
+    def test_lock_completes_before_ephemeral_agent_start(self, gateway, tmp_path, monkeypatch):
+        events = self._env(gateway, tmp_path, monkeypatch, prev="vault", vault_open=True, a0_up=True)
+        res = gateway.set_session_mode("ephemeral")
+        assert res["ok"] and res["mode"] == "ephemeral"
+        lock = next(i for i, e in enumerate(events) if e.startswith("lock:"))
+        restart = next(i for i, e in enumerate(events) if "restart" in e)
+        assert lock < restart, events
+        assert not any("try-restart" in e for e in events), events
+        assert "systemctl:reset-failed stickllm-agent.service" in events[:restart + 1]
+        assert res["agent_chats_remount"] is True
+
+    def test_lock_does_not_halt_dockerd(self, gateway, tmp_path, monkeypatch):
+        events = self._env(gateway, tmp_path, monkeypatch, prev="vault", vault_open=True, a0_up=True)
+        gateway.set_session_mode("ephemeral")
+        assert 'lock:{"keep_dockerd": true}' in events
+
+    def test_agent_not_running_is_not_started_by_the_switch(self, gateway, tmp_path, monkeypatch):
+        events = self._env(gateway, tmp_path, monkeypatch, prev="vault", vault_open=True, a0_up=False)
+        gateway.set_session_mode("ephemeral")
+        assert not [e for e in events if e.startswith("systemctl:")], events
+
+    def test_switch_to_vault_still_try_restarts_for_chat_remount(self, gateway, tmp_path, monkeypatch):
+        events = self._env(gateway, tmp_path, monkeypatch, prev="ephemeral", vault_open=True, a0_up=True)
+        res = gateway.set_session_mode("vault")
+        assert res["ok"]
+        assert "systemctl:try-restart --no-block stickllm-agent.service" in events
+
+    def test_vault_lock_keep_dockerd_plumbing(self):
+        vault = (ROOT / "overlay/usr/local/bin/stickllm-vault").read_text(encoding="utf-8")
+        stop = vault[vault.index("stop_vault_addons() {"): vault.index("drop_gateway_vault_view() {")]
+        assert 'KEEP_DOCKERD:-0}" != 1' in stop
+        lock = vault[vault.index("cmd_lock() {"): vault.index("clear_config_after_destroy() {")]
+        assert "--keep-dockerd" in lock
+        # Kept-warm dockerd must not turn a busy umount into a failed lock.
+        assert lock.index("dockerd halt") < lock.index("lock failed: vault busy")
+        control = (ROOT / "overlay/usr/local/bin/stickllm-control").read_text(encoding="utf-8")
+        assert 'params.get("keep_dockerd")' in control
+
+
+class TestStatusAndReadinessChecks:
+    """Q6: atomic agent-status.json; no raw TCP :5099 readiness in the gateway."""
+
+    def test_write_status_is_atomic(self, agent, tmp_path, monkeypatch):
+        status = tmp_path / "run" / "agent-status.json"
+        monkeypatch.setattr(agent, "STATUS_PATH", status)
+        replaced: list[tuple[Path, Path]] = []
+        real_replace = os.replace
+
+        def spy(src, dst):
+            assert json.loads(Path(src).read_text())["state"] == "starting"
+            replaced.append((Path(src), Path(dst)))
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(agent.os, "replace", spy)
+        agent.write_status("starting", step=4)
+        assert replaced and replaced[0][1] == status and replaced[0][0] != status
+        assert json.loads(status.read_text()) == {"state": "starting", "step": 4}
+        assert [p.name for p in status.parent.iterdir()] == [status.name]
+
+    def test_write_status_failure_leaves_previous_document(self, agent, tmp_path, monkeypatch):
+        status = tmp_path / "agent-status.json"
+        status.write_text('{"state": "running"}\n')
+        monkeypatch.setattr(agent, "STATUS_PATH", status)
+
+        def boom(src, dst):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(agent.os, "replace", boom)
+        agent.write_status("error")
+        assert json.loads(status.read_text()) == {"state": "running"}
+        assert [p.name for p in tmp_path.iterdir()] == ["agent-status.json"]
+
+    def test_gateway_has_no_raw_tcp_readiness_checks(self):
+        gw = GATEWAY.read_text(encoding="utf-8")
+        assert gw.count("_agent_port_open(") == 1, "only the helper definition may remain"
+        for name in ("set_session_mode", "set_chat_store", "a0_speech"):
+            body = gw.split(f"\ndef {name}(", 1)[1].split("\ndef ", 1)[0]
+            assert "_agent_port_open" not in body, name
+        assert "_agent_port_open" not in _gw_method("_agent_chat")
 
 
 class TestSystemdUnits:

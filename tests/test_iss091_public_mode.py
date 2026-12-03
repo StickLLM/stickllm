@@ -200,6 +200,7 @@ def _gateway_env(gateway, tmp_path, monkeypatch, prev: str, vault_open: bool):
     monkeypatch.setattr(gateway, "RUN_DIR", tmp_path)
     monkeypatch.setattr(gateway, "vault_unlocked", lambda: vault_open)
     monkeypatch.setattr(gateway, "_agent_port_open", lambda port: False)
+    monkeypatch.setattr(gateway, "_agent_http_ready", lambda port=5099: False)
     monkeypatch.setattr(gateway.subprocess, "run", lambda *a, **k: None)
     monkeypatch.setattr(gateway.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError("no control")))
     monkeypatch.setattr(gateway, "control_call", lambda action, params=None, timeout=20: {"ok": True, "provider": "openai"})
