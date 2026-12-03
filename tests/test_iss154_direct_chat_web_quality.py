@@ -367,3 +367,121 @@ def test_off_topic_bing_truncation_cascades_to_bing_news_and_ddg_lite(gw, monkey
     assert ddg_hits[0]["url"] == "https://coinmarketcap.com/currencies/bitcoin/"
 
 
+def test_stream_events_translation_emits_chat_meta_for_ok_and_failed_web():
+    src = GATEWAY.read_text(encoding="utf-8")
+    assert 'want_stream = (req.get("stream") is True) or (req.get("stream_events") is True)' in src
+
+    import sys
+    sys.path.insert(0, str(REPO / "overlay" / "usr" / "local" / "lib" / "sticklink"))
+    from app_mux_bridge import AppMuxBridge
+
+    meta_ok = AppMuxBridge._sse_to_stick_event(
+        "s1",
+        0,
+        {
+            "stickllm_web": {
+                "used": True,
+                "backend": "searxng",
+                "results": [{"title": "Toronto Weather", "url": "https://weather.gc.ca/toronto", "snippet": "13C"}],
+            },
+            "stickllm_session": {"mode": "vault", "model": "qwen"},
+        },
+    )
+    assert meta_ok == {
+        "t": "stick_event",
+        "event": "chat_meta",
+        "stream_id": "s1",
+        "seq": 0,
+        "web": {
+            "used": True,
+            "backend": "searxng",
+            "results": [{"title": "Toronto Weather", "url": "https://weather.gc.ca/toronto", "snippet": "13C"}],
+        },
+        "session": {"mode": "vault", "model": "qwen"},
+    }
+
+    meta_fail = AppMuxBridge._sse_to_stick_event(
+        "s2",
+        0,
+        {
+            "stickllm_web": {
+                "used": False,
+                "results": [],
+                "unavailable": True,
+                "reason": "all_backends_failed",
+                "message": "Live web lookup is unavailable right now.",
+            },
+            "stickllm_session": {"mode": "vault", "model": "qwen"},
+        },
+    )
+    assert meta_fail["event"] == "chat_meta"
+    assert meta_fail["web"]["unavailable"] is True
+    assert meta_fail["web"]["reason"] == "all_backends_failed"
+
+
+def test_phone_apostrophe_and_curly_quote_queries_simplify_cleanly(gw):
+    # iPhone keyboard smart apostrophe (\u2019) and ASCII apostrophe (')
+    assert gw._build_search_query(
+        [{"role": "user", "content": "What\u2019s the weather in markham today"}],
+        "What\u2019s the weather in markham today",
+    ) == "markham weather today"
+    assert gw._build_search_query(
+        [{"role": "user", "content": "What's the weather in Markham"}],
+        "What's the weather in Markham",
+    ) == "Markham weather"
+    assert gw._build_search_query(
+        [{"role": "user", "content": "What's the price of bitcoin today"}],
+        "What's the price of bitcoin today",
+    ) == "bitcoin price today"
+    assert gw.needs_web("What\u2019s the price of gold?")
+    # Defense in depth: strip [[stickapp-...]] wrapper blocks if any client prepends them
+    wrapped = "[[stickapp-chat-style]] keep it concise\nWhat\u2019s the weather in markham today?"
+    assert gw._build_search_query([{"role": "user", "content": wrapped}], wrapped) == "markham weather today"
+    # _hits_match_query should accept valid hits in top 5 and ignore 's
+    assert gw._hits_match_query(
+        "Markham's weather today",
+        [
+            {"title": "Unrelated 1", "url": "https://a.example", "snippet": ""},
+            {"title": "Unrelated 2", "url": "https://b.example", "snippet": ""},
+            {"title": "Unrelated 3", "url": "https://c.example", "snippet": ""},
+            {"title": "Markham Forecast", "url": "https://weather.gc.ca/markham", "snippet": "14 C"},
+        ],
+    )
+
+
+def test_weather_query_falls_back_to_open_meteo_when_search_backends_fail(gw, monkeypatch):
+    monkeypatch.setattr(
+        gw,
+        "web_search",
+        lambda q, n=5: {
+            "ok": False,
+            "reason": "all_backends_failed",
+            "message": "Live web lookup failed",
+            "results": [],
+            "backend": "none",
+            "web_mode": "direct",
+        },
+    )
+    monkeypatch.setattr(
+        gw,
+        "_fetch_weather_live",
+        lambda q, timeout=3.0: {
+            "title": "Markham, Ontario live weather (Open-Meteo)",
+            "url": "https://api.open-meteo.com/v1/forecast?latitude=43.85&longitude=-79.33",
+            "snippet": "Markham, Ontario: 14 C, Partly cloudy. Today: high 16 C, low 6 C.",
+        },
+    )
+    monkeypatch.setattr(gw, "fetch_url", lambda u, timeout=4.0: "")
+    msgs = [{"role": "user", "content": "What\u2019s the weather in markham today"}]
+    out_on, meta_on = gw.augment_with_web(msgs, force=True)
+    out_auto, meta_auto = gw.augment_with_web(msgs, force=False)
+    for out, meta in ((out_on, meta_on), (out_auto, meta_auto)):
+        assert meta["used"] is True
+        assert meta.get("unavailable") is not True
+        assert meta["backend"] == "open-meteo"
+        assert meta["query"] == "markham weather today"
+        assert "14 C" in out[-1]["content"]
+
+
+
+

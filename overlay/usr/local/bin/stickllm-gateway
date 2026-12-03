@@ -4354,15 +4354,16 @@ def _hits_match_query(query: str, hits: list[dict]) -> bool:
     """Detect off-topic results caused by search-engine single-word truncation (e.g. Bing bot mode)."""
     if not hits:
         return False
+    q_norm = re.sub(r"[\u2018\u2019\u02bc']s\b", "", (query or "").lower())
     tokens = [
-        t for t in re.findall(r"[a-z0-9]{3,}", (query or "").lower())
+        t for t in re.findall(r"[a-z0-9]{3,}", q_norm)
         if t not in _QUERY_STOPWORDS
     ]
     if not tokens:
         return True
     blob = " ".join(
         f"{h.get('title', '')} {h.get('url', '')} {h.get('snippet', '')}"
-        for h in hits[:3]
+        for h in hits[:5]
     ).lower()
     return any(t in blob for t in tokens)
 
@@ -4702,7 +4703,7 @@ _NON_PLACE_WORDS = frozenset({
 
 
 def needs_web(text: str, messages: list[dict] | None = None) -> bool:
-    t = (text or "").lower()
+    t = (text or "").lower().replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'")
     keys = (
         "http://", "https://", "www.", "search", "look up", "lookup", "look it up",
         "latest", "today", "tomorrow", "tonight", "news", "headline", "headlines",
@@ -4723,21 +4724,53 @@ def needs_web(text: str, messages: list[dict] | None = None) -> bool:
     return False
 
 
+def _strip_client_wrappers(text: str) -> str:
+    """Strip StickApp / client style directive blocks so only the user's actual prompt remains."""
+    s = str(text or "")
+    # Remove paired [[tag]]...[[/tag]] blocks first.
+    s = re.sub(r"\[\[([a-z0-9_-]{1,64})(?:[^\]]*)\]\][\s\S]*?\[\[/\1\]\]", "\n", s, flags=re.I)
+    # Remove standalone lines that start with a [[directive]] tag (e.g. [[stickapp-chat-style]] ...).
+    lines = []
+    for raw in s.splitlines():
+        if re.match(r"^\s*\[\[[a-z0-9_-]{1,64}(?:[^\]]*)\]\].*$", raw, flags=re.I):
+            continue
+        lines.append(raw)
+    s = "\n".join(lines)
+    # Remove any remaining inline [[...]] tags.
+    s = re.sub(r"\[\[[^\]]{1,200}\]\]", " ", s)
+    return s
+
+
 def _clean_query_text(text: str) -> str:
-    q = re.sub(r"[\"'`]+", " ", text or "")
-    q = re.sub(r"\s+", " ", q).strip(" ?!.,;:")
+    q = _strip_client_wrappers(text)
+    q = q.replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'")
+    q = q.replace("\u201c", '"').replace("\u201d", '"')
+    # Strip double quotes and backticks, but keep contraction apostrophes (e.g. What's)
+    # intact so _simplify_search_query can strip "What's" instead of leaving "What s".
+    q = re.sub(r'["`]+', " ", q)
+    q = re.sub(r"\s+", " ", q).strip(" ?!.,;:'")
     return q
+
+
+_LEAD_FILLER_RE = re.compile(
+    r"(?i)^(?:"
+    r"can\s+you|could\s+you|would\s+you|please|hey|hi|"
+    r"tell\s+me|show\s+me|give\s+me|check|find|"
+    r"what\s+is|what'?s|what\s+s|whats|"
+    r"where\s+is|where'?s|who\s+is|who'?s|how\s+is|how'?s|"
+    r"the"
+    r")\s+"
+)
 
 
 def _simplify_search_query(q: str) -> str:
     """Turn conversational question scaffolding into a concise search query."""
-    s = re.sub(
-        r"(?i)^(?:can\s+you\s+|could\s+you\s+|please\s+)?"
-        r"(?:tell\s+me\s+|show\s+me\s+|give\s+me\s+|check\s+|find\s+|what\s+is\s+|what'?s\s+|whats\s+)?"
-        r"(?:the\s+)?",
-        "",
-        q or "",
-    ).strip(" ?!.,;:-")
+    s = (q or "").replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'").strip()
+    for _ in range(4):
+        nxt = _LEAD_FILLER_RE.sub("", s).strip(" ?!.,;:-")
+        if nxt == s or not nxt:
+            break
+        s = nxt
     # Avoid leading "current ..." (Bing bot-mode can reduce it to the single word "current").
     s = re.sub(r"(?i)^current\s+(?=(?:price|weather|temperature|forecast|exchange\s+rate|value|score|cost)\b)", "", s).strip()
     # Rewrite "weather in <place> [today]" -> "<place> weather [today]" so the place leads the query.
@@ -5195,6 +5228,23 @@ def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], dic
     search_q = _build_search_query(messages, user_text) or user_text
     found = web_search(search_q, n=5)
     search_ms = int((time.monotonic() - t0) * 1000)
+    if not found["ok"]:
+        # Weather queries can still be answered directly via Open-Meteo even when
+        # search engines return off-topic or bot challenges.
+        if found.get("reason") != "web_disabled":
+            wx_city_fb, _ = _extract_weather_place(search_q)
+            rem = deadline - time.monotonic()
+            if wx_city_fb and rem >= 1.5:
+                wx = _fetch_weather_live(search_q, timeout=min(WEB_WEATHER_TIMEOUT_S, rem / 2.0))
+                if wx:
+                    found = {
+                        "ok": True,
+                        "backend": "open-meteo",
+                        "results": [wx],
+                        "reason": "",
+                        "message": "",
+                        "web_mode": found.get("web_mode"),
+                    }
     if not found["ok"]:
         _web_log(
             f"summary query={search_q[:120]!r} engine=none results=0 domains=[] fetch=skip "
@@ -9998,7 +10048,7 @@ class Handler(SimpleHTTPRequestHandler):
             max_tokens = 1
         if max_tokens > 4096:
             max_tokens = 4096
-        want_stream = req.get("stream") is True
+        want_stream = (req.get("stream") is True) or (req.get("stream_events") is True)
         selected_model = _direct_chat_upstream_model()
         upstream = {
             "model": selected_model,
