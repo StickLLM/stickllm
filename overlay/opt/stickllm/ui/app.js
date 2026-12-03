@@ -74,7 +74,7 @@ const TRUST = {
 };
 const ALL_TRUST = () => new Set(Object.keys(TRUST));
 const state = {
-  mode: "ephemeral", vaultOpen: false, web: true, theme: "dark",
+  mode: "ephemeral", vaultOpen: false, web: "auto", theme: "dark",
   chats: [], ephemeral: [], current: null, attach: [],
   mtab: "browse", ablAck: false, kv: "q8",
   // llama.cpp | ninfer-all | strata — Models catalog follows active engine (ISS-041).
@@ -2988,7 +2988,7 @@ async function runSend(gen, abort, prev) {
     const base = {
       model: "stickllm",
       messages: messagesForRequest(holdVoice),
-      web: state.web ? "on" : "off",
+      web: webModeValue(),
     };
     {
       const t = tuneNow();
@@ -3044,6 +3044,7 @@ async function runSend(gen, abort, prev) {
     }
     const wallMs = performance.now() - t0;
     const webInfo = acc.web;
+    if (webInfo?.unavailable) toast("Web lookup is unavailable right now, so I answered without it.");
     let src = [];
     if (webInfo?.used && webInfo.results?.length) {
       src = webInfo.results.slice(0, 3).map((x) => x.url).filter(Boolean);
@@ -3118,18 +3119,42 @@ $("#input").addEventListener("keydown", (e) => {
   send();
 });
 if ($("#stopBtn")) $("#stopBtn").onclick = () => stopReply();
-$("#webToggle").onclick = () => {
-  state.web = !state.web;
-  $("#webToggle").setAttribute("aria-pressed", state.web);
-  $("#webDefault").checked = state.web;
+const WEB_MODES = ["auto", "on", "off"];
+const WEB_LABEL = { auto: "Web: Auto", on: "Web: On", off: "Web: Off" };
+const WEB_TITLE = {
+  auto: "Web: Auto. Searches the web only for questions that need live info (news, prices, weather, links). Click to always search.",
+  on: "Web: On. Searches the web for every message. Click to turn web lookup off.",
+  off: "Web: Off. Never searches the web. Click for Auto.",
 };
+function webModeValue() {
+  return WEB_MODES.includes(state.web) ? state.web : "auto";
+}
+function syncWebControls() {
+  const mode = webModeValue();
+  const chip = $("#webToggle");
+  if (chip) {
+    chip.setAttribute("aria-pressed", mode !== "off");
+    chip.dataset.web = mode;
+    chip.title = WEB_TITLE[mode];
+    const label = $("#webLabel");
+    if (label) label.textContent = WEB_LABEL[mode];
+  }
+  const sel = $("#webDefault");
+  if (sel && sel.value !== mode) sel.value = mode;
+}
+$("#webToggle").onclick = () => {
+  const order = ["auto", "on", "off"];
+  state.web = order[(order.indexOf(webModeValue()) + 1) % order.length];
+  syncWebControls();
+};
+syncWebControls();
 if ($("#a0Toggle")) $("#a0Toggle").onclick = () => {
   state.a0 = !state.a0;
   $("#a0Toggle").setAttribute("aria-pressed", state.a0);
 };
 $("#webDefault").onchange = (e) => {
-  state.web = e.target.checked;
-  $("#webToggle").setAttribute("aria-pressed", state.web);
+  state.web = WEB_MODES.includes(e.target.value) ? e.target.value : "auto";
+  syncWebControls();
 };
 
 $("#statusChip").onclick = (e) => {

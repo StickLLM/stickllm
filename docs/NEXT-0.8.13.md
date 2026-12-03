@@ -41,6 +41,8 @@ to ship and must include the Agent Zero start fixes and the Strata flat-tarball 
 | **MR1** | Models list auto-refreshes after vault unlock / SSD select / mount / setup (no manual "Refresh models") (ISS-148) | In tree → bake v0.8.13 | Control invalidates the GGUF index after (not only before) storage actions + mount actions; UI uses `refreshModels({fresh:true})` at every such point. Found on lab stick `10.0.0.165`; **not hotfixed, not in the flashed `c1570328…` ISO**. Test: `tests/test_models_list_auto_refresh.py`. |
 | **JK1** | "Create join key" works on a Wi-Fi-only boot: ensure-identity retries forever; gateway kicks it + says "connect to internet"; peer waits for identity instead of crash-looping (ISS-149) | In tree + lab stick → bake v0.8.13 | Root cause: `b030ee2` start limit exhausted before Wi-Fi was joined → no `device.ids.json`. **Lab stick `10.0.0.165` only:** unstuck 2026-12-03 ~01:35 EST via manual `reset-failed` + `restart` (identity registered, join key minted); **code fix not on the stick and not in the flashed `c1570328…` ISO**. Test: `tests/test_sticklink_identity_retry.py`. |
 
+| **WS1** | Direct Chat web search works: SearXNG primary + Bing/DDG fallback, DDG bot challenge = explicit failure + journal, no prompt rewrite on failure, Web chip defaults to Auto (Auto/On/Off) (ISS-150) | In tree + lab stick → bake v0.8.13 | Root cause: DuckDuckGo HTTP 202 bot challenge parsed as "no results", forced by Web=On default, which also replaced the system prompt. Respects Web mode none/tor. Lab stick `10.0.0.165` only (see ISSUES Lab action); **not in the flashed `c1570328…` ISO**. Test: `tests/test_iss150_direct_chat_web_search.py`. |
+
 
 ## Must bake — carried over from NEXT-0.8.12 (unshipped)
 

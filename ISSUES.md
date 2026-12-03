@@ -16,6 +16,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-150 — Direct Chat web search returned "no results" (DuckDuckGo bot challenge) and trashed the prompt; Web defaulted to forced-On
+
+| | |
+|---|---|
+| **ID** | ISS-150 |
+| **Date** | 2026-12-03 |
+| **Mode** | Direct Chat (kiosk + StickApp) |
+| **Severity** | MED-HIGH ("the chat doesn't talk to the internet") |
+| **Status** | Open — In tree + lab stick → bake v0.8.13 (committed code hotfixed onto lab stick `10.0.0.165` only; not in any ISO) |
+| **Summary** | Nink: chat "doesn't seem to talk to the internet". Host, DNS and Agent Zero/SearXNG all had internet. Direct Chat's own lookup (`duckduckgo_search`) POSTed to `html.duckduckgo.com`, which now returns **HTTP 202 + an `anomaly` bot-challenge page**; the scraper found no `result__a` links and returned an empty-success `"no results"` hit with no journal line. The kiosk Web chip defaulted ON and sent `web:"on"` (forced search), so **every** message ran the failing search, then `augment_with_web` replaced the system prompt (dropping the stick prompt and Agent Zero note) and rewrote the user turn as "…no results… User question: …". |
+| **Fix** | Backend (`stickllm-gateway`): `web_search()` tries **SearXNG** (Agent Zero's, on the container loopback; reached with `docker exec` on `/run/stickllm/agent-docker.sock`, ~1 s), then **Bing** (HTML parse, `/ck/a` redirects unwrapped), then **DuckDuckGo**. DDG HTTP 202 / anomaly page is an explicit `bot_challenge` failure; every backend failure is journaled (`stickllm-gateway: web search: <backend> failed (<code>)`). Web mode respected: `none` makes no request and returns `web_mode_none`; `tor` sends SearXNG via the agent egress proxy (Tor upstream) and Bing/DDG via the Tor HTTP proxy. On failure the messages are returned **unchanged** with `web: {used:false, unavailable:true, reason, message, results:[]}`; on success the stick system prompt is kept (web note appended), not replaced. `/api/web/search` returns `ok/backend/unavailable/reason`. Page-fetch failures no longer inject "fetch failed" text. UI (`ui/app.js`, `index.html`, identical overlay copies): Web chip is 3-state **Web: Auto / On / Off**, default **Auto** (so plain chat does not search; `needs_web()` queries do), Settings "Web lookup by default" is an Auto/On/Off select defaulting to Auto, and a toast shows when search was unavailable. Contract documented in `docs/DIRECT-CHAT-STICKAPP.md`. Short id **WS1**. |
+| **Left in place (Nink's decision)** | App Agent, hidden A0 chip, A0 system-prompt note, `open <app>` fast path, file uploads, image passthrough. |
+| **Tests** | `tests/test_iss150_direct_chat_web_search.py` (SearXNG primary + Bing/DDG fallback, DDG 202 detection, all-fail unavailable + journal, `none`/`tor` respected, no prompt rewrite on failure, auto chit-chat no search, UI default Auto, `ui/` = overlay copies). |
+
 ### ISS-149 — "Create join key" does nothing: StickLink identity never registered (ensure-identity hit start limit on a Wi-Fi-only boot)
 
 | | |

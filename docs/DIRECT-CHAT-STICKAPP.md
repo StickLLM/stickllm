@@ -44,6 +44,12 @@ Still **denied (`403 forbidden path`)** over StickLink mux: `/api/cloud-config`,
 }
 ```
 
+`web` is `"auto"` (default when omitted: the gateway searches only when the last user message looks time-sensitive, e.g. news, today, price, weather, a URL, a 20xx year), `"on"` (always search) or `"off"` (never). The kiosk Web chip cycles Auto / On / Off and defaults to Auto (ISS-150). Search tries Agent Zero's SearXNG first, then Bing, then DuckDuckGo, and follows the stick Web mode (`none` makes no request; `tor` goes through Tor). The `web` metadata (`stickllm_web` on `/api/chat`, `chat_meta.web` over StickLink) is:
+
+- not searched: `{ "used": false, "results": [] }`
+- searched: `{ "used": true, "backend": "searxng" | "bing" | "duckduckgo", "results": [{ "title", "url", "snippet" }] }`
+- wanted but failed: `{ "used": false, "results": [], "unavailable": true, "reason": "web_mode_none" | "all_backends_failed", "message": "…" }`. The system prompt and user message are sent unchanged in this case; the model answers without live data.
+
 Optional sampling fields: `top_p` (`0..1`), `top_k` (`0..200`), `repeat_penalty` (`1..2`), `chat_template_kwargs: {"enable_thinking": false}`.
 Multimodal content arrays (`[{"type": "text", ...}, {"type": "image_url", "image_url": {"url": "data:image/..."}}]`) work the same as on the kiosk; large POST bodies automatically use chunked `http_req` (`body_len`) + `http_chunk` (`role: "req"`).
 

@@ -104,8 +104,8 @@
             <svg viewBox="0 0 24 24"><path d="M21.4 11l-9.2 9.2a6 6 0 01-8.5-8.5l9.2-9.2a4 4 0 015.7 5.7l-9.2 9.2a2 2 0 01-2.8-2.8l8.5-8.5"/></svg>
           </button>
           <input type="file" id="attachPick" multiple hidden>
-          <button type="button" class="toggleChip" id="webToggle" aria-pressed="true" title="Allow live web lookup when needed (needs internet)">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>Web
+          <button type="button" class="toggleChip" id="webToggle" aria-pressed="true" data-web="auto" title="Web: Auto. Searches the web only for questions that need live info (news, prices, weather, links). Click to always search.">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg><span id="webLabel">Web: Auto</span>
           </button>
           <button type="button" class="toggleChip" id="a0Toggle" aria-pressed="false" title="Send the message to Agent Zero (multi-step tasks: files, code, web)">
             <svg viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="11" rx="2"/><path d="M12 3v4M9 12h.01M15 12h.01"/></svg>Agent Zero
@@ -284,8 +284,8 @@
         <input id="cloudModel" type="text" placeholder="Model (optional)" autocomplete="off" spellcheck="false" aria-label="Cloud model" disabled>
         <button class="btn sm" id="cloudSave" type="button" disabled>Save</button>
       </div></div>
-    <div class="row"><div><b>Web lookup by default</b><small>Same as the Web toggle in the composer. Sources are listed only when used.</small></div>
-      <label class="switch"><input type="checkbox" checked id="webDefault"><span></span></label></div>
+    <div class="row"><div><b>Web lookup by default</b><small>Same as the Web chip in the composer. Auto searches only when a question needs live info; On searches every message; Off never searches. Sources are listed only when used.</small></div>
+      <select id="webDefault" aria-label="Web lookup default"><option value="auto" selected>Auto</option><option value="on">On</option><option value="off">Off</option></select></div>
     <div class="row" id="layoutRow"><div><b>Layout</b><small>Desktop puts apps in movable windows with a taskbar. Auto uses Desktop on a computer with a mouse and a window at least 1024&times;600; smaller or touch screens keep a simple single-page layout. Desktop is the default. Saved for this browser only. <span id="layoutNow"></span></small></div>
       <div class="seg" id="layoutSeg"><button data-layout="auto">Auto</button><button data-layout="desktop" class="on">Desktop</button></div></div>
   </div>

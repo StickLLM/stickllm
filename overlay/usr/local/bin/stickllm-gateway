@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html as html_lib
 import http.client
 import importlib.machinery
 import importlib.util
@@ -4047,66 +4048,233 @@ def uplink_ok() -> bool:
             return False
 
 
-def duckduckgo_search(query: str, n: int = 5) -> list[dict]:
-    if get_web_mode() == "none":
-        return [{
-            "title": "no internet",
-            "url": "",
-            "snippet": "Web mode is No internet. Stick-origin web lookup is blocked (remote browsers use their own network).",
-        }]
-    if not uplink_ok():
-        return [{
-            "title": "no uplink",
-            "url": "",
-            "snippet": "StickLLM has no internet route yet. Connect Ethernet or set WiFi in Models → Network.",
-        }]
+WEB_BROWSER_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0 Safari/537.36"
+)
+AGENT_DOCKER_SOCK = os.environ.get("STICKLLM_AGENT_DOCKER_SOCK", "/run/stickllm/agent-docker.sock")
+AGENT_CONTAINER = os.environ.get("STICKLLM_AGENT_CONTAINER", "stickllm-agent-zero")
+# Agent Zero's private SearXNG listens on the container loopback only, so the
+# host reaches it with `docker exec` on the agent docker socket (no port is published).
+SEARXNG_URL = os.environ.get("STICKLLM_SEARXNG_URL", "http://127.0.0.1:55510/search")
+WEB_SEARCH_BACKENDS = ("searxng", "bing", "duckduckgo")
+
+
+class WebSearchError(Exception):
+    """One search backend failed. ``code`` is stable; the text goes to the journal."""
+
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(message or code)
+        self.code = code
+
+
+def _web_log(msg: str) -> None:
+    print(f"stickllm-gateway: web search: {msg}", file=sys.stderr, flush=True)
+
+
+def _web_get_text(req: urllib.request.Request, timeout: float = 15, limit: int = 600_000) -> tuple[int, str]:
+    try:
+        with _urlopen_web(req, timeout=timeout) as r:
+            status = int(getattr(r, "status", 0) or 200)
+            return status, r.read(limit).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        raise WebSearchError(f"http_{e.code}", f"HTTP {e.code} from {req.full_url.split('?')[0]}")
+    except Exception as e:
+        raise WebSearchError("network", f"{e.__class__.__name__}: {e}")
+
+
+def _clean_html_text(raw: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", html_lib.unescape(raw or ""))).strip()
+
+
+def searxng_search(query: str, n: int = 5) -> list[dict]:
+    """Agent Zero's SearXNG (egress proxy honours Web mode: Tor or No internet)."""
+    if not os.path.exists(AGENT_DOCKER_SOCK):
+        raise WebSearchError("agent_docker_missing", "agent docker socket not present (Agent Zero not started)")
+    cmd = [
+        "docker", "-H", "unix://" + AGENT_DOCKER_SOCK, "exec", AGENT_CONTAINER,
+        "curl", "-sS", "-m", "15", "-G", SEARXNG_URL,
+        "--data-urlencode", "q=" + query,
+        "--data-urlencode", "format=json",
+        "--data-urlencode", "language=en",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=25)
+    except subprocess.TimeoutExpired:
+        raise WebSearchError("timeout", "searxng docker exec timed out")
+    except OSError as e:
+        raise WebSearchError("docker_unavailable", f"docker exec failed to start: {e}")
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace").strip().replace("\n", " ")[:200]
+        raise WebSearchError("agent_not_running", f"docker exec rc={proc.returncode}: {err}")
+    try:
+        doc = json.loads(proc.stdout.decode("utf-8", "replace"))
+    except ValueError:
+        raise WebSearchError("bad_response", "searxng did not return JSON")
+    rows = doc.get("results") if isinstance(doc, dict) else None
+    out: list[dict] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "")
+        title = _clean_html_text(str(row.get("title") or ""))
+        if not url.startswith(("http://", "https://")) or not title:
+            continue
+        out.append({"title": title[:200], "url": url, "snippet": _clean_html_text(str(row.get("content") or ""))[:400]})
+        if len(out) >= n:
+            break
+    if not out:
+        dead = doc.get("unresponsive_engines") if isinstance(doc, dict) else None
+        raise WebSearchError("empty", f"searxng returned no results (unresponsive engines: {dead})")
+    return out
+
+
+def _bing_unwrap(href: str) -> str:
+    href = html_lib.unescape(href or "")
+    parts = urllib.parse.urlparse(href)
+    if parts.netloc.endswith("bing.com") and parts.path.startswith("/ck/a"):
+        token = (urllib.parse.parse_qs(parts.query).get("u") or [""])[0]
+        if token.startswith("a1"):
+            raw = token[2:]
+            raw += "=" * (-len(raw) % 4)
+            try:
+                target = base64.urlsafe_b64decode(raw).decode("utf-8", "replace")
+            except Exception:
+                target = ""
+            if target.startswith(("http://", "https://")):
+                return target
+    return href
+
+
+def parse_bing_results(body: str, n: int = 5) -> list[dict]:
+    out: list[dict] = []
+    for block in re.findall(r'<li class="b_algo"[^>]*>.*?</li>', body or "", re.S):
+        link = re.search(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
+        if not link:
+            continue
+        url = _bing_unwrap(link.group(1))
+        title = _clean_html_text(link.group(2))
+        if not url.startswith(("http://", "https://")) or not title:
+            continue
+        snip = (
+            re.search(r'<p[^>]*class="[^"]*b_lineclamp[^"]*"[^>]*>(.*?)</p>', block, re.S)
+            or re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
+        )
+        out.append({"title": title[:200], "url": url, "snippet": _clean_html_text(snip.group(1) if snip else "")[:400]})
+        if len(out) >= n:
+            break
+    return out
+
+
+def bing_search(query: str, n: int = 5) -> list[dict]:
+    url = "https://www.bing.com/search?" + urllib.parse.urlencode({"q": query, "setlang": "en-US", "cc": "US"})
+    req = urllib.request.Request(url, headers={"User-Agent": WEB_BROWSER_UA, "Accept-Language": "en-US,en;q=0.8"})
+    _status, body = _web_get_text(req)
+    out = parse_bing_results(body, n)
+    if not out:
+        if "captcha" in body.lower():
+            raise WebSearchError("bot_challenge", "bing served a CAPTCHA page")
+        raise WebSearchError("empty", "bing page had no parseable results")
+    return out
+
+
+def ddg_is_bot_challenge(status: int, body: str) -> bool:
+    low = (body or "").lower()
+    return status == 202 or "anomaly-modal" in low or "anomaly.js" in low or "challenge-form" in low
+
+
+def parse_ddg_results(body: str, n: int = 5) -> list[dict]:
+    out: list[dict] = []
+    for m in re.finditer(
+        r'class="result__a"[^>]*href="(?P<href>[^"]+)"[^>]*>(?P<title>.*?)</a>'
+        r'.*?(?:class="result__snippet"[^>]*>(?P<snip>.*?)</(?:a|td)|$)',
+        body or "",
+        re.I | re.S,
+    ):
+        title = _clean_html_text(m.group("title"))
+        href = html_lib.unescape(m.group("href"))
+        um = re.search(r"uddg=([^&]+)", href)
+        if um:
+            href = urllib.parse.unquote(um.group(1))
+        if not title or not href.startswith(("http://", "https://")):
+            continue
+        out.append({"title": title[:200], "url": href, "snippet": _clean_html_text(m.group("snip") or "")[:400]})
+        if len(out) >= n:
+            break
+    return out
+
+
+def ddg_search(query: str, n: int = 5) -> list[dict]:
     body = urllib.parse.urlencode({"q": query, "kl": "us-en"}).encode()
     req = urllib.request.Request(
         "https://html.duckduckgo.com/html/",
         data=body,
-        headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"},
+        headers={"User-Agent": WEB_BROWSER_UA, "Content-Type": "application/x-www-form-urlencoded"},
         method="POST",
     )
-    try:
-        with _urlopen_web(req, timeout=15) as r:
-            html = r.read(400_000).decode("utf-8", errors="replace")
-    except Exception as e:
-        return [{"title": "search error", "url": "", "snippet": f"Web lookup failed: {e}"}]
+    status, text = _web_get_text(req, limit=400_000)
+    if ddg_is_bot_challenge(status, text):
+        raise WebSearchError("bot_challenge", f"DuckDuckGo bot challenge (HTTP {status})")
+    out = parse_ddg_results(text, n)
+    if not out:
+        raise WebSearchError("empty", "DuckDuckGo page had no parseable results")
+    return out
 
-    results: list[dict] = []
-    for m in re.finditer(
-        r'class="result__a"[^>]*href="(?P<href>[^"]+)"[^>]*>(?P<title>.*?)</a>'
-        r'.*?(?:class="result__snippet"[^>]*>(?P<snip>.*?)</(?:a|td)|$)',
-        html,
-        re.I | re.S,
-    ):
-        title = re.sub(r"<[^>]+>", "", m.group("title")).strip()
-        snip = re.sub(r"<[^>]+>", "", m.group("snip") or "").strip()
-        href = m.group("href")
-        um = re.search(r"uddg=([^&]+)", href)
-        if um:
-            href = urllib.parse.unquote(um.group(1))
-        if not title:
+
+def web_search(query: str, n: int = 5) -> dict:
+    """Search with SearXNG first, then Bing, then DuckDuckGo. Never silent on failure.
+
+    Honours stick Web mode: No internet makes no request at all; Tor sends every
+    backend through Tor (SearXNG via the agent egress proxy, others via the Tor
+    HTTP proxy). Failures are journaled and returned as ``unavailable``.
+    """
+    mode = get_web_mode()
+    if mode == "none":
+        _web_log("skipped: Web mode is No internet")
+        return {
+            "ok": False, "backend": None, "results": [], "errors": [], "web_mode": mode,
+            "reason": "web_mode_none",
+            "message": "Web mode is No internet, so live web lookup is off.",
+        }
+    backends = (
+        ("searxng", searxng_search),
+        ("bing", bing_search),
+        ("duckduckgo", ddg_search),
+    )
+    errors: list[dict] = []
+    for name, fn in backends:
+        try:
+            hits = fn(query, n)
+        except WebSearchError as e:
+            _web_log(f"{name} failed ({e.code}): {e}")
+            errors.append({"backend": name, "code": e.code})
             continue
-        results.append({"title": title, "url": href, "snippet": snip[:400]})
-        if len(results) >= n:
-            break
-    if not results:
-        results.append({"title": "no results", "url": "", "snippet": "Web search returned nothing useful."})
-    return results
+        except Exception as e:  # a parser bug must not break chat
+            _web_log(f"{name} crashed: {e.__class__.__name__}: {e}")
+            errors.append({"backend": name, "code": "exception"})
+            continue
+        if errors:
+            _web_log(f"{name} answered after failures: " + ", ".join(f"{x['backend']}={x['code']}" for x in errors))
+        return {"ok": True, "backend": name, "results": hits, "errors": errors, "web_mode": mode, "reason": "", "message": ""}
+    _web_log("all backends failed: " + ", ".join(f"{x['backend']}={x['code']}" for x in errors))
+    return {
+        "ok": False, "backend": None, "results": [], "errors": errors, "web_mode": mode,
+        "reason": "all_backends_failed",
+        "message": "Live web lookup is unavailable right now (no search backend answered).",
+    }
 
 
 def fetch_url(url: str) -> str:
-    if not url.startswith(("http://", "https://")):
-        return "invalid url"
-    if get_web_mode() == "none":
-        return "Web mode is No internet — stick-origin fetch is blocked."
+    """Plain-text excerpt of a page, or '' when the fetch fails (never an error string)."""
+    if not url.startswith(("http://", "https://")) or get_web_mode() == "none":
+        return ""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        req = urllib.request.Request(url, headers={"User-Agent": WEB_BROWSER_UA})
         with _urlopen_web(req, timeout=12) as r:
             text = r.read(200_000).decode("utf-8", errors="replace")
     except Exception as e:
-        return f"fetch failed: {e}"
+        _web_log(f"page fetch failed: {e.__class__.__name__}")
+        return ""
     text = re.sub(r"(?is)<script.*?>.*?</script>", " ", text)
     text = re.sub(r"(?is)<style.*?>.*?</style>", " ", text)
     text = re.sub(r"(?is)<[^>]+>", " ", text)
@@ -4189,21 +4357,45 @@ def needs_web(text: str) -> bool:
     return any(k in t for k in keys) or bool(re.search(r"\b20\d{2}\b", t))
 
 
-def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], list[dict]]:
+WEB_PROMPT_NOTE = (
+    "Live web results were fetched just now for this question. "
+    "Use them when relevant, cite URLs briefly, and say so if they are weak."
+)
+
+
+def web_meta(**extra) -> dict:
+    meta = {"used": False, "results": []}
+    meta.update(extra)
+    return meta
+
+
+def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], dict]:
+    """Add live web results to the last user turn when wanted and available.
+
+    Returns (messages, web meta). When search is not wanted or fails, the
+    messages come back untouched: the system prompt and user text are never
+    rewritten for a failure. Meta carries ``unavailable`` / ``reason`` instead.
+    """
     user_text = ""
     for m in reversed(messages):
         if m.get("role") == "user":
             user_text = message_text(m.get("content"))
             break
     if not user_text:
-        return messages, []
+        return messages, web_meta()
     if not force and not needs_web(user_text):
-        return messages, []
+        return messages, web_meta()
 
-    hits = duckduckgo_search(user_text, n=5)
-    page = ""
-    if hits and hits[0].get("url"):
-        page = fetch_url(hits[0]["url"])
+    found = web_search(user_text, n=5)
+    if not found["ok"]:
+        return messages, web_meta(
+            unavailable=True,
+            reason=found["reason"],
+            message=found["message"],
+            web_mode=found.get("web_mode"),
+        )
+    hits = found["results"]
+    page = fetch_url(hits[0]["url"]) if hits and hits[0].get("url") else ""
 
     block_lines = ["Live web results (fetched just now for this answer):"]
     for i, h in enumerate(hits, 1):
@@ -4212,25 +4404,22 @@ def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], lis
         block_lines.append("\nTop-page excerpt:\n" + page)
     block = "\n".join(block_lines)
 
-    sys = {
-        "role": "system",
-        "content": (
-            "You are StickLLM with optional live web lookup. "
-            "Use the provided web results when relevant. "
-            "Cite URLs briefly. If results are weak, say so. Be concise."
-        ),
-    }
-    rest = [m for m in messages if m.get("role") != "system"]
-    # Keep an image message intact. A text-only replacement would drop the picture.
-    if rest and rest[-1].get("role") == "user" and _content_has_image(rest[-1].get("content")):
-        rest = [{"role": "user", "content": block}] + rest
+    out = [dict(m) for m in messages]
+    sys_idx = next((i for i, m in enumerate(out) if m.get("role") == "system"), None)
+    if sys_idx is None:
+        out.insert(0, {"role": "system", "content": WEB_PROMPT_NOTE})
     else:
-        web_note = {"role": "user", "content": block + "\n\nUser question:\n" + user_text}
-        if rest and rest[-1].get("role") == "user":
-            rest = rest[:-1] + [web_note]
-        else:
-            rest = rest + [web_note]
-    return [sys] + rest, hits
+        base = message_text(out[sys_idx].get("content")).rstrip()
+        out[sys_idx] = {"role": "system", "content": (base + "\n\n" if base else "") + WEB_PROMPT_NOTE}
+    last_user = next((i for i in range(len(out) - 1, -1, -1) if out[i].get("role") == "user"), None)
+    if last_user is not None and _content_has_image(out[last_user].get("content")):
+        # Keep the picture message intact; put the web block in its own turn before it.
+        out.insert(last_user, {"role": "user", "content": block})
+    elif last_user is not None:
+        out[last_user] = {"role": "user", "content": block + "\n\nUser question:\n" + user_text}
+    else:
+        out.append({"role": "user", "content": block + "\n\nUser question:\n" + user_text})
+    return out, web_meta(used=True, results=hits, backend=found["backend"])
 
 
 def friendly_llama_error(exc: BaseException) -> str:
@@ -7402,8 +7591,16 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(401, {"error": "pair_required"})
                 return
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
-            hits = duckduckgo_search(q or "StickLLM", n=5)
-            self._json(200, {"results": hits, "online": uplink_ok()})
+            found = web_search(q or "StickLLM", n=5)
+            self._json(200, {
+                "ok": found["ok"],
+                "results": found["results"],
+                "backend": found["backend"],
+                "unavailable": not found["ok"],
+                "reason": found["reason"],
+                "message": found["message"],
+                "online": uplink_ok(),
+            })
             return
         if path == "/api/agent/plugins":
             if self._agent_refused():
@@ -8595,7 +8792,7 @@ class Handler(SimpleHTTPRequestHandler):
             LLAMA_CANCEL.leave()
         return
 
-    def _relay_chat_stream(self, upstream: dict, hits: list, attach_meta: dict, chat_epoch: int) -> None:
+    def _relay_chat_stream(self, upstream: dict, web: dict, attach_meta: dict, chat_epoch: int) -> None:
         """Stream llama tokens to the browser. Speech is the client's job."""
         opener = urllib.request.build_opener(_TrackHTTPHandler)
         req = urllib.request.Request(
@@ -8690,7 +8887,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.flush()
             headers_sent = True
             meta: dict = {
-                "stickllm_web": {"used": bool(hits), "results": hits or []},
+                "stickllm_web": web,
                 "stickllm_session": {**_direct_chat_session_meta(), "model": upstream.get("model") or "stickllm"},
             }
             if attach_meta.get("used"):
@@ -8813,10 +9010,10 @@ class Handler(SimpleHTTPRequestHandler):
         else:
             force, use = False, True
 
-        hits: list[dict] = []
+        web = web_meta()
         out_messages = messages
         if use:
-            out_messages, hits = augment_with_web(messages, force=force)
+            out_messages, web = augment_with_web(messages, force=force)
 
         try:
             max_tokens = int(req.get("max_tokens") or 1024)
@@ -8862,16 +9059,13 @@ class Handler(SimpleHTTPRequestHandler):
                     self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
                 if want_stream:
-                    self._relay_chat_stream(upstream, hits, attach_meta, chat_epoch)
+                    self._relay_chat_stream(upstream, web, attach_meta, chat_epoch)
                     return
                 data = http_json_llama(LLAMA + "/v1/chat/completions", upstream, timeout=300)
                 if LLAMA_CANCEL.superseded(chat_epoch):
                     self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
-                if hits:
-                    data["stickllm_web"] = {"used": True, "results": hits}
-                else:
-                    data["stickllm_web"] = {"used": False, "results": []}
+                data["stickllm_web"] = web
                 data["stickllm_session"] = {**_direct_chat_session_meta(), "model": selected_model}
                 if attach_meta.get("used"):
                     data["stickllm_attachments"] = {
