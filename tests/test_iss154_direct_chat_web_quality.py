@@ -256,3 +256,55 @@ def test_ui_shows_titles_urls_and_web_failure_notice_and_overlay_matches():
     assert "Web search failed / no results" in ui_txt
     assert "m.webNotice" in ui_txt
     assert "item?.title" in ui_txt
+
+
+def test_hard_timeouts_and_total_budget_skip_fetch_quickly(gw, monkeypatch, capsys):
+    seen_cmd: list[str] = []
+    seen_timeout: list[float] = []
+
+    def fake_run(cmd, **kw):
+        seen_cmd[:] = list(cmd)
+        seen_timeout.append(float(kw.get("timeout", 0)))
+        return _FakeProc(0, json.dumps({"results": [{"title": "Ok", "url": "https://example.com/a", "content": "hi", "engine": "bing"}]}).encode())
+
+    monkeypatch.setattr(gw.os.path, "exists", lambda _p: True)
+    monkeypatch.setattr(gw.subprocess, "run", fake_run)
+    gw.searxng_search("test query", n=3)
+    m_idx = seen_cmd.index("-m")
+    assert int(seen_cmd[m_idx + 1]) <= 4
+    assert seen_timeout[0] <= 6.0
+
+    # Simulate search consuming the entire 8s budget -> fetch_url must be skipped immediately.
+    clock = [100.0]
+
+    def fake_mono():
+        return clock[0]
+
+    def slow_search(q, n=5):
+        clock[0] += gw.WEB_SEARCH_BUDGET_S  # exhaust total budget
+        return {
+            "ok": True,
+            "backend": "searxng",
+            "results": [{"title": "Example", "url": "https://example.com/slow", "snippet": "Good snippet"}],
+            "errors": [],
+            "web_mode": "normal",
+            "reason": "",
+            "message": "",
+            "ms": 8000,
+        }
+
+    fetch_called = []
+    monkeypatch.setattr(gw.time, "monotonic", fake_mono)
+    monkeypatch.setattr(gw, "web_search", slow_search)
+    monkeypatch.setattr(gw, "fetch_url", lambda url, timeout=4.0: fetch_called.append(url) or "")
+
+    out, meta = gw.augment_with_web([{"role": "user", "content": "latest news today"}], force=False)
+    assert meta["used"] is True
+    assert meta["fetch"] == "skip_budget"
+    assert fetch_called == []
+    assert "Good snippet" in out[-1]["content"]
+    err = capsys.readouterr().err
+    assert "fetch=skip_budget" in err
+    assert "search_ms=" in err
+    assert "fetch_ms=" in err
+

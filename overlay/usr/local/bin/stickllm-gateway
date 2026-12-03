@@ -4167,6 +4167,11 @@ AGENT_CONTAINER = os.environ.get("STICKLLM_AGENT_CONTAINER", "stickllm-agent-zer
 # host reaches it with `docker exec` on the agent docker socket (no port is published).
 SEARXNG_URL = os.environ.get("STICKLLM_SEARXNG_URL", "http://127.0.0.1:55510/search")
 SEARXNG_ENGINES = os.environ.get("STICKLLM_SEARXNG_ENGINES", "bing,wikipedia")
+SEARXNG_TIMEOUT_S = 4.0
+WEB_BACKEND_TIMEOUT_S = 4.0
+WEB_FETCH_TIMEOUT_S = 4.0
+WEB_WEATHER_TIMEOUT_S = 3.0
+WEB_SEARCH_BUDGET_S = 8.0
 WEB_SEARCH_BACKENDS = ("searxng", "bing", "duckduckgo")
 _SEARXNG_BLOCKED_ENGINES = frozenset({"seznam", "seznam_news", "seznam news"})
 _BLOCKED_WEB_DOMAINS = frozenset({
@@ -4258,7 +4263,7 @@ def _web_result_allowed(title: str, url: str, snippet: str = "", engine: str = "
     return True
 
 
-def _web_get_text(req: urllib.request.Request, timeout: float = 15, limit: int = 600_000) -> tuple[int, str]:
+def _web_get_text(req: urllib.request.Request, timeout: float = WEB_BACKEND_TIMEOUT_S, limit: int = 600_000) -> tuple[int, str]:
     try:
         with _urlopen_web(req, timeout=timeout) as r:
             status = int(getattr(r, "status", 0) or 200)
@@ -4277,9 +4282,10 @@ def searxng_search(query: str, n: int = 5) -> list[dict]:
     """Agent Zero's SearXNG (egress proxy honours Web mode: Tor or No internet)."""
     if not os.path.exists(AGENT_DOCKER_SOCK):
         raise WebSearchError("agent_docker_missing", "agent docker socket not present (Agent Zero not started)")
+    curl_max = str(max(1, int(round(SEARXNG_TIMEOUT_S))))
     cmd = [
         "docker", "-H", "unix://" + AGENT_DOCKER_SOCK, "exec", AGENT_CONTAINER,
-        "curl", "-sS", "-m", "15", "-G", SEARXNG_URL,
+        "curl", "-sS", "-m", curl_max, "-G", SEARXNG_URL,
         "--data-urlencode", "q=" + query,
         "--data-urlencode", "format=json",
         "--data-urlencode", "language=en",
@@ -4288,9 +4294,9 @@ def searxng_search(query: str, n: int = 5) -> list[dict]:
     if SEARXNG_ENGINES:
         cmd += ["--data-urlencode", "engines=" + SEARXNG_ENGINES]
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=25)
+        proc = subprocess.run(cmd, capture_output=True, timeout=SEARXNG_TIMEOUT_S + 1.5)
     except subprocess.TimeoutExpired:
-        raise WebSearchError("timeout", "searxng docker exec timed out")
+        raise WebSearchError("timeout", f"searxng docker exec timed out (>{SEARXNG_TIMEOUT_S:.0f}s)")
     except OSError as e:
         raise WebSearchError("docker_unavailable", f"docker exec failed to start: {e}")
     if proc.returncode != 0:
@@ -4456,7 +4462,12 @@ def web_search(query: str, n: int = 5) -> dict:
         ("duckduckgo", ddg_search),
     )
     errors: list[dict] = []
+    search_deadline = t0 + WEB_SEARCH_BUDGET_S
     for name, fn in backends:
+        if errors and time.monotonic() >= search_deadline:
+            _web_log(f"{name} skipped (budget_exhausted after {int((time.monotonic() - t0) * 1000)}ms)")
+            errors.append({"backend": name, "code": "budget_exhausted"})
+            continue
         try:
             hits = fn(query, n)
         except WebSearchError as e:
@@ -4483,7 +4494,7 @@ def web_search(query: str, n: int = 5) -> dict:
     }
 
 
-def fetch_url(url: str) -> str:
+def fetch_url(url: str, timeout: float = WEB_FETCH_TIMEOUT_S) -> str:
     """Plain-text excerpt of a page, or '' when the fetch fails (never an error string)."""
     if not url.startswith(("http://", "https://")) or get_web_mode() == "none":
         return ""
@@ -4492,7 +4503,7 @@ def fetch_url(url: str) -> str:
         return ""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": WEB_BROWSER_UA})
-        with _urlopen_web(req, timeout=12) as r:
+        with _urlopen_web(req, timeout=max(1.0, float(timeout))) as r:
             text = r.read(200_000).decode("utf-8", errors="replace")
     except Exception as e:
         _web_log(f"page fetch failed: {e.__class__.__name__} ({_url_host(url)})")
@@ -4678,20 +4689,21 @@ def _extract_weather_place(query: str) -> tuple[str, str]:
     return raw, ""
 
 
-def _fetch_weather_live(query: str) -> dict | None:
+def _fetch_weather_live(query: str, timeout: float = WEB_WEATHER_TIMEOUT_S) -> dict | None:
     """Fetch timestamped current + 3-day high/low weather via Open-Meteo (respects Web mode)."""
     if get_web_mode() == "none":
         return None
     city, region_hint = _extract_weather_place(query)
     if not city:
         return None
+    step_t = max(1.0, float(timeout))
     try:
         def _geocode(name: str) -> list[dict]:
             url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
                 {"name": name, "count": 5, "language": "en", "format": "json"}
             )
             req = urllib.request.Request(url, headers={"User-Agent": WEB_BROWSER_UA})
-            with _urlopen_web(req, timeout=8) as r:
+            with _urlopen_web(req, timeout=step_t) as r:
                 doc = json.loads(r.read(100_000).decode("utf-8", errors="replace"))
             return doc.get("results") or []
 
@@ -4722,7 +4734,7 @@ def _fetch_weather_live(query: str) -> dict | None:
             "forecast_days": 3,
         })
         req = urllib.request.Request(fc_url, headers={"User-Agent": WEB_BROWSER_UA})
-        with _urlopen_web(req, timeout=8) as r:
+        with _urlopen_web(req, timeout=step_t) as r:
             fc = json.loads(r.read(100_000).decode("utf-8", errors="replace"))
         cur = fc.get("current") or {}
         daily = fc.get("daily") or {}
@@ -5021,13 +5033,14 @@ def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], dic
         return messages, web_meta()
 
     t0 = time.monotonic()
+    deadline = t0 + WEB_SEARCH_BUDGET_S
     search_q = _build_search_query(messages, user_text) or user_text
     found = web_search(search_q, n=5)
+    search_ms = int((time.monotonic() - t0) * 1000)
     if not found["ok"]:
-        ms = int((time.monotonic() - t0) * 1000)
         _web_log(
             f"summary query={search_q[:120]!r} engine=none results=0 domains=[] fetch=skip "
-            f"reason={found['reason']} ms={ms}"
+            f"reason={found['reason']} search_ms={search_ms} fetch_ms=0 ms={search_ms}"
         )
         return messages, web_meta(
             unavailable=True,
@@ -5040,17 +5053,28 @@ def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], dic
     hits = list(found["results"])
     page = ""
     fetch_status = "skip"
-    for cand in hits[:3]:
+    t_fetch0 = time.monotonic()
+    # Keep total search+fetch strictly within WEB_SEARCH_BUDGET_S (~8s) so replies start promptly.
+    for cand in hits[:2]:
         u = cand.get("url") or ""
         if not u:
             continue
+        rem = deadline - time.monotonic()
+        if rem < 1.0:
+            if fetch_status == "skip":
+                fetch_status = "skip_budget"
+            break
         fetch_status = "fail"
-        page = fetch_url(u)
+        step_t = min(WEB_FETCH_TIMEOUT_S, max(1.0, rem))
+        try:
+            page = fetch_url(u, timeout=step_t)
+        except TypeError:
+            page = fetch_url(u)
         if page:
             fetch_status = "ok"
             break
     # Supplement weather queries with live Open-Meteo observations when snippets+page lack
-    # a temperature reading for the requested city.
+    # a temperature reading for the requested city and budget remains.
     wx_city, _ = _extract_weather_place(search_q)
     if wx_city:
         combined_low = " ".join(f"{h.get('title', '')} {h.get('snippet', '')}" for h in hits).lower() + " " + page.lower()
@@ -5059,16 +5083,19 @@ def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], dic
             and bool(re.search(r"-?\d{1,2}(?:\.\d)?\s*(?:°\s*[cf]|[cf]\b|degrees)", combined_low, re.I))
         )
         if not has_city_and_temp:
-            wx = _fetch_weather_live(search_q)
-            if wx:
-                hits.insert(0, wx)
-                fetch_status = "ok"
+            rem = deadline - time.monotonic()
+            if rem >= 1.5:
+                wx = _fetch_weather_live(search_q, timeout=min(WEB_WEATHER_TIMEOUT_S, rem / 2.0))
+                if wx:
+                    hits.insert(0, wx)
+                    fetch_status = "ok"
 
+    fetch_ms = int((time.monotonic() - t_fetch0) * 1000)
     total_ms = int((time.monotonic() - t0) * 1000)
     domains = [_url_host(h.get("url", "")) for h in hits]
     _web_log(
         f"summary query={search_q[:120]!r} engine={found['backend']} results={len(hits)} "
-        f"domains={domains} fetch={fetch_status} ms={total_ms}"
+        f"domains={domains} fetch={fetch_status} search_ms={search_ms} fetch_ms={fetch_ms} ms={total_ms}"
     )
 
     block_lines = ["Live web results (fetched just now for this answer):"]
