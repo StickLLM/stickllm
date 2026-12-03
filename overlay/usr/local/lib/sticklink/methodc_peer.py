@@ -10,6 +10,7 @@ STICKLINK_TESTING / STICKLINK_LAB / STICKLINK_FAST_KDF / METHODC_DEV_AUTH (ISS-1
 from __future__ import annotations
 
 import asyncio
+import collections
 import hashlib
 import http.cookiejar
 import json
@@ -584,7 +585,7 @@ async def try_sess_open(
     if rotate_from:
         body["rotate_from"] = rotate_from
     try:
-        await sw.req(body, "sess.ok")
+        await sw.req(body, "sess.ok", timeout=15.0)
         log(f"sess.open ok token={token_hint(token)}")
         return True
     except RuntimeError as e:
@@ -1523,15 +1524,36 @@ class StickWS:
         # hello / pair.open, whose id-matching loops used to drop the join on the
         # floor — the stick then waited for a peer that had already arrived.
         self.pending_joins: list[dict] = []
+        # ISS-153: resolve id-keyed RPC replies directly in reader() so sw.req()
+        # never consumes or drops live sess.frame / sess.have / sess.peer frames
+        # from self.q while awaiting a Worker reply (e.g. sess.open during
+        # rotate_resume_token_after_noise).
+        self._waiters: dict[object, asyncio.Future] = {}
+        self._deferred: collections.deque[dict] = collections.deque()
 
     async def reader(self):
         try:
             async for raw in self.ws:
-                await self.q.put(json.loads(raw))
+                msg = json.loads(raw)
+                mid = msg.get("id") if isinstance(msg, dict) else None
+                if mid is not None and mid in self._waiters:
+                    fut = self._waiters.pop(mid)
+                    if not fut.done():
+                        fut.set_result(msg)
+                    continue
+                await self.q.put(msg)
         except Exception as e:  # noqa: BLE001 — recorded, surfaced via dead()
             self.close_exc = e
+            for fut in list(self._waiters.values()):
+                if not fut.done():
+                    fut.set_exception(e)
+            self._waiters.clear()
         finally:
             self.closed.set()
+            for fut in list(self._waiters.values()):
+                if not fut.done():
+                    fut.set_exception(ConnectionError("signalling websocket closed"))
+            self._waiters.clear()
 
     def dead(self) -> bool:
         """True once the signalling socket is gone.
@@ -1548,6 +1570,8 @@ class StickWS:
         return getattr(state, "name", "") in ("CLOSING", "CLOSED")
 
     async def next(self, timeout=60.0):
+        if self._deferred:
+            return self._deferred.popleft()
         return await asyncio.wait_for(self.q.get(), timeout)
 
     def _stash_join(self, m) -> None:
@@ -1566,25 +1590,41 @@ class StickWS:
                 raise RuntimeError(f"err while waiting {t}: {m}")
             self._stash_join(m)
 
-    async def req(self, obj, want=None):
-        await self.ws.send(json.dumps(obj))
+    async def req(self, obj, want=None, *, timeout=60.0):
         want_id = obj.get("id")
-        while True:
-            m = await self.next()
-            if want_id is not None and m.get("id") != want_id:
-                self._stash_join(m)
-                continue
-            if isinstance(m, dict) and m.get("t") == "err":
-                retry = parse_rate_retry(m)
-                if retry is not None:
-                    raise RateLimited(retry, f"err {m}")
-                raise RuntimeError(f"err while waiting {want or 'response'}: {m}")
-            if want and m.get("t") != want:
-                retry = parse_rate_retry(m) if isinstance(m, dict) else None
-                if retry is not None:
-                    raise RateLimited(retry, f"want {want} got {m}")
-                raise RuntimeError(f"want {want} got {m}")
-            return m
+        if want_id is not None and self.reader_task is not None and not self.reader_task.done():
+            if self.dead():
+                raise ConnectionError("signalling websocket closed")
+            fut = asyncio.get_running_loop().create_future()
+            self._waiters[want_id] = fut
+            try:
+                await self.ws.send(json.dumps(obj))
+                m = await asyncio.wait_for(fut, timeout=timeout)
+            finally:
+                if self._waiters.get(want_id) is fut:
+                    self._waiters.pop(want_id, None)
+        else:
+            await self.ws.send(json.dumps(obj))
+            while True:
+                m = await asyncio.wait_for(self.q.get(), timeout)
+                if want_id is not None and m.get("id") != want_id:
+                    if isinstance(m, dict) and m.get("state") == "join" and m.get("t") in ("peer", "sess.peer"):
+                        self._stash_join(m)
+                    else:
+                        self._deferred.append(m)
+                    continue
+                break
+        if isinstance(m, dict) and m.get("t") == "err":
+            retry = parse_rate_retry(m)
+            if retry is not None:
+                raise RateLimited(retry, f"err {m}")
+            raise RuntimeError(f"err while waiting {want or 'response'}: {m}")
+        if want and m.get("t") != want:
+            retry = parse_rate_retry(m) if isinstance(m, dict) else None
+            if retry is not None:
+                raise RateLimited(retry, f"want {want} got {m}")
+            raise RuntimeError(f"want {want} got {m}")
+        return m
 
 
 async def offer_short_join(sw, *, mbx: bytes, stick_pub: bytes, invite: bytes, exp_abs: int) -> str | None:
