@@ -16,6 +16,32 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-158 — Offline A0 startup uninstalled `numpy` before checking PyPI reachability, breaking preload/memory/TTS/STT
+
+| | |
+|---|---|
+| **ID** | ISS-158 (short id **A0N1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Agent Zero container startup (`stickllm-agent-entrypoint`) |
+| **Severity** | HIGH (offline boot leaves `/opt/venv-a0` without `numpy`, breaking VectorDB/memory preload and `_kokoro_tts`/`_whisper_stt`) |
+| **Status** | Open — In tree + lab stick → bake v0.8.14 |
+| **Summary** | On a v0.8.13 boot where Wi-Fi was down at vault unlock, `stickllm-agent-entrypoint` saw a `scipy.special` ABI error, ran `pip uninstall -y numpy` twice, then failed `pip install "numpy>=2.0,<2.3"` with `502 Bad Gateway` from the offline egress proxy — leaving `/opt/venv-a0` with `ModuleNotFoundError: No module named 'numpy'`. |
+| **Fix** | Download `"numpy>=2.0,<2.3"` into a temp wheel directory (`pip download --no-deps`) *before* uninstalling `numpy`, and install from that local wheelhouse (`--no-index --find-links`). When offline, keep the existing `numpy` intact. |
+| **Tests** | `tests/test_vault_wifi_restore.py`. |
+
+### ISS-157 — NetworkManager hijacked Agent Zero's Docker `veth*` interface (`stickllm-ethernet`), detaching it from `stickllm-a0` and killing Agent Zero (`503` / input dead)
+
+| | |
+|---|---|
+| **ID** | ISS-157 (short id **NM3**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Local / Agent Zero (`NetworkManager`, `stickllm-bootstatus`) |
+| **Severity** | CRITICAL (Agent Zero UI stops accepting input / Enter does nothing; `/agent-zero/*` returns `503 agent_not_running` forever until container restart) |
+| **Status** | Open — In tree + lab stick → bake v0.8.14 |
+| **Summary** | On an offline boot after Docker created `stickllm-agent-zero`, `stickllm-bootstatus`'s `ensure_network()` iterated `nmcli device` entries with `TYPE=ethernet` (which includes Docker's `veth*`), ran `nmcli device set veth… managed yes` and activated `stickllm-ethernet` on it. NetworkManager logged `device (stickllm-a0): detached bridge port veth…`, dropping the `stickllm-a0` bridge to `DOWN` (`linkdown`). Host traffic to `172.30.0.2:5099` became unreachable (`Connection reset by peer` via `docker-proxy`), so `/agent-zero/*` returned `503` while `agent-status.json` still reported `running` and the kiosk A0 window ignored input/Enter. |
+| **Fix** | (1) Add `[keyfile] unmanaged-devices=interface-name:veth*;interface-name:docker*;interface-name:stickllm-a0;interface-name:br-*;interface-name:virbr*;interface-name:cni*;interface-name:podman*` to `overlay/etc/NetworkManager/conf.d/stickllm-no-block.conf`. (2) Filter virtual interfaces in `stickllm-bootstatus` (`is_physical_eth()` checks virtual prefixes and `/sys/class/net/$dev/device`) and bind `nmcli connection up stickllm-ethernet` explicitly to `ifname "$phys_eth"`. |
+| **Tests** | `tests/test_vault_wifi_restore.py`. |
+
 ### ISS-156 — `stickllm-agent-entrypoint` used bare `python3` for SearXNG engine patching under `set -eu`
 
 | | |

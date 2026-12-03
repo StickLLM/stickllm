@@ -265,14 +265,22 @@ PY
 if [[ -x /opt/venv-a0/bin/python ]]; then
   if ! /opt/venv-a0/bin/python -c "import scipy.special" >/dev/null 2>&1; then
     echo "a0-entrypoint: repairing scipy/numpy ABI for memory/VectorDB path"
-    # Dual numpy installs (e.g. 2.3.x + 1.26.x) cause sph_legendre_p ufunc type errors.
-    /opt/venv-a0/bin/pip uninstall -y numpy 2>/dev/null || true
-    /opt/venv-a0/bin/pip uninstall -y numpy 2>/dev/null || true
-    /opt/venv-a0/bin/pip install --no-cache-dir "numpy>=2.0,<2.3" || true
-    if ! /opt/venv-a0/bin/python -c "import scipy.special" >/dev/null 2>&1; then
-      echo "a0-entrypoint: falling back to scipy==1.14.1 for ABI match"
-      /opt/venv-a0/bin/pip install --no-cache-dir "scipy==1.14.1" || true
+    # Download the replacement wheel BEFORE uninstalling numpy so an offline boot
+    # never strips numpy out of /opt/venv-a0 (ISS-158).
+    _np_wdir="$(mktemp -d /tmp/a0-np-wheel.XXXXXX)"
+    if /opt/venv-a0/bin/pip download --no-deps --dest "$_np_wdir" "numpy>=2.0,<2.3" >/dev/null 2>&1; then
+      # Dual numpy installs (e.g. 2.3.x + 1.26.x) cause sph_legendre_p ufunc type errors.
+      /opt/venv-a0/bin/pip uninstall -y numpy 2>/dev/null || true
+      /opt/venv-a0/bin/pip uninstall -y numpy 2>/dev/null || true
+      /opt/venv-a0/bin/pip install --no-index --find-links "$_np_wdir" --no-deps "numpy>=2.0,<2.3" || true
+      if ! /opt/venv-a0/bin/python -c "import scipy.special" >/dev/null 2>&1; then
+        echo "a0-entrypoint: falling back to scipy==1.14.1 for ABI match"
+        /opt/venv-a0/bin/pip install --no-cache-dir "scipy==1.14.1" || true
+      fi
+    else
+      echo "a0-entrypoint: offline/unreachable PyPI; keeping existing numpy intact"
     fi
+    rm -rf "$_np_wdir" 2>/dev/null || true
     /opt/venv-a0/bin/python -c "import numpy,scipy,scipy.special; print('a0-entrypoint: numpy', numpy.__version__, 'scipy', scipy.__version__)" || true
   fi
 fi

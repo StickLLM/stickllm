@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 WIFI_APPLY = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-wifi-apply"
 VAULT_SCRIPT = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-vault"
 ENTRYPOINT = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-agent-entrypoint"
+BOOTSTATUS = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-bootstatus"
+NM_CONF = ROOT / "overlay" / "etc" / "NetworkManager" / "conf.d" / "stickllm-no-block.conf"
 
 
 def _find_bash() -> str | None:
@@ -59,13 +61,38 @@ def test_entrypoint_searxng_uses_a0_py_not_bare_python3():
     assert not re.search(r"^\s*python3\s+-\s+\"\$searx\"", text, re.M)
 
 
+def test_entrypoint_downloads_numpy_before_uninstall_iss158():
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    dl_idx = text.find('pip download --no-deps --dest "$_np_wdir" "numpy>=2.0,<2.3"')
+    un_idx = text.find("/opt/venv-a0/bin/pip uninstall -y numpy")
+    assert dl_idx != -1, "pip download guard missing"
+    assert un_idx != -1, "pip uninstall missing"
+    assert dl_idx < un_idx, "must download numpy wheel BEFORE uninstalling existing numpy"
+    assert '--no-index --find-links "$_np_wdir"' in text
+
+
+def test_nm_and_bootstatus_never_hijack_veth_iss157():
+    nm_txt = NM_CONF.read_text(encoding="utf-8")
+    assert "[keyfile]" in nm_txt
+    for pat in ("interface-name:veth*", "interface-name:docker*", "interface-name:stickllm-a0", "interface-name:br-*"):
+        assert pat in nm_txt
+
+    bs_txt = BOOTSTATUS.read_text(encoding="utf-8")
+    assert "is_physical_eth()" in bs_txt
+    assert "veth*|docker*|br-*|virbr*|stickllm-*" in bs_txt
+    assert 'is_physical_eth "$dev" || continue' in bs_txt
+    assert 'nmcli connection up stickllm-ethernet ifname "$phys_eth"' in bs_txt
+    # Never run unbounded "connection up stickllm-ethernet" without ifname
+    assert not re.search(r"nmcli connection up stickllm-ethernet\s*>", bs_txt)
+
+
 def test_sync_vault_wifi_restore_and_backup_behavior(tmp_path: Path):
     bash = _find_bash()
     if not bash:
         pytest.skip("bash not available on this host")
 
-    # Syntax-check all three modified shell scripts.
-    for script in (WIFI_APPLY, VAULT_SCRIPT, ENTRYPOINT):
+    # Syntax-check all four modified shell scripts.
+    for script in (WIFI_APPLY, VAULT_SCRIPT, ENTRYPOINT, BOOTSTATUS):
         res = subprocess.run([bash, "-n", _posix_path(bash, script)], capture_output=True, text=True)
         assert res.returncode == 0, f"bash -n failed for {script.name}: {res.stderr}"
 
