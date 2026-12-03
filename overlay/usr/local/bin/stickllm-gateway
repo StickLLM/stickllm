@@ -4301,10 +4301,6 @@ class Handler(SimpleHTTPRequestHandler):
             self.rfile.read(min(n, 4096))
         if self._agent_refused():
             return
-        if not vault_unlocked():
-            msg = vault_needed_message("Unlock vault to use Agent")
-            self._json(403, {"ok": False, "error": msg, "message": msg, "code": "vault_needed"})
-            return
         try:
             subprocess.run(["systemctl", "reset-failed", "stickllm-agent.service"],
                            capture_output=True, timeout=10, check=False)
@@ -4455,10 +4451,6 @@ class Handler(SimpleHTTPRequestHandler):
         except (UnicodeDecodeError, ValueError):
             req = {}
         if self._agent_refused():
-            return
-        if not vault_unlocked():
-            msg = vault_needed_message("Unlock vault to use Agent")
-            self._json(403, {"ok": False, "error": msg, "message": msg, "code": "vault_needed"})
             return
         if not self._install_verified_ok("agent-zero", req if isinstance(req, dict) else {}):
             return

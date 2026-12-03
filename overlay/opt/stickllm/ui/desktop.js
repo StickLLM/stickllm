@@ -1155,26 +1155,8 @@
         }
         return null;
       }
-      // Vault locked / mid-lock: show Unlock panel only — never start A0 or
-      // focus a leftover embed that would paint 127.0.0.1 refused.
-      const vaultOpen = !!(api.vaultOpen && api.vaultOpen());
-      if (!vaultOpen) {
-        const curLocked = wm.get(CHAT);
-        if (curLocked && !curLocked.agentPanel) {
-          try {
-            const frame = curLocked.body && curLocked.body.querySelector
-              ? curLocked.body.querySelector("iframe") : null;
-            if (frame) { try { frame.src = "about:blank"; } catch (_) {} }
-          } catch (_) {}
-          try { wm.close(CHAT, true); } catch (_) {}
-        }
-        const w = wm.open(chatSpec({ installed: false, running: false }, { httpReady: false }));
-        if (w) {
-          w.agentPanel = true;
-          renderAgentPanel(api.deskAgent ? Object.assign({}, api.deskAgent(), { vaultUnlocked: false }) : { vaultUnlocked: false });
-        }
-        return w;
-      }
+      // ISS-076: a locked vault is not a gate. A0 runs ephemeral (RAM-only)
+      // until unlock moves it onto the vault profile.
       try { if (api.ensureAgentZeroStarted) api.ensureAgentZeroStarted(); } catch (e) {}
       const cur = wm.get(CHAT);
       // Already showing the embed — just raise it (no reload thrash).
@@ -1311,10 +1293,6 @@
     const tick = () => {
       if (!wm || !wm.has(CHAT) || !chatWinIsPanel()) { stopChatAgentPoll(); return; }
       if (setupBlocksA0()) { stopChatAgentPoll(); return; }
-      // Intentional vault lock: never restart A0 or thrash the panel.
-      try {
-        if (api.vaultOpen && !api.vaultOpen()) { stopChatAgentPoll(); return; }
-      } catch (_) {}
       ticks += 1;
       const kick = () => {
         // Reboot unlock: keep asking A0 to start while the panel is up.
@@ -1427,16 +1405,14 @@
     const api = appApi();
     const vaultOpen = !!(api.vaultOpen && api.vaultOpen()) || !!ag.vaultUnlocked;
     const st = String(ag.status || "");
-    // Prefer live vault chrome over a stale agent status after create/unlock.
-    const needsUnlock = !vaultOpen;
+    // ISS-076: only an open vault needs settings; locked is ephemeral A0, not a gate.
     const settingsGap = vaultOpen && st === "settings_missing";
-    const working = !needsUnlock && !settingsGap && (st === "installing" || st === "starting" || st === "locked"
+    const working = !settingsGap && (st === "installing" || st === "starting" || st === "locked"
       || (ag.installed && !ag.running && st !== "error" && st !== "pull_failed" && st !== "stopped")
       || openA0Busy);
     const pct = Number.isFinite(Number(ag.progress)) && ag.progress !== null && ag.progress !== "" ? Math.max(0, Math.min(99, Math.round(Number(ag.progress)))) : null;
     let line;
-    if (needsUnlock) line = "Unlock the vault to use Agent Zero.";
-    else if (settingsGap) line = ag.message || "USB settings still locked — unlock the vault again.";
+    if (settingsGap) line = ag.message || "USB settings still locked — unlock the vault again.";
     else if (openA0Busy) {
       line = ag.running
         ? "Agent Zero is running — opening…"
@@ -1459,7 +1435,7 @@
     const retry = p.querySelector(".apRetry");
     const store = p.querySelector(".apStore");
     if (inst) {
-      if (needsUnlock || settingsGap) {
+      if (settingsGap) {
         // 0.6.7: stale Install/Open/Retry while locked confused first-boot.
         openA0Busy = false;
         inst.hidden = false;
@@ -1504,11 +1480,11 @@
     if (retry) {
       // Hide Retry while locked, starting, or already running — reboot unlock
       // must not leave Open/Retry/Store looking like a failed install.
-      retry.hidden = needsUnlock || settingsGap || working || openA0Busy || !!ag.busy || !ag.installed
+      retry.hidden = settingsGap || working || openA0Busy || !!ag.busy || !ag.installed
         || !!ag.needsInstall || !!ag.running || st === "installing" || st === "starting";
       retry.disabled = st === "installing" || st === "starting" || working || openA0Busy;
     }
-    if (store) store.hidden = needsUnlock || settingsGap || working || openA0Busy || !!ag.busy || !!ag.running;
+    if (store) store.hidden = settingsGap || working || openA0Busy || !!ag.busy || !!ag.running;
   }
   // The Browser is a real Chrome window on the stick's screen (kiosk),
   // placed over the desktop like the other windows (stickllm-control). On a

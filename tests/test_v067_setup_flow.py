@@ -53,7 +53,7 @@ def test_agent_panel_clears_locked_ctas():
     assert 'dataset.mode = "unlock"' in desk or 'dataset.mode="unlock"' in desk
     assert "Unlock vault" in desk
     assert "Starting…" in desk
-    assert "store.hidden = needsUnlock || settingsGap || working" in desk
+    assert "store.hidden = settingsGap || working" in desk
     # Open A0 only after setup; poll HTTP before iframe on explicit Open.
     assert "setupBlocksA0" in desk
     assert "agentHttpReady" in desk

@@ -276,6 +276,41 @@ class TestUnlockMovesEphemeralAgentToVault:
         assert body.index('desired_profile >"$AGENT_PROFILE_FILE"') < body.index("assemble-plugins")
 
 
+GATEWAY = ROOT / "overlay/usr/local/bin/stickllm-gateway"
+
+
+def _gw_method(name: str) -> str:
+    gw = GATEWAY.read_text(encoding="utf-8")
+    return gw.split(f"    def {name}(", 1)[1].split("\n    def ", 1)[0]
+
+
+class TestLockedVaultIsNotAGate:
+    """Q3: ISS-076 says a locked vault runs A0 ephemeral; Retry/Install/UI must agree."""
+
+    def test_agent_restart_and_install_have_no_vault_gate(self):
+        for name in ("_agent_restart", "_agent_install"):
+            body = _gw_method(name)
+            assert "vault_unlocked()" not in body.split("status_document", 1)[0], name
+            assert "vault_needed" not in body, name
+
+    def test_agent_restart_still_resets_failed_state(self):
+        body = _gw_method("_agent_restart")
+        assert body.index("reset-failed") < body.index('"restart"')
+
+    def test_desktop_does_not_gate_agent_on_vault_open(self):
+        desk = (ROOT / "ui/desktop.js").read_text(encoding="utf-8")
+        assert "needsUnlock" not in desk
+        assert "Unlock the vault to use Agent Zero." not in desk
+        open_now = desk.split("function openAppNow", 1)[1].split("\n  function ", 1)[0]
+        assert "if (!vaultOpen)" not in open_now
+        assert "Vault locked / mid-lock" not in open_now
+        poll = desk.split("function startChatAgentPoll", 1)[1].split("\n  function ", 1)[0]
+        assert "vaultOpen" not in poll
+
+    def test_overlay_ui_copy_is_in_sync(self):
+        assert (ROOT / "ui/desktop.js").read_bytes() == (ROOT / "overlay/opt/stickllm/ui/desktop.js").read_bytes()
+
+
 class TestSystemdUnits:
     LIMIT_KEYS = ("StartLimitIntervalSec", "StartLimitBurst", "StartLimitInterval")
 
