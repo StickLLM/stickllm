@@ -1,6 +1,6 @@
 # StickApp <-> StickLLM Stick Contract
 
-**Applies to:** `cursor/v0.8.12-integration` (StickLLM gateway + StickLink Method C mux)  
+**Applies to:** `cursor/v0.8.12-integration` (v0.8.13 changes: section 6) (StickLLM gateway + StickLink Method C mux)  
 **Transport:** Every HTTP call below flows over the StickLink Noise IK mux (`http_req` / `http_chunk` / `http_res`). `methodc_peer` injects `Authorization: Bearer <token>`, `X-StickLLM-Client: ui`, and `X-StickLLM-Via: sticklink`. Server-to-phone pushes arrive as Noise `stick_event` frames (`{"t": "stick_event", "event": "...", ...}`).
 
 ---
@@ -357,3 +357,89 @@ The kiosk shows one QR, a URL that opens StickApp (`https://stickllm.com/app/`).
 | `short` | `https://stickllm.com/app/#p=<22 b64u>` | Opt-in. StickApp redeems the token at `GET https://link.stickllm.com/v1/resume?t=<id>` and opens the sealed blob. Not enabled until StickApp and the worker support it. |
 
 Discrimination: after the app strips `#`, `p=` means short token, `sl1:` inline payload; otherwise parse the query (`qr=`). Full short-link protocol, deliverables and rollout order: [sticklink/SHORT-JOIN-LINK.md](sticklink/SHORT-JOIN-LINK.md).
+
+---
+
+## 6. Changes StickApp must make for v0.8.13
+
+Checked 2026-12-03 against the deployed StickApp (`https://stickllm.com/app/`, build `stickapp-20261202.27`) and the StickApp checkout `C:\Users\peter\stickapp` (`0b27eb9`). **Required** = StickApp breaks or a shipped stick feature is unusable without it. **Optional** = nothing breaks if StickApp does not do it.
+
+### 6.1 Summary
+
+| # | Change | Required? | Where | Who/when |
+|---|---|---|---|---|
+| 1 | Accept `#sl1:` fragment join URL without `ws=` | **Done, no change** | `app/js/join-parse.js` `parseJoinInput` | Verified against the deployed file (below). |
+| 2 | Keep accepting the `?ws=…&qr=…` query form | **Done, no change** | same | Older sticks and old QR photos still use it. |
+| 3 | Parse `#p=<22 b64u>` and redeem it (short link) | Optional until a stick runs `SL_JOIN_QR_FORMAT=short` | `join-parse.js` + boot code | Needs Worker CORS first. Not in the default QR. |
+| 4 | Worker CORS/OPTIONS on `GET /v1/resume` | Required for #3 only | Worker (private repo), not StickApp | Being added locally; not deployed. |
+| 5 | Enrollment code form | **Not applicable to StickApp** (kiosk / LAN-browser only) | n/a | See 6.3. |
+| 6 | Do not call `/api/pair/sticklink-lab` | **Nothing to change** | n/a | StickApp, the mux allowlist and this contract never used it. |
+| 7 | Read `web` in `chat_meta` and send `web: "auto" \| "on" \| "off"` | Optional now; required once StickApp ships Direct Chat | future `/api/chat` client | StickApp has no Direct Chat client yet (only `/agent-zero/api/chat_*`). |
+| 8 | Show a "needs enrollment" hint if a stick ever reports it | Optional | `/api/pair/status` | Only visible on the stick screen / LAN. |
+
+### 6.2 QR2 (ISS-151): join URL formats
+
+Default QR for v0.8.13 sticks: `https://stickllm.com/app/#sl1:M=<16 hex>&K=<b64u 32>&P=<b64u 32>&E=<unix s>` (153 chars, 49 modules at ECC L). No `ws=`; the relay is the production `wss://link.stickllm.com/v1/ws`. The long query form stays available as `url_long` in the join document and `GET /api/pair/sticklink-join` (`qr_format: "query"` on pre-v0.8.13 sticks, or on a stick with a different relay).
+
+Verified 2026-12-03 by downloading the **deployed** `join-parse.js` (+ `pair-status.js`) and running `parseJoinInput`:
+
+| Input URL | Result |
+|---|---|
+| `https://stickllm.com/app/#sl1:M=…&K=…&P=…&E=…` | `ok: true`, `qr: "sl1:…"`, `ws: "wss://link.stickllm.com/v1/ws"`, `source: "app-url"`, `expiryUnix` set |
+| `https://stickllm.com/app/?ws=<pct wss>&qr=<pct sl1:…>` | same fields, `ok: true` |
+| `https://stickllm.com/app/#p=<22 b64u>` | `ok: false`, `code: "not-join"` (expected until #3 ships) |
+
+The local-checkout version of the first test is `tests/test_iss151_short_qr_link.py::test_deployed_stickapp_parser_accepts_fragment_url`.
+
+Short link (#3, optional): after stripping `#`, if it starts with `p=`:
+
+1. `id`, `key`, `nonce` are derived from the 22-char token exactly as in [sticklink/SHORT-JOIN-LINK.md](sticklink/SHORT-JOIN-LINK.md); test vector `vectors/short-join-v1.json`.
+2. `GET https://link.stickllm.com/v1/resume?t=<id>` (or `Authorization: Bearer <id>`) returns `200 {"v":1,"join":"https://stickllm.com/app/#sq1.<sealed>","exp":<ms>}`; `404` means unknown or expired.
+3. Open the sealed blob with the derived key, rebuild the `sl1:…` string, then continue the normal join.
+4. Errors to show: unknown or expired (404), blocked by CORS, bad seal (decrypt failure). On any of these keep the existing "scan the kiosk QR again" copy.
+
+The deployed parser already contains a message for the CORS case, so the Worker change is the gating item.
+
+**Rollout order (QR2):** (a) Worker CORS/OPTIONS for `GET /v1/resume`; (b) StickApp with `#p=` parse and redeem, deployed and service-worker cache bumped; (c) one lab stick with `SL_JOIN_QR_FORMAT=short`, scanned with an old phone; (d) only then consider `short` as the default. Steps (a) to (d) can be skipped entirely; the v0.8.13 default `fragment` form needs no StickApp change.
+
+### 6.3 EN1 (ISS-135): enrollment
+
+A stick without a StickLink identity has no Ed25519 key registered with the relay, so **StickApp cannot connect to it**. Enrollment is therefore entered on the stick (kiosk) or in a paired LAN browser, never from StickApp. The stick refuses `POST /api/pair/sticklink-enroll` from any StickLink-proxied request (`403 ui_only`), and `/api/pair/sticklink-enroll` is not in the mux allowlist (`ALLOWED_PREFIXES` in `app_mux_bridge.py` lists only `/api/pair/status` under `/api/pair`). StickApp needs no code form.
+
+New stick-side fields, for reference (all absent on pre-v0.8.13 sticks, so treat them as optional):
+
+| Where | Field | Values |
+|---|---|---|
+| `GET /api/pair/status` | `sticklink_enroll` | `{ "state": "needs_enrollment" \| "enrolling" \| "enrolled" \| "bad_code" \| "code_expired" \| "code_used" \| "rate_limited" \| "unreachable" \| "enroll_unavailable" \| "error", "needs_enrollment": bool, "retry_after"?: seconds, "message": string }` |
+| `GET /api/pair/sticklink-join` and `sticklink-join-refresh` 503 | `needs_enrollment`, `enroll_state` | Same state names. `needs_enrollment` is true when the owner must type a code; false for plain "connect to the internet". |
+| `GET /api/pair/sticklink-enroll` | same object as `sticklink_enroll` | Loopback / paired LAN browser only. |
+| `POST /api/pair/sticklink-enroll` | request `{ "code": "XXXXX-XXXXX-XXXXX" }` | `202 {ok, state:"enrolling"}`, `400 bad_code_format`, `409 already_enrolled`, `429 slow_down`, `403 ui_only`, `401 pair_required`. Kiosk / paired browser only. |
+
+An **already enrolled stick** reports `enroll_state: "enrolled"` and `needs_enrollment: false` and keeps working unchanged; StickApp needs no migration for existing paired sticks.
+
+Removed on the stick (v0.8.13): `POST /api/pair/sticklink-lab` (replaced by the loopback-only, root-initiated `/api/pair/sticklink-grant`, which is not reachable over StickLink), `pair_qr_lab.py`, `webrtc_lab.py`, the `stickllm-sticklink-lab-grant` helper, and the `dev_auth` fields in the join document. Search result: StickApp (`app/`), `app_mux_bridge.py` and this contract never referenced `sticklink-lab`, `pair_qr_lab` or `dev_auth`, so no StickApp change is needed. The bridge's websocket User-Agent `StickLink-lab-ws-mux` is unchanged; the gateway recognises mux traffic by `X-StickLLM-Via: sticklink`, which the bridge sets on every request.
+
+### 6.4 ISS-147 to ISS-150: contract effects
+
+| Issue | Contract effect | StickApp action |
+|---|---|---|
+| ISS-147 (setup wizard sees existing vault) | Kiosk-only; no API change over StickLink | None |
+| ISS-148 (models list after unlock) | Kiosk UI refresh only | None |
+| ISS-149 (join key button, registration retry) | `needs_enrollment: false` + message "connect to the internet" when only the network is missing; `no_identity: true` on join payloads (existing) | None; optional message display |
+| ISS-150 (web search) | See below | Optional until StickApp has a Direct Chat client |
+
+ISS-150 details for `POST /api/chat`:
+
+- Request field `web`: `"auto"` (default when omitted) searches only when the message looks time-sensitive (`needs_web`); `"on"` / `true` always searches; `"off"` / `false` never searches. The kiosk now defaults to `"auto"` (it used to send a forced `"on"`). StickApp should omit `web` or send `"auto"` by default, and send `"on"` or `"off"` only for an explicit user choice.
+- `chat_meta.web` (first `stick_event`, `seq: 0`; the non-streaming JSON and the SSE meta carry the same object as `stickllm_web`):
+  - searched: `{ "used": true, "results": [{ "title", "url", "snippet" }, …], "backend": "searxng" \| "bing" \| "duckduckgo" }`
+  - not wanted: `{ "used": false, "results": [] }`
+  - wanted but failed: `{ "used": false, "results": [], "unavailable": true, "reason": "web_mode_none" \| "all_backends_failed", "message": "<user-facing text>", "web_mode": "internet" \| "tor" \| "none" }`
+- On failure the user's prompt is no longer rewritten, and the model answers without live data. StickApp should show `message` as a small notice (for example "Live web lookup is unavailable") when `unavailable` is true; it must not treat it as a chat error and must not retry the turn.
+- `web_mode: "none"` means the stick's Web mode is "No internet": no outbound request is made.
+
+### 6.5 Order of work for StickApp
+
+1. Nothing is required to ship v0.8.13 sticks with the default `#sl1` fragment QR: the deployed parser already accepts it (6.2).
+2. Optional, in order: Worker CORS for `/v1/resume`, then StickApp `#p=` redeem, then lab test with `SL_JOIN_QR_FORMAT=short`.
+3. Optional, when Direct Chat lands in StickApp: send `web: "auto"`, read `chat_meta.web` including `unavailable`/`reason`/`message`.
