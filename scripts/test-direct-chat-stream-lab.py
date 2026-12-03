@@ -9,7 +9,7 @@ Usage:
   1. Self-contained local proof (mock llama + real stickllm-gateway + LocalA0Bridge + AppMuxBridge):
        python3 scripts/test-direct-chat-stream-lab.py --mock
 
-  2. Live lab stick proof (requires SSH / lab-grant or StickLink tunnel against 10.0.0.165):
+  2. Live lab stick proof (requires SSH or a StickLink tunnel against 10.0.0.165):
        python3 scripts/test-direct-chat-stream-lab.py --url http://10.0.0.165 --token <PAIR_TOKEN>
 """
 

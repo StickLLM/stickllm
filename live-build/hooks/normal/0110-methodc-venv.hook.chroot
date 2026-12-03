@@ -36,27 +36,14 @@ print("methodc-venv ok", aiortc.__version__, av.__version__, cryptography.__vers
 PY
 
 chmod 755 /usr/local/bin/stickllm-methodc-peer
-chmod 755 /usr/local/bin/stickllm-sticklink-lab-grant
+chmod 755 /usr/local/bin/stickllm-sticklink-grant
 chmod 755 /usr/local/bin/stickllm-sticklink-ensure-identity
 chmod 755 /usr/local/bin/stickllm-methodc-remint
 chmod 644 /etc/systemd/system/stickllm-methodc-peer.service
 chmod 644 /etc/systemd/system/stickllm-sticklink-ensure-identity.service
 
-# First-boot: generate StickLink device identity + register with link.stickllm.com
-# before methodc-peer starts. Token comes from bake host env (lab images only).
-mkdir -p /etc/stickllm
-if [[ -n "${STICKLINK_LAB_PROVISION_TOKEN:-}" ]]; then
-  umask 077
-  {
-    echo "# Lab factory token for StickLink first-boot provision (do not commit)."
-    echo "STICKLINK_LAB_PROVISION_TOKEN=${STICKLINK_LAB_PROVISION_TOKEN}"
-    echo "STICKLINK_LAB_PROVISION_URL=${STICKLINK_LAB_PROVISION_URL:-https://link.stickllm.com/v1/lab/device-provision}"
-  } >/etc/stickllm/sticklink-factory.env
-  chmod 600 /etc/stickllm/sticklink-factory.env
-  echo "[stickllm] chroot hook: wrote sticklink-factory.env (token present)"
-else
-  echo "[stickllm] chroot hook: STICKLINK_LAB_PROVISION_TOKEN unset — ensure-identity will fail until set"
-fi
+# First boot: stickllm-sticklink-ensure-identity enrolls this stick with a one-time owner code
+# (ISS-135 / EN1). No shared credential is written into the image.
 systemctl enable stickllm-sticklink-ensure-identity.service
 
 # Auto-start Method C peer (recovers via Restart=always). A0 is loopback-only.

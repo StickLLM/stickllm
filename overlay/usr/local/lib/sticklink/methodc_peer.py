@@ -3,8 +3,9 @@
 Phone wire protocol unchanged (methodc-lte-accept-20261108.1 / APP-MUX-V1).
 Upstream Agent Zero is **loopback only** — never a lab-PC address.
 
-Development authorization (`stickllm-sticklink-lab-grant`) is used only when
-METHODC_DEV_AUTH=1. It is not production trusted-device approval (Milestone B).
+The peer mints its gateway Bearer through the root-only, loopback-only stick-local
+grant (`stickllm-sticklink-grant` -> `/api/pair/sticklink-grant`). Release images set no
+STICKLINK_TESTING / STICKLINK_LAB / STICKLINK_FAST_KDF / METHODC_DEV_AUTH (ISS-135 / EN1).
 """
 from __future__ import annotations
 
@@ -21,10 +22,6 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
-
-os.environ.setdefault("STICKLINK_TESTING", "1")
-os.environ.setdefault("STICKLINK_LAB", "1")
-os.environ.setdefault("STICKLINK_FAST_KDF", "1")
 
 import websockets
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -46,7 +43,6 @@ APP_JOIN_URL = (os.environ.get("SL_APP_JOIN_URL") or "https://stickllm.com/app/"
 JOIN_QR_FORMAT = (os.environ.get("SL_JOIN_QR_FORMAT") or "fragment").strip().lower()
 if JOIN_QR_FORMAT not in ("fragment", "query", "short"):
     JOIN_QR_FORMAT = "fragment"
-DEV_AUTH = os.environ.get("METHODC_DEV_AUTH", "0") == "1"
 SESSION_RETRY_SEC = int(os.environ.get("METHODC_RETRY_SEC", "5"))
 # Remint-only: cap sess.revoke / resume.clear waits before minting a new join.
 # Idle Always-On keepalive never calls durable_sess_close on this path.
@@ -764,15 +760,42 @@ NO_IDENTITY_MESSAGE = (
     "StickLink identity is not registered yet — connect this PC to the internet "
     "(registration retries automatically), then try Generate again."
 )
+NEEDS_ENROLLMENT_MESSAGE = (
+    "This stick is not enrolled for StickLink yet. Enter the one-time enrollment "
+    "code from the owner to register it."
+)
+ENROLL_STATUS = RUN / "sticklink-enroll.json"
+ENROLL_INPUT_STATES = ("needs_enrollment", "bad_code", "code_expired", "code_used")
+
+
+def enroll_state() -> str:
+    """State published by stickllm-sticklink-ensure-identity (EN1); never contains the code."""
+    try:
+        doc = json.loads(ENROLL_STATUS.read_text(encoding="utf-8"))
+        return str(doc.get("state") or "") if isinstance(doc, dict) else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def no_identity_blob() -> dict:
+    """ISS-149 keeps the "connect to the internet" message for network errors only; a stick
+    waiting for the owner's code says so (EN1, ISS-135)."""
+    state = enroll_state() or "needs_enrollment"
+    needs = state in ENROLL_INPUT_STATES
+    if state in ("needs_enrollment", "enrolling") or needs:
+        message = NEEDS_ENROLLMENT_MESSAGE if needs else "Enrolling this stick…"
+    else:
+        message = NO_IDENTITY_MESSAGE
+    return {"no_identity": True, "needs_enrollment": needs, "enroll_state": state, "message": message}
 
 
 async def wait_for_identity() -> None:
-    """ISS-149: park (no crash-loop) until first-boot registration writes the identity."""
+    """ISS-149: park (no crash-loop) until enrollment writes the identity (EN1: owner code)."""
     if identity_present():
         return
-    log("no StickLink identity yet — waiting for stickllm-sticklink-ensure-identity (needs internet)")
+    log("no StickLink identity yet — waiting for enrollment (stickllm-sticklink-ensure-identity)")
     while not identity_present():
-        publish_remint_status("idle", no_identity=True, message=NO_IDENTITY_MESSAGE)
+        publish_remint_status("idle", **no_identity_blob())
         await asyncio.sleep(IDENTITY_WAIT_POLL_SEC)
     publish_remint_status("idle")
     log("StickLink identity registered — continuing")
@@ -783,7 +806,7 @@ BOOT_BEARER = RUN / "sticklink-methodc-bearer"
 
 
 def _bearer_alive(token: str) -> bool:
-    """True if gateway still accepts this StickLink lab Bearer."""
+    """True if gateway still accepts this StickLink Bearer."""
     ctx = ssl._create_unverified_context()
     req = urllib.request.Request(
         f"{A0_HTTPS}/api/pair/status",
@@ -805,17 +828,14 @@ def _bearer_alive(token: str) -> bool:
         return False
 
 
-def mint_dev_token(*, force: bool = False) -> str:
-    """Isolated development grant only — not production authorization.
+def mint_local_bearer(*, force: bool = False) -> str:
+    """Gateway Bearer for this peer via the root-only stick-local grant (loopback redeem).
 
     Reuse one Bearer for the whole stick boot so a live phone session is not
     invalidated when the kiosk remints a QR or the peer starts another mailbox.
     """
-    if not DEV_AUTH:
-        raise RuntimeError(
-            "METHODC_DEV_AUTH=1 required for temporary lab grant "
-            "(Milestone A development testing only; not production auth)"
-        )
+    if os.geteuid() != 0:
+        raise RuntimeError("stick-local grant needs root (peer runs as root)")
     RUN.mkdir(parents=True, exist_ok=True)
     if not force and BOOT_BEARER.is_file():
         try:
@@ -826,12 +846,7 @@ def mint_dev_token(*, force: bool = False) -> str:
             log(f"reusing boot Bearer …{existing[-6:]}")
             return existing
 
-    env = os.environ.copy()
-    env["METHODC_DEV_AUTH"] = "1"
-    grant_bin = "/usr/local/bin/stickllm-sticklink-lab-grant"
-    # Peer unit runs as root; avoid depending on sudoers for the DEV grant helper.
-    cmd = [grant_bin] if os.geteuid() == 0 else ["sudo", "-n", grant_bin]
-    out = subprocess.check_output(cmd, text=True, timeout=30, env=env)
+    out = subprocess.check_output(["/usr/local/bin/stickllm-sticklink-grant"], text=True, timeout=30)
     grant = ""
     for line in out.splitlines():
         s = line.strip()
@@ -839,10 +854,10 @@ def mint_dev_token(*, force: bool = False) -> str:
             grant = s
             break
     if not grant:
-        raise RuntimeError("dev grant mint failed: " + out[-400:])
+        raise RuntimeError("grant mint failed")
     ctx = ssl._create_unverified_context()
     req = urllib.request.Request(
-        f"{A0_HTTPS}/api/pair/sticklink-lab",
+        f"{A0_HTTPS}/api/pair/sticklink-grant",
         data=json.dumps({"grant": grant}).encode(),
         method="POST",
         headers={
@@ -854,7 +869,7 @@ def mint_dev_token(*, force: bool = False) -> str:
     with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
         doc = json.loads(r.read().decode())
     if not doc.get("ok") or not doc.get("token"):
-        raise RuntimeError(f"sticklink-lab redeem failed: {doc}")
+        raise RuntimeError("sticklink grant redeem failed")
     token = str(doc["token"])
     try:
         BOOT_BEARER.write_text(token + "\n", encoding="utf-8")
@@ -1008,7 +1023,6 @@ def publish_join(qr: str, join_url: str, mbx_b: str, home: str, exp_abs: int, *,
         "exp": exp_abs,
         "at": time.time(),
         "via": "methodc-peer",
-        "dev_auth": DEV_AUTH,
         "connected": False,
     }
     (RUN / "sticklink-join.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -1034,7 +1048,6 @@ def publish_joining(*, conn: str = "") -> None:
         "qr": "",
         "at": time.time(),
         "via": "methodc-peer",
-        "dev_auth": DEV_AUTH,
         "conn": conn or None,
         "reason": "handshake",
     }
@@ -1062,7 +1075,6 @@ def publish_connected(*, conn: str = "") -> None:
         "qr": "",
         "at": time.time(),
         "via": "methodc-peer",
-        "dev_auth": DEV_AUTH,
         "conn": conn or None,
     }
     (RUN / "sticklink-join.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -1800,12 +1812,12 @@ async def run_one_session(a0_https: str) -> None:
                 timeout=45.0,
             )
             save_resume_token(resume_token)
-            token = mint_dev_token()
+            token = mint_local_bearer()
             bridge = LocalA0Bridge(token, a0_https)
 
             def _remint_token() -> str:
-                t = mint_dev_token(force=True)
-                log(f"lab Bearer reminted …{t[-6:]}")
+                t = mint_local_bearer(force=True)
+                log(f"Bearer reminted …{t[-6:]}")
                 return t
 
             def _not_ready(obj: dict) -> None:
@@ -1942,13 +1954,13 @@ async def run_one_session(a0_https: str) -> None:
             phone_pub_pinned = rs
             pair_psk_pinned = psk
 
-            token = mint_dev_token()
+            token = mint_local_bearer()
             bridge = LocalA0Bridge(token, a0_https)
             log(f"agent bridge ready (loopback; Bearer …{token[-6:]})")
 
             def _remint_token() -> str:
-                t = mint_dev_token(force=True)
-                log(f"lab Bearer reminted …{t[-6:]}")
+                t = mint_local_bearer(force=True)
+                log(f"Bearer reminted …{t[-6:]}")
                 return t
 
             mux = AppMuxBridge(
@@ -1964,7 +1976,7 @@ async def run_one_session(a0_https: str) -> None:
             dc_send_pt(
                 {
                     "t": "agent_ready",
-                    "via": "sticklink-lab",
+                    "via": "sticklink",
                     "resume": {
                         "token": resume_token,
                         "origin": JOIN_PUBLIC_BASE.rstrip("/"),
@@ -2393,9 +2405,9 @@ async def run_one_session(a0_https: str) -> None:
                         and (now - last_bearer_refresh) >= bearer_refresh_sec
                     ):
                         try:
-                            bridge.token = mint_dev_token(force=True)
+                            bridge.token = mint_local_bearer(force=True)
                             last_bearer_refresh = now
-                            log(f"proactive lab Bearer refresh …{bridge.token[-6:]}")
+                            log(f"proactive Bearer refresh …{bridge.token[-6:]}")
                         except Exception as e:
                             log(f"proactive Bearer refresh failed (keeping session): {e}")
                             last_bearer_refresh = now
@@ -2530,7 +2542,7 @@ async def main() -> None:
     log(
         f"build={build_stamp} transport={METHODC_TRANSPORT} keepalive_dc={keepalive_sec}s "
         f"(foreground; background keepalive is phone-side) "
-        f"A0 upstream={a0} DEV_AUTH={int(DEV_AUTH)} pair_exp={PAIR_OPEN_EXP_SEC} "
+        f"A0 upstream={a0} pair_exp={PAIR_OPEN_EXP_SEC} "
         f"join_base={JOIN_PUBLIC_BASE or '(unset)'}"
     )
     # Stay running: systemd Restart= + this loop recover from session failures.

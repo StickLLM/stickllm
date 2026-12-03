@@ -3,17 +3,14 @@ Description=StickLLM Method C peer (Milestone A — loopback Agent Zero only)
 Documentation=file:///usr/local/share/stickllm/docs/sticklink/METHODC-STANDALONE-MIGRATION.md
 After=network-online.target stickllm-ui.service stickllm-agent.service stickllm-sticklink-ensure-identity.service
 Wants=network-online.target stickllm-sticklink-ensure-identity.service
-# Do NOT Requires= ensure-identity: a failed oneshot (no factory token / offline)
+# Do NOT Requires= ensure-identity: a failed oneshot (offline / waiting for an owner code)
 # must not leave methodc-peer enabled-but-never-started (wants symlink, inactive).
 
 [Service]
 Type=simple
 User=root
-# Development authorization for Milestone A only — not production pairing.
-Environment=METHODC_DEV_AUTH=1
-Environment=STICKLINK_TESTING=1
-Environment=STICKLINK_LAB=1
-Environment=STICKLINK_FAST_KDF=1
+# Release unit (ISS-135 / EN1): no METHODC_DEV_AUTH / STICKLINK_TESTING / STICKLINK_LAB /
+# STICKLINK_FAST_KDF. Do not add them back; tests/test_iss135_enrollment.py fails if present.
 Environment=STICKLINK_ROOT=/var/lib/sticklink
 Environment=STICKLLM_RUN=/run/stickllm
 # Loopback only — peer refuses any other SL_A0_HTTPS host.

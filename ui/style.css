@@ -424,6 +424,10 @@ input[type=range]:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .pairQrBlock .muted{max-width:280px;margin:0}
 #pairQrUrl{max-width:280px;word-break:break-all;font-size:11px;color:var(--accent);margin:0}
 #pairQrRefresh:disabled{opacity:.55;cursor:wait}
+.pairEnrollForm{display:flex;flex-direction:column;gap:6px;max-width:280px}
+.pairEnrollForm[hidden]{display:none}
+.pairEnrollInput{padding:8px 10px;border-radius:8px;border:1px solid var(--line,#35557a);background:transparent;color:inherit;font-size:16px;letter-spacing:.08em;text-transform:uppercase}
+.pairEnrollForm p{margin:0}
 #pairIn{width:140px;letter-spacing:.2em}
 .err{color:var(--danger);font-size:13px}
 .about{max-width:520px;text-align:center;margin:10px auto}

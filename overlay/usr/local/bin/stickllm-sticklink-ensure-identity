@@ -1,46 +1,86 @@
 #!/opt/stickllm/methodc-venv/bin/python
-"""First-boot StickLink identity: generate Ed25519 auth key + register with link.stickllm.com.
+"""First-boot StickLink identity: per-stick owner-approved enrollment (ISS-135 / EN1).
+
+The stick holds no shared secret. The owner hands it a single-use code (typed on the
+kiosk, or staged as /var/lib/sticklink/enroll-code, or STICKLINK_ENROLL_CODE for a lab
+hotfix). The stick generates its own Ed25519 key, persists the seed *before* the first
+request, and redeems the code with `POST /v1/enroll {v:1, code, ak}` (no Authorization
+header). A lost reply is retried with the same seed (the service replays for 15 min).
 
 Writes /var/lib/sticklink/{device-auth-seed,device-auth-pub,device.ids.json}.
-Requires STICKLINK_LAB_PROVISION_TOKEN (env or /etc/stickllm/sticklink-factory.env).
-No-ops when a cloud-registered identity already exists.
-Never prints the seed or factory token.
+Publishes state to /run/stickllm/sticklink-enroll.json (never the code or the seed):
+needs_enrollment | enrolling | enrolled | bad_code | code_expired | code_used |
+rate_limited | unreachable | enroll_unavailable | error.
+
+Exit codes: 0 = nothing more to do now (enrolled, waiting for a code, or the code was
+refused and discarded); 1 = transient (network, 429, 503, 404): systemd retries after
+RestartSec. Never prints the code or the seed.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(os.environ.get("STICKLINK_ROOT", "/var/lib/sticklink"))
-FACTORY_ENV = Path("/etc/stickllm/sticklink-factory.env")
-PROVISION_URL = os.environ.get(
-    "STICKLINK_LAB_PROVISION_URL",
-    "https://link.stickllm.com/v1/lab/device-provision",
-).rstrip("/")
+STATUS_PATH = Path(os.environ.get("STICKLINK_ENROLL_STATUS", "/run/stickllm/sticklink-enroll.json"))
+ENROLL_URL = os.environ.get("STICKLINK_ENROLL_URL", "https://link.stickllm.com/v1/enroll").strip()
+CODE_FILE_NAME = "enroll-code"
+PENDING_SEED_NAME = "device-auth-seed.pending"
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+FINAL_STATES = ("bad_code", "code_expired", "code_used")
+# systemd restarts after RestartSec (15 s, ISS-149). Longer waits are served in-process.
+RATE_LIMIT_SLEEP_CAP = 300
+UNAVAILABLE_SLEEP = 45
 
 
-def _load_factory_env() -> None:
-    if not FACTORY_ENV.is_file():
-        return
-    for line in FACTORY_ENV.read_text(encoding="utf-8", errors="ignore").splitlines():
-        s = line.strip()
-        if not s or s.startswith("#") or "=" not in s:
-            continue
-        k, v = s.split("=", 1)
-        k = k.strip()
-        v = v.strip().strip('"').strip("'")
-        if k and k not in os.environ:
-            os.environ[k] = v
+def normalize_code(raw: str) -> str | None:
+    """`XXXXX-XXXXX-XXXXX` from typed input (case, dashes, spaces, I/L/O look-alikes) or None."""
+    s = re.sub(r"[\s-]+", "", str(raw or "")).upper()
+    s = s.replace("I", "1").replace("L", "1").replace("O", "0")
+    if len(s) != 15 or any(c not in _CROCKFORD for c in s):
+        return None
+    return f"{s[0:5]}-{s[5:10]}-{s[10:15]}"
 
 
 def _b64u(raw: bytes) -> str:
-    import base64
-
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _unb64u(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def _log(msg: str) -> None:
+    print(f"sticklink-ensure-identity: {msg}", flush=True)
+
+
+def write_status(state: str, **extra) -> None:
+    doc = {"state": state, "at": int(time.time())}
+    doc.update({k: v for k, v in extra.items() if v is not None})
+    try:
+        STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATUS_PATH.with_name(STATUS_PATH.name + ".tmp")
+        tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, STATUS_PATH)
+    except OSError as e:
+        _log(f"could not publish status: {type(e).__name__}")
+
+
+def read_status() -> dict:
+    try:
+        doc = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _already_provisioned() -> bool:
@@ -55,37 +95,65 @@ def _already_provisioned() -> bool:
     return bool(doc.get("dev") and doc.get("home") and doc.get("ak"))
 
 
-def main() -> int:
-    _load_factory_env()
-    ROOT.mkdir(parents=True, exist_ok=True)
-    os.chmod(ROOT, 0o700)
+def _read_code() -> str:
+    try:
+        raw = (ROOT / CODE_FILE_NAME).read_text(encoding="utf-8").strip()
+    except OSError:
+        raw = ""
+    return raw or (os.environ.get("STICKLINK_ENROLL_CODE") or "").strip()
 
-    if _already_provisioned():
-        print("sticklink-ensure-identity: already provisioned", flush=True)
-        return 0
 
-    token = (os.environ.get("STICKLINK_LAB_PROVISION_TOKEN") or "").strip()
-    if len(token) < 16:
-        print(
-            "sticklink-ensure-identity: missing STICKLINK_LAB_PROVISION_TOKEN "
-            f"(set in {FACTORY_ENV} at bake time)",
-            file=sys.stderr,
-            flush=True,
-        )
-        return 1
+def _discard_code() -> None:
+    try:
+        (ROOT / CODE_FILE_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+    os.environ.pop("STICKLINK_ENROLL_CODE", None)
 
+
+def _discard_pending_seed() -> None:
+    try:
+        (ROOT / PENDING_SEED_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _load_or_create_pending_seed() -> bytes:
+    """Persist the seed before the first POST so a lost reply can be retried with the same key."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+    path = ROOT / PENDING_SEED_NAME
+    try:
+        seed = _unb64u(path.read_text(encoding="utf-8").strip())
+        if len(seed) == 32:
+            return seed
+    except (OSError, ValueError):
+        pass
     seed = Ed25519PrivateKey.generate().private_bytes_raw()
-    ak = _b64u(Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes_raw())
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(_b64u(seed) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    return seed
 
-    body = json.dumps({"ak": ak, "cls": "stick", "days": 365, "by": "stick-firstboot"}).encode()
+
+def _public_key(seed: bytes) -> str:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    return _b64u(Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes_raw())
+
+
+def post_enroll(code: str, ak: str) -> tuple[int, dict | None, dict]:
+    """POST /v1/enroll. Returns (http status, parsed JSON or None, headers). status 0 = no response."""
+    body = json.dumps({"v": 1, "code": code, "ak": ak}).encode()
     req = urllib.request.Request(
-        PROVISION_URL,
+        ENROLL_URL,
         data=body,
         method="POST",
         headers={
-            "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
             "User-Agent": "StickLink-ensure-identity",
@@ -93,39 +161,147 @@ def main() -> int:
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            doc = json.loads(resp.read().decode("utf-8"))
+            status, raw, headers = resp.status, resp.read(65536), dict(resp.headers)
     except urllib.error.HTTPError as e:
-        err = e.read()[:200].decode("utf-8", "replace")
-        print(
-            f"sticklink-ensure-identity: provision HTTP {e.code}: {err}",
-            file=sys.stderr,
-            flush=True,
-        )
-        return 1
-    except Exception as e:
-        print(f"sticklink-ensure-identity: provision failed: {type(e).__name__}", file=sys.stderr, flush=True)
-        return 1
+        status, raw, headers = e.code, e.read(65536), dict(e.headers or {})
+    except Exception:  # noqa: BLE001 - DNS/TLS/timeouts: reported as unreachable
+        return 0, None, {}
+    try:
+        doc = json.loads(raw.decode("utf-8")) if raw else None
+    except ValueError:
+        doc = None
+    return status, doc if isinstance(doc, dict) else None, headers
 
+
+def _retry_after(doc: dict | None, headers: dict) -> int:
+    for v in ((doc or {}).get("retry_after"), headers.get("Retry-After"), headers.get("retry-after")):
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            return min(n, 86400)
+    return 60
+
+
+def _promote_identity(seed: bytes, ak: str, doc: dict) -> bool:
     dev = str(doc.get("dev") or "").strip()
     home = str(doc.get("home") or "").strip()
-    if not dev or not home:
-        print("sticklink-ensure-identity: bad provision response", file=sys.stderr, flush=True)
-        return 1
-
+    if not dev or not home or doc.get("ak") not in (None, ak):
+        return False
     ids_doc = {"dev": dev, "home": home, "ak": ak}
-    ids_path = ROOT / "device.ids.json"
     seed_path = ROOT / "device-auth-seed"
     pub_path = ROOT / "device-auth-pub"
-    ids_path.write_text(json.dumps(ids_doc) + "\n", encoding="utf-8")
-    seed_path.write_text(_b64u(seed) + "\n", encoding="utf-8")
-    pub_path.write_text(ak + "\n", encoding="utf-8")
-    os.chmod(ids_path, 0o644)
-    os.chmod(pub_path, 0o644)
+    # The pending seed already holds this key; renaming it keeps the promotion atomic.
+    pending = ROOT / PENDING_SEED_NAME
+    if pending.is_file():
+        os.replace(pending, seed_path)
+    else:
+        seed_path.write_text(_b64u(seed) + "\n", encoding="utf-8")
     os.chmod(seed_path, 0o600)
-    # Named copy for operators / hotfix tools that glob *.ids.json
+    pub_path.write_text(ak + "\n", encoding="utf-8")
+    os.chmod(pub_path, 0o644)
     (ROOT / f"{dev}.ids.json").write_text(json.dumps(ids_doc) + "\n", encoding="utf-8")
-    print(f"sticklink-ensure-identity: registered dev={dev}", flush=True)
-    return 0
+    # device.ids.json last: it is what "already provisioned" and the peer look for.
+    ids_tmp = ROOT / "device.ids.json.tmp"
+    ids_tmp.write_text(json.dumps(ids_doc) + "\n", encoding="utf-8")
+    os.chmod(ids_tmp, 0o644)
+    os.replace(ids_tmp, ROOT / "device.ids.json")
+    return True
+
+
+def main() -> int:
+    ROOT.mkdir(parents=True, exist_ok=True)
+    os.chmod(ROOT, 0o700)
+
+    if _already_provisioned():
+        write_status("enrolled")
+        _log("already provisioned")
+        return 0
+
+    raw_code = _read_code()
+    if not raw_code:
+        # Keep a "code was refused" message on screen until the owner types a new one.
+        if read_status().get("state") not in FINAL_STATES:
+            write_status("needs_enrollment")
+        _log("no enrollment code yet; waiting for the owner")
+        return 0
+
+    code = normalize_code(raw_code)
+    if code is None:
+        _discard_code()
+        write_status("bad_code")
+        _log("enrollment code has the wrong shape; discarded")
+        return 0
+
+    for attempt in range(3):
+        write_status("enrolling")
+        seed = _load_or_create_pending_seed()
+        ak = _public_key(seed)
+        status, doc, headers = post_enroll(code, ak)
+        err = str((doc or {}).get("error") or "")
+
+        if status == 200 and doc and doc.get("ok") is True:
+            if not _promote_identity(seed, ak, doc):
+                write_status("error")
+                _log("enroll answered 200 with a bad body")
+                time.sleep(15)
+                return 1
+            _discard_code()
+            write_status("enrolled")
+            _log(f"enrolled dev={doc.get('dev')}" + (" (replayed)" if doc.get("replayed") else ""))
+            return 0
+        if status == 0:
+            write_status("unreachable")
+            _log("enroll service unreachable; will retry with the same key")
+            return 1
+        if status == 403:
+            _discard_code()
+            write_status("bad_code")
+            _log("code not recognised; discarded")
+            return 0
+        if status == 410:
+            _discard_code()
+            write_status("code_expired")
+            _log("code expired; discarded")
+            return 0
+        if status == 409 and err == "ak_in_use":
+            _discard_pending_seed()
+            _log("public key already registered; generating a new key")
+            continue
+        if status == 409:
+            _discard_code()
+            _discard_pending_seed()
+            write_status("code_used")
+            _log("code already used; discarded")
+            return 0
+        if status == 429:
+            wait = _retry_after(doc, headers)
+            write_status("rate_limited", retry_after=wait)
+            _log(f"rate limited; waiting {min(wait, RATE_LIMIT_SLEEP_CAP)}s")
+            time.sleep(min(wait, RATE_LIMIT_SLEEP_CAP))
+            return 1
+        if status == 400:
+            _discard_code()
+            write_status("error", detail="bad_request")
+            _log("service rejected the request (400); code discarded")
+            return 0
+        if status == 404 and doc is None:
+            write_status("enroll_unavailable")
+            _log("enroll route not available yet; retrying later")
+            time.sleep(UNAVAILABLE_SLEEP)
+            return 1
+        if status == 503:
+            write_status("error", detail="server_error")
+            _log("service error (503); will retry with the same key")
+            return 1
+        write_status("error", detail=f"http_{status}")
+        _log(f"unexpected HTTP {status}; will retry")
+        time.sleep(UNAVAILABLE_SLEEP)
+        return 1
+
+    write_status("error", detail="ak_in_use")
+    return 1
 
 
 if __name__ == "__main__":

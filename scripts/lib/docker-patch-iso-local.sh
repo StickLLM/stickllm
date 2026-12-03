@@ -58,7 +58,7 @@ for _mc_bin in \
   stickllm-methodc-peer \
   stickllm-pair-sticklink \
   stickllm-sticklink-join-publish \
-  stickllm-sticklink-lab-grant \
+  stickllm-sticklink-grant \
   sticklinkd
 do
   if [[ -f "$STICKLLM/overlay/usr/local/bin/${_mc_bin}" ]]; then

@@ -247,34 +247,15 @@ mkdir -p config/includes.chroot/etc/stickllm config/includes.chroot/etc/stickllm
 cp /stickllm/config/profiles/amd-rtx3090.toml config/includes.chroot/etc/stickllm/profile.toml
 cp /stickllm/config/models/catalog.toml config/includes.chroot/etc/stickllm/models/catalog.toml
 
-# StickLink lab factory token: chroot hooks do not inherit docker -e, so write
-# sticklink-factory.env into includes.chroot here (mode 600). Never bake a token
-# from the repo tree — only from STICKLINK_LAB_PROVISION_TOKEN on the build host.
-if [[ -n "${STICKLINK_LAB_PROVISION_TOKEN:-}" ]]; then
-  # Scope umask 077 to the secret file only — a leaked umask made baked
-  # /opt/stickllm models 600/700 so stickllm-llama could not read them.
-  (
-    umask 077
-    {
-      echo "# Lab factory token for StickLink first-boot provision (do not commit)."
-      echo "STICKLINK_LAB_PROVISION_TOKEN=${STICKLINK_LAB_PROVISION_TOKEN}"
-      echo "STICKLINK_LAB_PROVISION_URL=${STICKLINK_LAB_PROVISION_URL:-https://link.stickllm.com/v1/lab/device-provision}"
-    } >config/includes.chroot/etc/stickllm/sticklink-factory.env
-  )
-  chmod 600 config/includes.chroot/etc/stickllm/sticklink-factory.env
-  echo "[stickllm] wrote sticklink-factory.env into includes.chroot (token present)"
-else
-  echo "[stickllm] STICKLINK_LAB_PROVISION_TOKEN unset — Method C first-boot provision will fail until set"
-fi
+# ISS-135 / EN1: no StickLink credential is baked into the image. First boot enrolls with an
+# owner-supplied one-time code (stickllm-sticklink-ensure-identity). Fail now if one slipped in.
+bash /stickllm/scripts/lib/check-no-lab-secrets.sh config/includes.chroot "includes.chroot (pre-build)"
 # Strip UTF-8 BOM / CRLF from baked *.env so systemd EnvironmentFile works.
 for envf in config/includes.chroot/etc/stickllm/*.env; do
   [[ -f "$envf" ]] || continue
   tr -d '\r' <"$envf" | sed '1s/^\xEF\xBB\xBF//' >"${envf}.nobom"
   mv "${envf}.nobom" "$envf"
-  case "$(basename "$envf")" in
-    sticklink-factory.env) chmod 600 "$envf" ;;
-    *) chmod 644 "$envf" ;;
-  esac
+  chmod 644 "$envf"
 done
 
 test -x config/includes.chroot/opt/stickllm/bin/llama-server
@@ -511,6 +492,14 @@ chmod 755 /bin/sync
 
 echo "[stickllm] lb build (long)…"
 lb build
+
+# The squashfs cannot be grepped; the chroot it was built from can (hooks run inside it).
+if [[ -d chroot ]]; then
+  bash /stickllm/scripts/lib/check-no-lab-secrets.sh chroot "chroot (post-build)"
+else
+  echo "[stickllm] ERROR: chroot/ missing after lb build; cannot run lab secret check" >&2
+  exit 1
+fi
 
 mkdir -p /stickllm-out
 shopt -s nullglob

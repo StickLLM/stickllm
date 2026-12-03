@@ -7242,6 +7242,10 @@ function pairQrModuleCount(text) {
   } catch (_) { return 0; }
 }
 function paintSticklinkQr(url, meta) {
+  stopSticklinkEnrollPoll();
+  setPairEnrollForm(false);
+  const refreshBtn = $("#pairQrRefresh");
+  if (refreshBtn) refreshBtn.hidden = false;
   const host = $("#pairQr");
   const hint = $("#pairQrHint");
   const urlEl = $("#pairQrUrl");
@@ -7476,10 +7480,93 @@ function sticklinkNoIdentity(j) {
   return !!(j && (j.no_identity || String(j.error || "") === "no_identity"
     || (j.remint && j.remint.no_identity)));
 }
+// EN1 / ISS-135: a stick with no identity either needs the owner's one-time enrollment code
+// (this screen) or just needs the internet (ISS-149 message below). The two are separate.
+let sticklinkEnrollTimer = null;
+function sticklinkNeedsEnrollment(j) {
+  return !!(j && (j.needs_enrollment || (j.remint && j.remint.needs_enrollment)));
+}
+function sticklinkEnrollState(j) {
+  return String((j && (j.enroll_state || (j.remint && j.remint.enroll_state))) || "");
+}
+function setPairEnrollForm(show) {
+  const form = $("#pairEnrollForm");
+  if (!form) return;
+  form.hidden = !show;
+  if (!show) {
+    const inp = $("#pairEnrollCode");
+    if (inp) inp.value = "";
+    const m = $("#pairEnrollMsg");
+    if (m) m.textContent = "";
+  }
+}
+function stopSticklinkEnrollPoll() {
+  if (sticklinkEnrollTimer) { clearTimeout(sticklinkEnrollTimer); sticklinkEnrollTimer = null; }
+}
+function startSticklinkEnrollPoll() {
+  stopSticklinkEnrollPoll();
+  const tick = async () => {
+    sticklinkEnrollTimer = null;
+    let j = {};
+    try {
+      const r = await fetch("/api/pair/sticklink-enroll", { cache: "no-store", headers: authHeaders() });
+      j = await r.json().catch(() => ({}));
+    } catch (_) { j = {}; }
+    if (j && j.state === "enrolled") {
+      setPairEnrollForm(false);
+      refreshSticklinkQr(false);
+      return;
+    }
+    if (j && j.state) paintSticklinkQrNoIdentity({
+      no_identity: true, needs_enrollment: !!j.needs_enrollment, enroll_state: j.state, message: j.message,
+    });
+    sticklinkEnrollTimer = setTimeout(tick, 2000);
+  };
+  sticklinkEnrollTimer = setTimeout(tick, 1500);
+}
+function paintSticklinkQrNeedsEnrollment(j) {
+  const state = sticklinkEnrollState(j);
+  const titles = {
+    bad_code: ["Code not recognised", "Check it and enter it again"],
+    code_expired: ["Code expired", "Ask the owner for a new one"],
+    code_used: ["Code already used", "Ask the owner for a new one"],
+  };
+  const t = titles[state] || ["Enroll this stick", "Enter the owner's one-time code"];
+  pairQrAwaitingPhone = false;
+  showPairQrPlaceholder("expired", t[0], t[1]);
+  const hint = $("#pairQrHint");
+  if (hint) hint.textContent = (j && (j.message || (j.remint && j.remint.message)))
+    || "This stick is not enrolled for StickLink yet. Enter the one-time enrollment code from the owner.";
+  setPairEnrollForm(true);
+  setPairQrButton("generate");
+  const btn = $("#pairQrRefresh");
+  if (btn) btn.hidden = true;
+}
 function paintSticklinkQrNoIdentity(j) {
+  const btnRefresh = $("#pairQrRefresh");
+  if (sticklinkNeedsEnrollment(j)) {
+    paintSticklinkQrNeedsEnrollment(j);
+    return;
+  }
+  if (btnRefresh) btnRefresh.hidden = false;
+  const state = sticklinkEnrollState(j);
   const msg = (j && (j.message || (j.remint && j.remint.message)))
     || "StickLink identity is not registered yet — connect to the internet, then try again.";
   pairQrAwaitingPhone = false;
+  setPairEnrollForm(false);
+  if (state === "enrolling" || state === "rate_limited" || state === "enroll_unavailable") {
+    showPairQrPlaceholder(
+      state === "enrolling" ? "busy" : "expired",
+      state === "enrolling" ? "Enrolling this stick…" : "Enrollment waiting",
+      state === "rate_limited" ? "Too many attempts — retrying automatically"
+        : state === "enroll_unavailable" ? "Service not available yet — retrying" : "Contacting the StickLink service",
+    );
+    const hint = $("#pairQrHint");
+    if (hint) hint.textContent = msg;
+    setPairQrButton("generate");
+    if (!sticklinkEnrollTimer) startSticklinkEnrollPoll();
+    return;
+  }
   showPairQrPlaceholder(
     "expired",
     "StickLink not registered yet",
@@ -7489,6 +7576,44 @@ function paintSticklinkQrNoIdentity(j) {
   if (hint) hint.textContent = msg;
   setPairQrButton("generate");
 }
+async function submitSticklinkEnrollCode(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const inp = $("#pairEnrollCode");
+  const msg = $("#pairEnrollMsg");
+  const btn = $("#pairEnrollSubmit");
+  const code = inp ? String(inp.value || "").trim() : "";
+  if (!code) { if (msg) msg.textContent = "Enter the enrollment code."; return; }
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = "Sending…";
+  try {
+    const r = await fetch("/api/pair/sticklink-enroll", {
+      method: "POST",
+      cache: "no-store",
+      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+      body: JSON.stringify({ code }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 202 || (r.ok && j && j.ok)) {
+      if (inp) inp.value = "";
+      if (msg) msg.textContent = "";
+      setPairEnrollForm(false);
+      showPairQrPlaceholder("busy", "Enrolling this stick…", "Contacting the StickLink service");
+      const hint = $("#pairQrHint");
+      if (hint) hint.textContent = "Enrolling this stick…";
+      startSticklinkEnrollPoll();
+    } else if (msg) {
+      msg.textContent = (j && (j.message || j.error)) || ("Could not submit the code (" + r.status + ").");
+    }
+  } catch (_) {
+    if (msg) msg.textContent = "Could not reach the stick. Try again.";
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+(function wireSticklinkEnrollForm() {
+  const form = document.getElementById("pairEnrollForm");
+  if (form) form.addEventListener("submit", submitSticklinkEnrollCode);
+})();
 function paintSticklinkQrPeerDead(j) {
   const msg = (j && (j.message || (j.remint && j.remint.message)))
     || "StickLink Method C peer is not running.";

@@ -572,6 +572,12 @@
       <small>StickLink — phone (cellular OK)</small>
       <div id="pairQr" class="pairQr" role="img" aria-label="Scan with phone to open Agent Zero over StickLink"></div>
       <p class="muted small" id="pairQrHint">Waiting for StickLink join…</p>
+      <form class="pairEnrollForm" id="pairEnrollForm" hidden autocomplete="off">
+        <label class="small" for="pairEnrollCode">Enrollment code</label>
+        <input id="pairEnrollCode" class="mono pairEnrollInput" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="24" placeholder="XXXXX-XXXXX-XXXXX" aria-label="StickLink enrollment code">
+        <button type="submit" class="btn sm" id="pairEnrollSubmit">Enroll this stick</button>
+        <p class="muted small" id="pairEnrollMsg" role="status"></p>
+      </form>
       <p class="mono small" id="pairQrUrl" hidden></p>
       <button type="button" class="btn sm" id="pairQrRefresh">Refresh StickLink QR</button>
     </div>

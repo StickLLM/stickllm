@@ -66,6 +66,8 @@ class TestGatewayKicksIdentity:
         monkeypatch.setattr(mod, "STICKLINK_ROOT", tmp_path / "sticklink")
         monkeypatch.setattr(mod, "STICKLINK_JOIN_REMINT_REQ", tmp_path / "remint.req")
         monkeypatch.setattr(mod, "_sticklink_identity_kick_at", -1e9)
+        monkeypatch.setattr(mod, "STICKLINK_ENROLL_STATUS", tmp_path / "enroll.json")
+        monkeypatch.setattr(mod, "STICKLINK_ENROLL_CODE_FILE", tmp_path / "sticklink" / "enroll-code")
         return mod
 
     def test_identity_present_needs_ids_and_seed(self, gw, tmp_path):
@@ -92,8 +94,11 @@ class TestGatewayKicksIdentity:
 
         monkeypatch.setattr(gw.subprocess, "run", fake_run)
         monkeypatch.setattr(gw, "_sticklink_peer_active", lambda: True)
+        # EN1: the "connect to the internet" message is for network failures only.
+        (tmp_path / "enroll.json").write_text('{"state":"unreachable"}', encoding="utf-8")
         st = gw.request_sticklink_join_remint()
         assert st["no_identity"] is True
+        assert st["needs_enrollment"] is False
         assert "internet" in st["message"]
         assert not (tmp_path / "remint.req").exists()
         unit = "stickllm-sticklink-ensure-identity.service"

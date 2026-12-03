@@ -34,7 +34,7 @@ chmod 755 /usr/local/bin/stickllm-status \
           /usr/local/bin/stickllm-appagent \
           /usr/local/bin/stickllm-appagent-llm \
           /usr/local/bin/stickllm-methodc-peer \
-          /usr/local/bin/stickllm-sticklink-lab-grant \
+          /usr/local/bin/stickllm-sticklink-grant \
           /usr/local/bin/stickllm-sticklink-join-publish || true
 
 # Force LF — CRLF in sudoers breaks ALL rules on the stick

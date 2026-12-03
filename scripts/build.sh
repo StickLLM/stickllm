@@ -88,10 +88,14 @@ docker volume create "$VOL_WORK" >/dev/null
 
 echo "Assembling live-build tree on Docker volume ${VOL_WORK}…"
 
-# Lab StickLink first-boot provision token (never commit). Optional for non-Method-C bakes.
-if [[ -z "${STICKLINK_LAB_PROVISION_TOKEN:-}" && -f /c/Users/peter/sticklink-secrets/lab-provision-token ]]; then
-  STICKLINK_LAB_PROVISION_TOKEN="$(tr -d '\r\n' < /c/Users/peter/sticklink-secrets/lab-provision-token)"
-  export STICKLINK_LAB_PROVISION_TOKEN
+# ISS-135 / EN1: no shared StickLink credential is baked. Sticks enroll with an owner code at
+# first boot. Opt-in leak guard: STICKLINK_LAB_TOKEN_CHECK_FILE=<file holding the retired token>
+# is mounted read-only so scripts/lib/check-no-lab-secrets.sh can prove the value is absent.
+# The build never reads the operator's secrets directory on its own.
+TOKEN_CHECK_ARGS=()
+if [[ -n "${STICKLINK_LAB_TOKEN_CHECK_FILE:-}" ]]; then
+  [[ -r "${STICKLINK_LAB_TOKEN_CHECK_FILE}" ]] || { echo "STICKLINK_LAB_TOKEN_CHECK_FILE is not readable" >&2; exit 2; }
+  TOKEN_CHECK_ARGS=(-v "${STICKLINK_LAB_TOKEN_CHECK_FILE}:/run/lab-token-check:ro" -e "STICKLINK_LAB_TOKEN_CHECK_FILE=/run/lab-token-check")
 fi
 
 BUILD_COMMIT="${STICKLLM_BUILD_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
@@ -104,8 +108,7 @@ docker run --rm --privileged --network host \
   -e "STICKLLM_DEBIAN_MIRROR=${STICKLLM_DEBIAN_MIRROR:-}" \
   -e "STICKLLM_DEBIAN_SECURITY_MIRROR=${STICKLLM_DEBIAN_SECURITY_MIRROR:-}" \
   -e "STICKLLM_A0_BUNDLE=${STICKLLM_A0_BUNDLE:-1}" \
-  -e "STICKLINK_LAB_PROVISION_TOKEN=${STICKLINK_LAB_PROVISION_TOKEN:-}" \
-  -e "STICKLINK_LAB_PROVISION_URL=${STICKLINK_LAB_PROVISION_URL:-https://link.stickllm.com/v1/lab/device-provision}" \
+  "${TOKEN_CHECK_ARGS[@]}" \
   -v "${ROOT}:/stickllm:ro" \
   -v "${OUT_HOST}:/stickllm-out" \
   -v "${VOL_WORK}:/work" \

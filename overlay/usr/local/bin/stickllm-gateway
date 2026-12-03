@@ -2181,7 +2181,38 @@ STICKLINK_NO_IDENTITY_MSG = (
     "StickLink identity is not registered yet — connect this PC to the internet "
     "(registration retries automatically), then try Generate again."
 )
+# EN1 (ISS-135): per-stick owner-approved enrollment. The identity unit publishes its state
+# here (never the code); the gateway turns it into the kiosk "needs enrollment" screen.
+STICKLINK_ENROLL_STATUS = RUN_DIR / "sticklink-enroll.json"
+STICKLINK_ENROLL_CODE_FILE = STICKLINK_ROOT / "enroll-code"
+STICKLINK_ENROLL_MESSAGES = {
+    "needs_enrollment": (
+        "This stick is not enrolled for StickLink yet. Enter the one-time enrollment "
+        "code from the owner to register it."
+    ),
+    "enrolling": "Enrolling this stick…",
+    "enrolled": "This stick is enrolled.",
+    "bad_code": "That enrollment code was not recognised. Check it and enter it again.",
+    "code_expired": "That enrollment code has expired. Ask the owner for a new one.",
+    "code_used": "That enrollment code was already used. Ask the owner for a new one.",
+    "rate_limited": "Too many enrollment attempts from this network. Waiting before trying again.",
+    "unreachable": STICKLINK_NO_IDENTITY_MSG,
+    "enroll_unavailable": "The enrollment service is not available yet — retrying automatically.",
+    "error": "Enrollment hit an error. Enter a new code from the owner, or try again shortly.",
+}
+STICKLINK_ENROLL_INPUT_STATES = ("needs_enrollment", "bad_code", "code_expired", "code_used")
+_STICKLINK_ENROLL_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_sticklink_enroll_submits: list[float] = []
 _sticklink_identity_kick_at = 0.0
+
+
+def sticklink_normalize_enroll_code(raw: object) -> str | None:
+    """`XXXXX-XXXXX-XXXXX` (Crockford base32; I/L->1, O->0, case/dashes/spaces ignored) or None."""
+    s = re.sub(r"[\s-]+", "", str(raw or "")).upper()
+    s = s.replace("I", "1").replace("L", "1").replace("O", "0")
+    if len(s) != 15 or any(c not in _STICKLINK_ENROLL_ALPHABET for c in s):
+        return None
+    return f"{s[0:5]}-{s[5:10]}-{s[10:15]}"
 
 
 def _sticklink_identity_present() -> bool:
@@ -2196,8 +2227,12 @@ def _sticklink_identity_present() -> bool:
         return False
 
 
-def _sticklink_kick_identity(min_gap: float = 10.0) -> bool:
-    """ISS-149: re-run first-boot registration (reset-failed + start --no-block)."""
+def _sticklink_kick_identity(min_gap: float = 10.0, restart: bool = False) -> bool:
+    """ISS-149: re-run first-boot registration (reset-failed + start --no-block).
+
+    `restart=True` (a new owner code was just entered) also re-runs a unit that is parked
+    in `active (exited)` or sleeping out a rate limit.
+    """
     global _sticklink_identity_kick_at
     now = time.monotonic()
     if now - _sticklink_identity_kick_at < min_gap:
@@ -2206,19 +2241,93 @@ def _sticklink_kick_identity(min_gap: float = 10.0) -> bool:
     try:
         subprocess.run(["systemctl", "reset-failed", STICKLINK_IDENTITY_UNIT],
                        capture_output=True, timeout=5, check=False)
-        subprocess.run(["systemctl", "start", "--no-block", STICKLINK_IDENTITY_UNIT],
+        subprocess.run(["systemctl", "restart" if restart else "start", "--no-block", STICKLINK_IDENTITY_UNIT],
                        capture_output=True, timeout=5, check=False)
         return True
     except Exception:
         return False
 
 
+def sticklink_enroll_state() -> dict:
+    """{state, message, needs_enrollment, retry_after?} for the kiosk and /api/pair/status."""
+    if _sticklink_identity_present():
+        return {"state": "enrolled", "message": STICKLINK_ENROLL_MESSAGES["enrolled"], "needs_enrollment": False}
+    doc: dict = {}
+    try:
+        raw = json.loads(STICKLINK_ENROLL_STATUS.read_text(encoding="utf-8"))
+        doc = raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        doc = {}
+    code_pending = STICKLINK_ENROLL_CODE_FILE.is_file()
+    state = str(doc.get("state") or "")
+    if state not in STICKLINK_ENROLL_MESSAGES or state == "enrolled":
+        state = "enrolling" if code_pending else "needs_enrollment"
+    out: dict = {
+        "state": state,
+        "message": STICKLINK_ENROLL_MESSAGES[state],
+        "needs_enrollment": state in STICKLINK_ENROLL_INPUT_STATES or (state == "error" and not code_pending),
+    }
+    if state == "rate_limited":
+        try:
+            left = int(float(doc.get("retry_after") or 0) - (time.time() - float(doc.get("at") or 0)) + 0.999)
+        except (TypeError, ValueError):
+            left = 0
+        out["retry_after"] = max(0, left)
+    return out
+
+
+def _sticklink_enroll_public() -> dict:
+    st = sticklink_enroll_state()
+    keep = {k: st[k] for k in ("state", "needs_enrollment", "retry_after") if k in st}
+    keep["message"] = st["message"]
+    return keep
+
+
+def sticklink_submit_enroll_code(raw: object) -> tuple[int, dict]:
+    """Owner typed an enrollment code on the kiosk: stage it (0600) and re-run enrollment."""
+    code = sticklink_normalize_enroll_code(raw)
+    if code is None:
+        return 400, {
+            "ok": False,
+            "error": "bad_code_format",
+            "message": "Enrollment codes look like XXXXX-XXXXX-XXXXX.",
+        }
+    if _sticklink_identity_present():
+        return 409, {"ok": False, "error": "already_enrolled", "state": "enrolled"}
+    now = time.time()
+    _sticklink_enroll_submits[:] = [t for t in _sticklink_enroll_submits if now - t < 3600]
+    if _sticklink_enroll_submits and now - _sticklink_enroll_submits[-1] < 2.0:
+        return 429, {"ok": False, "error": "slow_down", "retry_after": 2}
+    if len(_sticklink_enroll_submits) >= 10:
+        wait = int(3600 - (now - _sticklink_enroll_submits[0]) + 0.999)
+        return 429, {"ok": False, "error": "too_many_attempts", "retry_after": max(1, wait)}
+    _sticklink_enroll_submits.append(now)
+    try:
+        STICKLINK_ROOT.mkdir(parents=True, exist_ok=True)
+        tmp = STICKLINK_ENROLL_CODE_FILE.with_name(STICKLINK_ENROLL_CODE_FILE.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(code + "\n")
+        os.replace(tmp, STICKLINK_ENROLL_CODE_FILE)
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        st_tmp = STICKLINK_ENROLL_STATUS.with_name(STICKLINK_ENROLL_STATUS.name + ".tmp")
+        st_tmp.write_text(json.dumps({"state": "enrolling", "at": int(now)}) + "\n", encoding="utf-8")
+        os.replace(st_tmp, STICKLINK_ENROLL_STATUS)
+    except OSError:
+        return 500, {"ok": False, "error": "enroll_stage_failed"}
+    _sticklink_kick_identity(min_gap=0.0, restart=True)
+    return 202, {"ok": True, "state": "enrolling", "message": STICKLINK_ENROLL_MESSAGES["enrolling"]}
+
+
 def _sticklink_no_identity_status() -> dict:
+    st = sticklink_enroll_state()
     return {
         "status": "idle",
         "at": time.time(),
-        "message": STICKLINK_NO_IDENTITY_MSG,
+        "message": st["message"],
         "no_identity": True,
+        "needs_enrollment": bool(st["needs_enrollment"]),
+        "enroll_state": st["state"],
     }
 
 
@@ -6928,7 +7037,7 @@ class Handler(SimpleHTTPRequestHandler):
         if via in ("sticklink", "methodc"):
             return True
         ua = (self.headers.get("User-Agent") or "").lower()
-        return "sticklink-methodc-peer" in ua or "sticklink-lab-ws-mux" in ua
+        return "sticklink-methodc-peer" in ua
 
     def _client_kind(self) -> str:
         """kiosk (the stick's own screen) | sticklink (phone via mux) | browser (paired LAN)."""
@@ -7236,6 +7345,12 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 self._json(503, data)
             return
+        if path == "/api/pair/sticklink-enroll":
+            if not (self._is_loopback() or stickllm_ui_client(self.headers)):
+                self._json(403, {"ok": False, "error": "ui_only"})
+                return
+            self._json(200, {"ok": True, **sticklink_enroll_state()})
+            return
         if path == "/api/pair/sticklink-join":
             # StickLink phone join URL for the kiosk QR (cellular). Not the LAN address.
             # Published by the StickLink lab / Method C session into /run/stickllm.
@@ -7274,6 +7389,8 @@ class Handler(SimpleHTTPRequestHandler):
                     {
                         "ok": False,
                         "no_identity": True,
+                        "needs_enrollment": bool(nid.get("needs_enrollment")),
+                        "enroll_state": nid.get("enroll_state"),
                         "minting": False,
                         "connected": False,
                         "url": "",
@@ -7487,6 +7604,7 @@ class Handler(SimpleHTTPRequestHandler):
                         "session_mode": get_session_mode(),
                         "stick_version": stickllm_version(),
                         "api_capabilities": caps,
+                        "sticklink_enroll": _sticklink_enroll_public(),
                     },
                 )
                 return
@@ -7502,6 +7620,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "session_mode": get_session_mode(),
                     "stick_version": stickllm_version(),
                     "api_capabilities": caps,
+                    "sticklink_enroll": _sticklink_enroll_public(),
                 },
             )
             return
@@ -8342,6 +8461,21 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(200, body)
             return
 
+        if path == "/api/pair/sticklink-enroll":
+            # Owner enters the one-time enrollment code on the kiosk (or a paired LAN browser).
+            # Never from a StickLink phone session, never logged, never echoed back.
+            if not stickllm_ui_client(self.headers) or self._is_sticklink_proxy():
+                self._json(403, {"ok": False, "error": "ui_only"})
+                return
+            if not self._is_loopback():
+                _d, paired_ok = self._auth()
+                if not paired_ok:
+                    self._json(401, {"ok": False, "error": "pair_required"})
+                    return
+            code_status, code_body = sticklink_submit_enroll_code((req or {}).get("code"))
+            self._json(code_status, code_body)
+            return
+
         if path == "/api/pair/sticklink-join-refresh":
             # Mint a new StickLink phone-join (new tunnel/session). The lab PC
             # polls sticklink-join-remint.req and republishes /run join JSON.
@@ -8359,6 +8493,8 @@ class Handler(SimpleHTTPRequestHandler):
                     {
                         "ok": False,
                         "no_identity": True,
+                        "needs_enrollment": bool((status or {}).get("needs_enrollment")),
+                        "enroll_state": (status or {}).get("enroll_state"),
                         "peer_active": _sticklink_peer_active(),
                         "remint": status,
                         "message": str(status.get("message") or STICKLINK_NO_IDENTITY_MSG),
@@ -8413,22 +8549,21 @@ class Handler(SimpleHTTPRequestHandler):
             )
             return
 
-        if path == "/api/pair/sticklink-lab":
-            # LAB ONLY: Method C / StickLink enrolment mint — no 6-digit LAN code.
-            # Requires /run/stickllm/sticklink-lab.enabled and a one-shot grant file
-            # written by stickllm-sticklink-lab-grant after StickLink pair-confirm.
-            if not stickllm_ui_client(self.headers):
+        if path == "/api/pair/sticklink-grant":
+            # Stick-local Bearer mint for the Method C peer (root on this stick, loopback only).
+            # Needs the one-shot grant file written by stickllm-sticklink-grant (root, 0600).
+            if not (self._is_loopback() and stickllm_ui_client(self.headers)):
                 self._json(403, {"ok": False, "error": "ui_only"})
                 return
-            enabled = RUN_DIR / "sticklink-lab.enabled"
-            grant_path = RUN_DIR / "sticklink-lab-grant"
+            enabled = RUN_DIR / "sticklink-grant.enabled"
+            grant_path = RUN_DIR / "sticklink-grant"
             if not enabled.is_file():
                 self._json(
                     403,
                     {
                         "ok": False,
-                        "error": "sticklink_lab_disabled",
-                        "message": "StickLink lab enrolment is off on this stick.",
+                        "error": "sticklink_grant_disabled",
+                        "message": "StickLink stick-local grant is off on this stick.",
                     },
                 )
                 return
@@ -8464,7 +8599,7 @@ class Handler(SimpleHTTPRequestHandler):
             auth["token_hash"] = hashlib.sha256(token.encode()).hexdigest()
             auth["paired"] = True
             auth["require_pair"] = True
-            auth["paired_via"] = "sticklink-lab"
+            auth["paired_via"] = "sticklink"
             auth.pop("pending_token", None)
             auth["code_hash"] = hashlib.sha256(secrets.token_bytes(16).hex().encode()).hexdigest()
             auth["paired_at"] = int(time.time())
@@ -8479,8 +8614,8 @@ class Handler(SimpleHTTPRequestHandler):
                 {
                     "ok": True,
                     "token": token,
-                    "via": "sticklink-lab",
-                    "message": "Paired via StickLink lab enrolment (no LAN pair code).",
+                    "via": "sticklink",
+                    "message": "Paired via StickLink (no LAN pair code).",
                 },
                 self._session_cookie_headers(auth, token),
             )
