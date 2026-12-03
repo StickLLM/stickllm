@@ -16,6 +16,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-139 … ISS-145 — A0 start-failure quick wins Q1–Q7 (follow-up to ISS-136; source: `agent-zero-start-root-cause.md`)
+
+A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portable`/`sync_model`. These close the remaining locked-boot and unlock-path failures. All are **Open — In tree → bake v0.8.12** (local commits; not in any ISO, not on any stick). R1–R4 supervisor redesign is **not** done.
+
+| ID | Short id | Summary | Fix | Tests |
+|---|---|---|---|---|
+| ISS-139 | BT4 / Q1 | `assemble_plugins()` raised `SystemExit("vault locked")`; `ensure_open_app_plugin` returned early; `open_app_token_file()` hardcoded `/mnt/stickllm-settings` on a locked boot | Plugins/prompt/skill/token/embedding/model-config use `addon_root()` / `portable_root()` (ephemeral when locked); `_addon_scope()` rebinds plugin paths | `TestLockedVaultPlugins` |
+| ISS-140 | BT5 / Q2 | Unlock did a no-op `systemctl start` on an A0 already running the ephemeral profile, so it never moved to the vault profile | `/run/stickllm/agent-profile` marker; `stickllm-agent start` does `reset-failed` + `restart` when the running profile differs from the desired one | `TestUnlockMovesEphemeralAgentToVault` |
+| ISS-141 | BT6 / Q3 | Gateway `_agent_restart`/`_agent_install` returned `403 vault_needed`; `desktop.js` gated `openAppNow`, `startChatAgentPoll`, `renderAgentPanel` on vault state | Gates removed (A0 runs ephemeral when locked); `ui/desktop.js` and overlay copy identical | `TestLockedVaultIsNotAGate` |
+| ISS-142 | BT7 / Q4 | Vault → Ephemeral switch raced: ephemeral A0 could start while the vault was still unlocking/locking (and dockerd halt killed it) | `set_session_mode("ephemeral")` locks the vault synchronously (`vault lock --keep-dockerd`, halt-and-retry only if umount is busy), then restarts A0 | `TestEphemeralSwitchSerialization` |
+| ISS-143 | BT8 / Q5 | `stickllm-agent.service` `Restart=always` respawned after clean early exits (`settings_missing`, `needs_install`, `no_ssd`) and burned the start limit | `Restart=on-failure`; clean exits leave the unit inactive. `exit 1` failures still retry, bounded by StartLimit; unlock/Retry use `reset-failed` | `TestSystemdUnits` |
+| ISS-144 | BT9 / Q6 | `write_status()` was non-atomic (torn `agent-status.json`); gateway used raw TCP `:5099` (docker-proxy accepts early) | Temp file + `os.replace`; `set_session_mode`, `set_chat_store`, speech, `_agent_chat` use `_agent_http_ready(5099)` | `TestStatusAndReadinessChecks` |
+| ISS-145 | BT10 / Q7 | Full overlay `os.walk` chmod on every start | Sentinel check (`bash`, `python3`, `venv-a0` python via `seed_layers_executable`) first; walk only if a sentinel is not executable (ensure_seeded writable-root path and `materialize_seed`) | `TestSeedPerformance` |
+
 ### ISS-138 — A0 boot cost: chmod walks RO bind-mounts, double seed, agent not ordered after USB claim
 | | |
 |---|---|

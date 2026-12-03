@@ -26,6 +26,13 @@ Post-v0.8.11 work. Not in any ISO yet.
 | **BT1** | **RELEASE-BLOCKING.** A0 starts after locked-vault boot + late unlock (ISS-136) | In tree → bake v0.8.12 | `prepare_portable`/`sync_model` use `portable_root()` (ephemeral when locked); `stickllm-agent start` = `reset-failed` + `start`, 3-try bound. Tests: `tests/test_v0812_a0_boot_resilience.py`. Needs hardware gate. |
 | **BT2** | exp-engine no crash-loop without model; StartLimit in `[Unit]` (ISS-137) | In tree → bake v0.8.12 | Serve exit 78 + `SuccessExitStatus`/`RestartPreventExitStatus`; also fixed `stickllm-sticklink-ensure-identity.service`. |
 | **BT3** | Cheaper A0 start: no chmod on RO binds, single seed, After=usb (ISS-138) | In tree → bake v0.8.12 | See ISSUES ISS-138. |
+| **BT4** | Locked boot: plugins/open-app token via `addon_root()`/`portable_root()` (ISS-139, Q1) | In tree → bake v0.8.12 | Part of BT1 gate. |
+| **BT5** | Unlock restarts an ephemeral A0 onto the vault profile (ISS-140, Q2) | In tree → bake v0.8.12 | `/run/stickllm/agent-profile` marker. Part of BT1 gate. |
+| **BT6** | Remove `403 vault_needed` + `desktop.js` locked-vault gates (ISS-141, Q3) | In tree → bake v0.8.12 | `ui/desktop.js` = overlay copy. |
+| **BT7** | Serialize Vault → Ephemeral switch, no dockerd halt (ISS-142, Q4) | In tree → bake v0.8.12 | `vault lock --keep-dockerd`. Needs HW check. |
+| **BT8** | `Restart=on-failure` for `stickllm-agent.service` (ISS-143, Q5) | In tree → bake v0.8.12 | Clean early exits don't loop. |
+| **BT9** | Atomic `write_status()`; HTTP readiness instead of raw TCP `:5099` (ISS-144, Q6) | In tree → bake v0.8.12 | |
+| **BT10** | Sentinel-gated overlay +x repair (ISS-145, Q7) | In tree → bake v0.8.12 | Not-yet: R1–R4 supervisor redesign (out of scope). |
 | **MP1** | One mode control + popup; Ephemeral locks the vault (ISS-127) | In tree → bake v0.8.12 | Tray shows the active mode as one item; click opens one popup (Ephemeral / Vault / Public). Vault: locked -> unlock form, unlocked -> lock. Ephemeral locks the vault. Hosted keys removed from Agent Zero outside Public; more cloud hosts blocked at egress. |
 | **KY1** | Settings > API keys tab; central key store; HF token moved (ISS-128) | In tree → bake v0.8.12 | `stickllm_keystore.py`; keys in LUKS settings (0600) + vault mirror. Downloads, NInfer/Strata, Agent Zero and cloud config read it. HF field removed from Models. Passphrase gate deferred (hook only). |
 | **KY2** | Remote write-only keys + two-way mode sync (ISS-129) | In tree → bake v0.8.12 | `/api/keys` over the mux and paired browser; reveal is kiosk-only. `stick_event` adds `vault_unlocked` and `source`; `session_mode_request` prompts the kiosk. See [STICKAPP-MODE-KEYS-CONTRACT.md](STICKAPP-MODE-KEYS-CONTRACT.md). |
