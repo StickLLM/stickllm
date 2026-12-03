@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-135 — Shared lab provision token baked into ISOs (security, beta blocker)
+| | |
+|---|---|
+| **ID** | ISS-135 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | HIGH (security) |
+| **Status** | Open — Agreed → implement. Blocks beta. |
+| **Summary** | First-boot registration is gated by a single shared static token embedded in the image. |
+| **Fix** | Replace it with per-stick owner-approved enrollment before beta: a single-use code, a new enroll endpoint, a rate limit and removal of the old endpoint, a token-free build, dev/lab switches off, and the production pairing path replacing `pair_qr_lab`. Detailed plan is only in the private operator note (not in this repository). Short id **EN1**. |
+| **Tests** | Not landed. |
+
 ### ISS-134 — Read-only `/api/update/status` contract stub for StickApp
 | | |
 |---|---|

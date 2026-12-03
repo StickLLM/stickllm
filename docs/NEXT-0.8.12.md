@@ -11,6 +11,10 @@ Post-v0.8.11 work. Not in any ISO yet.
 | **Any stick** | Nothing from this file is lab-hotfixed anywhere yet. |
 | **This file** | Must-bake list for **v0.8.12** |
 
+## Beta gate
+
+- **ISS-135** blocks beta: first-boot registration is gated by one shared static token embedded in the image and must be replaced by per-stick owner-approved enrollment before any beta image (private operator note).
+
 ## Must bake
 
 | # | Item | Status | Notes |
@@ -23,6 +27,7 @@ Post-v0.8.11 work. Not in any ISO yet.
 | **SM5** | StickApp mode state + Public confirm + Vault lock revocation (ISS-132) | In tree → bake v0.8.12 | `allowed_transitions`, `state` (`pending`/`confirmed`), `confirm_public: true` (`409 confirmation_required`), fresh chat on Public entry, `/api/keys` LLM validate/test blocked outside Public (`403 cloud_blocked_in_mode`), `stick_event` `vault_locked` + attachment revocation. See [STICKAPP-STICK-CONTRACT.md](STICKAPP-STICK-CONTRACT.md). |
 | **AT1** | Structured A0 attachments + Range downloads over StickLink (ISS-133) | In tree → bake v0.8.12 | Allowlisted (`png`, `jpg`, `pdf`, `pptx`, `xlsx`, `csv`) attachments registered from A0 polls + `/api/docs`, served via `/api/files/attachments/<id>[/content]` with `Range` (`206`/`416`) and open-time Vault-lock/mode enforcement (`423`/`403`). See [STICKAPP-STICK-CONTRACT.md](STICKAPP-STICK-CONTRACT.md). |
 | **UP1** | Read-only `/api/update/status` contract stub (ISS-134) | In tree → bake v0.8.12 | `GET /api/pair/status` `stick_version` + `api_capabilities`; `GET`/`HEAD /api/update/status` stub + `update_status` `stick_event`; write `/api/update/*` blocked over StickLink (`403 update_write_blocked`). See [STICKAPP-STICK-CONTRACT.md](STICKAPP-STICK-CONTRACT.md). |
+| **EN1** | Per-stick owner-approved enrollment; drop the shared lab provision token (ISS-135) | Agreed → implement | Blocks beta. Single-use code, new enroll endpoint, rate limit and removal of the old endpoint, token-free build, dev/lab switches off, production pairing path replacing `pair_qr_lab`. Detailed plan: private operator note (not in this repo). |
 
 ## Known limits (VM1)
 
