@@ -684,6 +684,8 @@ cmd_run_container() {
   ADDON="$("$PYBIN" "$LIB" addon-root)" || ADDON="${VAULT}/addons/agent-zero"
   PORTABLE="$("$PYBIN" "$LIB" portable-root)" || PORTABLE="${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero"
   export ADDON PORTABLE
+  mkdir -p "$RUN_DIR" 2>/dev/null || true
+  desired_profile >"$AGENT_PROFILE_FILE" 2>/dev/null || true
   if ! resolve_docker_dir; then
     exit 0
   fi
@@ -1019,11 +1021,35 @@ cmd_stop() {
 # Vault unlock must start A0 regardless of earlier unit state: a boot that ran
 # while the vault was locked can leave the unit failed / start-limit-hit, and
 # `systemctl start` is refused until reset-failed. Bounded retry, never a loop.
+#
+# A0 that came up ephemeral (vault locked) is already "active", so a plain
+# start is a no-op and unlock would never move it onto the vault profile. The
+# running profile is recorded in AGENT_PROFILE_FILE; when it differs from what
+# the vault state wants now, restart instead of start.
+AGENT_PROFILE_FILE="${RUN_DIR}/agent-profile"
+
+desired_profile() {
+  if "$PYBIN" "$LIB" vault-mounted >/dev/null 2>&1; then
+    echo vault
+  else
+    echo ephemeral
+  fi
+}
+
 start_agent_unit() {
-  local attempt
+  local attempt verb=start state want have
+  state="$(systemctl show -p ActiveState --value stickllm-agent.service 2>/dev/null || true)"
+  if [[ "$state" == active || "$state" == activating ]]; then
+    want="$(desired_profile)"
+    have="$(cat "$AGENT_PROFILE_FILE" 2>/dev/null || true)"
+    if [[ -n "$have" && "$have" != "$want" ]]; then
+      verb=restart
+      echo "stickllm-agent: running as ${have}, vault state wants ${want}: restarting" >&2
+    fi
+  fi
   for attempt in 1 2 3; do
     systemctl reset-failed stickllm-agent.service 2>/dev/null || true
-    if systemctl start stickllm-agent.service; then
+    if systemctl "$verb" stickllm-agent.service; then
       return 0
     fi
     echo "stickllm-agent: systemctl start failed (attempt ${attempt}/3)" >&2
