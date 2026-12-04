@@ -16,19 +16,33 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
-### ISS-168 — No way to forget or disable Wi-Fi from the kiosk/Settings (feature gap, WF4)
+### ISS-169 — A failed Wi-Fi connect (wrong password) overwrote the working profile and the vault copy (WF5)
+
+| | |
+|---|---|
+| **ID** | ISS-169 (short id **WF5**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-wifi-apply`, `stickllm-vault` (`sync_vault_wifi`), `stickllm-bootstatus`, kiosk Settings → Network |
+| **Severity** | **High** (one wrong password takes a stick offline and destroys the only saved network) |
+| **Status** | **Fixed in source (`5ad6900`) → bake. Not on any stick, not in any ISO.** Lab stick `10.0.0.165` was recovered by Nink re-entering the password; the fix is NOT hotfixed there. |
+| **Summary** | Before: `stickllm-wifi-apply` wrote the new profile into NetworkManager, the vault copy, the RAM pending copy and `wifi.json` first, then tried to connect, and always printed `OK` (exit 0). A wrong password left the bad credential in all of them, replaced the previous network (one fixed profile name/UUID) and dropped the working link. Also an invalid WPA passphrase (shorter than 8 characters) was written anyway; NetworkManager then logs "secrets are required / no secrets: No agents were available" and never tries. |
+| **Evidence (lab stick `10.0.0.165`, 2026-12-04, read-only, no PSK read)** | NetworkManager journal: 01:50:35 activation of `stickllm-wifi` started, 01:50:36 "has security, but secrets are required", "no secrets: No agents were available", `need-auth -> failed (no-secrets)`: at that moment the only saved profile (fixed name/UUID `stickllm-wifi`) had already been replaced by one with no usable secret, so the previous good profile was gone before success was known. 01:53:13 re-entry (new `wifi-apply` runs, one `connection-update` rejected "key-mgmt: property is missing", then profile with secrets), 01:53:18 `Activation: successful`. Now: live `stickllm-wifi.nmconnection` and vault `settings/network/stickllm-wifi.nmconnection` both mtime 01:53:13, same SHA-256 prefix `0a5b39201c91`, ssid `nink`; `wifi.json` and `wifi-vault.state` stamped 01:53:13; no `wifi-pending` dir (vault open); `/mnt/stickllm-data/network` empty (no plaintext on USB). No copy of the pre-attempt profile survives (vault copy was overwritten), so a failed attempt DID replace the good profile; the vault holds a good one only because Nink re-entered it. |
+| **Fix (design)** | Transactional connect. `stickllm-wifi-apply` snapshots the previous profile and the active Wi-Fi connection, installs only the new live NM profile, and waits for `nmcli -w` activation. Only on success does it write the vault copy (or the RAM pending copy before a vault exists) and `wifi.json`. On failure it restores the previous profile for that SSID (or removes the new one), re-activates the Wi-Fi that was up before, leaves the vault, pending copy and `wifi.json` untouched, prints `FAIL ...` and exits 1. A WPA passphrase must be 8-63 characters or 64 hex digits; anything else exits 2 before anything is touched. |
+| **Tests** | `tests/test_vault_wifi_restore.py`: failed connect for a new SSID and for the same SSID keeps the old profile, vault copy and `wifi.json` and re-activates the old network; failed first connect leaves no profile anywhere; invalid passphrases change nothing; no password in logs. 38 passed with `test_v061_network.py` and `test_live_user_lockdown.py`. |
+
+### ISS-168 — Wi-Fi: keep every saved network in the vault (multi-network, no forget button) (WF4)
 
 | | |
 |---|---|
 | **ID** | ISS-168 (short id **WF4**) |
 | **Date** | 2026-12-04 |
-| **Mode** | Kiosk Settings → Network, `stickllm-control`, `stickllm-wifi-apply`, `ui/app.js` |
-| **Severity** | Medium (security/usability gap that follows from the ISS-166 design decision) |
-| **Status** | **Open — Agreed → implement; not implemented.** Bake in the next version (v0.8.14 or later). |
-| **Summary** | Per Nink 2026-12-04 the Wi-Fi credential stays in RAM while powered and stays up when the vault is locked, and "only a deliberate disable/forget action removes it". Checked in tree: `stickllm-control` only has `wifi_scan` and `wifi_connect`; `stickllm-wifi-apply` only adds or replaces a profile; neither the UI nor any script deletes the profile, shreds `/run/stickllm/wifi-pending`, removes the vault copy, or turns the Wi-Fi radio off. A user can only overwrite the profile with another one or power off. |
-| **Fix** | Add a root-only `stickllm-wifi-apply --forget` (or a small `stickllm-wifi-forget`) that runs `nmcli connection down/delete stickllm-wifi`, removes the keyfile from `/etc/NetworkManager/system-connections/`, shreds `/run/stickllm/wifi-pending/`, removes `settings/network/stickllm-wifi.nmconnection` from the vault when mounted (confirm in the UI), and optionally `nmcli radio wifi off` for "disable". Expose it as a `wifi_forget` control action and a Settings → Network button with a confirm. Add sudoers only if the kiosk user needs it (note `tests/test_live_user_lockdown.py` asserts the exact sudoers line). |
-| **Tests** | To write with the fix: forget removes NM profile, pending copy and vault copy, and leaves no `nmconnection` anywhere (data partition included). |
-
+| **Mode** | `stickllm-wifi-apply`, `stickllm-vault` (`sync_vault_wifi`), `stickllm-bootstatus` |
+| **Severity** | Medium (usability: connecting to another network used to replace the only saved one) |
+| **Status** | **Design changed by Nink 2026-12-04: no forget/disable button ("won't do": he can disable from the terminal).** Replaced by multi-network: **fixed in source (`5ad6900`) → bake. Not on any stick, not in any ISO.** |
+| **Summary** | First proposal was a forget/disable action; Nink first chose replace-on-new-SSID, then refined it: keep ALL saved Wi-Fi networks in the vault (one profile per SSID, the vault is encrypted). A new SSID adds a profile, the same SSID updates its own profile, a failed connect never overwrites or removes a working profile (ISS-169). Live profiles stay RAM-only, no plaintext outside the vault, Wi-Fi stays up when locked. |
+| **Layout** | Same `settings/network/` directory, now one file per SSID: `stickllm-wifi-<first 12 hex of sha256(ssid)>.nmconnection` (connection id = file name, UUID derived from the SSID hash). The old single `stickllm-wifi.nmconnection` stays valid as one more profile and is reused in place when the same SSID is entered again. Live NM dir and the RAM pending dir use the same names. `sync_vault_wifi` backs up every live profile into the vault (newer wins), restores every vault profile that is not already live, never overwrites a live profile, and tries the most recently saved first (NetworkManager autoconnect covers the rest). `stickllm-bootstatus` tries every `stickllm-wifi*` profile before unlock. |
+| **Not done (by decision)** | No forget/disable button; the user can remove a profile from the terminal. Profiles accumulate; priority is NetworkManager's (all `autoconnect-priority=50`, last used wins). |
+| **Tests** | `tests/test_vault_wifi_restore.py`: two SSIDs keep one profile each, same SSID updates in place without touching the other; sync restores every saved network and never overwrites a live profile; bootstatus tries every profile; existing single-profile tests still pass. |
 ### ISS-167 — A0 container writable layer sits unencrypted on the USB data partition (Medium hardening, A0W1)
 
 | | |

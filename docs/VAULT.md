@@ -73,7 +73,7 @@ Encoded from product docs and shipping rules:
 
 ## Wi-Fi credentials
 
-The Wi-Fi name and password are not stored on the USB data partition. They live in RAM while the stick is powered (and stay up when the vault is locked: Nink 2026-12-04) and in the vault at `settings/network/` once it is unlocked; see [ARCHITECTURE-AGENTZERO.md](ARCHITECTURE-AGENTZERO.md) (Wi-Fi credentials), ISS-166 and ISS-168.
+The Wi-Fi name and password are not stored on the USB data partition. They live in RAM while the stick is powered (and stay up when the vault is locked: Nink 2026-12-04) and in the vault at `settings/network/` once it is unlocked; one profile per network name; a failed connect never overwrites a saved profile (ISS-168, ISS-169). See [ARCHITECTURE-AGENTZERO.md](ARCHITECTURE-AGENTZERO.md) (Wi-Fi credentials) and ISS-166.
 
 ## Layout
 
