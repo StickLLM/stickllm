@@ -79,6 +79,18 @@ def test_entrypoint_downloads_numpy_before_uninstall_iss158():
     assert '--no-index --find-links "$_np_wdir"' in text
 
 
+def test_entrypoint_reinstalls_a_missing_numpy_iss158_selfheal():
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    probe = text.find('/opt/venv-a0/bin/python -c "import numpy" >/dev/null 2>&1')
+    install = text.find('pip install --no-cache-dir --no-deps "numpy>=2.0,<2.3"')
+    abi = text.find('python -c "import scipy.special"')
+    assert probe != -1 and install != -1, "missing-numpy self-heal absent"
+    assert probe < install < abi, "self-heal runs before the scipy ABI repair"
+    block = text[probe:abi]
+    assert "uninstall" not in block, "the missing-numpy path must never uninstall anything"
+    assert "numpy missing and PyPI unreachable" in block, "offline case must be logged, not silent"
+
+
 def test_nm_and_bootstatus_never_hijack_veth_iss157():
     nm_txt = NM_CONF.read_text(encoding="utf-8")
     assert "[keyfile]" in nm_txt

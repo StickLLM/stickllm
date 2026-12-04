@@ -263,6 +263,16 @@ PY
 # Broken scipy/numpy ABI shows: ValueError All ufuncs must have type numpy.ufunc (sph_legendre_p).
 # Only runs when the import fails - not a blanket upgrade. Needs Agent Zero container start.
 if [[ -x /opt/venv-a0/bin/python ]]; then
+  # A venv already stripped of numpy (offline first boot on an older entrypoint, ISS-158) stays broken
+  # because the writable layer persists. Put numpy back whenever PyPI is reachable; never uninstall here.
+  if ! /opt/venv-a0/bin/python -c "import numpy" >/dev/null 2>&1; then
+    echo "a0-entrypoint: numpy missing from /opt/venv-a0; reinstalling (needs PyPI)"
+    if /opt/venv-a0/bin/pip install --no-cache-dir --no-deps "numpy>=2.0,<2.3"; then
+      echo "a0-entrypoint: numpy restored"
+    else
+      echo "a0-entrypoint: numpy missing and PyPI unreachable; Agent Zero memory/VectorDB stays broken until the next online start"
+    fi
+  fi
   if ! /opt/venv-a0/bin/python -c "import scipy.special" >/dev/null 2>&1; then
     echo "a0-entrypoint: repairing scipy/numpy ABI for memory/VectorDB path"
     # Download the replacement wheel BEFORE uninstalling numpy so an offline boot
