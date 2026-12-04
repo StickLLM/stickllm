@@ -7530,6 +7530,7 @@ function startSticklinkEnrollPoll() {
     } catch (_) { j = {}; }
     if (j && j.state === "enrolled") {
       setPairEnrollForm(false);
+      if (j.trial && j.trial.rebound) toast("Your free trial is back on this stick. Scan the new QR with your phone.");
       refreshSticklinkQr(false);
       return;
     }

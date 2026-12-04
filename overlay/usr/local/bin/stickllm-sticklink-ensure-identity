@@ -221,6 +221,105 @@ def _promote_identity(seed: bytes, ak: str, doc: dict) -> bool:
     return True
 
 
+PERSIST_ROOT = Path(os.environ.get("STICKLINK_PERSIST_ROOT", "/mnt/stickllm-data/sticklink-identity"))
+PERSIST_WAIT_SEC = float(os.environ.get("STICKLINK_PERSIST_WAIT_SEC", "20"))
+_PERSIST_BASE_FILES = ("device-auth-seed", "device-auth-pub", "device.ids.json", TRIAL_INFO_NAME)
+_monotonic = time.monotonic
+
+
+def _persist_ready(wait: float = 0.0) -> bool:
+    """True once the USB data partition is a real, writable mount (never a RAM-backed stand-in dir)."""
+    parent = PERSIST_ROOT.parent
+    forced = "STICKLINK_PERSIST_ROOT" in os.environ
+    deadline = _monotonic() + max(0.0, wait)
+    while True:
+        try:
+            if parent.is_dir() and os.access(parent, os.W_OK) and (forced or os.path.ismount(parent)):
+                return True
+        except OSError:
+            pass
+        if _monotonic() >= deadline:
+            return False
+        time.sleep(1)
+
+
+def _identity_names(root: Path) -> list[str]:
+    names = [n for n in _PERSIST_BASE_FILES if (root / n).is_file()]
+    try:
+        dev = str(json.loads((root / "device.ids.json").read_text(encoding="utf-8")).get("dev") or "")
+    except (OSError, ValueError):
+        dev = ""
+    if dev and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", dev) and (root / f"{dev}.ids.json").is_file():
+        names.append(f"{dev}.ids.json")
+    return names
+
+
+def _copy_secure(src: Path, dst: Path, mode: int) -> None:
+    data = src.read_bytes()
+    try:
+        if dst.is_file() and dst.read_bytes() == data:
+            os.chmod(dst, mode)
+            return
+    except OSError:
+        pass
+    tmp = dst.with_name(dst.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, dst)
+
+
+def persist_mirror_identity() -> None:
+    """Copy the provisioned StickLink identity (and trial info) to the USB data partition (0700/0600).
+
+    The live root is RAM-backed, so without this the identity — and a trial bound to it — dies at reboot.
+    Best effort: a missing or read-only partition never blocks enrollment.
+    """
+    if not _already_provisioned() or not _persist_ready():
+        return
+    try:
+        PERSIST_ROOT.mkdir(parents=True, exist_ok=True)
+        os.chmod(PERSIST_ROOT, 0o700)
+        names = _identity_names(ROOT)
+        for name in names:
+            _copy_secure(ROOT / name, PERSIST_ROOT / name, 0o600)
+        for stale in PERSIST_ROOT.iterdir():
+            if stale.is_file() and stale.name not in names:
+                stale.unlink(missing_ok=True)
+        getattr(os, "sync", lambda: None)()
+    except OSError as e:
+        _log(f"identity mirror to USB data partition failed (keeping RAM copy): {e}")
+
+
+def persist_restore_identity() -> bool:
+    """Bring the identity back from the USB data partition after a reboot, before any enrollment logic."""
+    if _already_provisioned():
+        return False
+    # Only wait for the mount when the data partition exists (it is mounted a little after this unit starts).
+    has_partition = Path("/dev/disk/by-label/STICKLLM-DATA").exists()
+    if not _persist_ready(PERSIST_WAIT_SEC if has_partition else 0.0):
+        return False
+    try:
+        if not (PERSIST_ROOT / "device-auth-seed").is_file() or not (PERSIST_ROOT / "device.ids.json").is_file():
+            return False
+        names = _identity_names(PERSIST_ROOT)
+        for name in names:
+            _copy_secure(PERSIST_ROOT / name, ROOT / name, 0o600)
+        if not _already_provisioned():
+            for name in names:
+                (ROOT / name).unlink(missing_ok=True)
+            _log("identity on the USB data partition is incomplete; ignored")
+            return False
+    except OSError as e:
+        _log(f"identity restore from USB data partition failed: {e}")
+        return False
+    _log("restored StickLink identity from the USB data partition")
+    return True
+
+
 def _normalize_serial(raw: object) -> str | None:
     if "/usr/local/lib" not in sys.path:
         sys.path.insert(0, "/usr/local/lib")
@@ -262,6 +361,8 @@ def post_trial(seed: bytes, serial: str, ts: int) -> tuple[int, dict | None, dic
 
 def _save_trial_info(doc: dict) -> None:
     info = {"ent_until": int(doc.get("ent_until") or 0), "trial_days": int(doc.get("trial_days") or 30)}
+    if doc.get("rebound") is True:
+        info["rebound"] = True
     tmp = ROOT / (TRIAL_INFO_NAME + ".tmp")
     tmp.write_text(json.dumps(info) + "\n", encoding="utf-8")
     os.chmod(tmp, 0o644)
@@ -306,8 +407,13 @@ def run_trial(req: dict) -> int:
                 time.sleep(15)
                 return 1
             _discard_trial_request()
+            persist_mirror_identity()
             write_status("enrolled")
-            _log(f"trial active dev={doc.get('dev')}" + (" (replayed)" if doc.get("replayed") else ""))
+            _log(
+                f"trial active dev={doc.get('dev')}"
+                + (" (replayed)" if doc.get("replayed") else "")
+                + (" (rebound to this key)" if doc.get("rebound") else "")
+            )
             return 0
         if status == 0:
             write_status("unreachable")
@@ -329,7 +435,7 @@ def run_trial(req: dict) -> int:
             _discard_trial_request()
             write_status("enrolled")
             return 0
-        elif status in (400, 401, 403) or (status == 409 and err in ("identity_has_trial", "already_entitled", "identity_not_eligible")):
+        elif status in (400, 401, 403) or (status == 409 and err in ("identity_has_trial", "already_entitled", "identity_not_eligible", "rebind_limit")):
             final = "trial_blocked"
         elif status == 410:
             final = "trial_expired"
@@ -362,7 +468,9 @@ def main() -> int:
     ROOT.mkdir(parents=True, exist_ok=True)
     os.chmod(ROOT, 0o700)
 
+    persist_restore_identity()
     if _already_provisioned():
+        persist_mirror_identity()
         _discard_trial_request()
         write_status("enrolled")
         _log("already provisioned")
@@ -401,6 +509,7 @@ def main() -> int:
                 time.sleep(15)
                 return 1
             _discard_code()
+            persist_mirror_identity()
             write_status("enrolled")
             _log(f"enrolled dev={doc.get('dev')}" + (" (replayed)" if doc.get("replayed") else ""))
             return 0

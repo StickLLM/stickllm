@@ -2,6 +2,7 @@
 
 Not in any ISO yet. Not part of the unused v0.8.14 lab ISO.
 - **Start a free 30-day trial with one click (ISS-159 / TR1).** The StickLink setup screen has a "Start free 30-day trial" button: it activates the trial for this USB stick and shows the normal StickLink QR. If the stick's serial cannot be read, nothing is sent and the screen says so; it also explains a trial already used, a trial that has ended, being offline (it starts by itself once online) and rate limiting. When the trial ends, remote access stops and the screen says "Free trial ended". In tree → next bake (version number open; not in the v0.8.14 lab ISO).
+- **Free trial survives reboot and reflash (ISS-160 / TR2).** The StickLink identity (and trial) is kept on the USB data partition and restored on boot, so a reboot no longer loses the trial. Reflashing the same USB and starting the trial again takes the existing trial over without extending it; the screen says your trial is back and the phone scans the new QR. If the service asks us to wait, the stick retries by itself. In tree -> next bake (version number open).
 
 ## Unreleased (→ v0.8.14)
 

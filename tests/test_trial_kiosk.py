@@ -43,6 +43,7 @@ class TrialSim:
     def __init__(self):
         self.requests: list[dict] = []
         self.grants: dict[str, dict] = {}
+        self.disabled: set[str] = set()
         self.script: list = []
         self.now = 1830000000
         sim = self
@@ -88,9 +89,16 @@ class TrialSim:
         if abs(int(b["ts"]) - self.now) > 300:
             return 400, {"v": 1, "ok": False, "error": "clock_skew", "now": self.now}, {}
         g = self.grants.get(b["serial"])
+        if b["ak"] in self.disabled:
+            return 403, {"v": 1, "ok": False, "error": "device_disabled"}, {}
+        rebound = False
         if g and g["ak"] != b["ak"]:
-            return 409, {"v": 1, "ok": False, "error": "serial_in_use"}, {}
-        replay = g is not None
+            if g["ent_until"] <= self.now:
+                return 410, {"v": 1, "ok": False, "error": "trial_expired", "ent_until": g["ent_until"]}, {}
+            self.disabled.add(g["ak"])
+            g.update(ak=b["ak"], dev="DEVBBBBBBBBBBBBBBBBBBB", home="HOMEBBBBBBBBBBBBBBBBBB")
+            rebound = True
+        replay = g is not None and not rebound
         if g is None:
             g = {"ak": b["ak"], "dev": "DEVAAAAAAAAAAAAAAAAAAA", "home": "HOMEAAAAAAAAAAAAAAAAAA",
                  "ent_until": self.now + 30 * 86400}
@@ -99,6 +107,8 @@ class TrialSim:
                "cls": "stick", "ent_until": g["ent_until"], "trial": True, "trial_days": 30, "now": self.now}
         if replay:
             doc["replayed"] = True
+        if rebound:
+            doc["rebound"] = True
         return 200, doc, {}
 
 
@@ -117,6 +127,10 @@ def ident(tmp_path, monkeypatch, sim):
     monkeypatch.setattr(mod, "STATUS_PATH", tmp_path / "run" / "sticklink-enroll.json")
     monkeypatch.setattr(mod, "TRIAL_EXPIRED_FLAG", tmp_path / "run" / "sticklink-trial.json")
     monkeypatch.setattr(mod, "TRIAL_URL", sim.url)
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(mod, "PERSIST_WAIT_SEC", 0.0)
+    monkeypatch.setattr(mod, "PERSIST_ROOT", tmp_path / "data" / "sticklink-identity")
+    monkeypatch.setenv("STICKLINK_PERSIST_ROOT", str(tmp_path / "data" / "sticklink-identity"))
     sleeps: list[float] = []
     monkeypatch.setattr(mod, "time", types.SimpleNamespace(time=lambda: sim.now, sleep=sleeps.append))
     mod.sleeps = sleeps
@@ -188,17 +202,63 @@ class TestEnsureIdentityTrial:
         assert sim.requests[1]["ak"] == sim.requests[0]["ak"] and sim.requests[1]["serial"] == SERIAL
         assert json.loads((ident.ROOT / "trial.json").read_text())["ent_until"] == first_until
         assert sim.grants[SERIAL]["ent_until"] == first_until
-    def test_second_trial_for_same_serial_is_refused(self, ident, sim, tmp_path):
-        ident.stage()
-        assert ident.main() == 0
+    def _reflash(self, ident, tmp_path):
+        import shutil
+        shutil.rmtree(ident.PERSIST_ROOT, ignore_errors=True)
         other = tmp_path / "other"
         ident.ROOT = other
         other.mkdir()
         (other / "trial-request").write_text(json.dumps({"serial": SERIAL, "at": 1}) + "\n")
+        return other
+
+    def test_reflash_rebinds_same_serial_without_extending_expiry(self, ident, sim, tmp_path):
+        ident.stage()
+        assert ident.main() == 0
+        first_until = json.loads((ident.ROOT / "trial.json").read_text())["ent_until"]
+        old_ak = sim.requests[0]["ak"]
+        sim.now += 5 * 86400
+        other = self._reflash(ident, tmp_path)
+        assert ident.main() == 0
+        assert ident.state()["state"] == "enrolled"
+        ids = json.loads((other / "device.ids.json").read_text())
+        assert ids["dev"] == "DEVBBBBBBBBBBBBBBBBBBB" and ids["home"] == "HOMEBBBBBBBBBBBBBBBBBB"
+        info = json.loads((other / "trial.json").read_text())
+        assert info["ent_until"] == first_until and info["rebound"] is True
+        assert old_ak in sim.disabled
+        assert not (other / "trial-request").exists()
+
+    def test_rebound_to_a_second_time_after_expiry_is_refused(self, ident, sim, tmp_path):
+        ident.stage()
+        assert ident.main() == 0
+        sim.now += 31 * 86400
+        other = self._reflash(ident, tmp_path)
+        assert ident.main() == 0
+        assert ident.state()["state"] == "trial_expired"
+        assert not (other / "device.ids.json").exists()
+
+    def test_rebind_cooldown_keeps_request_and_key(self, ident, sim, tmp_path):
+        ident.stage()
+        assert ident.main() == 0
+        other = self._reflash(ident, tmp_path)
+        sim.script = [(429, {"v": 1, "ok": False, "error": "rebind_cooldown", "retry_after": 300}, {})]
+        assert ident.main() == 1
+        st = ident.state()
+        assert st["state"] == "rate_limited" and st["retry_after"] == 300
+        assert (other / "trial-request").exists() and (other / "device-auth-seed.pending").exists()
+        assert ident.main() == 0 and ident.state()["state"] == "enrolled"
+
+    def test_rebind_limit_is_terminal(self, ident, sim):
+        ident.stage()
+        sim.script = [(409, {"v": 1, "ok": False, "error": "rebind_limit"}, {})]
+        assert ident.main() == 0
+        assert ident.state()["state"] == "trial_blocked"
+        assert not (ident.ROOT / "trial-request").exists()
+
+    def test_serial_in_use_stays_terminal_if_it_ever_appears(self, ident, sim):
+        ident.stage()
+        sim.script = [(409, {"v": 1, "ok": False, "error": "serial_in_use"}, {})]
         assert ident.main() == 0
         assert ident.state()["state"] == "trial_serial_in_use"
-        assert not (other / "device.ids.json").exists()
-        assert not (other / "trial-request").exists()
 
     def test_expired(self, ident, sim):
         ident.stage()
@@ -253,6 +313,75 @@ class TestEnsureIdentityTrial:
         seed = (ident.ROOT / "device-auth-seed").read_text().strip()
         text = out.out + out.err + ident.STATUS_PATH.read_text()
         assert SERIAL not in text and seed not in text and sim.requests[0]["sig"] not in text
+
+
+class TestIdentityPersistence:
+    NAMES = {"device-auth-seed", "device-auth-pub", "device.ids.json", "DEVAAAAAAAAAAAAAAAAAAA.ids.json", "trial.json"}
+
+    def _wipe_ram(self, ident):
+        import shutil
+        shutil.rmtree(ident.ROOT)
+        ident.STATUS_PATH.unlink(missing_ok=True)
+
+    def test_activation_mirrors_identity_to_data_partition(self, ident):
+        ident.stage()
+        assert ident.main() == 0
+        assert {p.name for p in ident.PERSIST_ROOT.iterdir()} == self.NAMES
+        for n in self.NAMES:
+            assert (ident.PERSIST_ROOT / n).read_bytes() == (ident.ROOT / n).read_bytes()
+        assert not (ident.PERSIST_ROOT / "trial-request").exists()
+        assert not (ident.PERSIST_ROOT / "device-auth-seed.pending").exists()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+    def test_mirror_is_private(self, ident):
+        ident.stage()
+        assert ident.main() == 0
+        assert (ident.PERSIST_ROOT.stat().st_mode & 0o777) == 0o700
+        for n in self.NAMES:
+            assert ((ident.PERSIST_ROOT / n).stat().st_mode & 0o777) == 0o600
+
+    def test_reboot_restores_identity_without_a_new_activation(self, ident, sim):
+        ident.stage()
+        assert ident.main() == 0
+        seed = (ident.ROOT / "device-auth-seed").read_bytes()
+        until = json.loads((ident.ROOT / "trial.json").read_text())["ent_until"]
+        self._wipe_ram(ident)
+        assert ident.main() == 0
+        assert len(sim.requests) == 1
+        assert (ident.ROOT / "device-auth-seed").read_bytes() == seed
+        assert json.loads((ident.ROOT / "trial.json").read_text())["ent_until"] == until
+        assert ident.state()["state"] == "enrolled"
+
+    def test_no_data_partition_means_no_restore(self, ident, tmp_path, monkeypatch):
+        ident.stage()
+        assert ident.main() == 0
+        self._wipe_ram(ident)
+        monkeypatch.setattr(ident, "PERSIST_ROOT", tmp_path / "missing" / "sticklink-identity")
+        monkeypatch.setenv("STICKLINK_PERSIST_ROOT", str(ident.PERSIST_ROOT))
+        assert ident.main() == 0
+        assert ident.state()["state"] == "needs_enrollment"
+        assert not (ident.ROOT / "device-auth-seed").exists()
+
+    def test_incomplete_mirror_is_ignored(self, ident):
+        ident.stage()
+        assert ident.main() == 0
+        (ident.PERSIST_ROOT / "device.ids.json").write_text('{"dev": "x"}')
+        self._wipe_ram(ident)
+        assert ident.main() == 0
+        assert ident.state()["state"] == "needs_enrollment"
+        assert not (ident.ROOT / "device-auth-seed").exists()
+
+    def test_replaced_identity_drops_stale_mirror_files(self, ident):
+        ident.stage()
+        assert ident.main() == 0
+        (ident.PERSIST_ROOT / "OLDDEVICE.ids.json").write_text("{}")
+        ident.persist_mirror_identity()
+        assert {p.name for p in ident.PERSIST_ROOT.iterdir()} == self.NAMES
+
+    def test_unprovisioned_stick_mirrors_nothing(self, ident):
+        ident.ROOT.mkdir(parents=True)
+        ident.persist_mirror_identity()
+        assert not ident.PERSIST_ROOT.exists()
 
 
 @pytest.fixture

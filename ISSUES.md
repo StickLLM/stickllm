@@ -16,6 +16,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-160 — Free trial survives reboot and reflash: persist the StickLink identity; rebind on a new key
+
+| | |
+|---|---|
+| **ID** | ISS-160 (short id **TR2**) |
+| **Date** | 2026-12-03 |
+| **Mode** | `stickllm-sticklink-ensure-identity` + gateway/UI trial messages (+ backend rebind) |
+| **Severity** | High (a customer could lose a trial they were granted) |
+| **Status** | Open — In tree → next bake (version number open). Not on any stick yet; lab hotfix only after Nink/coordinator go (a reboot test would risk the live trial). Rebind side built against the revised contract, backend not deployed. |
+| **Summary** | `/var/lib/sticklink` is on the RAM overlay, so a reboot dropped the device key and the trial bound to it. The server refused a new key for the same USB serial. Reflashing the USB wipes its data partition too. |
+| **Fix** | (1) `ensure-identity` mirrors `device-auth-seed/pub`, `device.ids.json`, `<dev>.ids.json` and `trial.json` to `/mnt/stickllm-data/sticklink-identity` (dir 0700, files 0600, only when the data partition is a real mount) and restores them before any enrollment logic on boot (waits up to 20 s for the mount when the `STICKLLM-DATA` partition exists). Incomplete mirrors are ignored. Chosen over the vault because the vault needs the user's passcode and the identity must come back unattended before the QR; same trust level as the already-persisted noise key. (2) Reflash: the same activation request with a new key now returns `200 rebound:true` (original expiry, new dev/home, old device disabled). Kiosk saves it like an activation, shows "Your free trial is back on this stick. Scan the new QR" and phones re-pair. `429 rebind_cooldown` waits and retries with the same key; `409 rebind_limit` and `403 device_disabled` show "contact support"; `410 trial_expired` shows "Free trial ended"; `serial_in_use` stays terminal if it ever appears. |
+| **Tests** | `tests/test_trial_kiosk.py` (`TestIdentityPersistence`, rebind tests), `tests/sticklink_enroll_ui.test.js`. |
+
 ### ISS-159 — Free 30-day trial: one-click "Start free 30-day trial" on the kiosk's StickLink setup
 
 | | |

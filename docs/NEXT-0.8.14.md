@@ -25,6 +25,7 @@ Retargeted from [NEXT-0.8.13.md](NEXT-0.8.13.md) after lab hardware boot of `Sti
 | # | Item | Status | Notes |
 |---|------|--------|-------|
 | **TR1** | "Start free 30-day trial" button on the kiosk StickLink setup: boot-USB serial read, signed idempotent activation, normal pairing QR, clear errors, trial-ended handling (ISS-159) | In tree → bake v0.8.14 (not in lab ISO `6e1b8c55…`; lab hotfix pending backend deploy) | `stickllm_boot_serial.py`, `stickllm-gateway` (`/api/pair/sticklink-trial`), `stickllm-sticklink-ensure-identity` (`run_trial`), `methodc_peer.py` (trial-ended stop), `ui/app.js` + `index.html`. Contract: sticklink `docs/TRIAL-KIOSK.md`. Tests: `tests/test_trial_kiosk.py`, `tests/sticklink_enroll_ui.test.js`. |
+| **TR2** | Free trial survives reboot (identity mirrored to the USB data partition, restored before ensure-identity logic) and reflash (same serial + new key rebinds with the original expiry; cooldown/limit/expired states) (ISS-160) | In tree → next bake (number open). Not on a stick yet; lab hotfix after go. Backend rebind not deployed. | `stickllm-sticklink-ensure-identity` (`persist_*_identity`, rebound), `stickllm-gateway`, `ui/app.js`. Tests: `tests/test_trial_kiosk.py`. |
 
 ## Must bake — new in v0.8.14 (post-`07a80dc`)
 

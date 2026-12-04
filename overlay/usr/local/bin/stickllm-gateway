@@ -2281,6 +2281,8 @@ def sticklink_trial_info() -> dict:
         ent = 0
     if ent > 0:
         out["ent_until"] = ent
+    if info.get("rebound") is True:
+        out["rebound"] = True
     flag_expired = False
     try:
         flag = json.loads(STICKLINK_TRIAL_EXPIRED_FLAG.read_text(encoding="utf-8"))
@@ -2320,6 +2322,8 @@ def sticklink_enroll_state() -> dict:
     }
     if trial_pending and state == "unreachable":
         out["message"] = STICKLINK_TRIAL_UNREACHABLE_MSG
+    if trial_pending and state == "rate_limited":
+        out["message"] = "The trial service asked us to wait a moment — retrying automatically."
     if state == "rate_limited":
         try:
             left = int(float(doc.get("retry_after") or 0) - (time.time() - float(doc.get("at") or 0)) + 0.999)
