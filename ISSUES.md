@@ -16,6 +16,33 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-162 — Free 30-day trial by verified email (replaces the USB-serial trial)
+
+| | |
+|---|---|
+| **ID** | ISS-162 (short id **TR3**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Kiosk StickLink setup, gateway, `stickllm-sticklink-ensure-identity`, `methodc_peer.py`, systemd units |
+| **Severity** | Feature (new-customer onboarding); security (a USB serial must never allow takeover) |
+| **Status** | Agreed → implement (approved by Nink 2026-12-03; built against `docs/stick-trial-email-design.md` with offline mocks; lab endpoint `internal/lab-endpoint.md` not published yet; not on any stick; no ISO) |
+| **Summary** | The kiosk "Start free 30-day trial" button verifies an email with a 6-digit code (10 min, 5 wrong tries across resends), then shows the unchanged StickLink pairing QR. One trial per verified account server-side. A lost reply is recovered by a signed replay (7 days, same key and original activation). After a clean reflash, verifying the original email asks for confirmation, authorizes the new key and revokes the old one, keeping the original expiry and relay usage (10 min confirmation window, rolling replacement limit with a contact-support message). Relay caps (250 MiB per UTC day, 2 GiB per trial) show a clear message and say direct connections still work; direct/LAN/P2P, identity and pairing are kept. The serial reader and every serial path are removed. The endpoint is chosen by a config file on the stick and defaults to production. The existing lab trial (`oHUuPBouoj60RFTBxLjr3Q`) and enrolled sticks are untouched. |
+| **Supersedes** | ISS-159 (TR1) and the serial parts of ISS-160 (TR2); the identity mirror of ISS-160 is kept. |
+| **Tests** | `tests/test_trial_kiosk.py` (email-trial simulator), `tests/sticklink_enroll_ui.test.js`. |
+
+### ISS-161 — Lab sticks drift from the ISO: every in-place patch since `v0.8.13` is listed and reapplied to every lab stick
+
+| | |
+|---|---|
+| **ID** | ISS-161 (short id **PX1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Process / lab sticks (no ISO, no build) |
+| **Severity** | Medium (a clean `v0.8.13` stick lacks fixes the original lab stick carries, so results differ between sticks) |
+| **Status** | Open — Agreed → implement (inventory written; reapply to the second stick once it is reachable; no build or ISO) |
+| **Summary** | The original lab stick was patched in place; the second stick was flashed from the unchanged `v0.8.13` ISO (`07a80dc`, SHA-256 `89695700…`), so it has none of those patches. Anything that fixed a problem on a lab stick must be in the next version, so the list lives here. |
+| **Inventory (commits after `07a80dc`, oldest first; files vs the `v0.8.13` ISO)** | **1. `8b256c1` ISS-155 WF1 + ISS-156 A0E1:** `overlay/usr/local/bin/stickllm-vault` (`sync_vault_wifi`), `stickllm-wifi-apply`, `stickllm-agent-entrypoint` (`$A0_PY` SearXNG patch). **2. `093e520` ISS-157 NM3 + ISS-158 A0N1:** `overlay/etc/NetworkManager/conf.d/stickllm-no-block.conf`, `stickllm-bootstatus`, `stickllm-agent-entrypoint` (numpy wheel before uninstall). **3. `f88f8a8` version bump to 0.8.14:** `stickllm-kiosk`, `ui/index.html`, `stickllm.json`, `scripts/build.sh` — labels only, **not** reapplied (the stick is `v0.8.13` plus patches, not `v0.8.14`). **4. `837e364`/`89d211c` ISS-159 TR1 (USB-serial trial):** superseded and removed by the email trial (ISS-162); not reapplied. **5. `723808e` ISS-160 TR2 (identity mirror to `STICKLLM-DATA`):** carried into the email-trial code (`persist_mirror_identity`/`persist_restore_identity` kept), reapplied through it. **6. Email trial (ISS-162):** ensure-identity, gateway, `methodc_peer.py`, UI (`ui/*` = `overlay/opt/stickllm/ui/*`), both systemd units, `stickllm_boot_serial.py` removed. Live-only actions on the original lab stick (SearXNG settings patched live, `reset-failed` + restart, trial identity restore/expiry tests) are state, not files; when the lab stick is reachable again its installed file hashes are compared with the repo to catch any patch missing from this list. |
+| **Fix** | Reapply items 1, 2 and 6 (and 5 inside 6) to the second stick in that order, each file installed with a backup, SHA-256 compared with the repo file after install, services restarted only where the changed files require it; the same set goes on the original lab stick through the email-trial hotfix. Nothing is built; no ISO. Items stay **Open — In tree + lab stick → bake** until an ISO contains them. |
+| **Coverage of the Wi-Fi report** | See ISS-155 "Coverage check". |
+
 ### ISS-160 — Free trial survives reboot and reflash: persist the StickLink identity; rebind on a new key
 
 | | |
@@ -90,7 +117,8 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-03 |
 | **Mode** | Local / Vault unlock (`stickllm-wifi-apply`, `stickllm-vault`) |
 | **Severity** | HIGH (user must re-enter Wi-Fi manually after reflashing USB even after unlocking an existing SSD vault) |
-| **Status** | Open — In tree → bake v0.8.14 |
+| **Status** | Open — In tree → bake v0.8.14. Not in the `v0.8.13` ISO and not on any stick (never hotfixed onto the lab stick); lab-hotfix pending the second stick (see ISS-161). |
+| **Coverage check (2026-12-03, second stick = clean `v0.8.13` ISO)** | Nink had to enable Wi-Fi by hand on the second stick even after unlocking the vault. This fix does **not** cover that boot, for two reasons: (1) the `v0.8.13` ISO (`07a80dc`) predates `8b256c1`, so the stick has none of `sync_vault_wifi()`; (2) even with the code present, it only restores a profile that is already in `$VAULT/settings/network/`, and the pre-fix `stickllm-wifi-apply` never wrote one there, so the existing vault holds nothing to restore. After the fix is installed the profile has to be saved once (enter Wi-Fi, or unlock with a live profile: `sync_vault_wifi` backs it up); later reflashes then restore automatically. ISS-156 (python path), ISS-157 (Docker `veth*`, Ethernet only) and ISS-158 (`numpy`) are not Wi-Fi fixes. Unverified on the stick: logs (`/run/stickllm/vault-wifi-restore.log`, `nmcli`, `rfkill`) are needed to rule out a blocked radio; check them when the second stick is reachable. The "first boot with an empty vault still needs manual Wi-Fi" part is **not an agreed fix**; ask Nink whether to add an in-kiosk Wi-Fi prompt after unlock. |
 | **Summary** | `stickllm-wifi-apply` persisted `stickllm-wifi.nmconnection` only to `/mnt/stickllm-data/network/` (USB `STICKLLM-DATA`, wiped on every USB reflash) and `stickllm-bootstatus` restored only from there. Unlocking an existing SSD vault never saved or restored Wi-Fi profiles, so a freshly flashed v0.8.13 boot stayed offline after vault unlock until Wi-Fi was re-entered manually. |
 | **Fix** | `stickllm-wifi-apply` now mirrors `stickllm-wifi.nmconnection` (0600) into `$VAULT/settings/network/` whenever the vault is mounted. `stickllm-vault` adds `sync_vault_wifi()` (backgrounded from `start_agent_addon()` on unlock): on a fresh USB without a live NM profile it restores `$VAULT/settings/network/*.nmconnection` to `/etc/NetworkManager/system-connections/` and `/mnt/stickllm-data/network/`, reloads NetworkManager, brings up `stickllm-wifi` if offline, and refreshes LAN IP/NTP; if a live profile was already entered before unlock, it leaves it intact and backs it up to the vault so subsequent reflashes restore automatically. |
 | **Tests** | `tests/test_vault_wifi_restore.py`. |
