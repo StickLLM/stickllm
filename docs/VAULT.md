@@ -71,6 +71,10 @@ Encoded from product docs and shipping rules:
 7. Existing files in a selected `models/` folder are **kept**; move into vault only via explicit `MOVE-MODEL`.
 8. Blob create (wizard default **32 GiB**) shrinks to free − reserve when the target has less room; hard refuse only when free is too small for a usable vault (ISS-097 / VS1). Blob growth also checks free space and keeps a reserve. Wipe-after-N destroys **only** the blob’s LUKS header when user enabled it (default off).
 
+## Wi-Fi credentials
+
+The Wi-Fi name and password are not stored on the USB data partition. They live in RAM while the stick is powered (and stay up when the vault is locked: Nink 2026-12-04) and in the vault at `settings/network/` once it is unlocked; see [ARCHITECTURE-AGENTZERO.md](ARCHITECTURE-AGENTZERO.md) (Wi-Fi credentials), ISS-166 and ISS-168.
+
 ## Layout
 
 ```text
