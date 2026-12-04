@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -44,9 +45,18 @@ PUBKEY_PATH = Path(os.environ.get("STICKLLM_UPDATE_PUBKEY", "/usr/local/share/st
 VERSION_PATH = Path(os.environ.get("STICKLLM_VERSION_FILE", "/opt/stickllm/ui/stickllm.json"))
 CMDLINE_PATH = Path("/proc/cmdline")
 CHANNEL = os.environ.get("STICKLLM_UPDATE_CHANNEL", "stable")
-MANIFEST_URL = os.environ.get(
-    "STICKLLM_UPDATE_URL", "https://updates.stickllm.com/v1/{channel}/manifest.json"
-)
+# The manifest address is ONE config value, resolved in this order (first hit wins):
+#   1. env STICKLLM_UPDATE_URL
+#   2. file $DATA/stickllm/update-url (first non-comment line; persists across updates, no rebuild)
+#   3. "manifest_url" in /usr/local/share/stickllm/update-config.json (baked default)
+#   4. DEFAULT_MANIFEST_URL below
+# The default host is PLANNED, NOT LIVE: updates.stickllm.com has no DNS or server yet (2026-12-04).
+UPDATE_CONFIG_PATH = Path(os.environ.get("STICKLLM_UPDATE_CONFIG", "/usr/local/share/stickllm/update-config.json"))
+URL_OVERRIDE_PATH = Path(os.environ.get("STICKLLM_UPDATE_URL_FILE", str(DATA_MNT / "stickllm" / "update-url")))
+DEFAULT_MANIFEST_URL = "https://updates.stickllm.com/v1/{channel}/manifest.json"
+NO_SERVER_MESSAGE = "No update server is available yet."
+CHECK_TIMEOUT_S = 10
+CHECK_COOLDOWN_S = 60
 DATA_FORMAT = 1
 MAX_MANIFEST_BYTES = 64 * 1024
 SLOT_FILES = ("live/vmlinuz", "live/initrd.img", "live/filesystem.squashfs")
@@ -150,7 +160,38 @@ def evaluate(payload: dict, installed: str, data_format: int = DATA_FORMAT) -> d
     return {"result": "available", "message": f"StickLLM {payload['version']} is available."}
 
 
-def fetch_json(url: str, installed: str, opener=urllib.request.urlopen, timeout: int = 20) -> dict:
+class ManifestNotFound(ManifestError):
+    """The server answered but not with a manifest (HTML parking page, empty body)."""
+
+
+def valid_manifest_url(url: str) -> bool:
+    u = str(url or "").strip()
+    if u.startswith("https://"):
+        return len(u) > len("https://")
+    return bool(re.match(r"http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/", u))
+
+
+def manifest_url() -> str:
+    env = os.environ.get("STICKLLM_UPDATE_URL", "").strip()
+    if env:
+        return env
+    try:
+        for line in URL_OVERRIDE_PATH.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                return line
+    except OSError:
+        pass
+    try:
+        cfg = json.loads(UPDATE_CONFIG_PATH.read_text(encoding="utf-8"))
+        if isinstance(cfg, dict) and str(cfg.get("manifest_url") or "").strip():
+            return str(cfg["manifest_url"]).strip()
+    except (OSError, ValueError):
+        pass
+    return DEFAULT_MANIFEST_URL
+
+
+def fetch_json(url: str, installed: str, opener=urllib.request.urlopen, timeout: int = CHECK_TIMEOUT_S) -> dict:
     req = urllib.request.Request(
         url, headers={"User-Agent": f"StickLLM/{installed}", "Accept": "application/json"}
     )
@@ -161,7 +202,7 @@ def fetch_json(url: str, installed: str, opener=urllib.request.urlopen, timeout:
     try:
         return json.loads(raw.decode("utf-8"))
     except ValueError as exc:
-        raise ManifestError("manifest is not JSON") from exc
+        raise ManifestNotFound("server did not return a manifest") from exc
 
 
 # ---- status ---------------------------------------------------------------------------------
@@ -203,18 +244,47 @@ def check(
     opener=urllib.request.urlopen,
     status_path: Path | None = None,
     channel: str | None = None,
+    now: float | None = None,
+    cooldown: float = CHECK_COOLDOWN_S,
 ) -> dict:
     installed = installed if installed is not None else installed_version()
     ch = channel or CHANNEL
+    now = time.time() if now is None else now
+    prior = read_status(status_path)
+    if (
+        cooldown
+        and prior.get("server_available") is False
+        and 0 <= now - float(prior.get("updated") or 0) < cooldown
+    ):
+        return prior
+
+    def no_server(detail: str) -> dict:
+        # Not an error: the host is planned and may not exist yet. One attempt, no retries.
+        return write_status(
+            {"state": "idle", "stage": "check", "message": NO_SERVER_MESSAGE, "server_available": False,
+             "detail": detail[:160], "installed": installed, "channel": ch}, status_path)
+
+    target = (url or manifest_url()).strip()
+    if not valid_manifest_url(target.replace("{channel}", ch)):
+        return write_status(
+            {"state": "failed", "stage": "check", "message": "The update address is not valid (https required).",
+             "installed": installed, "channel": ch}, status_path)
     try:
         pub = pubkey if pubkey is not None else load_pubkey()
-        doc = fetch_json((url or MANIFEST_URL).format(channel=ch), installed, opener)
+    except (OSError, ValueError, ManifestError) as exc:
+        return write_status(
+            {"state": "failed", "stage": "check", "message": "The update key is missing or unreadable.",
+             "detail": str(exc)[:160], "installed": installed, "channel": ch}, status_path)
+    try:
+        doc = fetch_json(target.format(channel=ch), installed, opener)
         payload = verify_manifest(doc, pub)
         verdict = evaluate(payload, installed)
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        return write_status(
-            {"state": "failed", "stage": "check", "message": "Could not reach the update server.", "detail": str(exc)[:160],
-             "installed": installed, "channel": ch}, status_path)
+    except urllib.error.HTTPError as exc:
+        return no_server(f"HTTP {exc.code}")
+    except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as exc:
+        return no_server(str(getattr(exc, "reason", exc)))
+    except ManifestNotFound as exc:
+        return no_server(str(exc))
     except (ManifestError, ValueError, KeyError) as exc:
         return write_status(
             {"state": "failed", "stage": "check", "message": "The update information could not be trusted.",

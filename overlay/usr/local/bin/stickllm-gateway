@@ -3512,6 +3512,7 @@ def update_status_snapshot() -> dict:
                 "rolled_back": bool(up.get("rolled_back")),
                 "blocked": bool(up.get("blocked")),
                 "notes": str(up.get("notes") or ""),
+                "server_available": up.get("server_available"),
             }
         )
         fb = read_json_safe(Path(os.environ.get("STICKLLM_FIRSTBOOT_STATUS") or str(RUN_DIR / "firstboot.json"))) or {}

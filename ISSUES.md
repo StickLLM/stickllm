@@ -17,6 +17,26 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-184 — Stand up the update host: DNS, hosting, signed manifest publishing, production key (UPH1)
+
+| | |
+|---|---|
+| **ID** | ISS-184 (short id **UPH1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | Infrastructure / release process (outside the v0.8.16 bake) |
+| **Status** | Open — **follow-up task, NOT part of the v0.8.16 bake.** Agreed host `https://updates.stickllm.com/v1/stable/manifest.json` (D4); it does **not exist** today (no DNS, no server). Until it does, About > Updates says "No update server is available yet." (ISS-183). |
+| **Owner** | Nink (domain, hosting account, offline signing key); agent can prepare files and test scripts with the public key only. |
+| **Checklist** | See below. |
+
+- [ ] **Domain and DNS**: confirm Nink controls `stickllm.com`; create the `updates` record (CNAME to the host below). **As of 2026-12-04 there is no DNS record and no server.**
+- [ ] **Hosting**: e.g. Cloudflare R2 bucket with custom domain `updates.stickllm.com`, or Cloudflare Pages. Static files only; HTTPS only; HTTP Range requests must work (the updater resumes downloads).
+- [ ] **Layout**: `/v1/stable/manifest.json` (short cache TTL) and `/v1/stable/StickLLM-os-<version>.tar` (immutable names, never overwritten, long cache).
+- [ ] **Production key (Nink)**: generate offline, public half swapped into `update-pubkey.json`, rebake (plan 9.2). Private key never leaves Nink's offline storage.
+- [ ] **Publishing procedure**: build the bundle with `scripts/make-update-bundle.py` (sign offline), upload the tar first, verify its SHA-256 from the host, upload `manifest.json` last. Keep the previous manifest copy for rollback of the publication itself.
+- [ ] **End-to-end test on a lab stick** with the production key: check finds the update, staged download resumes after a network drop, install, trial boot, commit; a lab-signed manifest is rejected; a bad-signature manifest says "could not be trusted"; with the host switched off the screen says "No update server is available yet."
+- [ ] **Privacy**: no per-device logging beyond standard edge request logs; the request carries only `User-Agent: StickLLM/<version>` and `Accept`.
+- [ ] **Docs**: update plan 9.2 / FLASH / RESTORE with the live status; change `host_status` in `update-config.json` from "planned, not live".
+
 ### ISS-183 — Check-for-updates: signed manifest, staged download, inactive-slot install, trial boot, commit or rollback (UPD1)
 
 | | |
@@ -26,6 +46,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Mode** | A/B image only (inert on the hybrid ISO); kiosk Settings > About |
 | **Status** | In tree → bake v0.8.16 (offline-tested; not run on a stick yet) |
 | **Fix (in tree)** | `stickllm_updater.py` + pure-Python Ed25519 (`stickllm_ed25519.py`, RFC 8032 vectors pass) + `stickllm-updater` + `stickllm-updater@.service` + gateway `POST /api/update/check|install` (kiosk UI only: AB layout, loopback, not via StickLink, `X-StickLLM-Client: ui`) + About "Updates" block. Manifest `{payload, sig}` signed over canonical JSON; https only; user-initiated check sending only `User-Agent` and `Accept`; Range-resume staging verified by size and SHA-256; install refuses unless `grubenv slot` equals the booted slot, mkfs the **inactive** slot only, safe tar extract, SLOT-MANIFEST check, ro remount and a read-back hash, then `begin_trial`. Status states: idle, available, downloading, verifying, staged, installing (added to the plan's seven), trial, failed. `scripts/make-update-bundle.py` builds the signed tar + manifest. |
+| **No server yet (Nink, 2026-12-04)** | **Update host is PLANNED, NOT LIVE (Nink, 2026-12-04).** `updates.stickllm.com` has no DNS and no server. The updater handles that honestly: unreachable host, DNS failure, timeout, HTTP error or a non-manifest answer all end in state `idle` with `server_available: false` and the message "No update server is available yet." (not an error, no red state); one attempt per click (10 s timeout), a 60 s cooldown reuses the last answer so repeated clicks make no network calls; `stickllm-updater check` exits 0. Nothing in the boot, grow, free-space or Agent Zero load path references the updater (`stickllm-os-commit` only runs the local `commit`). The manifest address is one value: env `STICKLLM_UPDATE_URL`, else the one-line file `stickllm/update-url` on Data, else `update-config.json` (baked default, marked planned), so the host can change without a rebuild. Bad signature stays a separate message ("could not be trusted"). |
 | **D4 resolved (Nink, 2026-12-04)** | Host `https://updates.stickllm.com/v1/stable/manifest.json`; Nink holds the offline Ed25519 signing key (no agent generates or stores the private key). **Still open:** the production public key must be generated by Nink and swapped into `update-pubkey.json`, then a rebake. Until then the tree and the lab bake carry only the **lab key** `lab-2026-12`: such a stick accepts lab-signed manifests and rejects production-signed ones, so the lab build is **not publishable** as the public v0.8.16. Steps and the lab-key trust statement: plan section 9.2. No update host content exists yet; publish nothing there before the swap. |
 
 ### ISS-182 — Finding: the `ui/` twin lacked the ISS-179 context toast; twins had diverged (UI1)

@@ -134,8 +134,8 @@ def test_check_failure_modes_never_leave_available(tmp_path):
     def boom(req, timeout=0):
         raise urllib.error.URLError("offline")
 
-    st = U.check("0.8.16", PUB, "https://u.test/m", boom, tmp_path / "s.json")
-    assert st["state"] == "failed" and "reach" in st["message"]
+    st = U.check("0.8.16", PUB, "https://u.test/m", boom, tmp_path / "s.json", cooldown=0)
+    assert st["state"] == "idle" and st["message"] == U.NO_SERVER_MESSAGE and st["server_available"] is False
     cur = U.sign_manifest(payload(version="0.8.16"), SEED)
     st = U.check("0.8.16", PUB, "https://u.test/m", opener_for({"https://u.test/m": json.dumps(cur).encode()}), tmp_path / "s.json")
     assert st["state"] == "idle"
@@ -352,3 +352,115 @@ def test_status_state_names_are_the_documented_ones():
     assert set(U.STATES) >= {"idle", "available", "downloading", "verifying", "staged", "trial", "failed"}
     with pytest.raises(ValueError):
         U.write_status({"state": "bogus"}, Path("/nonexistent/x.json"))
+
+
+# ---- host not live yet (updates.stickllm.com has no DNS or server) -----------------------------
+
+import socket  # noqa: E402
+
+
+def _raises(exc):
+    calls = []
+
+    def op(req, timeout=0):
+        calls.append(timeout)
+        raise exc
+
+    op.calls = calls
+    return op
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        urllib.error.URLError(socket.gaierror(-2, "Name or service not known")),
+        urllib.error.URLError(ConnectionRefusedError(111, "refused")),
+        urllib.error.HTTPError("https://u.test/m", 404, "Not Found", {}, None),
+        urllib.error.HTTPError("https://u.test/m", 503, "Unavailable", {}, None),
+        socket.timeout("timed out"),
+        TimeoutError("timed out"),
+        ConnectionResetError(104, "reset"),
+    ],
+)
+def test_unreachable_or_missing_manifest_says_no_server_yet(tmp_path, exc):
+    op = _raises(exc)
+    st = U.check("0.8.16", PUB, None, op, tmp_path / "s.json", cooldown=0)
+    assert st["state"] == "idle"
+    assert st["message"] == "No update server is available yet."
+    assert st["server_available"] is False
+    assert not st.get("manifest") and st["state"] != "failed"
+    assert len(op.calls) == 1 and op.calls[0] <= 10
+
+
+def test_non_manifest_answer_is_also_no_server_but_bad_signature_is_not(tmp_path):
+    page = opener_for({"https://u.test/m": b"<html>parked domain</html>"})
+    st = U.check("0.8.16", PUB, "https://u.test/m", page, tmp_path / "s.json", cooldown=0)
+    assert st["message"] == U.NO_SERVER_MESSAGE
+    bad = U.sign_manifest(payload(), bytes(32))
+    st = U.check("0.8.16", PUB, "https://u.test/m", opener_for({"https://u.test/m": json.dumps(bad).encode()}), tmp_path / "s.json", cooldown=0)
+    assert st["state"] == "failed" and "trusted" in st["message"]
+
+
+def test_no_retry_storm_cooldown_makes_one_request(tmp_path):
+    op = _raises(urllib.error.URLError(socket.gaierror(-2, "no dns")))
+    status = tmp_path / "s.json"
+    t0 = U.time.time()
+    first = U.check("0.8.16", PUB, "https://u.test/m", op, status, now=t0, cooldown=60)
+    again = [U.check("0.8.16", PUB, "https://u.test/m", op, status, now=t0 + i, cooldown=60) for i in range(1, 20)]
+    assert len(op.calls) == 1
+    assert all(a["message"] == U.NO_SERVER_MESSAGE for a in again) and first["server_available"] is False
+    U.check("0.8.16", PUB, "https://u.test/m", op, status, now=U.time.time() + 61, cooldown=60)
+    assert len(op.calls) == 2
+
+
+def test_manifest_url_is_one_config_value_with_documented_default(tmp_path, monkeypatch):
+    cfg = tmp_path / "update-config.json"
+    override = tmp_path / "update-url"
+    monkeypatch.setattr(U, "UPDATE_CONFIG_PATH", cfg)
+    monkeypatch.setattr(U, "URL_OVERRIDE_PATH", override)
+    monkeypatch.delenv("STICKLLM_UPDATE_URL", raising=False)
+    assert U.manifest_url() == U.DEFAULT_MANIFEST_URL == "https://updates.stickllm.com/v1/{channel}/manifest.json"
+    cfg.write_text(json.dumps({"manifest_url": "https://cfg.test/{channel}.json"}))
+    assert U.manifest_url() == "https://cfg.test/{channel}.json"
+    override.write_text("# lab host\nhttps://lab.test/{channel}/manifest.json\n")
+    assert U.manifest_url() == "https://lab.test/{channel}/manifest.json"
+    monkeypatch.setenv("STICKLLM_UPDATE_URL", "https://env.test/m.json")
+    assert U.manifest_url() == "https://env.test/m.json"
+    assert U.valid_manifest_url("https://x.test/m") and U.valid_manifest_url("http://127.0.0.1:8000/m")
+    assert not U.valid_manifest_url("http://evil.test/m") and not U.valid_manifest_url("file:///etc/passwd")
+
+
+def test_baked_default_config_matches_code_and_says_planned():
+    doc = json.loads((ROOT / "overlay" / "usr" / "local" / "share" / "stickllm" / "update-config.json").read_text())
+    assert doc["manifest_url"] == U.DEFAULT_MANIFEST_URL
+    assert "planned" in doc["host_status"] and "not live" in doc["host_status"]
+
+
+def test_no_server_never_touches_boot_or_grow_path():
+    root = ROOT / "overlay"
+    for rel in (
+        "etc/systemd/system/stickllm-firstboot.service",
+        "usr/local/lib/stickllm_firstboot.py",
+        "usr/local/bin/stickllm-firstboot",
+        "usr/local/bin/stickllm-agent",
+    ):
+        text = (root / rel).read_text()
+        assert "stickllm_updater" not in text and "stickllm-updater" not in text and "updates.stickllm.com" not in text, rel
+    commit = (root / "etc/systemd/system/stickllm-os-commit.service").read_text()
+    assert "stickllm-updater commit" in commit and "check" not in commit.split("ExecStart=", 1)[1].splitlines()[0]
+    # the only network caller is a user click: the gateway starts stickllm-updater@check on POST
+    assert U.main(["x", "bogus"]) == 2
+
+
+def test_cli_check_exits_zero_when_no_server(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(U, "STATUS_PATH", tmp_path / "update.json")
+    monkeypatch.setattr(U, "load_pubkey", lambda path=None: PUB)
+    monkeypatch.setattr(U, "installed_version", lambda path=None: "0.8.16")
+    monkeypatch.setenv("STICKLLM_UPDATE_URL", "https://u.test/m")
+
+    def boom(req, timeout=0):
+        raise urllib.error.URLError(socket.gaierror(-2, "no dns"))
+
+    monkeypatch.setattr(U.urllib.request, "urlopen", boom)
+    assert U.main(["x", "check"]) == 0
+    assert "No update server is available yet." in capsys.readouterr().out
