@@ -7776,7 +7776,9 @@ function sticklinkTrialApplyCodeSent(j) {
   trialUi.resendAt = Number(j.resend_at) || (trialNow() + (Number(j.resend_after) || 30));
   trialUi.lockedUntil = 0;
   const otp = $("#pairTrialOtp"); if (otp) otp.value = "";
-  trialSetText("pairTrialMsg", j.resent ? "A new code is on its way. Earlier codes no longer work." : "");
+  trialSetText("pairTrialMsg", j.resent
+    ? "A new code is on its way. Earlier codes no longer work. Check your Junk or Spam folder if you don't see it within a minute (sender: no-reply@mail.stickllm.com)."
+    : "");
   showSticklinkTrialStage("code");
   showPairQrPlaceholder("expired", "Check your email", "Enter the 6-digit code below");
 }

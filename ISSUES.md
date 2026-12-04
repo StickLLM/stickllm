@@ -16,6 +16,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-164 — Trial code email lands in Junk: tell the user where to look and who sends it
+
+| | |
+|---|---|
+| **ID** | ISS-164 (short id **TR4**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Kiosk free-trial code-entry screen and resend state (`ui/index.html`, `ui/app.js`, identical overlay copies) |
+| **Severity** | Usability (the verification email from `no-reply@mail.stickllm.com` went to Junk on the first real activation, hotmail.com, so the user could not tell why no code arrived) |
+| **Status** | In tree + lab stick -> bake (next version after v0.8.13). Hotfixed on the second lab stick `10.0.0.165` only (UI files copied; backup `/var/tmp/junkhint-backup-20261203-233946/`). Not in any ISO. |
+| **Fix** | The code-entry screen shows "Check your Junk or Spam folder if you don't see it within a minute. The email comes from no-reply@mail.stickllm.com." The resend confirmation repeats both. |
+| **Tests** | `tests/sticklink_enroll_ui.test.js` (hint and sender on the code screen, resend text; overlay copies byte-identical). |
+
 ### ISS-163 — Wi-Fi credentials live only in the vault (RAM-only until a vault exists; prompt when unlocked with none)
 
 | | |

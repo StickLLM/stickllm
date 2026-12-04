@@ -16,6 +16,12 @@ for (const id of ["pairTrialPanel", "pairTrialEmail", "pairTrialStart", "pairTri
   assert(html.includes('id="' + id + '"'), "index.html has #" + id);
 }
 assert(/autocomplete="one-time-code"/.test(html), "OTP input uses one-time-code autofill");
+{
+  const codeStage = html.slice(html.indexOf('id="pairTrialCodeStage"'), html.indexOf('id="pairTrialReplaceStage"'));
+  assert(/id="pairTrialJunkHint"/.test(codeStage), "code-entry screen has the junk-folder hint");
+  assert(/Check your Junk or Spam folder if you don't see it within a minute/.test(codeStage), "junk hint wording");
+  assert(codeStage.includes("no-reply@mail.stickllm.com"), "code-entry screen names the sender");
+}
 assert(!/serial/i.test(appSrc.slice(appSrc.indexOf("function sticklinkNoIdentity("), appSrc.indexOf("function paintSticklinkQrPeerDead("))), "no serial wording left in the enrollment UI");
 
 const els = {};
@@ -174,6 +180,7 @@ const shown = (id) => !els["#" + id].hidden;
   assert.strictEqual(fetches.at(-1).url, "/api/pair/sticklink-trial/resend");
   assert.deepStrictEqual(body(), { email: "Pat@Example.com" });
   assert(/Earlier codes no longer work/.test(text("pairTrialMsg")));
+  assert(/Junk or Spam folder/.test(text("pairTrialMsg")) && /no-reply@mail\.stickllm\.com/.test(text("pairTrialMsg")), "resend state repeats the junk hint and sender");
 
   // Expired code: verify blocked until a new one is requested.
   els["#pairTrialOtp"].value = "333333";
