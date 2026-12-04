@@ -62,30 +62,19 @@ test -x /usr/local/bin/stickllm-sticklink-stop
 test -x /usr/local/bin/stickllm-pair-force
 test -x /usr/local/bin/stickllm-methodc-peer
 
-# Public join host on StickLink signalling (CF static /browser/* only; no A0 proxy).
-# Preserve overlay methodc-peer.env (keepalive / transport / expiry); only ensure base URL.
+# StickLink service address is chosen at runtime by stickllm_sticklink_endpoint.py (env, then
+# /etc/stickllm/sticklink-endpoint or /mnt/stickllm-data/sticklink-endpoint, else production),
+# so nothing here pins SL_WS / SL_JOIN_PUBLIC_BASE.
 mkdir -p /etc/stickllm
 if [[ -f /etc/stickllm/methodc-peer.env ]]; then
-  if ! grep -q '^SL_JOIN_PUBLIC_BASE=' /etc/stickllm/methodc-peer.env; then
-    printf '\nSL_JOIN_PUBLIC_BASE=https://link.stickllm.com\n' >>/etc/stickllm/methodc-peer.env
-  fi
   # Strip BOM/CRLF so systemd EnvironmentFile accepts the file.
   tr -d '\r' </etc/stickllm/methodc-peer.env | sed '1s/^\xEF\xBB\xBF//' >/etc/stickllm/methodc-peer.env.nobom
   mv /etc/stickllm/methodc-peer.env.nobom /etc/stickllm/methodc-peer.env
 else
-  cat >/etc/stickllm/methodc-peer.env <<'EOF'
-# Milestone A: public HTTPS join host (Worker static assets). Not the lab PC.
-SL_JOIN_PUBLIC_BASE=https://link.stickllm.com
-EOF
+  : >/etc/stickllm/methodc-peer.env
 fi
 chmod 644 /etc/stickllm/methodc-peer.env
-# Ensure unit drop-in stays aligned after upgrades.
-mkdir -p /etc/systemd/system/stickllm-methodc-peer.service.d
-cat >/etc/systemd/system/stickllm-methodc-peer.service.d/join.conf <<'EOF'
-[Service]
-Environment=SL_JOIN_PUBLIC_BASE=https://link.stickllm.com
-EOF
-chmod 644 /etc/systemd/system/stickllm-methodc-peer.service.d/join.conf
+rm -rf /etc/systemd/system/stickllm-methodc-peer.service.d
 # Keep unit ExecStart on venv python (Debian venv is a symlink; argv0 selects site-packages).
 if ! grep -q 'methodc-venv/bin/python' /etc/systemd/system/stickllm-methodc-peer.service; then
   sed -i 's|^ExecStart=.*|ExecStart=/opt/stickllm/methodc-venv/bin/python /usr/local/bin/stickllm-methodc-peer|' \
