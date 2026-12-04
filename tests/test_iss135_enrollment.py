@@ -93,7 +93,7 @@ def ident(tmp_path, monkeypatch, sim):
     root = tmp_path / "sticklink"
     monkeypatch.setattr(mod, "ROOT", root)
     monkeypatch.setattr(mod, "STATUS_PATH", tmp_path / "run" / "sticklink-enroll.json")
-    monkeypatch.setattr(mod, "ENROLL_URL", sim.url)
+    monkeypatch.setenv("STICKLINK_ENROLL_URL", sim.url)
     sleeps: list[float] = []
     monkeypatch.setattr(mod, "time", types.SimpleNamespace(time=__import__("time").time, sleep=sleeps.append))
     monkeypatch.delenv("STICKLINK_ENROLL_CODE", raising=False)

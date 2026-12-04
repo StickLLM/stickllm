@@ -572,8 +572,33 @@
       <small>StickLink — phone (cellular OK)</small>
       <div id="pairQr" class="pairQr" role="img" aria-label="Scan with phone to open Agent Zero over StickLink"></div>
       <p class="muted small" id="pairQrHint">Waiting for StickLink join…</p>
+      <p class="pairTrialBanner small" id="pairTrialBanner" role="status" hidden></p>
+      <button type="button" class="btn sm" id="pairTrialReset" hidden>Start over on this stick</button>
+      <div class="pairTrialPanel" id="pairTrialPanel" hidden>
+        <div class="pairTrialStage" id="pairTrialEmailStage">
+          <label class="small" for="pairTrialEmail">Email address for your free 30-day trial</label>
+          <input id="pairTrialEmail" class="pairTrialInput" type="email" inputmode="email" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="254" placeholder="you@example.com" aria-label="Email address for the free trial">
+          <button type="button" class="btn sm" id="pairTrialStart">Email me a code</button>
+          <p class="muted small">We email a 6-digit code to confirm it is you. This stick keeps only a masked hint of your address.</p>
+        </div>
+        <div class="pairTrialStage" id="pairTrialCodeStage" hidden>
+          <p class="small" id="pairTrialSentTo" role="status"></p>
+          <label class="small" for="pairTrialOtp">6-digit code</label>
+          <input id="pairTrialOtp" class="mono pairTrialInput pairTrialOtp" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" autocorrect="off" spellcheck="false" maxlength="7" placeholder="123456" aria-label="6-digit email code">
+          <button type="button" class="btn sm" id="pairTrialVerify">Verify code</button>
+          <button type="button" class="btn sm ghost" id="pairTrialResend">Send a new code</button>
+          <button type="button" class="btn sm ghost" id="pairTrialChange">Use a different email</button>
+        </div>
+        <div class="pairTrialStage" id="pairTrialReplaceStage" hidden>
+          <p class="small" id="pairTrialReplaceText"></p>
+          <p class="muted small" id="pairTrialReplaceTimer" role="status"></p>
+          <button type="button" class="btn sm danger" id="pairTrialReplace">Move trial to this stick</button>
+          <button type="button" class="btn sm ghost" id="pairTrialReplaceCancel">Cancel</button>
+        </div>
+        <p class="muted small" id="pairTrialMsg" role="status"></p>
+        <p class="muted small" id="pairTrialService" hidden></p>
+      </div>
       <form class="pairEnrollForm" id="pairEnrollForm" hidden autocomplete="off">
-        <button type="button" class="btn sm" id="pairTrialStart">Start free 30-day trial</button>
         <p class="muted small" id="pairTrialOr">or enter an enrollment code</p>
         <label class="small" for="pairEnrollCode">Enrollment code</label>
         <input id="pairEnrollCode" class="mono pairEnrollInput" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="24" placeholder="XXXXX-XXXXX-XXXXX" aria-label="StickLink enrollment code">

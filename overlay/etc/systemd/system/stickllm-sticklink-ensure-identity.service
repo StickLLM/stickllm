@@ -2,13 +2,15 @@
 Description=StickLLM StickLink per-stick enrollment (owner code -> device identity)
 Documentation=file:///usr/local/share/stickllm/docs/sticklink/METHODC-STANDALONE-MIGRATION.md
 DefaultDependencies=no
-After=network-online.target
+After=network-online.target stickllm-usb.service
 Wants=network-online.target
 Before=stickllm-methodc-peer.service
 # Never give up on network errors: the Wi-Fi-only lab PC joins Wi-Fi in the Setup Wizard well
 # after boot, so a finite burst (ISS-137) left the stick without an identity (ISS-149).
 # EN1 (ISS-135): no shared token. Without an owner code the script exits 0 and waits;
-# the gateway restarts this unit when the owner enters a code.
+# the gateway restarts this unit when the owner enters a code. ISS-162: a pre-committed email-trial
+# request is replayed here after a crash/reboot (identity + pending files live on STICKLLM-DATA, so the
+# unit starts after stickllm-usb.service; it also waits for the mount itself).
 StartLimitIntervalSec=0
 
 [Service]

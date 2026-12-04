@@ -1,51 +1,81 @@
 #!/opt/stickllm/methodc-venv/bin/python
-"""First-boot StickLink identity: per-stick owner-approved enrollment (ISS-135 / EN1).
+"""StickLink identity: owner-approved enrollment (ISS-135 / EN1) and the verified-email 30-day trial (ISS-162).
 
-The stick holds no shared secret. The owner hands it a single-use code (typed on the
-kiosk, or staged as /var/lib/sticklink/enroll-code, or STICKLINK_ENROLL_CODE for a lab
-hotfix). The stick generates its own Ed25519 key, persists the seed *before* the first
-request, and redeems the code with `POST /v1/enroll {v:1, code, ak}` (no Authorization
-header). A lost reply is retried with the same seed (the service replays for 15 min).
+The stick holds no shared secret. It generates its own Ed25519 key, persists the seed *before*
+the first request, and registers it one of two ways:
 
-Writes /var/lib/sticklink/{device-auth-seed,device-auth-pub,device.ids.json}.
-Publishes state to /run/stickllm/sticklink-enroll.json (never the code or the seed):
-needs_enrollment | enrolling | enrolled | bad_code | code_expired | code_used |
-rate_limited | unreachable | enroll_unavailable | error.
+* Enrollment code (`POST /v1/enroll {v:1, code, ak}`): single-use code typed on the kiosk, staged
+  as /var/lib/sticklink/enroll-code, or STICKLINK_ENROLL_CODE for a lab hotfix.
+* Free 30-day trial, verified by email (`/v1/trial/start`, `/verify`, `/replace`, `/replay`, every
+  request signed with the stick's own key). The kiosk collects the address and the 6-digit code and
+  hands them to the `--trial-*` subcommands below on stdin; the address and the code are never
+  written to disk, argv, logs or the status file (only a masked hint such as `p***@example.com`).
 
-Exit codes: 0 = nothing more to do now (enrolled, waiting for a code, or the code was
-refused and discarded); 1 = transient (network, 429, 503, 404): systemd retries after
-RestartSec. Never prints the code or the seed.
+Writes /var/lib/sticklink/{device-auth-seed,device-auth-pub,device.ids.json,trial.json} (mirrored to
+the USB data partition). Publishes state to /run/stickllm/sticklink-enroll.json (never the code, the
+address, the seed or a token).
+
+Trial crash safety: before the first verify/replace request the stick writes `pending-trial.json`
+(mode, idempotency key, challenge id, public key, email hint) next to `device-auth-seed.pending`, both
+also on the data partition. If the reply is lost (timeout, power loss) the next run asks the service
+`/v1/trial/replay` with the same key and finishes the activation.
+
+Service address: production unless configured (see stickllm_sticklink_endpoint.py).
+
+Subcommands (stdin JSON in, one JSON line out, exit 0): --trial-start {"email"}, --trial-resend
+{"email"}, --trial-verify {"code"}, --trial-replace {}, --trial-cancel {}.
+Boot/unit mode (no arguments): exit 0 = nothing more to do now; 1 = transient, systemd retries.
 """
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
+import secrets
 import sys
 import time
 import urllib.error
 import urllib.request
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+
+for _p in ("/usr/local/lib", str(Path(__file__).resolve().parent.parent / "lib")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+import stickllm_sticklink_endpoint as endpoint  # noqa: E402
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows (offline tests only)
+    fcntl = None
 
 ROOT = Path(os.environ.get("STICKLINK_ROOT", "/var/lib/sticklink"))
 STATUS_PATH = Path(os.environ.get("STICKLINK_ENROLL_STATUS", "/run/stickllm/sticklink-enroll.json"))
-ENROLL_URL = os.environ.get("STICKLINK_ENROLL_URL", "https://link.stickllm.com/v1/enroll").strip()
+CHALLENGE_PATH = Path(os.environ.get("STICKLINK_TRIAL_CHALLENGE", "/run/stickllm/sticklink-trial-challenge.json"))
+RECOVERY_PATH = Path(os.environ.get("STICKLINK_TRIAL_RECOVERY", "/run/stickllm/sticklink-trial-recovery.json"))
 CODE_FILE_NAME = "enroll-code"
 PENDING_SEED_NAME = "device-auth-seed.pending"
-
-_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-TRIAL_URL = os.environ.get("STICKLINK_TRIAL_URL", "https://link.stickllm.com/v1/trial/activate").strip()
-TRIAL_REQUEST_NAME = "trial-request"
+PENDING_TRIAL_NAME = "pending-trial.json"
 TRIAL_INFO_NAME = "trial.json"
 TRIAL_EXPIRED_FLAG = Path(os.environ.get("STICKLINK_TRIAL_FLAG", "/run/stickllm/sticklink-trial.json"))
+HTTP_TIMEOUT = float(os.environ.get("STICKLINK_HTTP_TIMEOUT", "8"))
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 FINAL_STATES = (
     "bad_code", "code_expired", "code_used",
-    "no_usb_serial", "trial_serial_in_use", "trial_expired", "trial_blocked",
+    "trial_expired", "trial_blocked", "trial_support", "trial_key_replaced",
 )
 # systemd restarts after RestartSec (15 s, ISS-149). Longer waits are served in-process.
 RATE_LIMIT_SLEEP_CAP = 300
 UNAVAILABLE_SLEEP = 45
+CLOCK_SKEW_SLACK = 120
+
+DOMAIN_START = "sl1/trial-start/v1"
+DOMAIN_VERIFY = "sl1/trial-verify/v1"
+DOMAIN_REPLACE = "sl1/trial-replace/v1"
+DOMAIN_REPLAY = "sl1/trial-replay/v1"
 
 
 def normalize_code(raw: str) -> str | None:
@@ -66,12 +96,14 @@ def _unb64u(s: str) -> bytes:
 
 
 def _log(msg: str) -> None:
-    print(f"sticklink-ensure-identity: {msg}", flush=True)
+    print(f"sticklink-ensure-identity: {msg}", file=sys.stderr, flush=True)
 
 
 def write_status(state: str, **extra) -> None:
     doc = {"state": state, "at": int(time.time())}
     doc.update({k: v for k, v in extra.items() if v is not None})
+    if not endpoint.is_production():
+        doc["service"] = endpoint.host_label()
     try:
         STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = STATUS_PATH.with_name(STATUS_PATH.name + ".tmp")
@@ -123,6 +155,18 @@ def _discard_pending_seed() -> None:
         (ROOT / PENDING_SEED_NAME).unlink(missing_ok=True)
     except OSError:
         pass
+    _persist_unlink(PENDING_SEED_NAME)
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 def _load_or_create_pending_seed() -> bytes:
@@ -137,13 +181,7 @@ def _load_or_create_pending_seed() -> bytes:
     except (OSError, ValueError):
         pass
     seed = Ed25519PrivateKey.generate().private_bytes_raw()
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(_b64u(seed) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    _write_private(path, (_b64u(seed) + "\n").encode())
     return seed
 
 
@@ -153,12 +191,25 @@ def _public_key(seed: bytes) -> str:
     return _b64u(Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes_raw())
 
 
+def _sign(seed: bytes, domain: str, signed: str) -> str:
+    """Ed25519 over utf8(domain) || 0x00 || utf8(signed string); the domain is not part of the string."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    sk = Ed25519PrivateKey.from_private_bytes(seed)
+    return _b64u(sk.sign(domain.encode() + b"\x00" + signed.encode()))
+
+
+def _enroll_url() -> str:
+    legacy = os.environ.get("STICKLINK_ENROLL_URL", "").strip()
+    return legacy or endpoint.api_url("/v1/enroll")
+
+
 def post_enroll(code: str, ak: str) -> tuple[int, dict | None, dict]:
     """POST /v1/enroll. Returns (http status, parsed JSON or None, headers). status 0 = no response."""
-    return _post_json(ENROLL_URL, {"v": 1, "code": code, "ak": ak})
+    return _post_json(_enroll_url(), {"v": 1, "code": code, "ak": ak}, timeout=30)
 
 
-def _post_json(url: str, obj: dict) -> tuple[int, dict | None, dict]:
+def _post_json(url: str, obj: dict, timeout: float | None = None) -> tuple[int, dict | None, dict]:
     body = json.dumps(obj).encode()
     req = urllib.request.Request(
         url,
@@ -171,7 +222,7 @@ def _post_json(url: str, obj: dict) -> tuple[int, dict | None, dict]:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout or HTTP_TIMEOUT) as resp:
             status, raw, headers = resp.status, resp.read(65536), dict(resp.headers)
     except urllib.error.HTTPError as e:
         status, raw, headers = e.code, e.read(65536), dict(e.headers or {})
@@ -224,6 +275,7 @@ def _promote_identity(seed: bytes, ak: str, doc: dict) -> bool:
 PERSIST_ROOT = Path(os.environ.get("STICKLINK_PERSIST_ROOT", "/mnt/stickllm-data/sticklink-identity"))
 PERSIST_WAIT_SEC = float(os.environ.get("STICKLINK_PERSIST_WAIT_SEC", "20"))
 _PERSIST_BASE_FILES = ("device-auth-seed", "device-auth-pub", "device.ids.json", TRIAL_INFO_NAME)
+_PERSIST_PENDING_FILES = (PENDING_SEED_NAME, PENDING_TRIAL_NAME)
 _monotonic = time.monotonic
 
 
@@ -241,6 +293,10 @@ def _persist_ready(wait: float = 0.0) -> bool:
         if _monotonic() >= deadline:
             return False
         time.sleep(1)
+
+
+def _persist_wait() -> float:
+    return PERSIST_WAIT_SEC if Path("/dev/disk/by-label/STICKLLM-DATA").exists() else 0.0
 
 
 def _identity_names(root: Path) -> list[str]:
@@ -272,11 +328,19 @@ def _copy_secure(src: Path, dst: Path, mode: int) -> None:
     os.replace(tmp, dst)
 
 
+def _persist_unlink(name: str) -> None:
+    try:
+        (PERSIST_ROOT / name).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def persist_mirror_identity() -> None:
     """Copy the provisioned StickLink identity (and trial info) to the USB data partition (0700/0600).
 
     The live root is RAM-backed, so without this the identity — and a trial bound to it — dies at reboot.
-    Best effort: a missing or read-only partition never blocks enrollment.
+    Best effort: a missing or read-only partition never blocks enrollment. Pending-trial files are
+    dropped from the mirror here because a provisioned stick has nothing left to replay.
     """
     if not _already_provisioned() or not _persist_ready():
         return
@@ -299,8 +363,7 @@ def persist_restore_identity() -> bool:
     if _already_provisioned():
         return False
     # Only wait for the mount when the data partition exists (it is mounted a little after this unit starts).
-    has_partition = Path("/dev/disk/by-label/STICKLLM-DATA").exists()
-    if not _persist_ready(PERSIST_WAIT_SEC if has_partition else 0.0):
+    if not _persist_ready(_persist_wait()):
         return False
     try:
         if not (PERSIST_ROOT / "device-auth-seed").is_file() or not (PERSIST_ROOT / "device.ids.json").is_file():
@@ -320,170 +383,623 @@ def persist_restore_identity() -> bool:
     return True
 
 
-def _normalize_serial(raw: object) -> str | None:
-    if "/usr/local/lib" not in sys.path:
-        sys.path.insert(0, "/usr/local/lib")
+def _mirror_pending() -> None:
+    """Best-effort copy of the pending seed and pending-trial record to the data partition."""
+    if not _persist_ready():
+        return
     try:
-        from stickllm_boot_serial import normalize_serial
-    except ImportError:
+        PERSIST_ROOT.mkdir(parents=True, exist_ok=True)
+        os.chmod(PERSIST_ROOT, 0o700)
+        for name in _PERSIST_PENDING_FILES:
+            if (ROOT / name).is_file():
+                _copy_secure(ROOT / name, PERSIST_ROOT / name, 0o600)
+        getattr(os, "sync", lambda: None)()
+    except OSError as e:
+        _log(f"pending-trial mirror to USB data partition failed (keeping RAM copy): {e}")
+
+
+def _restore_pending() -> None:
+    """After a reboot: pull the pending seed and record back so the lost reply can be replayed."""
+    if (ROOT / PENDING_TRIAL_NAME).is_file():
+        return
+    if not _persist_ready(_persist_wait()):
+        return
+    try:
+        if not ((PERSIST_ROOT / PENDING_SEED_NAME).is_file() and (PERSIST_ROOT / PENDING_TRIAL_NAME).is_file()):
+            return
+        for name in _PERSIST_PENDING_FILES:
+            _copy_secure(PERSIST_ROOT / name, ROOT / name, 0o600)
+        _log("restored a pending trial activation from the USB data partition")
+    except OSError as e:
+        _log(f"pending-trial restore from USB data partition failed: {e}")
+
+
+# --- verified-email trial -------------------------------------------------------------------
+
+@contextlib.contextmanager
+def _locked():
+    """Serialise the boot unit and the kiosk's subcommands (both own the same pending files)."""
+    if fcntl is None:
+        yield
+        return
+    ROOT.mkdir(parents=True, exist_ok=True)
+    fd = os.open(ROOT / ".trial.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _mask_email(email: str) -> str:
+    local, _, domain = email.partition("@")
+    return f"{local[:1]}***@{domain}"
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
+
+
+def _normalize_email(raw: object) -> str | None:
+    s = str(raw or "").strip().lower()
+    if not s or len(s) > 254 or not _EMAIL_RE.match(s):
         return None
-    return normalize_serial(raw)
+    return s
 
 
-def _read_trial_request() -> dict | None:
+def _normalize_otp(raw: object) -> str | None:
+    s = re.sub(r"[\s-]+", "", str(raw or ""))
+    return s if re.fullmatch(r"[0-9]{6}", s) else None
+
+
+def _read_json(path: Path) -> dict | None:
     try:
-        doc = json.loads((ROOT / TRIAL_REQUEST_NAME).read_text(encoding="utf-8"))
+        doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return doc if isinstance(doc, dict) else None
 
 
-def _discard_trial_request() -> None:
+def _write_json_private(path: Path, doc: dict) -> None:
+    _write_private(path, (json.dumps(doc) + "\n").encode())
+
+
+def _unlink(path: Path) -> None:
     try:
-        (ROOT / TRIAL_REQUEST_NAME).unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
     except OSError:
         pass
 
 
-def trial_body(seed: bytes, serial: str, ts: int) -> dict:
-    """Signed activation body: sig covers b"sl1/trial-activate/v1\\0" + "serial\\nts\\nak" (docs/TRIAL-KIOSK.md)."""
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    sk = Ed25519PrivateKey.from_private_bytes(seed)
-    ak = _b64u(sk.public_key().public_bytes_raw())
-    msg = b"sl1/trial-activate/v1\x00" + f"{serial}\n{ts}\n{ak}".encode()
-    return {"v": 1, "serial": serial, "ak": ak, "ts": int(ts), "sig": _b64u(sk.sign(msg))}
+def _clear_session() -> None:
+    _unlink(CHALLENGE_PATH)
+    _unlink(RECOVERY_PATH)
 
 
-def post_trial(seed: bytes, serial: str, ts: int) -> tuple[int, dict | None, dict]:
-    return _post_json(TRIAL_URL, trial_body(seed, serial, ts))
+def _clear_pending_trial() -> None:
+    _unlink(ROOT / PENDING_TRIAL_NAME)
+    _persist_unlink(PENDING_TRIAL_NAME)
 
 
-def _save_trial_info(doc: dict) -> None:
-    info = {"ent_until": int(doc.get("ent_until") or 0), "trial_days": int(doc.get("trial_days") or 30)}
-    if doc.get("rebound") is True:
-        info["rebound"] = True
-    tmp = ROOT / (TRIAL_INFO_NAME + ".tmp")
-    tmp.write_text(json.dumps(info) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, ROOT / TRIAL_INFO_NAME)
+def _read_pending_trial() -> dict | None:
+    doc = _read_json(ROOT / PENDING_TRIAL_NAME)
+    if doc and doc.get("v") == 1 and doc.get("mode") in ("activate", "replace") and doc.get("idempotency_key"):
+        return doc
+    return None
+
+
+def _precommit(mode: str, challenge_id: str, ak: str, email_hint: str, idem: str | None = None) -> dict:
+    """Durably record intent (and mirror it) before the request that can change service state."""
+    doc = {
+        "v": 1,
+        "mode": mode,
+        "idempotency_key": idem or secrets.token_urlsafe(24),
+        "challenge_id": challenge_id,
+        "ak": ak,
+        "email_hint": email_hint,
+        "created_at": int(time.time()),
+    }
+    _write_json_private(ROOT / PENDING_TRIAL_NAME, doc)
+    _mirror_pending()
+    return doc
+
+
+def _server_now(headers: dict) -> int | None:
+    raw = headers.get("Date") or headers.get("date")
+    if not raw:
+        return None
     try:
-        TRIAL_EXPIRED_FLAG.unlink(missing_ok=True)
-    except OSError:
-        pass
+        return int(parsedate_to_datetime(raw).timestamp())
+    except (TypeError, ValueError):
+        return None
 
 
-def run_trial(req: dict) -> int:
-    """Kiosk "Start free 30-day trial": POST /v1/trial/activate with the stick's own key.
+def _trial_call(path: str, domain: str, seed: bytes, fields: dict, order: list[str]):
+    """Signed POST. `order` lists the fields (after `ak`, before `ts`) that form the signed string.
 
-    Idempotent: the seed is persisted before the first request and reused on every retry, the
-    serial comes from the staged request, and the service answers a repeat from the same key with
-    the original dev/home/ent_until (`replayed`). The serial is only an eligibility key; the
-    signature proves the stick holds the key being registered. Never prints serial/seed/signature.
+    Signed string: ak \\n field... \\n ts, newline separated, signed under `domain` (see _sign).
+    A clock the service rejects is re-signed once with the service's own time.
     """
-    serial = _normalize_serial(req.get("serial"))
-    if serial is None:
-        _discard_trial_request()
-        write_status("no_usb_serial")
-        _log("staged trial request has no usable serial; nothing sent")
-        return 0
+    ak = _public_key(seed)
+    url = endpoint.api_url(path)
     ts = int(time.time())
     for attempt in range(2):
-        write_status("trial_activating")
-        seed = _load_or_create_pending_seed()
-        status, doc, headers = post_trial(seed, serial, ts)
-        err = str((doc or {}).get("error") or "")
-        ak = _public_key(seed)
-
-        if status == 200 and doc and doc.get("ok") is True:
+        signed = "\n".join([ak] + [str(fields[k]) for k in order] + [str(ts)])
+        body = {"v": 1, "ak": ak, **fields, "ts": ts, "sig": _sign(seed, domain, signed)}
+        status, doc, headers = _post_json(url, body)
+        if attempt == 0 and status and status != 200:
+            err = str((doc or {}).get("error") or "")
+            now = (doc or {}).get("now")
             try:
-                _save_trial_info(doc)
-                ok = _promote_identity(seed, ak, doc)
-            except OSError:
-                ok = False
-            if not ok:
-                write_status("error")
-                _log("trial answered 200 with a bad body")
-                time.sleep(15)
-                return 1
-            _discard_trial_request()
-            persist_mirror_identity()
-            write_status("enrolled")
-            _log(
-                f"trial active dev={doc.get('dev')}"
-                + (" (replayed)" if doc.get("replayed") else "")
-                + (" (rebound to this key)" if doc.get("rebound") else "")
-            )
-            return 0
-        if status == 0:
-            write_status("unreachable")
-            _log("trial service unreachable; will retry with the same key")
-            return 1
-        if status == 400 and err == "clock_skew" and attempt == 0:
-            try:
-                ts = int(doc.get("now"))
+                now = int(now)
             except (TypeError, ValueError):
-                ts = int(time.time())
-            _log("clock skew; re-signing with server time")
-            continue
-        final = None
-        if status == 400 and (doc or {}).get("field") == "serial":
-            final = "no_usb_serial"
-        elif status == 409 and err == "serial_in_use":
-            final = "trial_serial_in_use"
-        elif status == 409 and err == "already_entitled" and _already_provisioned():
-            _discard_trial_request()
-            write_status("enrolled")
-            return 0
-        elif status in (400, 401, 403) or (status == 409 and err in ("identity_has_trial", "already_entitled", "identity_not_eligible", "rebind_limit")):
-            final = "trial_blocked"
-        elif status == 410:
-            final = "trial_expired"
-        if final:
-            _discard_trial_request()
-            if final in ("trial_serial_in_use", "trial_expired"):
+                now = _server_now(headers)
+            skewed = err in ("clock_skew", "stale_ts", "bad_ts") or (
+                status in (400, 401) and now is not None and abs(now - ts) > CLOCK_SKEW_SLACK
+            )
+            if skewed and now is not None:
+                ts = now
+                _log("clock skew; re-signing with service time")
+                continue
+        return status, doc, headers
+    return status, doc, headers
+
+
+def _fail(error: str, **extra) -> dict:
+    out = {"ok": False, "error": error}
+    out.update({k: v for k, v in extra.items() if v is not None})
+    return out
+
+
+def _err_name(doc: dict | None) -> str:
+    return str((doc or {}).get("error") or "")
+
+
+def _map_common(status: int, doc: dict | None, headers: dict) -> dict | None:
+    """Errors shared by start/verify/replace/replay. None = not a shared error."""
+    err = _err_name(doc)
+    if status == 0:
+        return _fail("unreachable")
+    if err in ("replace_cap_reached", "support_recovery") or (doc or {}).get("support_recovery") is True:
+        return _fail("replace_cap_reached", support_recovery=True)
+    if err in ("replace_cooldown", "cooldown"):
+        return _fail("replace_cooldown", retry_after=_retry_after(doc, headers))
+    if status == 429 or err == "rate_limited":
+        return _fail("rate_limited", retry_after=_retry_after(doc, headers), scope=(doc or {}).get("scope"))
+    if status == 410 and err in ("trial_expired", "expired"):
+        return _fail("trial_expired", ent_until=(doc or {}).get("ent_until"))
+    if status in (402, 403) and err in ("account_suspended", "suspended", "email_blocked", "device_disabled", "blocked"):
+        return _fail("trial_blocked", reason=err)
+    if status == 410 and err in ("key_replaced", "device_replaced"):
+        return _fail("key_replaced")
+    if status == 404 and doc is None:
+        return _fail("unavailable")
+    if status in (500, 502, 503, 504):
+        return _fail("server_error")
+    return None
+
+
+def _finish_activation(seed: bytes, doc: dict, status_word: str) -> dict:
+    """Promote the registered key to the real identity, mirror it, clear every pending file."""
+    ak = _public_key(seed)
+    try:
+        info = {"ent_until": int(doc.get("ent_until") or 0), "trial_days": int(doc.get("trial_days") or 30)}
+        if status_word == "replaced" or doc.get("replaced") is True or doc.get("rebound") is True:
+            info["replaced"] = True
+        if isinstance(doc.get("caps"), dict):
+            info["caps"] = {k: v for k, v in doc["caps"].items() if isinstance(v, (int, float))}
+        ok = _promote_identity(seed, ak, doc)
+        if ok:
+            _write_json_private(ROOT / TRIAL_INFO_NAME, info)
+            os.chmod(ROOT / TRIAL_INFO_NAME, 0o644)
+    except OSError:
+        ok = False
+    if not ok:
+        return _fail("bad_response")
+    _clear_pending_trial()
+    _clear_session()
+    _discard_pending_seed()
+    persist_mirror_identity()
+    _unlink(TRIAL_EXPIRED_FLAG)
+    write_status("enrolled")
+    _log(f"trial active dev={doc.get('dev')} ({status_word})")
+    return {
+        "ok": True,
+        "state": "enrolled",
+        "status": status_word,
+        "ent_until": info["ent_until"],
+        "replaced": bool(info.get("replaced")),
+    }
+
+
+def _final_state(error: str) -> str | None:
+    return {
+        "trial_expired": "trial_expired",
+        "trial_blocked": "trial_blocked",
+        "key_replaced": "trial_key_replaced",
+        "replace_cap_reached": "trial_support",
+    }.get(error)
+
+
+def _resolve_pending(seed: bytes, pending: dict) -> dict:
+    """Ask the service whether a pre-committed request landed (`/v1/trial/replay`) and finish or clear."""
+    status, doc, headers = _trial_call(
+        "/v1/trial/replay", DOMAIN_REPLAY, seed,
+        {"idempotency_key": pending["idempotency_key"]}, ["idempotency_key"],
+    )
+    if status == 200 and doc and doc.get("committed") is True:
+        word = str(doc.get("status") or ("replaced" if pending.get("mode") == "replace" else "activated"))
+        if doc.get("ak") not in (None, _public_key(seed)):
+            _clear_pending_trial()
+            return _fail("bad_response")
+        return _finish_activation(seed, doc, word)
+    if status == 200 and doc and doc.get("committed") is False:
+        _clear_pending_trial()
+        return {"ok": True, "state": "not_committed"}
+    mapped = _map_common(status, doc, headers)
+    if mapped is None:
+        err = _err_name(doc)
+        if status in (400, 401, 403, 404, 409, 410):
+            _clear_pending_trial()
+            return _fail("trial_blocked" if status != 410 else (err or "trial_blocked"), reason=err or None)
+        return _fail("server_error")
+    if mapped["error"] in ("unreachable", "server_error", "unavailable", "rate_limited"):
+        return mapped
+    _clear_pending_trial()
+    return mapped
+
+
+def _publish_failure(res: dict) -> None:
+    """Status file entry for a terminal service answer (survives a kiosk reload)."""
+    state = _final_state(res.get("error", ""))
+    if state:
+        write_status(state, ent_until=res.get("ent_until"), reason=res.get("reason"))
+
+
+def _drop_trial_session() -> None:
+    _clear_pending_trial()
+    _clear_session()
+    _discard_pending_seed()
+
+
+def trial_start(email_raw: object, resend: bool = False) -> dict:
+    email = _normalize_email(email_raw)
+    if email is None:
+        return _fail("invalid_email")
+    with _locked():
+        if _already_provisioned():
+            return _fail("already_enrolled")
+        seed = _load_or_create_pending_seed()
+        ak = _public_key(seed)
+        status, doc, headers = _trial_call("/v1/trial/start", DOMAIN_START, seed, {"email": email}, ["email"])
+        err = _err_name(doc)
+        if status == 200 and doc and doc.get("ok") is True and doc.get("challenge_id"):
+            now = int(time.time())
+            expires_in = int(doc.get("expires_in") or 600)
+            resend_after = int(doc.get("resend_after") or 30)
+            hint = str(doc.get("email_hint") or _mask_email(email))
+            ch = {
+                "challenge_id": str(doc["challenge_id"]),
+                "ak": ak,
+                "email_hint": hint,
+                "expires_at": now + expires_in,
+                "resend_at": now + resend_after,
+            }
+            _write_json_private(CHALLENGE_PATH, ch)
+            write_status("trial_code_sent", email_hint=hint, expires_at=ch["expires_at"], resend_at=ch["resend_at"])
+            return {"ok": True, "state": "code_sent", "email_hint": hint, "expires_in": expires_in,
+                    "resend_after": resend_after, "expires_at": ch["expires_at"], "resend_at": ch["resend_at"],
+                    "resent": resend, "attempts_remaining": doc.get("attempts_remaining")}
+        if status in (400, 422) and err in ("invalid_email", "bad_email", "email_invalid"):
+            return _fail("invalid_email")
+        if status in (400, 422) and err in ("email_undeliverable", "undeliverable", "email_rejected"):
+            return _fail("email_undeliverable")
+        mapped = _map_common(status, doc, headers)
+        if mapped is None:
+            if status == 409 and err == "ak_in_use":
                 _discard_pending_seed()
-            write_status(final)
-            _log(f"trial refused ({final}, http {status})")
+                return _fail("retry")
+            if status == 503 or err in ("email_delivery_failed", "email_unavailable"):
+                return _fail("email_delivery_failed")
+            return _fail("error", detail=f"http_{status}")
+        if mapped["error"] == "server_error" and err in ("email_delivery_failed", "email_unavailable"):
+            return _fail("email_delivery_failed")
+        _publish_failure(mapped)
+        if mapped["error"] in ("trial_expired", "trial_blocked"):
+            _drop_trial_session()
+        return mapped
+
+
+def _map_verify_error(status: int, doc: dict | None, headers: dict) -> dict:
+    err = _err_name(doc)
+    mapped = _map_common(status, doc, headers)
+    if mapped is not None:
+        return mapped
+    remaining = (doc or {}).get("attempts_remaining")
+    if err in ("bad_code", "wrong_code", "code_invalid", "invalid_code") or (status == 403 and not err):
+        return _fail("code_invalid", attempts_remaining=remaining)
+    if err in ("code_locked", "too_many_attempts", "attempts_exhausted", "locked"):
+        return _fail("code_locked")
+    if err in ("code_expired", "challenge_expired") or (status == 410 and err not in ("trial_expired",)):
+        return _fail("code_expired")
+    if err in ("challenge_used", "code_used", "challenge_consumed") or status == 409 and err != "ak_in_use":
+        if err == "idempotency_conflict":
+            return _fail("retry")
+        return _fail("code_expired")
+    if err == "ak_in_use":
+        return _fail("retry")
+    if err in ("replace_cap_reached", "support_recovery"):
+        return _fail("replace_cap_reached", support_recovery=True)
+    return _fail("error", detail=f"http_{status}")
+
+
+def trial_verify(code_raw: object) -> dict:
+    code = _normalize_otp(code_raw)
+    if code is None:
+        return _fail("code_invalid", local=True)
+    with _locked():
+        if _already_provisioned():
+            return _fail("already_enrolled")
+        ch = _read_json(CHALLENGE_PATH)
+        seed = _load_or_create_pending_seed()
+        ak = _public_key(seed)
+        pending = _read_pending_trial()
+        if pending:
+            res = _resolve_pending(seed, pending)
+            if res.get("ok") and res.get("state") == "enrolled":
+                return res
+            if not res.get("ok") and res["error"] in ("unreachable", "server_error", "unavailable", "rate_limited"):
+                write_status("trial_pending_retry")
+                return _fail("pending_retry")
+            if not res.get("ok"):
+                _publish_failure(res)
+                return res
+        if not ch or ch.get("ak") != ak:
+            return _fail("code_expired", reason="no_challenge")
+        pre = _precommit("activate", ch["challenge_id"], ak, str(ch.get("email_hint") or ""))
+        status, doc, headers = _trial_call(
+            "/v1/trial/verify", DOMAIN_VERIFY, seed,
+            {"challenge_id": ch["challenge_id"], "code": code, "idempotency_key": pre["idempotency_key"]},
+            ["challenge_id", "code", "idempotency_key"],
+        )
+        if status == 200 and doc and doc.get("ok") is True:
+            word = str(doc.get("status") or "activated")
+            if word == "replacement_required" or doc.get("recovery_token"):
+                if not doc.get("recovery_token"):
+                    _clear_pending_trial()
+                    return _fail("bad_response")
+                now = int(time.time())
+                window = int(doc.get("recovery_expires_in") or 600)
+                rec = {
+                    "recovery_token": str(doc["recovery_token"]),
+                    "challenge_id": ch["challenge_id"],
+                    "expires_at": int(doc.get("recovery_expires_at") or (now + window)),
+                    "email_hint": ch.get("email_hint"),
+                    "ent_until": doc.get("ent_until"),
+                }
+                _write_json_private(RECOVERY_PATH, rec)
+                _clear_pending_trial()
+                write_status("trial_replace_required", recovery_expires_at=rec["expires_at"],
+                             ent_until=doc.get("ent_until"), email_hint=ch.get("email_hint"))
+                return {"ok": True, "state": "replace_required", "recovery_expires_at": rec["expires_at"],
+                        "ent_until": doc.get("ent_until"),
+                        "active_device_created": doc.get("active_device_created") or doc.get("active_device_created_at")}
+            return _finish_activation(seed, doc, word)
+        res = _map_verify_error(status, doc, headers)
+        if res["error"] in ("unreachable", "server_error", "unavailable"):
+            write_status("trial_pending_retry")
+            return _fail("pending_retry")
+        _clear_pending_trial()
+        if res["error"] in ("code_locked", "code_expired"):
+            _unlink(CHALLENGE_PATH)
+        _publish_failure(res)
+        if res["error"] in ("trial_expired", "trial_blocked", "retry"):
+            _drop_trial_session()
+        return res
+
+
+def trial_replace() -> dict:
+    with _locked():
+        if _already_provisioned():
+            return _fail("already_enrolled")
+        rec = _read_json(RECOVERY_PATH)
+        seed = _load_or_create_pending_seed()
+        ak = _public_key(seed)
+        pending = _read_pending_trial()
+        if pending:
+            res = _resolve_pending(seed, pending)
+            if res.get("ok") and res.get("state") == "enrolled":
+                return res
+            if not res.get("ok") and res["error"] in ("unreachable", "server_error", "unavailable", "rate_limited"):
+                write_status("trial_pending_retry")
+                return _fail("pending_retry")
+        if not rec or int(rec.get("expires_at") or 0) < int(time.time()):
+            _clear_session()
+            write_status("needs_enrollment")
+            return _fail("recovery_expired")
+        pre = _precommit("replace", str(rec.get("challenge_id") or ""), ak, str(rec.get("email_hint") or ""))
+        status, doc, headers = _trial_call(
+            "/v1/trial/replace", DOMAIN_REPLACE, seed,
+            {"recovery_token": rec["recovery_token"], "idempotency_key": pre["idempotency_key"]},
+            ["recovery_token", "idempotency_key"],
+        )
+        if status == 200 and doc and doc.get("ok") is True:
+            return _finish_activation(seed, doc, str(doc.get("status") or "replaced"))
+        err = _err_name(doc)
+        mapped = _map_common(status, doc, headers)
+        if mapped is None:
+            if err in ("replace_cap_reached", "support_recovery") or (doc or {}).get("support_recovery"):
+                mapped = _fail("replace_cap_reached", support_recovery=True)
+            elif err in ("replace_cooldown", "cooldown"):
+                mapped = _fail("replace_cooldown", retry_after=_retry_after(doc, headers))
+            elif err in ("recovery_expired", "token_expired") or status == 410:
+                mapped = _fail("recovery_expired")
+            elif err in ("bad_recovery_token", "recovery_invalid", "invalid_token") or status == 403:
+                mapped = _fail("recovery_expired")
+            elif err == "ak_in_use":
+                mapped = _fail("retry")
+            elif err in ("recovery_used", "token_used") or status == 409 and err != "idempotency_conflict":
+                mapped = _fail("recovery_expired")
+            else:
+                mapped = _fail("error", detail=f"http_{status}")
+        if mapped["error"] in ("unreachable", "server_error", "unavailable"):
+            write_status("trial_pending_retry")
+            return _fail("pending_retry")
+        _clear_pending_trial()
+        if mapped["error"] in ("replace_cap_reached",):
+            write_status("trial_support")
+            _clear_session()
+            _discard_pending_seed()
+        elif mapped["error"] == "recovery_expired":
+            _clear_session()
+            write_status("needs_enrollment")
+        else:
+            _publish_failure(mapped)
+            if mapped["error"] in ("trial_expired", "trial_blocked", "key_replaced", "retry"):
+                _drop_trial_session()
+        return mapped
+
+
+def trial_cancel() -> dict:
+    with _locked():
+        if _already_provisioned():
+            return {"ok": True, "state": "enrolled"}
+        _drop_trial_session()
+        write_status("needs_enrollment")
+        return {"ok": True, "state": "needs_enrollment"}
+
+
+def trial_reset_replaced() -> dict:
+    """The service replaced this stick's key (4410). Drop the dead identity so a new trial can start.
+
+    Only allowed while the peer's runtime flag says key_replaced; never touches a healthy identity.
+    """
+    with _locked():
+        flag = _read_json(TRIAL_EXPIRED_FLAG) or {}
+        if flag.get("state") != "key_replaced":
+            return _fail("not_replaced")
+        names = set(_identity_names(ROOT)) | {PENDING_SEED_NAME, PENDING_TRIAL_NAME, "device.ids.json.tmp", CODE_FILE_NAME}
+        for name in names:
+            _unlink(ROOT / name)
+        for p in ROOT.glob("*.ids.json"):
+            _unlink(p)
+        try:
+            for p in PERSIST_ROOT.iterdir():
+                if p.is_file():
+                    p.unlink(missing_ok=True)
+        except OSError:
+            pass
+        _clear_session()
+        _unlink(TRIAL_EXPIRED_FLAG)
+        write_status("needs_enrollment")
+        _log("key replaced by the service; local identity cleared for a fresh trial")
+        return {"ok": True, "state": "needs_enrollment"}
+
+
+def boot_resolve_pending() -> int:
+    """Unit start with a pre-committed request on disk: replay it so a lost reply never strands the stick."""
+    pending = _read_pending_trial()
+    if pending is None:
+        return -1
+    seed_ok = False
+    try:
+        seed_ok = len(_unb64u((ROOT / PENDING_SEED_NAME).read_text(encoding="utf-8").strip())) == 32
+    except (OSError, ValueError):
+        pass
+    if not seed_ok:
+        _clear_pending_trial()
+        return -1
+    with _locked():
+        pending = _read_pending_trial()
+        if pending is None:
+            return -1
+        seed = _load_or_create_pending_seed()
+        if pending.get("ak") != _public_key(seed):
+            _clear_pending_trial()
+            return -1
+        write_status("trial_pending_retry", email_hint=pending.get("email_hint"))
+        res = _resolve_pending(seed, pending)
+        if res.get("ok") and res.get("state") == "enrolled":
             return 0
-        if status == 429:
-            wait = _retry_after(doc, headers)
+        if res.get("ok"):
+            # The request never reached the service. With a live challenge the kiosk asks for the code again;
+            # after a reboot the challenge is gone, so start clean.
+            if _read_json(CHALLENGE_PATH):
+                write_status("trial_code_sent", **{k: v for k, v in (_read_json(CHALLENGE_PATH) or {}).items()
+                                                  if k in ("email_hint", "expires_at", "resend_at")})
+            else:
+                _discard_pending_seed()
+                write_status("needs_enrollment")
+            return 0
+        if res["error"] in ("unreachable", "server_error", "unavailable"):
+            write_status("trial_pending_retry", email_hint=pending.get("email_hint"))
+            return 1
+        if res["error"] == "rate_limited":
+            wait = int(res.get("retry_after") or 60)
             write_status("rate_limited", retry_after=wait)
-            _log(f"rate limited; waiting {min(wait, RATE_LIMIT_SLEEP_CAP)}s")
             time.sleep(min(wait, RATE_LIMIT_SLEEP_CAP))
             return 1
-        if status == 404 and doc is None:
-            write_status("activation_unavailable")
-            _log("trial route not available yet; retrying later")
-            time.sleep(UNAVAILABLE_SLEEP)
-            return 1
-        write_status("error", detail="server_error" if status == 503 else f"http_{status}")
-        _log(f"trial service answered HTTP {status}; will retry with the same key")
-        return 1
-    write_status("error", detail="clock_skew")
-    return 1
+        _publish_failure(res)
+        _discard_pending_seed()
+        _clear_session()
+        if not _final_state(res["error"]):
+            write_status("needs_enrollment")
+        return 0
+
+
+def _cli(argv: list[str]) -> int:
+    cmd = argv[0]
+    try:
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        req = json.loads(raw) if raw.strip() else {}
+        if not isinstance(req, dict):
+            req = {}
+    except ValueError:
+        req = {}
+    ROOT.mkdir(parents=True, exist_ok=True)
+    os.chmod(ROOT, 0o700)
+    if cmd == "--trial-start":
+        res = trial_start(req.get("email"))
+    elif cmd == "--trial-resend":
+        res = trial_start(req.get("email"), resend=True)
+    elif cmd == "--trial-verify":
+        res = trial_verify(req.get("code"))
+    elif cmd == "--trial-replace":
+        res = trial_replace()
+    elif cmd == "--trial-reset-replaced":
+        res = trial_reset_replaced()
+    elif cmd == "--trial-cancel":
+        res = trial_cancel()
+    else:
+        print(json.dumps(_fail("bad_command")))
+        return 2
+    print(json.dumps(res), flush=True)
+    return 0
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1].startswith("--trial-"):
+        return _cli(sys.argv[1:])
+
     ROOT.mkdir(parents=True, exist_ok=True)
     os.chmod(ROOT, 0o700)
 
     persist_restore_identity()
     if _already_provisioned():
         persist_mirror_identity()
-        _discard_trial_request()
+        _clear_pending_trial()
         write_status("enrolled")
         _log("already provisioned")
         return 0
 
-    trial_req = _read_trial_request()
-    if trial_req is not None:
-        return run_trial(trial_req)
+    _restore_pending()
+    rc = boot_resolve_pending()
+    if rc >= 0:
+        return rc
 
     raw_code = _read_code()
     if not raw_code:
-        # Keep a "code was refused" message on screen until the owner types a new one.
-        if read_status().get("state") not in FINAL_STATES:
+        # Keep a "code was refused" / "code sent" message on screen until the owner acts.
+        if read_status().get("state") not in FINAL_STATES + ("trial_code_sent", "trial_replace_required"):
             write_status("needs_enrollment")
         _log("no enrollment code yet; waiting for the owner")
         return 0

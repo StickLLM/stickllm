@@ -15,9 +15,9 @@ Environment=STICKLINK_ROOT=/var/lib/sticklink
 Environment=STICKLLM_RUN=/run/stickllm
 # Loopback only — peer refuses any other SL_A0_HTTPS host.
 Environment=SL_A0_HTTPS=https://127.0.0.1
-Environment=SL_WS=wss://link.stickllm.com/v1/ws
-# Public join host (CF static /browser/*). Env file can override.
-Environment=SL_JOIN_PUBLIC_BASE=https://link.stickllm.com
+# Signalling WSS and public join host come from stickllm_sticklink_endpoint (production by default;
+# lab/other service via /etc/stickllm/sticklink-endpoint or STICKLINK_SIGNALLING_BASE).
+# SL_WS / SL_JOIN_PUBLIC_BASE in the env file still override explicitly.
 Environment=SL_APP_JOIN_URL=https://stickllm.com/app/
 Environment=SL_JOIN_QR_FORMAT=fragment
 EnvironmentFile=-/etc/stickllm/methodc-peer.env

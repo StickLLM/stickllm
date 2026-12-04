@@ -7499,21 +7499,92 @@ function sticklinkNoIdentity(j) {
 // EN1 / ISS-135: a stick with no identity either needs the owner's one-time enrollment code
 // (this screen) or just needs the internet (ISS-149 message below). The two are separate.
 let sticklinkEnrollTimer = null;
+// ISS-162: verified-email trial. The address lives only in this in-memory object (never storage,
+// never a URL); it is cleared on success, cancel and reset.
+const trialUi = { stage: "", email: "", hint: "", expiresAt: 0, resendAt: 0, recoveryExpiresAt: 0, lockedUntil: 0, blockedUntil: 0, busy: false, ticker: null };
 function sticklinkNeedsEnrollment(j) {
   return !!(j && (j.needs_enrollment || (j.remint && j.remint.needs_enrollment)));
 }
 function sticklinkEnrollState(j) {
   return String((j && (j.enroll_state || (j.remint && j.remint.enroll_state))) || "");
 }
+function trialSetHidden(id, hidden) {
+  const e = $("#" + id);
+  if (e) e.hidden = !!hidden;
+}
+function trialSetText(id, text) {
+  const e = $("#" + id);
+  if (e) e.textContent = text;
+}
+function trialFmtClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+function trialNow() { return Date.now() / 1000; }
+function stopSticklinkTrialTicker() {
+  if (trialUi.ticker) { clearInterval(trialUi.ticker); trialUi.ticker = null; }
+}
+function resetSticklinkTrialUi() {
+  stopSticklinkTrialTicker();
+  trialUi.stage = ""; trialUi.email = ""; trialUi.hint = "";
+  trialUi.expiresAt = 0; trialUi.resendAt = 0; trialUi.recoveryExpiresAt = 0;
+  trialUi.lockedUntil = 0; trialUi.blockedUntil = 0; trialUi.busy = false;
+  const email = $("#pairTrialEmail"); if (email) email.value = "";
+  const otp = $("#pairTrialOtp"); if (otp) otp.value = "";
+  trialSetText("pairTrialMsg", "");
+}
+function sticklinkTrialTick() {
+  const now = trialNow();
+  const dis = (id, v) => { const e = $("#" + id); if (e) e.disabled = !!v; };
+  if (trialUi.stage === "email") {
+    const wait = Math.ceil(trialUi.blockedUntil - now);
+    dis("pairTrialStart", trialUi.busy || wait > 0);
+    trialSetText("pairTrialStart", wait > 0 ? "Try again in " + wait + "s" : "Email me a code");
+  } else if (trialUi.stage === "code") {
+    const resendLeft = Math.ceil(trialUi.resendAt - now);
+    const lockLeft = Math.ceil(trialUi.lockedUntil - now);
+    const left = trialUi.expiresAt - now;
+    dis("pairTrialVerify", trialUi.busy || lockLeft > 0 || (trialUi.expiresAt > 0 && left <= 0));
+    dis("pairTrialResend", trialUi.busy || resendLeft > 0 || lockLeft > 0);
+    trialSetText("pairTrialResend", resendLeft > 0 ? "Send a new code (" + resendLeft + "s)" : "Send a new code");
+    const to = trialUi.hint ? "Code sent to " + trialUi.hint : "We emailed you a code";
+    trialSetText("pairTrialSentTo", !trialUi.expiresAt ? to
+      : left > 0 ? to + " · expires in " + trialFmtClock(left)
+      : to + " · expired — send a new code");
+  } else if (trialUi.stage === "replace") {
+    const left = trialUi.recoveryExpiresAt - now;
+    if (trialUi.recoveryExpiresAt > 0 && left <= 0) {
+      showSticklinkTrialStage("email");
+      trialSetText("pairTrialMsg", "The confirmation window ended. Enter your email address to start again.");
+      return;
+    }
+    trialSetText("pairTrialReplaceTimer", trialUi.recoveryExpiresAt > 0 ? "Confirm within " + trialFmtClock(left) : "");
+    dis("pairTrialReplace", trialUi.busy);
+  }
+}
+function showSticklinkTrialStage(stage) {
+  trialUi.stage = stage;
+  trialSetHidden("pairTrialEmailStage", stage !== "email");
+  trialSetHidden("pairTrialCodeStage", stage !== "code");
+  trialSetHidden("pairTrialReplaceStage", stage !== "replace");
+  if (stage === "email" || stage === "code" || stage === "replace") {
+    if (!trialUi.ticker && typeof setInterval === "function") trialUi.ticker = setInterval(sticklinkTrialTick, 1000);
+    sticklinkTrialTick();
+  } else {
+    stopSticklinkTrialTicker();
+  }
+}
 function setPairEnrollForm(show) {
   const form = $("#pairEnrollForm");
   if (!form) return;
   form.hidden = !show;
+  trialSetHidden("pairTrialPanel", !show);
   if (!show) {
     const inp = $("#pairEnrollCode");
     if (inp) inp.value = "";
     const m = $("#pairEnrollMsg");
     if (m) m.textContent = "";
+    resetSticklinkTrialUi();
   }
 }
 function stopSticklinkEnrollPoll() {
@@ -7530,13 +7601,13 @@ function startSticklinkEnrollPoll() {
     } catch (_) { j = {}; }
     if (j && j.state === "enrolled") {
       setPairEnrollForm(false);
-      if (j.trial && j.trial.rebound) toast("Your free trial is back on this stick. Scan the new QR with your phone.");
+      if (j.trial && j.trial.replaced && typeof toast === "function") toast("Your free trial is on this stick. Scan the new QR with your phone.");
       refreshSticklinkQr(false);
       return;
     }
     if (j && j.state) paintSticklinkQrNoIdentity({
       no_identity: true, needs_enrollment: !!j.needs_enrollment, enroll_state: j.state, message: j.message,
-      trial_available: j.trial_available, trial_pending: !!j.trial_pending,
+      trial_available: j.trial_available, trial_pending: !!j.trial_pending, enroll: j,
     });
     sticklinkEnrollTimer = setTimeout(tick, 2000);
   };
@@ -7544,30 +7615,60 @@ function startSticklinkEnrollPoll() {
 }
 function paintSticklinkQrNeedsEnrollment(j) {
   const state = sticklinkEnrollState(j);
+  const e = (j && j.enroll) || (j && j.remint && j.remint.enroll) || j || {};
   const titles = {
     bad_code: ["Code not recognised", "Check it and enter it again"],
     code_expired: ["Code expired", "Ask the owner for a new one"],
     code_used: ["Code already used", "Ask the owner for a new one"],
-    no_usb_serial: ["Cannot start the free trial", "Could not read this USB stick's serial"],
-    trial_serial_in_use: ["Free trial already used", "This stick already has a trial on another device"],
+    trial_code_sent: ["Check your email", "Enter the 6-digit code below"],
+    trial_replace_required: ["Trial already active", "Move it to this stick?"],
     trial_expired: ["Free trial ended", "Enter an enrollment code to continue"],
     trial_blocked: ["Free trial unavailable", "Contact support"],
+    trial_support: ["Contact support", "This trial was moved too many times"],
+    trial_key_replaced: ["Trial moved to another device", "Start again to use a trial on this stick"],
   };
   const t = titles[state] || ["Start your free trial", "Or enter the owner's one-time code"];
-  const trialBtn = $("#pairTrialStart");
-  const trialOr = $("#pairTrialOr");
-  const trialOk = !(j && j.trial_available === false) && !["trial_serial_in_use", "trial_expired", "trial_blocked"].includes(state);
-  if (trialBtn) trialBtn.hidden = !trialOk;
-  if (trialOr) trialOr.hidden = !trialOk;
+  const terminal = ["trial_expired", "trial_blocked", "trial_support"].includes(state) || (j && j.trial_available === false);
+  const orEl = $("#pairTrialOr");
+  if (orEl) orEl.hidden = !!terminal;
   pairQrAwaitingPhone = false;
   showPairQrPlaceholder("expired", t[0], t[1]);
   const hint = $("#pairQrHint");
   if (hint) hint.textContent = (j && (j.message || (j.remint && j.remint.message)))
-    || "This stick is not enrolled for StickLink yet. Enter the one-time enrollment code from the owner.";
+    || "This stick is not enrolled for StickLink yet. Start a free trial or enter the owner's one-time code.";
   setPairEnrollForm(true);
+  trialSetHidden("pairTrialPanel", !!terminal);
+  trialSetHidden("pairTrialService", !e.service);
+  if (e.service) trialSetText("pairTrialService", "Test service: " + e.service);
+  if (!terminal) {
+    if (!trialUi.stage) {
+      if (state === "trial_code_sent") {
+        trialUi.hint = e.email_hint || "";
+        trialUi.expiresAt = Number(e.expires_at) || 0;
+        trialUi.resendAt = Number(e.resend_at) || 0;
+        showSticklinkTrialStage("code");
+      } else if (state === "trial_replace_required") {
+        trialUi.recoveryExpiresAt = Number(e.recovery_expires_at) || 0;
+        trialSetText("pairTrialReplaceText", sticklinkReplaceText(e.ent_until));
+        showSticklinkTrialStage("replace");
+      } else {
+        showSticklinkTrialStage("email");
+      }
+    }
+  }
   setPairQrButton("generate");
   const btn = $("#pairQrRefresh");
   if (btn) btn.hidden = true;
+}
+function sticklinkEntDate(ent) {
+  const n = Number(ent) || 0;
+  if (n <= 0) return "";
+  try { return new Date(n * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }); } catch (_) { return ""; }
+}
+function sticklinkReplaceText(ent) {
+  const d = sticklinkEntDate(ent);
+  return "Your free trial is already active on another device. Move it to this stick? The other device stops working."
+    + (d ? " The trial still ends on " + d + "." : " The trial end date does not change.");
 }
 function paintSticklinkQrNoIdentity(j) {
   const btnRefresh = $("#pairQrRefresh");
@@ -7581,17 +7682,18 @@ function paintSticklinkQrNoIdentity(j) {
     || "StickLink identity is not registered yet — connect to the internet, then try again.";
   pairQrAwaitingPhone = false;
   setPairEnrollForm(false);
-  const trialWait = !!(j && j.trial_pending) || state === "trial_activating";
+  const trialWait = !!(j && j.trial_pending) || state === "trial_activating" || state === "trial_pending_retry";
   if (trialWait || state === "enrolling" || state === "rate_limited" || state === "enroll_unavailable") {
-    const busy = state === "enrolling" || state === "trial_activating";
+    const busy = state === "enrolling" || state === "trial_activating" || state === "trial_pending_retry";
     showPairQrPlaceholder(
       busy ? "busy" : "expired",
       trialWait
-        ? (busy ? "Starting your free trial…" : "Free trial waiting")
+        ? (state === "trial_activating" ? "Starting your free trial…" : busy ? "Finishing your free trial…" : "Free trial waiting")
         : (busy ? "Enrolling this stick…" : "Enrollment waiting"),
       state === "rate_limited" ? "Too many attempts — retrying automatically"
-        : state === "unreachable" ? "No internet — will start automatically when online"
+        : state === "unreachable" ? (trialWait ? "No internet — will finish automatically when online" : "No internet — will start automatically when online")
         : (state === "enroll_unavailable" || state === "activation_unavailable") ? "Service not available yet — retrying"
+        : state === "trial_pending_retry" ? "Reconnecting — it completes automatically"
         : "Contacting the StickLink service",
     );
     const hint = $("#pairQrHint");
@@ -7643,40 +7745,184 @@ async function submitSticklinkEnrollCode(ev) {
     if (btn) btn.disabled = false;
   }
 }
-async function startSticklinkTrial(ev) {
-  if (ev && ev.preventDefault) ev.preventDefault();
-  const btn = $("#pairTrialStart");
-  const msg = $("#pairEnrollMsg");
-  if (btn) btn.disabled = true;
-  if (msg) msg.textContent = "Starting your free trial…";
+async function sticklinkTrialPost(action, body) {
   try {
-    const r = await fetch("/api/pair/sticklink-trial", {
+    const r = await fetch("/api/pair/sticklink-trial/" + action, {
       method: "POST",
       cache: "no-store",
       headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
-      body: "{}",
+      body: JSON.stringify(body || {}),
     });
     const j = await r.json().catch(() => ({}));
-    if (r.status === 202 || (r.ok && j && j.ok)) {
-      if (msg) msg.textContent = "";
-      setPairEnrollForm(false);
-      showPairQrPlaceholder("busy", "Starting your free trial…", "Contacting the StickLink service");
-      const hint = $("#pairQrHint");
-      if (hint) hint.textContent = "Starting your free 30-day trial…";
-      startSticklinkEnrollPoll();
-    } else if (r.status === 409 && j && j.error === "already_enrolled") {
-      setPairEnrollForm(false);
-      refreshSticklinkQr(false);
-    } else if (msg) {
-      msg.textContent = r.status === 429
-        ? "Please wait " + Math.max(1, Number(j && j.retry_after) || 2) + "s and try again."
-        : (j && (j.message || j.error)) || ("Could not start the trial (" + r.status + ").");
-    }
+    return { status: r.status, j: j || {} };
   } catch (_) {
-    if (msg) msg.textContent = "Could not reach the stick. Try again.";
-  } finally {
-    if (btn) btn.disabled = false;
+    return { status: 0, j: { ok: false, error: "network", message: "Could not reach the stick. Try again." } };
   }
+}
+function sticklinkTrialError(res, opts) {
+  const j = res.j || {};
+  let text = j.message || j.error || ("Something went wrong (" + res.status + ").");
+  const wait = Math.max(0, Number(j.retry_after) || 0);
+  if ((j.error === "rate_limited" || j.error === "slow_down" || j.error === "too_many_attempts" || j.error === "replace_cooldown") && wait > 0) {
+    const w = wait >= 90 ? Math.ceil(wait / 60) + " min" : wait + "s";
+    text = (j.error === "rate_limited" ? "Too many requests. " : "") + "Please try again in " + w + ".";
+    if (opts && opts.block) trialUi.blockedUntil = trialNow() + wait;
+  }
+  trialSetText("pairTrialMsg", text);
+}
+function sticklinkTrialApplyCodeSent(j) {
+  trialUi.hint = String(j.email_hint || "");
+  trialUi.expiresAt = Number(j.expires_at) || (trialNow() + (Number(j.expires_in) || 600));
+  trialUi.resendAt = Number(j.resend_at) || (trialNow() + (Number(j.resend_after) || 30));
+  trialUi.lockedUntil = 0;
+  const otp = $("#pairTrialOtp"); if (otp) otp.value = "";
+  trialSetText("pairTrialMsg", j.resent ? "A new code is on its way. Earlier codes no longer work." : "");
+  showSticklinkTrialStage("code");
+  showPairQrPlaceholder("expired", "Check your email", "Enter the 6-digit code below");
+}
+async function startSticklinkTrial(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const inp = $("#pairTrialEmail");
+  const email = inp ? String(inp.value || "").trim() : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    trialSetText("pairTrialMsg", "Enter a valid email address.");
+    return;
+  }
+  trialUi.busy = true;
+  trialSetText("pairTrialMsg", "Sending the code…");
+  const res = await sticklinkTrialPost("start", { email });
+  trialUi.busy = false;
+  if (res.status === 409 && res.j && res.j.error === "already_enrolled") {
+    setPairEnrollForm(false);
+    refreshSticklinkQr(false);
+    return;
+  }
+  if (res.j && res.j.ok) {
+    trialUi.email = email;
+    sticklinkTrialApplyCodeSent(res.j);
+  } else {
+    sticklinkTrialError(res, { block: true });
+    sticklinkTrialTick();
+  }
+}
+async function resendSticklinkTrialCode(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  if (!trialUi.email) {
+    showSticklinkTrialStage("email");
+    trialSetText("pairTrialMsg", "Enter your email address again to get a new code.");
+    return;
+  }
+  trialUi.busy = true;
+  trialSetText("pairTrialMsg", "Sending a new code…");
+  const res = await sticklinkTrialPost("resend", { email: trialUi.email });
+  trialUi.busy = false;
+  if (res.j && res.j.ok) sticklinkTrialApplyCodeSent(Object.assign({ resent: true }, res.j));
+  else {
+    sticklinkTrialError(res, {});
+    if (res.j && Number(res.j.retry_after) > 0) trialUi.resendAt = trialNow() + Number(res.j.retry_after);
+    sticklinkTrialTick();
+  }
+}
+function sticklinkTrialFinish(j) {
+  const replaced = !!(j && (j.replaced || j.status === "replaced"));
+  setPairEnrollForm(false);
+  stopSticklinkEnrollPoll();
+  if (replaced && typeof toast === "function") toast("Your free trial is now on this stick.");
+  refreshSticklinkQr(false);
+}
+function sticklinkTrialPending() {
+  setPairEnrollForm(false);
+  showPairQrPlaceholder("busy", "Finishing your free trial…", "Reconnecting — it completes automatically");
+  const hint = $("#pairQrHint");
+  if (hint) hint.textContent = "Finishing your trial activation — reconnecting automatically…";
+  startSticklinkEnrollPoll();
+}
+async function verifySticklinkTrialCode(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const otp = $("#pairTrialOtp");
+  const code = otp ? String(otp.value || "").replace(/[\s-]+/g, "") : "";
+  if (!/^[0-9]{6}$/.test(code)) {
+    trialSetText("pairTrialMsg", "Enter the 6-digit code from the email.");
+    return;
+  }
+  trialUi.busy = true;
+  trialSetText("pairTrialMsg", "Checking the code…");
+  sticklinkTrialTick();
+  const res = await sticklinkTrialPost("verify", { code });
+  trialUi.busy = false;
+  if (otp) otp.value = "";
+  const j = res.j || {};
+  if (res.status === 202 || j.error === "pending_retry") { sticklinkTrialPending(); return; }
+  if (j.ok && j.state === "enrolled") { trialUi.email = ""; sticklinkTrialFinish(j); return; }
+  if (j.ok && j.state === "replace_required") {
+    trialUi.recoveryExpiresAt = Number(j.recovery_expires_at) || 0;
+    trialSetText("pairTrialReplaceText", sticklinkReplaceText(j.ent_until));
+    trialSetText("pairTrialMsg", "");
+    showSticklinkTrialStage("replace");
+    showPairQrPlaceholder("expired", "Trial already active", "Move it to this stick?");
+    return;
+  }
+  if (res.status === 409 && j.error === "already_enrolled") { sticklinkTrialFinish(j); return; }
+  if (j.error === "code_invalid") {
+    const n = j.attempts_remaining;
+    trialSetText("pairTrialMsg", "That code is not right."
+      + (typeof n === "number" ? " " + n + (n === 1 ? " attempt" : " attempts") + " left before a lockout." : " Check the email and try again."));
+  } else if (j.error === "code_locked") {
+    trialUi.lockedUntil = trialNow() + 15 * 60;
+    trialSetText("pairTrialMsg", j.message || "Too many wrong codes. Wait up to 15 minutes before trying again.");
+  } else if (j.error === "code_expired" || j.error === "retry") {
+    trialSetText("pairTrialMsg", j.message || "That code has expired. Send a new one.");
+    trialUi.expiresAt = trialNow() - 1;
+  } else if (["trial_expired", "trial_blocked", "replace_cap_reached", "key_replaced"].includes(j.error)) {
+    setPairEnrollForm(false);
+    startSticklinkEnrollPoll();
+    return;
+  } else {
+    sticklinkTrialError(res, {});
+  }
+  sticklinkTrialTick();
+}
+async function replaceSticklinkTrial(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  trialUi.busy = true;
+  trialSetText("pairTrialMsg", "Moving your trial to this stick…");
+  sticklinkTrialTick();
+  const res = await sticklinkTrialPost("replace", {});
+  trialUi.busy = false;
+  const j = res.j || {};
+  if (res.status === 202 || j.error === "pending_retry") { sticklinkTrialPending(); return; }
+  if (j.ok && j.state === "enrolled") { trialUi.email = ""; sticklinkTrialFinish(j); return; }
+  if (j.error === "replace_cap_reached") {
+    trialSetText("pairTrialMsg", j.message || "This trial has been moved too many times recently. Contact support to recover it.");
+    trialSetHidden("pairTrialReplace", true);
+    return;
+  }
+  if (j.error === "recovery_expired") {
+    showSticklinkTrialStage("email");
+    trialSetText("pairTrialMsg", j.message || "The confirmation window ended. Start again with your email address.");
+    return;
+  }
+  if (["trial_expired", "trial_blocked", "key_replaced"].includes(j.error)) {
+    setPairEnrollForm(false);
+    startSticklinkEnrollPoll();
+    return;
+  }
+  sticklinkTrialError(res, {});
+  sticklinkTrialTick();
+}
+async function cancelSticklinkTrial(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  trialUi.email = "";
+  trialSetHidden("pairTrialReplace", false);
+  await sticklinkTrialPost("cancel", {});
+  trialSetText("pairTrialMsg", "");
+  showSticklinkTrialStage("email");
+}
+function changeSticklinkTrialEmail(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  trialUi.email = "";
+  trialSetText("pairTrialMsg", "");
+  showSticklinkTrialStage("email");
 }
 function sticklinkTrialExpired(j) {
   return !!(j && j.trial_expired);
@@ -7691,11 +7937,71 @@ function paintSticklinkQrTrialExpired(j) {
   const btn = $("#pairQrRefresh");
   if (btn) btn.hidden = true;
 }
+// Runtime (enrolled) trial limits. Relay cap: banner only, QR and direct connections stay. Key
+// replaced: the QR is useless, so say so and offer "Start over".
+function sticklinkRelayCapText(cap) {
+  const when = cap && cap.resets_at ? new Date(cap.resets_at * 1000) : null;
+  let at = "";
+  if (when && cap.scope !== "total") {
+    try { at = when.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); } catch (_) { at = ""; }
+  }
+  return cap && cap.scope === "total"
+    ? "This free trial has used its whole relay allowance. Direct connections (same network or direct peer-to-peer) still work."
+    : "Today's relay allowance for this free trial is used up" + (at ? " and resets at " + at : "")
+      + ". Direct connections (same network or direct peer-to-peer) still work.";
+}
+async function sticklinkTrialRuntime() {
+  let e = {};
+  try {
+    const r = await fetch("/api/pair/sticklink-enroll", { cache: "no-store", headers: authHeaders() });
+    e = await r.json().catch(() => ({}));
+  } catch (_) { return false; }
+  const trial = (e && e.trial) || {};
+  const banner = $("#pairTrialBanner");
+  const reset = $("#pairTrialReset");
+  if (banner) {
+    banner.hidden = !trial.relay_cap;
+    banner.textContent = trial.relay_cap ? sticklinkRelayCapText(trial.relay_cap) : "";
+  }
+  if (reset) reset.hidden = !trial.key_replaced;
+  if (trial.key_replaced) {
+    pairQrAwaitingPhone = false;
+    showPairQrPlaceholder("expired", "Trial moved to another device", "This stick's QR no longer works");
+    const hint = $("#pairQrHint");
+    if (hint) hint.textContent = "This stick's free trial was moved to another device. Start again to use a trial on this stick.";
+    setPairQrButton("generate");
+    const btn = $("#pairQrRefresh");
+    if (btn) btn.hidden = true;
+    return true;
+  }
+  return false;
+}
+async function resetSticklinkReplaced(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const res = await sticklinkTrialPost("reset-replaced", {});
+  const reset = $("#pairTrialReset");
+  if (res.j && res.j.ok) {
+    if (reset) reset.hidden = true;
+    refreshSticklinkQr(false);
+  } else {
+    const hint = $("#pairQrHint");
+    if (hint) hint.textContent = (res.j && (res.j.message || res.j.error)) || "Could not start over. Try again.";
+  }
+}
 (function wireSticklinkEnrollForm() {
   const form = document.getElementById("pairEnrollForm");
   if (form) form.addEventListener("submit", submitSticklinkEnrollCode);
-  const trial = document.getElementById("pairTrialStart");
-  if (trial) trial.addEventListener("click", startSticklinkTrial);
+  const on = (id, fn) => { const e = document.getElementById(id); if (e) e.addEventListener("click", fn); };
+  on("pairTrialStart", startSticklinkTrial);
+  on("pairTrialVerify", verifySticklinkTrialCode);
+  on("pairTrialResend", resendSticklinkTrialCode);
+  on("pairTrialChange", changeSticklinkTrialEmail);
+  on("pairTrialReplace", replaceSticklinkTrial);
+  on("pairTrialReplaceCancel", cancelSticklinkTrial);
+  on("pairTrialReset", resetSticklinkReplaced);
+  const enter = (id, fn) => { const e = document.getElementById(id); if (e) e.addEventListener("keydown", (ev) => { if (ev && ev.key === "Enter") fn(ev); }); };
+  enter("pairTrialEmail", startSticklinkTrial);
+  enter("pairTrialOtp", verifySticklinkTrialCode);
 })();
 function paintSticklinkQrPeerDead(j) {
   const msg = (j && (j.message || (j.remint && j.remint.message)))
@@ -7731,6 +8037,7 @@ function paintSticklinkQrMinting(j) {
 async function refreshSticklinkQr(force) {
   const hint = $("#pairQrHint");
   try {
+    if (await sticklinkTrialRuntime()) return;
     if (force) {
       if (pairQrMinting) return;
       // Probe first: never flash "Old QR disabled" over an active rate-limit countdown.

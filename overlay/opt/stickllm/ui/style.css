@@ -428,6 +428,13 @@ input[type=range]:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .pairEnrollForm[hidden]{display:none}
 .pairEnrollInput{padding:8px 10px;border-radius:8px;border:1px solid var(--line,#35557a);background:transparent;color:inherit;font-size:16px;letter-spacing:.08em;text-transform:uppercase}
 .pairEnrollForm p{margin:0}
+.pairTrialPanel{display:flex;flex-direction:column;gap:8px;max-width:280px}
+.pairTrialPanel[hidden],.pairTrialStage[hidden],.pairTrialBanner[hidden]{display:none}
+.pairTrialStage{display:flex;flex-direction:column;gap:6px}
+.pairTrialPanel p{margin:0}
+.pairTrialInput{padding:8px 10px;border-radius:8px;border:1px solid var(--line,#35557a);background:transparent;color:inherit;font-size:16px}
+.pairTrialOtp{letter-spacing:.3em;text-align:center;font-size:20px}
+.pairTrialBanner{max-width:280px;margin:0;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#35557a);background:rgba(255,193,7,.08)}
 #pairIn{width:140px;letter-spacing:.2em}
 .err{color:var(--danger);font-size:13px}
 .about{max-width:520px;text-align:center;margin:10px auto}

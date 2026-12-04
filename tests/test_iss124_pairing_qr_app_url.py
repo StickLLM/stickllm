@@ -50,7 +50,7 @@ def test_relay_origin_stays_on_link_host_and_no_agent_join_in_qr():
     for f in ("overlay/etc/stickllm/methodc-peer.env", "overlay/etc/systemd/system/stickllm-methodc-peer.service"):
         txt = (ROOT / f).read_text(encoding="utf-8")
         assert "SL_APP_JOIN_URL=https://stickllm.com/app/" in txt
-        assert "SL_JOIN_PUBLIC_BASE=https://link.stickllm.com" in txt
+        assert "\nSL_JOIN_PUBLIC_BASE=" not in txt and "Environment=SL_WS=" not in txt  # service chosen by config
 
 
 @pytest.mark.skipif(not STICKAPP_PARSE.is_file() or not shutil.which("node"), reason="StickApp checkout or node missing")

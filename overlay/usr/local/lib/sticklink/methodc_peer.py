@@ -18,6 +18,7 @@ import os
 import re
 import ssl
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -34,9 +35,22 @@ from sticklink.util import b64u, unb64u
 
 RUN = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
 ROOT = Path(os.environ.get("STICKLINK_ROOT", "/var/lib/sticklink"))
-WS_URL = os.environ.get("SL_WS", "wss://link.stickllm.com/v1/ws")
-# Optional public join host (Worker/Pages). Empty → peer stays up and waits.
-JOIN_PUBLIC_BASE = os.environ.get("SL_JOIN_PUBLIC_BASE", "").rstrip("/")
+try:
+    import stickllm_sticklink_endpoint as _endpoint
+except ImportError:  # pragma: no cover - peer started with only sticklink/ on the path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import stickllm_sticklink_endpoint as _endpoint
+
+
+def resolve_endpoints() -> tuple[str, str]:
+    """(WSS url, public join base): SL_WS / SL_JOIN_PUBLIC_BASE win, else the configured service
+    (stickllm_sticklink_endpoint: env, /etc/stickllm/sticklink-endpoint, data partition), else production."""
+    ws = (os.environ.get("SL_WS") or "").strip() or _endpoint.ws_url()
+    base = (os.environ.get("SL_JOIN_PUBLIC_BASE") or "").strip() or _endpoint.join_public_base()
+    return ws, base.rstrip("/")
+
+
+WS_URL, JOIN_PUBLIC_BASE = resolve_endpoints()
 # ISS-124: camera QR opens StickApp directly; relay/origin stays on JOIN_PUBLIC_BASE.
 APP_JOIN_URL = (os.environ.get("SL_APP_JOIN_URL") or "https://stickllm.com/app/").strip()
 # ISS-151 / QR2 kiosk QR format: fragment (default, `#sl1:…`), query (legacy long
@@ -170,12 +184,32 @@ def sess_resume_prologue(home: bytes, token: str, phone_pub: bytes, stick_pub: b
     return b"sl1/sess" + bytes([SESS_VER]) + home + tid + phone_pub + stick_pub
 
 
+_PERSIST_WAITED = False
+
+
 def persist_available() -> bool:
-    """True when the USB data partition is mounted and writable."""
-    try:
-        return PERSIST_ROOT.parent.is_dir() and os.access(PERSIST_ROOT.parent, os.W_OK)
-    except Exception:
-        return False
+    """True when the USB data partition is a real mounted, writable directory.
+
+    A plain directory under the RAM overlay would be silently lost at reboot, so the mirrored
+    pairing would look safe and not be. When the partition exists, wait once for its mount.
+    """
+    global _PERSIST_WAITED
+    parent = PERSIST_ROOT.parent
+    forced = "STICKLINK_PERSIST_ROOT" in os.environ
+    wait = 0.0
+    if not forced and not _PERSIST_WAITED and Path("/dev/disk/by-label/STICKLLM-DATA").exists():
+        wait = float(os.environ.get("STICKLINK_PERSIST_WAIT_SEC", "20"))
+        _PERSIST_WAITED = True
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            if parent.is_dir() and os.access(parent, os.W_OK) and (forced or os.path.ismount(parent)):
+                return True
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
 
 
 def persist_mirror(path: Path) -> None:
@@ -1436,6 +1470,90 @@ def enter_trial_expired() -> None:
     log("free trial ended (trial_expired) — not reconnecting")
 
 
+RELAY_CAP_RECHECK_MAX_SEC = 3600
+KEY_REPLACED_RECHECK_SEC = 600
+KEY_REPLACED_MESSAGE = "This stick's free trial was moved to another device."
+
+
+def is_relay_cap(err: object) -> bool:
+    """Server relay allowance for a trial is used up (err relay_cap / close 4413)."""
+    blob = str(err)
+    return "relay_cap" in blob or bool(re.search(r"(?:received|code)\D{0,4}4413\b", blob))
+
+
+def is_key_replaced(err: object) -> bool:
+    """This stick's key was replaced by another device (err key_replaced / close 4410)."""
+    blob = str(err)
+    return "key_replaced" in blob or bool(re.search(r"(?:received|code)\D{0,4}4410\b", blob))
+
+
+def _write_trial_flag(doc: dict) -> None:
+    try:
+        RUN.mkdir(parents=True, exist_ok=True)
+        tmp = TRIAL_EXPIRED_FLAG.with_name(TRIAL_EXPIRED_FLAG.name + ".tmp")
+        tmp.write_text(json.dumps({**doc, "at": int(time.time())}) + "\n", encoding="utf-8")
+        os.replace(tmp, TRIAL_EXPIRED_FLAG)
+    except OSError:
+        pass
+
+
+def read_trial_flag() -> dict:
+    try:
+        doc = json.loads(TRIAL_EXPIRED_FLAG.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def note_relay_cap(scope: object = None, resets_at: object = None) -> int:
+    """Record the relay cap for the kiosk. Identity, pairing and direct paths are left alone.
+
+    Returns the bounded number of seconds to wait before the cap is worth re-checking.
+    """
+    scope = "total" if str(scope) == "total" else "day"
+    try:
+        resets = int(resets_at or 0)
+    except (TypeError, ValueError):
+        resets = 0
+    _write_trial_flag({"state": "relay_cap", "scope": scope, "resets_at": resets})
+    log(f"trial relay cap reached scope={scope} resets_at={resets or 'n/a'} - direct connections unaffected")
+    if resets > 0:
+        return max(60, min(RELAY_CAP_RECHECK_MAX_SEC, resets - int(time.time())))
+    return RELAY_CAP_RECHECK_MAX_SEC
+
+
+def clear_relay_cap_if_reset() -> None:
+    flag = read_trial_flag()
+    if flag.get("state") != "relay_cap":
+        return
+    try:
+        resets = int(flag.get("resets_at") or 0)
+    except (TypeError, ValueError):
+        resets = 0
+    if resets and time.time() >= resets:
+        try:
+            TRIAL_EXPIRED_FLAG.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def enter_key_replaced() -> None:
+    """Old key after a replacement: stop reconnecting and tell the kiosk. Local files stay for the owner's choice."""
+    clear_remint_req()
+    _write_trial_flag({"state": "key_replaced"})
+    publish_remint_status("idle", message=KEY_REPLACED_MESSAGE, key_replaced=True)
+    log("this stick's key was replaced (key_replaced) - not reconnecting")
+
+
+async def sleep_until_trial_flag_cleared(max_sec: float) -> None:
+    """Park for `max_sec`, waking early once the kiosk / ensure-identity clears the runtime flag."""
+    end = time.monotonic() + max_sec
+    while time.monotonic() < end:
+        if not TRIAL_EXPIRED_FLAG.is_file():
+            return
+        await asyncio.sleep(5)
+
+
 class RateLimited(RuntimeError):
     def __init__(self, retry: int, detail: str = ""):
         self.retry = retry
@@ -1681,8 +1799,10 @@ async def offer_short_join(sw, *, mbx: bytes, stick_pub: bytes, invite: bytes, e
 async def run_one_session(a0_https: str) -> None:
     from aiortc import RTCPeerConnection, RTCSessionDescription
 
-    global A0_HTTPS
+    global A0_HTTPS, WS_URL, JOIN_PUBLIC_BASE
     A0_HTTPS = a0_https
+    WS_URL, JOIN_PUBLIC_BASE = resolve_endpoints()
+    clear_relay_cap_if_reset()
 
     if not JOIN_PUBLIC_BASE.startswith("https://"):
         raise RuntimeError(
@@ -2393,6 +2513,13 @@ async def run_one_session(a0_https: str) -> None:
                     log(f"signalling err code={code} why={why or 'unspecified'}")
                     if code == "trial_expired":
                         raise RuntimeError("trial_expired")
+                    if code == "key_replaced":
+                        raise RuntimeError("key_replaced")
+                    if code == "relay_cap":
+                        note_relay_cap(m.get("scope"), m.get("resets_at"))
+                        # Only the relay path is capped: a live direct DataChannel and the
+                        # signalling socket (sig slots) stay up, and nothing is revoked.
+                        continue
                     # 4001 is the Worker's stick-offline close: transport only,
                     # pairing stays so the phone can resume.
                     if code in ("4001", "stick-offline"):
@@ -2645,6 +2772,18 @@ async def main() -> None:
             if is_trial_expired(e):
                 enter_trial_expired()
                 await sleep_interruptible(TRIAL_EXPIRED_RECHECK_SEC, check_remint=False)
+                resume_fail_streak = 0
+                continue
+            if is_key_replaced(e):
+                enter_key_replaced()
+                await sleep_until_trial_flag_cleared(KEY_REPLACED_RECHECK_SEC)
+                resume_fail_streak = 0
+                continue
+            if is_relay_cap(e):
+                m_scope = re.search(r"scope\W+(day|total)", str(e))
+                wait = note_relay_cap(m_scope.group(1) if m_scope else None, None)
+                await sleep_interruptible(wait, check_remint=False)
+                clear_relay_cap_if_reset()
                 resume_fail_streak = 0
                 continue
             retry = parse_rate_retry(e)

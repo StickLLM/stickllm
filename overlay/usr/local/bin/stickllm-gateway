@@ -2187,37 +2187,74 @@ STICKLINK_ENROLL_STATUS = RUN_DIR / "sticklink-enroll.json"
 STICKLINK_ENROLL_CODE_FILE = STICKLINK_ROOT / "enroll-code"
 STICKLINK_ENROLL_MESSAGES = {
     "needs_enrollment": (
-        "This stick is not enrolled for StickLink yet. Enter the one-time enrollment "
-        "code from the owner to register it."
+        "Start your free 30-day trial with your email address, or enter the one-time "
+        "enrollment code from the owner to register this stick."
     ),
     "enrolling": "Enrolling this stick…",
     "enrolled": "This stick is enrolled.",
     "bad_code": "That enrollment code was not recognised. Check it and enter it again.",
     "code_expired": "That enrollment code has expired. Ask the owner for a new one.",
     "code_used": "That enrollment code was already used. Ask the owner for a new one.",
-    "rate_limited": "Too many enrollment attempts from this network. Waiting before trying again.",
+    "rate_limited": "Too many attempts from this network. Waiting before trying again.",
     "unreachable": STICKLINK_NO_IDENTITY_MSG,
     "enroll_unavailable": "The enrollment service is not available yet — retrying automatically.",
     "error": "Enrollment hit an error. Enter a new code from the owner, or try again shortly.",
+    "trial_code_sent": "We emailed you a 6-digit code. Enter it to start your free trial.",
     "trial_activating": "Starting your free 30-day trial…",
-    "no_usb_serial": (
-        "Could not read this USB stick's serial number, so the free trial cannot start. "
-        "Try another USB port or contact support."
+    "trial_pending_retry": "Finishing your trial activation — reconnecting automatically…",
+    "trial_replace_required": (
+        "Your free trial is already active on another device. You can move it to this stick: "
+        "the other device stops working and the trial end date does not change."
     ),
-    "trial_serial_in_use": "This stick already has a free trial on another device.",
     "trial_expired": "The free trial for this stick has ended.",
     "trial_blocked": "The free trial could not be activated. Please contact support.",
-    "activation_unavailable": "The trial service is not available yet — retrying automatically.",
+    "trial_support": (
+        "This trial has been moved to a new device too many times recently. "
+        "Contact support to recover it."
+    ),
+    "trial_key_replaced": "This stick's free trial was moved to another device.",
 }
 STICKLINK_ENROLL_INPUT_STATES = (
     "needs_enrollment", "bad_code", "code_expired", "code_used",
-    "no_usb_serial", "trial_serial_in_use", "trial_expired", "trial_blocked",
+    "trial_code_sent", "trial_replace_required", "trial_expired", "trial_blocked",
+    "trial_support", "trial_key_replaced",
 )
-STICKLINK_TRIAL_TERMINAL_STATES = ("trial_serial_in_use", "trial_expired", "trial_blocked")
-STICKLINK_TRIAL_REQUEST_FILE = STICKLINK_ROOT / "trial-request"
+STICKLINK_TRIAL_TERMINAL_STATES = ("trial_expired", "trial_blocked", "trial_support")
 STICKLINK_TRIAL_INFO_FILE = STICKLINK_ROOT / "trial.json"
 STICKLINK_TRIAL_EXPIRED_FLAG = RUN_DIR / "sticklink-trial.json"
-STICKLINK_TRIAL_UNREACHABLE_MSG = "No internet connection — the free trial will start automatically once this PC is online."
+STICKLINK_TRIAL_PENDING_FILE = STICKLINK_ROOT / "pending-trial.json"
+STICKLINK_ENSURE_IDENTITY_BIN = os.environ.get(
+    "STICKLINK_ENSURE_IDENTITY_BIN", "/usr/local/bin/stickllm-sticklink-ensure-identity"
+)
+STICKLINK_TRIAL_CALL_TIMEOUT = float(os.environ.get("STICKLINK_TRIAL_CALL_TIMEOUT", "28"))
+STICKLINK_TRIAL_ACTIONS = ("start", "resend", "verify", "replace", "cancel", "reset-replaced")
+# error -> (HTTP status, kiosk message). Kiosk copy for countdowns uses retry_after / attempts_remaining.
+STICKLINK_TRIAL_ERRORS = {
+    "invalid_email": (422, "Enter a valid email address."),
+    "email_undeliverable": (422, "We could not deliver email to that address. Check it and try again."),
+    "email_delivery_failed": (503, "We could not send the code right now. Try again in a minute."),
+    "rate_limited": (429, "Too many requests. Please wait a moment before trying again."),
+    "code_invalid": (422, "That code is not right. Check the email and try again."),
+    "code_locked": (410, "Too many wrong codes. Wait up to 15 minutes before trying again."),
+    "code_expired": (410, "That code has expired. Send yourself a new one."),
+    "unreachable": (503, "No internet connection. Connect this PC to the internet and try again."),
+    "pending_retry": (202, "Still finishing your activation — checking again automatically."),
+    "replace_cap_reached": (409, STICKLINK_ENROLL_MESSAGES["trial_support"]),
+    "replace_cooldown": (429, "This trial was moved very recently. Please wait before moving it again."),
+    "recovery_expired": (410, "The confirmation window ended. Start again with your email address."),
+    "trial_expired": (410, STICKLINK_ENROLL_MESSAGES["trial_expired"]),
+    "trial_blocked": (403, STICKLINK_ENROLL_MESSAGES["trial_blocked"]),
+    "key_replaced": (410, STICKLINK_ENROLL_MESSAGES["trial_key_replaced"]),
+    "unavailable": (503, "The trial service is not available right now. Try again shortly."),
+    "server_error": (502, "The trial service had a problem. Try again shortly."),
+    "already_enrolled": (409, "This stick is already enrolled."),
+    "retry": (409, "Something changed while activating. Please try again."),
+    "timeout": (504, "The trial service took too long to answer. Try again."),
+    "bad_response": (502, "The trial service sent an unexpected answer. Try again shortly."),
+    "not_replaced": (409, "This stick's trial was not moved to another device."),
+    "bad_request": (400, "That request was not understood."),
+    "error": (502, "Something went wrong starting the trial. Try again shortly."),
+}
 _STICKLINK_ENROLL_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _sticklink_enroll_submits: list[float] = []
 _sticklink_trial_submits: list[float] = []
@@ -2267,7 +2304,7 @@ def _sticklink_kick_identity(min_gap: float = 10.0, restart: bool = False) -> bo
 
 
 def sticklink_trial_info() -> dict:
-    """{ent_until?, expired} for a free-trial identity; {} when this stick never ran a trial."""
+    """{ent_until?, replaced?, expired, relay_cap?, key_replaced?} for a free-trial identity; {} when none."""
     try:
         info = json.loads(STICKLINK_TRIAL_INFO_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -2281,20 +2318,44 @@ def sticklink_trial_info() -> dict:
         ent = 0
     if ent > 0:
         out["ent_until"] = ent
-    if info.get("rebound") is True:
-        out["rebound"] = True
-    flag_expired = False
+    if info.get("replaced") is True or info.get("rebound") is True:
+        out["replaced"] = True
+    flag: dict = {}
     try:
-        flag = json.loads(STICKLINK_TRIAL_EXPIRED_FLAG.read_text(encoding="utf-8"))
-        flag_expired = isinstance(flag, dict) and flag.get("state") == "expired"
+        raw = json.loads(STICKLINK_TRIAL_EXPIRED_FLAG.read_text(encoding="utf-8"))
+        flag = raw if isinstance(raw, dict) else {}
     except (OSError, ValueError):
-        pass
-    out["expired"] = bool(flag_expired)
+        flag = {}
+    fstate = flag.get("state")
+    out["expired"] = fstate == "expired"
+    if fstate == "relay_cap":
+        cap: dict = {"scope": "total" if flag.get("scope") == "total" else "day"}
+        try:
+            resets = int(flag.get("resets_at") or 0)
+        except (TypeError, ValueError):
+            resets = 0
+        if resets > 0:
+            cap["resets_at"] = resets
+        if not (cap["scope"] == "day" and 0 < resets <= time.time()):
+            out["relay_cap"] = cap
+    if fstate == "key_replaced":
+        out["key_replaced"] = True
     return out
 
 
+def sticklink_endpoint_hint() -> str:
+    """Host of a non-production StickLink service (kiosk shows it); '' for production."""
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        import stickllm_sticklink_endpoint as ep
+        return "" if ep.is_production() else ep.host_label()
+    except Exception:
+        return ""
+
+
 def sticklink_enroll_state() -> dict:
-    """{state, message, needs_enrollment, retry_after?} for the kiosk and /api/pair/status."""
+    """{state, message, needs_enrollment, retry_after?, trial_* fields} for the kiosk and /api/pair/status."""
     if _sticklink_identity_present():
         out = {"state": "enrolled", "message": STICKLINK_ENROLL_MESSAGES["enrolled"], "needs_enrollment": False}
         trial = sticklink_trial_info()
@@ -2308,37 +2369,50 @@ def sticklink_enroll_state() -> dict:
     except (OSError, ValueError):
         doc = {}
     code_pending = STICKLINK_ENROLL_CODE_FILE.is_file()
-    trial_pending = STICKLINK_TRIAL_REQUEST_FILE.is_file()
+    trial_pending = STICKLINK_TRIAL_PENDING_FILE.is_file()
     state = str(doc.get("state") or "")
     if state not in STICKLINK_ENROLL_MESSAGES or state == "enrolled":
-        state = "trial_activating" if trial_pending else ("enrolling" if code_pending else "needs_enrollment")
+        state = "trial_pending_retry" if trial_pending else ("enrolling" if code_pending else "needs_enrollment")
     out: dict = {
         "state": state,
         "message": STICKLINK_ENROLL_MESSAGES[state],
         "needs_enrollment": state in STICKLINK_ENROLL_INPUT_STATES
         or (state == "error" and not code_pending and not trial_pending),
-        "trial_available": state not in STICKLINK_TRIAL_TERMINAL_STATES and not trial_pending,
+        "trial_available": state not in STICKLINK_TRIAL_TERMINAL_STATES,
         "trial_pending": trial_pending,
     }
-    if trial_pending and state == "unreachable":
-        out["message"] = STICKLINK_TRIAL_UNREACHABLE_MSG
-    if trial_pending and state == "rate_limited":
-        out["message"] = "The trial service asked us to wait a moment — retrying automatically."
+    if state in ("trial_code_sent", "trial_replace_required", "trial_pending_retry"):
+        for k in ("email_hint", "expires_at", "resend_at", "recovery_expires_at", "ent_until"):
+            if doc.get(k) is not None:
+                out[k] = doc[k]
+    if state in ("trial_expired", "trial_blocked") and doc.get("ent_until") is not None:
+        out["ent_until"] = doc["ent_until"]
+    if state == "unreachable" and trial_pending:
+        out["message"] = STICKLINK_ENROLL_MESSAGES["trial_pending_retry"]
     if state == "rate_limited":
         try:
             left = int(float(doc.get("retry_after") or 0) - (time.time() - float(doc.get("at") or 0)) + 0.999)
         except (TypeError, ValueError):
             left = 0
         out["retry_after"] = max(0, left)
+    hint = sticklink_endpoint_hint()
+    if hint:
+        out["service"] = hint
     return out
 
 
 def _sticklink_enroll_public() -> dict:
     st = sticklink_enroll_state()
-    keep = {k: st[k] for k in ("state", "needs_enrollment", "retry_after", "trial_available", "trial_pending", "trial") if k in st}
+    keep = {
+        k: st[k]
+        for k in (
+            "state", "needs_enrollment", "retry_after", "trial_available", "trial_pending", "trial",
+            "email_hint", "expires_at", "resend_at", "recovery_expires_at", "ent_until", "service",
+        )
+        if k in st
+    }
     keep["message"] = st["message"]
     return keep
-
 
 def sticklink_submit_enroll_code(raw: object) -> tuple[int, dict]:
     """Owner typed an enrollment code on the kiosk: stage it (0600) and re-run enrollment."""
@@ -2366,7 +2440,6 @@ def sticklink_submit_enroll_code(raw: object) -> tuple[int, dict]:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(code + "\n")
         os.replace(tmp, STICKLINK_ENROLL_CODE_FILE)
-        STICKLINK_TRIAL_REQUEST_FILE.unlink(missing_ok=True)
         RUN_DIR.mkdir(parents=True, exist_ok=True)
         st_tmp = STICKLINK_ENROLL_STATUS.with_name(STICKLINK_ENROLL_STATUS.name + ".tmp")
         st_tmp.write_text(json.dumps({"state": "enrolling", "at": int(now)}) + "\n", encoding="utf-8")
@@ -2377,58 +2450,67 @@ def sticklink_submit_enroll_code(raw: object) -> tuple[int, dict]:
     return 202, {"ok": True, "state": "enrolling", "message": STICKLINK_ENROLL_MESSAGES["enrolling"]}
 
 
-def sticklink_start_trial() -> tuple[int, dict]:
-    """Kiosk "Start free 30-day trial": read the boot USB serial, stage the request, run activation.
+def sticklink_trial_action(action: str, req: dict) -> tuple[int, dict]:
+    """Kiosk email-trial step: run `stickllm-sticklink-ensure-identity --trial-<action>` (it owns the keys).
 
-    The serial is checked here first so a stick without a usable serial gets a clear error and
-    nothing is ever sent. The request itself (signed with the stick's own key) is sent by
-    stickllm-sticklink-ensure-identity, which retries it idempotently.
+    The email address and the 6-digit code go to the child on stdin only: never argv, disk or logs.
+    A step that outlives the timeout is killed; for verify/replace the pre-committed request is
+    then resolved by the identity unit (`/v1/trial/replay`), so the kiosk gets 202 pending_retry.
     """
-    if _sticklink_identity_present():
-        return 409, {"ok": False, "error": "already_enrolled", "state": "enrolled"}
-    if STICKLINK_TRIAL_REQUEST_FILE.is_file():
-        _sticklink_kick_identity()
-        return 202, {"ok": True, "state": "trial_activating", "message": STICKLINK_ENROLL_MESSAGES["trial_activating"]}
+    if action not in STICKLINK_TRIAL_ACTIONS:
+        return 404, {"ok": False, "error": "not_found"}
+    if action != "reset-replaced" and _sticklink_identity_present():
+        return 409, {"ok": False, "error": "already_enrolled", "state": "enrolled",
+                     "message": STICKLINK_TRIAL_ERRORS["already_enrolled"][1]}
     now = time.time()
-    _sticklink_trial_submits[:] = [t for t in _sticklink_trial_submits if now - t < 3600]
-    if _sticklink_trial_submits and now - _sticklink_trial_submits[-1] < 2.0:
-        return 429, {"ok": False, "error": "slow_down", "retry_after": 2}
-    if len(_sticklink_trial_submits) >= 10:
-        wait = int(3600 - (now - _sticklink_trial_submits[0]) + 0.999)
-        return 429, {"ok": False, "error": "too_many_attempts", "retry_after": max(1, wait)}
-    _sticklink_trial_submits.append(now)
+    if action in ("start", "resend"):
+        _sticklink_trial_submits[:] = [t for t in _sticklink_trial_submits if now - t < 3600]
+        if _sticklink_trial_submits and now - _sticklink_trial_submits[-1] < 2.0:
+            return 429, {"ok": False, "error": "slow_down", "retry_after": 2}
+        if len(_sticklink_trial_submits) >= 20:
+            wait = int(3600 - (now - _sticklink_trial_submits[0]) + 0.999)
+            return 429, {"ok": False, "error": "too_many_attempts", "retry_after": max(1, wait)}
+        _sticklink_trial_submits.append(now)
+    payload: dict = {}
+    if action in ("start", "resend"):
+        payload["email"] = (req or {}).get("email")
+    elif action == "verify":
+        payload["code"] = (req or {}).get("code")
+    cmd = "--trial-" + action
     try:
-        if "/usr/local/lib" not in sys.path:
-            sys.path.insert(0, "/usr/local/lib")
-        import stickllm_boot_serial
-        serial, serr = stickllm_boot_serial.read_boot_serial()
-    except Exception:
-        serial, serr = None, "no_serial"
-    if not serial:
-        return 422, {
-            "ok": False,
-            "error": "no_usb_serial",
-            "reason": serr,
-            "state": "no_usb_serial",
-            "message": STICKLINK_ENROLL_MESSAGES["no_usb_serial"],
-        }
-    try:
-        STICKLINK_ROOT.mkdir(parents=True, exist_ok=True)
-        tmp = STICKLINK_TRIAL_REQUEST_FILE.with_name(STICKLINK_TRIAL_REQUEST_FILE.name + ".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"serial": serial, "at": int(now)}) + "\n")
-        os.replace(tmp, STICKLINK_TRIAL_REQUEST_FILE)
-        STICKLINK_ENROLL_CODE_FILE.unlink(missing_ok=True)
-        RUN_DIR.mkdir(parents=True, exist_ok=True)
-        st_tmp = STICKLINK_ENROLL_STATUS.with_name(STICKLINK_ENROLL_STATUS.name + ".tmp")
-        st_tmp.write_text(json.dumps({"state": "trial_activating", "at": int(now)}) + "\n", encoding="utf-8")
-        os.replace(st_tmp, STICKLINK_ENROLL_STATUS)
-    except OSError:
-        return 500, {"ok": False, "error": "trial_stage_failed"}
-    _sticklink_kick_identity(min_gap=0.0, restart=True)
-    return 202, {"ok": True, "state": "trial_activating", "message": STICKLINK_ENROLL_MESSAGES["trial_activating"]}
-
+        r = subprocess.run(
+            [STICKLINK_ENSURE_IDENTITY_BIN, cmd],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=STICKLINK_TRIAL_CALL_TIMEOUT,
+            check=False,
+        )
+        lines = [ln for ln in (r.stdout or "").splitlines() if ln.strip().startswith("{")]
+        res = json.loads(lines[-1]) if lines else None
+    except subprocess.TimeoutExpired:
+        if action in ("verify", "replace"):
+            _sticklink_kick_identity(min_gap=0.0, restart=True)
+            code, msg = STICKLINK_TRIAL_ERRORS["pending_retry"]
+            return code, {"ok": False, "error": "pending_retry", "state": "trial_pending_retry", "message": msg}
+        code, msg = STICKLINK_TRIAL_ERRORS["timeout"]
+        return code, {"ok": False, "error": "timeout", "message": msg}
+    except (OSError, ValueError):
+        res = None
+    if not isinstance(res, dict):
+        code, msg = STICKLINK_TRIAL_ERRORS["error"]
+        return code, {"ok": False, "error": "error", "message": msg}
+    if res.get("ok") is True:
+        return 200, res
+    err = str(res.get("error") or "error")
+    code, msg = STICKLINK_TRIAL_ERRORS.get(err, STICKLINK_TRIAL_ERRORS["error"])
+    out = {k: v for k, v in res.items() if k in (
+        "error", "retry_after", "attempts_remaining", "support_recovery", "ent_until", "scope", "local", "reason",
+    )}
+    out.update({"ok": False, "message": msg})
+    if err == "pending_retry":
+        out["state"] = "trial_pending_retry"
+    return code, out
 
 def _sticklink_no_identity_status() -> dict:
     st = sticklink_enroll_state()
@@ -2439,6 +2521,7 @@ def _sticklink_no_identity_status() -> dict:
         "no_identity": True,
         "needs_enrollment": bool(st["needs_enrollment"]),
         "enroll_state": st["state"],
+        "enroll": _sticklink_enroll_public(),
     }
 
 
@@ -9408,7 +9491,7 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(code_status, code_body)
             return
 
-        if path == "/api/pair/sticklink-trial":
+        if path.startswith("/api/pair/sticklink-trial/"):
             if not stickllm_ui_client(self.headers) or self._is_sticklink_proxy():
                 self._json(403, {"ok": False, "error": "ui_only"})
                 return
@@ -9417,7 +9500,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not paired_ok:
                     self._json(401, {"ok": False, "error": "pair_required"})
                     return
-            trial_status, trial_body = sticklink_start_trial()
+            trial_status, trial_body = sticklink_trial_action(path.rsplit("/", 1)[-1], req or {})
             self._json(trial_status, trial_body)
             return
 
