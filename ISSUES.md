@@ -17,6 +17,21 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-179 — Selected 44K context loads as 32K on an 8 GB Vulkan card, silently (CTX1)
+
+| | |
+|---|---|
+| **ID** | ISS-179 (short id **CTX1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | Kiosk Models > Load (llama.cpp, Vulkan/AMD), v0.8.15 |
+| **Severity** | MEDIUM (user setting not honoured, and the UI does not say so) |
+| **Status** | Open — bake in v0.8.16 (Agreed → implement; investigation done read-only, no hotfix applied) |
+| **Evidence** | Stick 10.0.0.165, RX 580 8 GB (Vulkan), model Spark X2.6 4B Q8_0 (4,375,021,824 B), KV q8_0. **Selected:** `STICKLLM_CTX_SIZE=45056` in `/run/stickllm/model.env` and `ctx_size 45056` in `last-model.json`. **Launched:** `llama-server-vulkan ... --ctx-size 32768 --n-gpu-layers 34 --cache-type-k q8_0`; `stickllm-llama-start` logged `capping ctx-size 45056 to model limit 32768`. **Loaded:** `/props` `default_generation_settings.n_ctx` 32768 and `n_ctx_slot = 32768` in the server log. |
+| **Cause** | Not a preset or UI-state bug; three disagreeing estimators. (1) The Models slider max comes from `estimate_context_budget`, which assumes `0.85 x (VRAM - 1.05 x weights)` and no buffer: for this model it offers up to **45056 (44K)** (computed on the stick with the shipped code: 45056 when the size is taken as 4.07 GiB, 40960 as 4.38 GB; which one the UI shows depends on the model row's size). (2) `activate_model` pre-checks with `plan_gpu_fit(gpus=fit_gpus)` where `fit_gpus` comes from `nvidia_gpu_rows()`, which is **empty on Vulkan/AMD**; the plan degenerates to `fit cpu, ctx unchanged` (reproduced on the stick: ctx 45056 -> 45056 "CPU"), so Activate writes 45056 unchecked. (3) At service start `build_offload_plan` uses the real Vulkan row (free 7865 MiB, 327 MiB already used) and `plan_gpu_fit` needs weights + KV + a fixed 1.5 GiB buffer: 44K needs about 8876 MiB, room gives a full-fit ctx of about 30K, below the 32K floor, so it falls back to partial offload (`-ngl 34` of 37) at the **32K floor**, sets `STICKLLM_PLAN_CTX_MAX=32768` (`ctx_max = ctx` when shrunk), and `stickllm-llama-start` caps the ctx and calls it a "model limit" (the model's trained context is 1,048,576). The cap is a VRAM-fit decision, not a model limit. Balanced (64K in the presets) is irrelevant here: the user typed 44K, and the same cap would apply to any value above about 32K on this card. |
+| **Intended?** | The VRAM-aware cap is intended (comment in `plan_gpu_fit`: partial offload at the floor rather than refuse). The silence is not: Activate returns and stores the requested 45056, the log says "model limit", and nothing in the UI shows the effective 32K. The slider offering 44K when the launcher will always cap it is a bug. |
+| **Fix** | (1) One estimator: derive the slider max from the same `plan_gpu_fit` the launcher uses (on this card the full-fit max is about 34816 with total VRAM), including the 1.5 GiB buffer. (2) `activate_model` and `build_offload_plan` use `vulkan_gpu_rows()` when `nvidia_gpu_rows()` is empty and treat free VRAM as total (as they do for NVIDIA), so the Activate pre-check matches the launch. (3) Write the effective ctx into `model.env` and return `ctx_requested` vs `ctx_applied` with a reason ("reduced to 32K to fit 8 GB VRAM"); the kiosk shows it on the Load result and Models page; status exposes the running `n_ctx`. (4) Reword the start log ("capping to VRAM fit", not "model limit"). Product choice for Nink (not decided): keep capping, or honour 44K with partial offload and a "slower" warning. Offline tests: Vulkan row at 7865 and 8192 MiB, ctx 45056 request -> applied value and message; slider max equals planner max. |
+| **Not in** | No existing fix found in ISSUES, CHANGELOG, or other branches (`model-load-llama-controls`, `v089-mustbake-170c`, `main`). Stick not modified; read-only. |
+
 ### ISS-178 — v0.8.16 sizing: the "~11 GB Agent Zero Docker store" figure was wrong as a USB figure; plan uses verified numbers only (SZ1)
 
 | | |
