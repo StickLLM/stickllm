@@ -5526,6 +5526,10 @@ $("#activate").onclick = async () => {
       showLoadMismatch(res.name || res.id);
       return;
     }
+    if (res.ctx_applied && res.ctx_requested && Number(res.ctx_applied) !== Number(res.ctx_requested)) {
+      if ($("#ctx")) $("#ctx").value = res.ctx_applied;
+      toast(res.ctx_note || `Context set to ${Math.round(res.ctx_applied / 1024)}K to fit this GPU`);
+    }
     if (res.running || res.load_state === "running") {
       finishLoadSuccess(res.name || name);
     } else {
