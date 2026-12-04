@@ -29,7 +29,7 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
-| **UPH1** | Stand up the update host `updates.stickllm.com` (DNS, hosting such as Cloudflare R2/Pages, signed manifest publishing, production key from Nink) (ISS-184) | Open — follow-up, not in the bake | The host does **not exist** today; v0.8.16 shows "No update server is available yet." until it does. Checklist in ISSUES.md ISS-184. **Progress 2026-12-04:** R2 bucket + custom domain exist and were test-written/served/deleted; `scripts/publish-update.py` (default channel `lab`, lab key can never publish to `stable`) and `scripts/make-update-key.py` are in the tree; still open: production key, lab-stick end-to-end test, flip `host_status`. |
+| **UPH1** | Stand up the update host `updates.stickllm.com` (DNS, hosting such as Cloudflare R2/Pages, signed manifest publishing, production key from Nink) (ISS-184) | Open — follow-up, not in the bake | The host does **not exist** today; v0.8.16 shows "No update server is available yet." until it does. Checklist in ISSUES.md ISS-184. **Production public key `prod-2026-12` recorded and staged (`docs/update-pubkey.prod-2026-12.json`), not baked; baking it needs Nink's approval and a new build.** **Progress 2026-12-04:** R2 bucket + custom domain exist and were test-written/served/deleted; `scripts/publish-update.py` (default channel `lab`, lab key can never publish to `stable`) and `scripts/make-update-key.py` are in the tree; still open: production key, lab-stick end-to-end test, flip `host_status`. |
 
 ## Deferred / out of scope for v0.8.16
 

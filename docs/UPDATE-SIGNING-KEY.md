@@ -2,6 +2,33 @@
 
 Every StickLLM update is signed. A stick installs an update only if its signature matches the **public** key baked into the stick. The **private** key signs updates, lives only with Nink, and is never held by an agent, the repo, OneDrive, email or chat. (Plan: `plans/v0.8.16-ab-layout-and-updates.md` section 9.2; follow-up ISS-184.)
 
+## The production key (public half, recorded 2026-12-04)
+
+Nink generated the production key offline with `scripts/make-update-key.py`. Only the public half is in the repo.
+
+| | |
+|---|---|
+| Key id | `prod-2026-12` |
+| Public key (base64, 32 bytes) | `Gbdqz/xFAtbDzpNo8D1B5/KroyvSRANj2Y8zRSGYucA=` |
+| Fingerprint (SHA-256 of the public key, first 16 bytes) | `FFD9:3FE5:8FCC:C043:F3CA:7D99:A238:5452` |
+| Ready file for the next bake | `docs/update-pubkey.prod-2026-12.json` (staged; **not yet baked**) |
+
+The agent re-derived the fingerprint from the public key and it matches Nink's. The private seed was never seen, requested or stored by an agent.
+
+**Status: staged, not baked.** The v0.8.16 image being flashed bakes the **lab** key (`lab-2026-12`). Baking the production key needs Nink's explicit approval and a new build (see the section below on what that changes).
+
+### What a prod-key bake changes
+
+1. One file in the OS: copy `docs/update-pubkey.prod-2026-12.json` over `overlay/usr/local/share/stickllm/update-pubkey.json` (key id, public key, note). Nothing else in the code changes; the updater already reads that path.
+2. The squashfs, and so the image and ISO, get a new SHA-256 (new build, new checksum file; never reuse a shipped name). Rebake and re-verify per `docs/DEV-WORKFLOW.md`.
+3. Trust flips: that stick accepts only manifests signed by `prod-2026-12`; lab-signed manifests are rejected ("could not be trusted"); production-signed ones are accepted. The lab seed can no longer update it.
+4. Publishing: `scripts/publish-update.py` will allow `--channel stable` only for manifests that verify under this non-lab key (and with `--confirm-stable PUBLISH-STABLE`).
+5. Test before shipping: prod-signed manifest on a prod-key lab stick is accepted; a lab-signed one is rejected; with no manifest the screen says "No update server is available yet."
+
+### Moving a lab-key stick (v0.8.16) to the production key
+
+This works by design with the existing updater, with one condition. A lab-key stick trusts lab-signed manifests, and the update it installs is a whole OS slot (kernel, initrd, squashfs), which contains `update-pubkey.json`. So: build the next OS slot with the production key file inside it, **sign that update with the lab seed**, publish it to the lab channel (or to stable once it is final; see the guard in `publish-update.py`), and let the stick install it. After the trial boot and commit, the stick runs the new OS and trusts only the production key. The condition: the lab seed must still exist and be used for exactly that one hand-over update, and `publish-update.py` refuses lab-signed manifests on `stable`, so the hand-over goes on a channel the lab sticks are pointed at (`update-url` / lab channel), not on stable. Sticks flashed straight from a prod-key image need no hand-over.
+
 ## 1. Create the key (once, offline)
 
 Best on an offline PC, with a USB stick plugged in. From the repo folder:
