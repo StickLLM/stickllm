@@ -188,6 +188,12 @@ def _data_geometry(table_doc: dict, partn: int) -> tuple[int, int, int, bool]:
     return start, size, lastlba, True
 
 
+def _disk_last_lba(disk_bytes: int) -> int:
+    if disk_bytes < layout.SECTOR * 34:
+        raise GrowError(f"disk is too small to hold a GPT backup header: {disk_bytes} bytes")
+    return disk_bytes // layout.SECTOR - 34
+
+
 class Grow:
     """Restartable grow with a persisted step and bounded retries."""
 
@@ -231,10 +237,12 @@ class Grow:
         if info["fstype"] != "ext4":
             raise GrowError(f"data partition is {info['fstype'] or 'unformatted'}, not ext4")
         start, size, lastlba, _ = _data_geometry(_sfdisk(self.run, info["disk"]), info["partn"])
+        real_lastlba = _disk_last_lba(info["disk_bytes"])
         self.doc.update(info)
         self.doc["before_end_sector"] = start + size - 1
         self.doc["last_lba"] = lastlba
-        if lastlba - (start + size - 1) <= SLACK_SECTORS:
+        self.doc["real_last_lba"] = real_lastlba
+        if real_lastlba - (start + size - 1) <= SLACK_SECTORS:
             self.doc["already_full"] = True
         else:
             self.doc["already_full"] = False

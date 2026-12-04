@@ -17,6 +17,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-189 — On a larger disk, first-boot grow trusted the stale GPT `lastlba` before `sgdisk -e`, skipped the grow, then tripped the free-space gate (GRW2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image first boot (`stickllm_firstboot.py`) |
+| **Status** | In tree → bake v0.8.16 |
+| **Found by** | QEMU/OVMF test of rebake 4 on a 61.9 GB virtual stick: the image booted unaided and reached setup, but Data stayed 12 GiB and there was no `space-gate.state`, so Agent Zero never became installable. Offline read of the booted overlay showed `grow.json` with `already_full: true`, `before_bytes = after_bytes = 12884901888`, while the virtual disk itself was 61,865,984,000 B. |
+| **Cause** | In `_step_preflight`, `already_full` was decided from `sfdisk -J`'s GPT `lastlba` **before** `sgdisk -e` moved the backup GPT to the end of the larger stick. On an image booted on a larger disk, that header still reports the original image geometry, so the grow is skipped incorrectly. |
+| **Fix (in tree)** | Preflight now computes the real disk end from `lsblk` (`disk_bytes // 512 - 34`) and uses that for the `already_full` decision, while still recording the GPT header `last_lba` for diagnostics. Unit test `test_stale_gpt_header_on_a_larger_disk_still_grows` simulates a 61.9 GB disk whose GPT header still reports the old 35.17 GB image end and proves that the grow now runs, writes `space-gate.state`, and passes. |
+
 ### ISS-185 — First bake would not boot unaided: the FAT boot label was truncated (`STICKLLM-BOOT` stored as `STICKLLM-BO`), GRUB dropped to `grub>` (BTL1)
 
 | | |

@@ -30,10 +30,11 @@ SFDISK_STDERR_NOISE = (
 class FakeDisk:
     """Just enough sfdisk/lsblk/resize2fs/df behaviour to drive the state machine."""
 
-    def __init__(self, disk_bytes, fail=None, avail_override=None, fstype="ext4", label=L.LABEL_DATA):
+    def __init__(self, disk_bytes, fail=None, avail_override=None, fstype="ext4", label=L.LABEL_DATA, stale_lastlba=None):
         self.disk_bytes = disk_bytes
         self.sectors = disk_bytes // 512
         self.lastlba = self.sectors - 34
+        self.stale_lastlba = stale_lastlba
         self.data_start = L.data_start_bytes() // 512
         self.data_size = L.DATA_FLASH_MIB * L.MIB // 512
         self.fs_blocks = self.data_size * 512 // 4096
@@ -64,7 +65,8 @@ class FakeDisk:
             parts = [{"node": f"/dev/sdx{p['number']}", "start": p["start_mib"] * L.MIB // 512,
                       "size": p["size_mib"] * L.MIB // 512} for p in L.plan()[:-1]]
             parts.append({"node": "/dev/sdx5", "start": self.data_start, "size": self.data_size})
-            text = json.dumps({"partitiontable": {"label": "gpt", "lastlba": self.lastlba, "partitions": parts}}, indent=3)
+            seen_lastlba = self.lastlba if self.header_fixed or self.stale_lastlba is None else self.stale_lastlba
+            text = json.dumps({"partitiontable": {"label": "gpt", "lastlba": seen_lastlba, "partitions": parts}}, indent=3)
             return 0, text + "\n" + SFDISK_STDERR_NOISE
         if name == "sgdisk":
             self.header_fixed = True
@@ -109,6 +111,20 @@ def test_64gb_stick_grows_then_passes_the_gate(tmp_path):
     assert disk.calls.index("sfdisk") < disk.calls.index("resize2fs")
     assert (tmp_path / "state" / F.GROW_STATE).read_text().startswith("verified")
     assert F.require_ready(tmp_path / "state", F.boot_id()) == (True, "ready")
+
+
+def test_stale_gpt_header_on_a_larger_disk_still_grows(tmp_path):
+    stale = 35_167_141_888 // 512 - 34
+    disk = FakeDisk(61_865_984_000, stale_lastlba=stale)
+    doc = _run(disk, tmp_path)
+    assert doc["state"] == "ok", doc
+    saved = json.loads((tmp_path / "state" / "grow.json").read_text())
+    assert saved["already_full"] is False
+    assert saved["last_lba"] == stale
+    assert saved["real_last_lba"] == disk.lastlba
+    assert disk.calls.count("sgdisk") == 1
+    assert disk.data_size * 512 > 36 * GIB
+    assert (tmp_path / "state" / F.GATE_STATE).read_text().startswith("ok\n")
 
 
 def test_sfdisk_json_survives_stderr_warnings_before_and_after():
