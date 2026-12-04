@@ -16,6 +16,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-165 — Lab StickApp: relay allowance used up is explained (not "Connection interrupted"), resume pauses until reset
+
+| | |
+|---|---|
+| **ID** | ISS-165 (short id **RC1**, lab StickApp item, **not an ISO item**) |
+| **Date** | 2026-12-04 |
+| **Mode** | StickApp (static PWA), repo `C:\Users\peter\stickapp`, worktree `stickapp-lab-wt`, branch `lab/email-trial-stickapp`: `app/js/relay-cap.js` (new), `app/lib/agent_join_client.js`, `app/js/app.js` |
+| **Severity** | Usability (lab cap test 2026-12-04 00:17 EST: the Worker sent `{"t":"err","code":"relay_cap","scope":"day","resets_at":1796428800}` and closed 4413, but the phone only said "Connection interrupted. Waiting to reconnect." and retried forever) |
+| **Root cause** | StickApp dropped the plaintext `err` after the Noise handshake, turned close 4413 into a generic transport loss, threw away `sess.resume err {...relay_cap...}` in the resume retry loop, ignored `/v1/resume` 429/402, and the Direct Chat watch showed a hardcoded message. |
+| **Status** | In lab StickApp preview only (commit `c57a139` on `lab/email-trial-stickapp`, local, not pushed; lab Pages preview `lab.stickllm-com.pages.dev`). **Not in production StickApp. Not in any ISO.** No Worker change. Production StickApp still has the old behaviour. |
+| **Fix** | Typed `RelayCapError` from err frame, close 4413, `sess.resume` err and `/v1/resume` 429 (day) / 402 (total); `sticklink-relay-cap` event; banner and Direct Chat status say "Today's relay allowance for this free trial is used up ... It resets at <local time>." (total cap: "used its whole relay allowance"); automatic resume paused until `resets_at` (clock-gated), one retry then, five-minute backoff if the cap is still on, a **Try again** button for a manual retry. No promise of a direct path: wording stays silent about direct connections until a fresh-QR direct join has been tested on a phone. Unit tests: `tests/relay-cap.test.mjs`. |
+| **Related observation (not an ISS)** | After the cap fired, the stick logged ~361 `err code=offline` lines (about 9 s) while the in-flight stream finished; cosmetic. The kiosk connected/reconnecting flip every few minutes while the relay mux is idle is also an observation only. |
+
 ### ISS-164 — Trial code email lands in Junk: tell the user where to look and who sends it
 
 | | |
