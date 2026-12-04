@@ -26,5 +26,7 @@ RestartSec=5
 # Host mount namespace so the vault, settings, and host SSD mounts are visible.
 # Docker data-root is a folder on the host SSD. The daemon is not started by docker.service.
 
-[Install]
-WantedBy=multi-user.target
+# ISS-170 (A0W1 interim): deliberately not enabled at boot. Booting must not
+# create the container on the unencrypted USB data partition before the unlock.
+# stickllm-vault start_agent_addon (unlock), the Retry button and the Ephemeral
+# choice start this unit on demand.

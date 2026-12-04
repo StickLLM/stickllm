@@ -415,6 +415,51 @@ def ensure_ephemeral_addon_tree(root: Path | None = None) -> Path:
     return base
 
 
+def scrub_unencrypted_agent_secrets(data_root: Path | None = None) -> list[str]:
+    """Remove A0 key/secret files that a run left on the unencrypted USB DATA (ISS-172).
+
+    A0 reads and writes its API keys in usr/.env, usr/secrets.env and
+    usr/settings.json. Those paths are bind mounts onto the LUKS settings
+    partition, the vault or /run tmpfs, so nothing should land in the docker
+    graph. This sweeps container writable layers (overlay2 diff dirs) for the
+    same file names anyway, plus legacy plain copies, and deletes them. Only
+    these exact names under a0/usr and a0/tmp are touched; image layers hold
+    none of them. Returns the removed paths relative to the data root.
+    """
+    base = Path(data_root) if data_root is not None else DATA_MNT
+    removed: list[str] = []
+    names = (".env", "secrets.env", "settings.json")
+    candidates: list[Path] = []
+    try:
+        for diff in sorted((base / "stickllm-docker" / "overlay2").glob("*/diff")):
+            for sub in ("a0/usr", "a0/tmp"):
+                for name in names:
+                    candidates.append(diff / sub / name)
+            candidates.append(diff / "a0" / ".env")
+    except OSError:
+        pass
+    for legacy in ("agent-zero", "a0", "stickllm-agent"):
+        for name in names:
+            candidates.append(base / legacy / name)
+            candidates.append(base / legacy / "usr" / name)
+    for path in candidates:
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            size = path.stat().st_size
+            try:
+                with open(path, "r+b") as fh:
+                    fh.write(b"\0" * size)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except OSError:
+                pass
+            path.unlink()
+            removed.append(str(path.relative_to(base)))
+        except (OSError, ValueError):
+            continue
+    return removed
+
 def agent_http_allowed(require_pair: bool, authorized: bool) -> bool:
     """Unpaired browsers are refused. Loopback callers are already authorized."""
     if require_pair and not authorized:
@@ -6165,6 +6210,10 @@ def main(argv: list[str]) -> int:
             return 3
     if cmd == "prepare-vault":
         prepare_vault_dirs()
+        return 0
+    if cmd == "scrub-secrets":
+        for rel in scrub_unencrypted_agent_secrets():
+            print(f"scrubbed {rel}")
         return 0
     if cmd == "prepare-portable":
         prepare_portable()

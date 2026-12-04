@@ -309,7 +309,8 @@ def test_install_and_container_run_in_their_own_units():
     hook = (ROOT / "live-build" / "hooks" / "normal" / "0100-stickllm-setup.hook.chroot").read_text(
         encoding="utf-8"
     )
-    assert "systemctl enable stickllm-agent.service" in hook
+    assert "systemctl enable stickllm-agent.service" not in hook, "ISS-170: no autostart at boot"
+    assert "[Install]" not in agent_unit and "WantedBy=multi-user.target" not in agent_unit
     build = (ROOT / "scripts" / "lib" / "docker-build-live.sh").read_text(encoding="utf-8")
     assert "etc/systemd/system/stickllm-agent-install.service" in build
 

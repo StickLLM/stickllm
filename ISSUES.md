@@ -12,10 +12,46 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-**Source of truth for next bake:** [docs/NEXT-0.8.10.md](docs/NEXT-0.8.10.md) (post–v0.8.9 lab flash).  
+**Source of truth for next bake:** [docs/NEXT-0.8.15.md](docs/NEXT-0.8.15.md) (v0.8.15 stable ISO, supersedes the never-flashed v0.8.14 lab ISO).  
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-172 — A0 API keys / tokens must never land on the unencrypted USB data partition (A0K1)
+
+| | |
+|---|---|
+| **ID** | ISS-172 (short id **A0K1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-agent`, `stickllm_agent.py`, `stickllm-journal-persist` |
+| **Severity** | Medium hardening (audit found no leak; closes the remaining routes) |
+| **Status** | **In tree -> bake v0.8.15.** Not on any stick, not in any ISO. |
+| **Findings (lab stick `10.0.0.165`, read-only, no key value read)** | Agent Zero stores Settings > Models > API keys as `API_KEY_<PROVIDER>` in `/a0/usr/.env`, the Secrets page in `/a0/usr/secrets.env`, other settings in `/a0/usr/settings.json`. `.env` and `settings.json` are bind mounts from the LUKS settings partition (`/mnt/stickllm-settings/agent-zero/`, mode 0600); with the vault locked they come from `/run/stickllm/a0-ephemeral` (tmpfs). `secrets.env` is under the `usr` state mount (vault, or tmpfs when locked). StickLLM Settings > API KEYS live in the central keystore on the settings partition `secrets/` (or the vault `settings/`); `stickllm_agent.sync_hosted_keys_env` copies hosted-LLM keys into A0's `.env` only in Public mode and removes them in Vault/Ephemeral (ISS-127). `docker diff` of the running container shows no `.env`/`settings.json`/`secrets.env` in the writable layer; a pattern scan (names only) of USB DATA found no key material. Remaining routes: (1) the `--log-driver local` container log under the docker data-root on plain DATA would hold anything A0 prints; (2) a stray `.env`/`secrets.env` in a container layer from a differently-mounted older run; (3) the persisted journal snapshot on DATA only redacted Wi-Fi secrets. |
+| **Fix** | (1) A0 container runs with `--log-driver none` (A0's own logs stay in `usr/logs` on the vault or tmpfs; nothing used `docker logs`). (2) `stickllm-agent scrub-secrets` (`scrub_unencrypted_agent_secrets`) zero-fills and deletes `.env`/`secrets.env`/`settings.json` under `a0/usr` and `a0/tmp` of every overlay2 layer plus legacy plain copies, before every container start. (3) `stickllm-journal-persist` also redacts `*api_key*`/`*token*`/`*secret*` assignments, `Authorization`/`Bearer` values, `sk-`/`hf_`/`ghp_`-style tokens. Keys are not moved to env-only injection: A0's own UI writes `.env`, so the file stays on the encrypted settings partition (or tmpfs); no key goes in `docker -e` and none in the image. |
+| **Tests** | `tests/test_v0815_a0_keys_and_boot.py`. |
+
+### ISS-171 — `stickllm-usb-claim` could reformat an existing DATA partition at boot (DA1)
+
+| | |
+|---|---|
+| **ID** | ISS-171 (short id **DA1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-usb-claim` (run every boot by `stickllm-usb.service` with `--auto --yes`) |
+| **Severity** | Medium (data loss path, only reached when DATA will not mount even after `e2fsck -fy`) |
+| **Status** | **In tree -> bake v0.8.15.** |
+| **Fix** | `mount_existing_data` never runs `mkfs`; an unmountable existing `STICKLLM-DATA` is a `soft_exit` with a plain message. The only `mkfs.ext4` left creates a brand-new partition. |
+| **Tests** | `tests/test_v0815_a0_keys_and_boot.py`. |
+
+### ISS-170 — Agent Zero starts after the vault unlock, not at boot (A0W1 interim)
+
+| | |
+|---|---|
+| **ID** | ISS-170 (short id **A0S1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-agent.service`, live-build hook, smoke check |
+| **Severity** | Medium hardening (interim for ISS-167) |
+| **Status** | **In tree -> bake v0.8.15.** Nink approved 2026-12-04. |
+| **Fix** | `stickllm-agent.service` is no longer enabled (hook disables it, unit has no install section). Unlock still starts it (`stickllm-vault start_agent_addon` -> `stickllm-agent start`); the Agent window Retry and the Ephemeral choice still start it on demand. No A0 container is created at boot on the unencrypted data partition before an unlock. Residual: a vault lock followed by the Ephemeral restart still runs A0 on the plain layer (ISS-167 stays open for the read-only/relocated-layer fix). |
+| **Tests** | `tests/test_v0815_a0_keys_and_boot.py`, `tests/test_agent_zero.py`, smoke check `smoke-iso-verify.sh`. |
 ### ISS-169 — A failed Wi-Fi connect (wrong password) overwrote the working profile and the vault copy (WF5)
 
 | | |

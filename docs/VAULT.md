@@ -170,6 +170,9 @@ Host disks are unchanged: `stickllm-vault create-partition` stays disabled, and
 the settings script refuses any partition that is not the ~256 MB slot on the
 boot USB.
 
+## Agent Zero API keys (v0.8.15, ISS-172)
+
+Keys typed into Agent Zero (Settings > Models > API keys, Secrets) are stored in `.env` / `secrets.env` on the encrypted settings partition or vault, or in RAM while locked, never on the plain data partition. StickLLM Settings > API KEYS stay in the same encrypted keystore; they reach A0 only in Public mode. See [ARCHITECTURE-AGENTZERO.md](ARCHITECTURE-AGENTZERO.md).
 ## Workflow
 
 SSH-test on a running stick first when iterating. Do not touch older `out/v0.3.*/`

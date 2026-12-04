@@ -149,7 +149,8 @@ systemctl mask docker.socket 2>/dev/null || true
 # Tor only while Web mode is Tor (stickllm-web-mode starts/stops it).
 systemctl disable tor.service 2>/dev/null || true
 systemctl disable tor@default.service 2>/dev/null || true
-systemctl enable stickllm-agent.service || true
+# ISS-170: Agent Zero is started after the vault unlock (or Ephemeral/Retry), never at boot.
+systemctl disable stickllm-agent.service 2>/dev/null || true
 systemctl enable stickllm-files.service || true
 # 0.6.3: persist journal snapshots to STICKLLM-DATA; skip GPUs whose amdgpu init fails
 systemctl enable stickllm-journal-persist.service || true
