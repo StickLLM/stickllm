@@ -5,7 +5,7 @@ the updater all share this one definition, and the tests run it without root.
 
 Layout (GPT, UEFI only), as flashed:
 
-    1  STICKLLM-BOOT   512 MiB  FAT32  EFI/BOOT/BOOTX64.EFI, grub.cfg, grubenv
+    1  STICKLLM-BT     512 MiB  FAT32  EFI/BOOT/BOOTX64.EFI, grub.cfg, grubenv
     2  STICKLLM-OSA     10 GiB  ext4   live/{vmlinuz,initrd.img,filesystem.squashfs}
     3  STICKLLM-OSB     10 GiB  ext4   same, the other slot
     4  (settings)      256 MiB  raw    claimed by stickllm-usb-settings (LUKS)
@@ -30,7 +30,7 @@ DATA_FLASH_MIB = 12 * 1024
 FIRST_START_MIB = 1
 TAIL_MIB = 1
 
-LABEL_ESP = "STICKLLM-BOOT"
+LABEL_ESP = "STICKLLM-BT"  # FAT volume labels hold 11 characters; "STICKLLM-BOOT" was stored as "STICKLLM-BO"
 LABEL_A = "STICKLLM-OSA"
 LABEL_B = "STICKLLM-OSB"
 LABEL_DATA = "STICKLLM-DATA"
@@ -88,6 +88,21 @@ def expanded_data_bytes(device_bytes: int) -> int:
     """Data size after the first-boot grow: to the end of the stick, 1 MiB aligned."""
     usable_end = (int(device_bytes) // MIB - TAIL_MIB) * MIB
     return max(0, usable_end - data_start_bytes())
+
+
+FAT_LABEL_MAX = 11
+EXT4_LABEL_MAX = 16
+
+
+def label_problems() -> list[str]:
+    """Filesystem labels must fit their filesystem: mformat silently truncates a FAT label."""
+    problems = []
+    if len(LABEL_ESP) > FAT_LABEL_MAX:
+        problems.append(f"FAT label {LABEL_ESP} is {len(LABEL_ESP)} chars; FAT keeps {FAT_LABEL_MAX}")
+    for lab in (LABEL_A, LABEL_B, LABEL_DATA):
+        if len(lab) > EXT4_LABEL_MAX:
+            problems.append(f"ext4 label {lab} is {len(lab)} chars; ext4 keeps {EXT4_LABEL_MAX}")
+    return problems
 
 
 def validate_table(sfdisk_json: dict, device_bytes: int | None = None, *, grown: bool = False) -> list[str]:

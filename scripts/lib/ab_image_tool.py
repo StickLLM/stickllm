@@ -65,7 +65,7 @@ def main(argv: list[str]) -> int:
     elif cmd == "validate" and len(argv) in (2, 3):
         doc = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
         size = int(argv[2]) if len(argv) == 3 else None
-        problems = layout.validate_table(doc, size)
+        problems = layout.validate_table(doc, size) + layout.label_problems()
         for line in problems:
             print("PROBLEM:", line)
         print("layout ok" if not problems else "layout MISMATCH")

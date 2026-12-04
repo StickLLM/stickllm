@@ -19,6 +19,14 @@ MANIFEST = {"agent_zero_loaded_bytes": 8_601_000_000, "model_copy_bytes": 0}
 CMD_AB = "boot=live stickllm.layout=ab stickllm.slot=a"
 
 
+# Real sfdisk on a stick whose backup GPT is not at the end yet: the runner appends stderr to stdout,
+# and the JSON parse used to die on it ("Extra data") so the grow never ran (ISS-186).
+SFDISK_STDERR_NOISE = (
+    "GPT PMBR size mismatch (68685823 != 120831999) will be corrected by write.\n"
+    "The backup GPT table is not on the end of the device.\n"
+)
+
+
 class FakeDisk:
     """Just enough sfdisk/lsblk/resize2fs/df behaviour to drive the state machine."""
 
@@ -56,7 +64,8 @@ class FakeDisk:
             parts = [{"node": f"/dev/sdx{p['number']}", "start": p["start_mib"] * L.MIB // 512,
                       "size": p["size_mib"] * L.MIB // 512} for p in L.plan()[:-1]]
             parts.append({"node": "/dev/sdx5", "start": self.data_start, "size": self.data_size})
-            return 0, json.dumps({"partitiontable": {"label": "gpt", "lastlba": self.lastlba, "partitions": parts}})
+            text = json.dumps({"partitiontable": {"label": "gpt", "lastlba": self.lastlba, "partitions": parts}}, indent=3)
+            return 0, text + "\n" + SFDISK_STDERR_NOISE
         if name == "sgdisk":
             self.header_fixed = True
             return 0, ""
@@ -100,6 +109,30 @@ def test_64gb_stick_grows_then_passes_the_gate(tmp_path):
     assert disk.calls.index("sfdisk") < disk.calls.index("resize2fs")
     assert (tmp_path / "state" / F.GROW_STATE).read_text().startswith("verified")
     assert F.require_ready(tmp_path / "state", F.boot_id()) == (True, "ready")
+
+
+def test_sfdisk_json_survives_stderr_warnings_before_and_after():
+    body = json.dumps(
+        {"partitiontable": {"label": "gpt", "lastlba": 9, "partitions": [{"node": "/dev/sdx1", "start": 1, "size": 2}]}},
+        indent=3,
+    )
+    noise = SFDISK_STDERR_NOISE
+    for text in (body, noise + body, body + "\n" + noise, noise + body + noise):
+        assert F.parse_sfdisk_json(text)["partitiontable"]["lastlba"] == 9
+    for bad in ("", "no json here", "{broken", "{}"):
+        with pytest.raises(F.GrowError):
+            F.parse_sfdisk_json(bad)
+
+
+def test_unparseable_tool_output_fails_cleanly_instead_of_crashing(tmp_path):
+    class Garbled(FakeDisk):
+        def run(self, argv, input=None, timeout=0):
+            if argv[0] == "sfdisk" and argv[1] == "-J":
+                return 0, "totally not json"
+            return super().run(argv, input, timeout)
+
+    doc = _run(Garbled(61_865_984_000), tmp_path)
+    assert doc["state"] == "failed" and "Agent Zero not installed" in doc["message"]
 
 
 def test_load_is_refused_until_grow_and_gate_have_passed(tmp_path):

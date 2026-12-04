@@ -68,6 +68,17 @@ A new key needs a transition, because a stick only trusts the one key baked into
 3. Sign later updates with the new key. Keep the old key until no stick still runs the old public key.
 4. If the old key is lost or leaked, existing sticks cannot be moved by an update. Reflash them. Treat a leaked private key as urgent: stop publishing updates signed by it.
 
-## 6. The lab key is lab-only
+## 6. Release gate: which key may go into which image
+
+`scripts/build.sh` runs `scripts/check-release-key.py` before the bake (tests: `tests/test_release_key_gate.py`):
+
+| Build | Command | Lab key baked | Production key baked |
+|---|---|---|---|
+| **Customer-bound release** | `STICKLLM_BUILD_KIND=release ./scripts/build.sh` | **Build fails** | Allowed only if it equals the staged `docs/update-pubkey.prod-*.json` |
+| Lab / test image (default kind) | `STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 ./scripts/build.sh` | Allowed with a loud "LAB-KEY IMAGE, NOT FOR CUSTOMERS" banner; without `STICKLLM_ALLOW_LAB_KEY=1` the build fails | Allowed |
+
+Every customer-bound image must be baked with the production key `prod-2026-12`. v0.8.16 for Drive F and the update test is a deliberate lab-key bake (Nink, 2026-12-04) and is not for customers. **Keep the lab signing seed** until every lab stick has been moved to the production key through a lab-signed update (section 5, rotation); only then retire it.
+
+## 7. The lab key is lab-only
 
 The tree currently bakes the **lab** public key (`lab-2026-12`). Its private seed sits outside the repo on the maintainer PC. Sticks with the lab key accept manifests signed by the lab seed from any host, and reject production-signed ones. Lab-signed test updates may only be published to the `v1/lab/` path, never to `v1/stable/`. Retire the lab seed once no lab-key stick still needs updating.

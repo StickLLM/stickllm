@@ -59,6 +59,14 @@ fi
 
 
 echo "=== StickLLM build (${ISO_NAME}) ==="
+# Which update public key goes into this image (ISS-188): release = production key only; lab needs an opt-in.
+if [[ -x /c/Python314/python.exe ]]; then
+  /c/Python314/python.exe scripts/check-release-key.py
+elif command -v python3 >/dev/null 2>&1; then
+  python3 scripts/check-release-key.py
+else
+  python scripts/check-release-key.py
+fi
 ./scripts/verify-host.sh
 
 # 0.8.16: one baked model, Spark X2.6 4B Q8_0 (chat + app agent).

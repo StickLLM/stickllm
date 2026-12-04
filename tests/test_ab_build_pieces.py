@@ -114,11 +114,34 @@ def test_units_and_hook_wiring():
 
 def test_grub_ab_cfg_matches_layout_labels_and_cmdline():
     cfg = (ROOT / "boot" / "grub-ab.cfg").read_text()
-    for label in (L.LABEL_ESP, L.LABEL_A, L.LABEL_B):
+    for label in (L.LABEL_A, L.LABEL_B):
         assert label in cfg
     assert "stickllm.layout=ab" in cfg and "stickllm.slot=${boot_slot}" in cfg
     assert "save_env --file $envfile slot trial_slot tries_left failed_slot" in cfg
     assert not re.search(r"\r", cfg)
+
+
+def test_filesystem_labels_fit_their_filesystems():
+    assert L.label_problems() == []
+    assert len(L.LABEL_ESP) <= 11, "mformat truncates longer FAT labels (STICKLLM-BOOT became STICKLLM-BO, ISS-185)"
+    assert all(len(x) <= 16 for x in (L.LABEL_A, L.LABEL_B, L.LABEL_DATA))
+    assert {p["label"] for p in L.plan()} >= {L.LABEL_ESP, L.LABEL_A, L.LABEL_B, L.LABEL_DATA}
+
+
+def test_grub_finds_the_boot_partition_by_file_not_label():
+    cfg = (ROOT / "boot" / "grub-ab.cfg").read_text()
+    script = (ROOT / "scripts" / "lib" / "build-ab-image.sh").read_text()
+    for text in (cfg, script):
+        assert "--file /EFI/stickllm/grub.cfg --set=esp" in text
+        assert "--label STICKLLM-BOOT" not in text and f"--label {L.LABEL_ESP}" not in text
+        assert "insmod search_fs_file" in text
+    assert re.search(r"--modules=\"[^\"]*\bsearch_fs_file\b", script)
+    assert 'fatlabel "$WORK/esp.fat"' in script, "the build must read back the FAT label it wrote"
+
+
+def test_updater_finds_the_boot_partition_with_the_short_label():
+    src = (ROOT / "overlay" / "usr" / "local" / "lib" / "stickllm_updater.py").read_text()
+    assert "layout.LABEL_ESP" in src and "STICKLLM-BOOT" not in src
 
 
 def test_build_scripts_pass_layout_through():

@@ -160,6 +160,16 @@ def test_wizard_asks_before_loading_and_shows_verified_from_manifest():
     assert "RX 580" not in helpers and "RTX 3090" not in helpers
 
 
+def test_wizard_rereads_the_catalog_when_it_arrives_late():
+    for path in (APP, ROOT / "ui" / "app.js"):
+        js = path.read_text(encoding="utf-8")
+        i = js.index("if (step === STEP_MODEL) {\n      // The catalog can arrive after the wizard opens")
+        block = js[i : i + 900]
+        assert "wiz.catalogTries" in block and "< 8" in block and "refreshModels({ fresh: true })" in block
+        assert "render()" in block
+        assert "Reading the model manifest" in js and 'm ? "Not verified in the manifest."' in js
+
+
 def test_verified_label_in_catalog_settings_and_about():
     js = APP.read_text(encoding="utf-8")
     html = INDEX.read_text(encoding="utf-8")

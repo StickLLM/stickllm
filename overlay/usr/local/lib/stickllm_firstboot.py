@@ -149,7 +149,29 @@ def _sfdisk(run: Runner, disk: str) -> dict:
     rc, out = run(["sfdisk", "-J", disk])
     if rc != 0:
         raise GrowError(f"sfdisk -J failed: {out.strip()[-160:]}")
-    return json.loads(out)
+    return parse_sfdisk_json(out)
+
+
+def _json_object(text: str, what: str) -> dict:
+    start = (text or "").find("{")
+    if start < 0:
+        raise GrowError(f"{what} printed no JSON: {(text or '').strip()[-160:]}")
+    try:
+        doc, _ = json.JSONDecoder().raw_decode(text[start:])
+    except ValueError as exc:
+        raise GrowError(f"{what} output not understood: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise GrowError(f"{what} gave no JSON object")
+    return doc
+
+
+def parse_sfdisk_json(text: str) -> dict:
+    """The runner returns stdout+stderr; sfdisk prints warnings (e.g. "The backup GPT table is
+    not on the end of the device") around the JSON on a stick that has not been grown yet."""
+    doc = _json_object(text, "sfdisk -J")
+    if "partitiontable" not in doc:
+        raise GrowError("sfdisk -J gave no partitiontable")
+    return doc
 
 
 def _data_geometry(table_doc: dict, partn: int) -> tuple[int, int, int, bool]:
@@ -205,7 +227,7 @@ class Grow:
         rc, out = self.run(["lsblk", "-b", "-J", "-p", "-o", "NAME,PATH,SIZE,TYPE,LABEL,FSTYPE,PARTN"])
         if rc != 0:
             raise GrowError(f"lsblk failed: {out.strip()[-160:]}")
-        info = find_data_partition(json.loads(out))
+        info = find_data_partition(_json_object(out, "lsblk"))
         if info["fstype"] != "ext4":
             raise GrowError(f"data partition is {info['fstype'] or 'unformatted'}, not ext4")
         start, size, lastlba, _ = _data_geometry(_sfdisk(self.run, info["disk"]), info["partn"])
@@ -287,7 +309,7 @@ class Grow:
                 else:
                     getattr(self, f"_step_{step}")()
                     nxt = steps[steps.index(step) + 1] if step != "verify" else None
-            except GrowError as exc:
+            except (GrowError, ValueError, KeyError, TypeError, OSError) as exc:
                 self.doc["retries"] = int(self.doc.get("retries", 0)) + 1
                 self.doc["detail"] = str(exc)
                 if self.doc["retries"] >= self.max_retries:

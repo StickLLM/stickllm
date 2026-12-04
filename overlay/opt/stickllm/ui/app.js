@@ -10448,6 +10448,14 @@ async function openSetupWizard(opts) {
       if (!(busy && busy.classList.contains("show")) && !wiz.modelLoadBusy) $("#setupNext").disabled = false;
     } catch (_) {}
     if (step === STEP_MODEL) {
+      // The catalog can arrive after the wizard opens (first boot, control still probing): re-read it a few
+      // times and repaint, so the Verified record from the manifest is not missed (ISS-187).
+      if (!(lastCatalog && lastCatalog.length) && (wiz.catalogTries || 0) < 8) {
+        const n = (wiz.catalogTries = (wiz.catalogTries || 0) + 1);
+        setTimeout(() => {
+          refreshModels({ fresh: true }).catch(() => {}).then(() => { if (step === STEP_MODEL) render(); });
+        }, n === 1 ? 0 : 4000);
+      }
       $("#setupTitle").textContent = "Load the default model?";
       const m = starterModel();
       const label = (m && (m.name || m.id)) || STARTER_MODEL_NAME;
@@ -10456,7 +10464,7 @@ async function openSetupWizard(opts) {
       const v = modelVerified(m);
       const verifiedHtml = v
         ? `<div style="margin-top:6px"><span class="pill ok">Verified</span> <span class="muted small">${esc(verifiedWhat(v))}</span></div>`
-        : `<div class="muted small" style="margin-top:6px">Not verified in the manifest.</div>`;
+        : `<div class="muted small" style="margin-top:6px">${m ? "Not verified in the manifest." : "Reading the model manifest…"}</div>`;
       body.innerHTML = `
 <p>StickLLM's default model is <strong>${esc(label)}</strong>${v ? ", Verified" : ""}. Load it now, or skip and pick another later.</p>
 <div class="card" style="margin:12px 0;padding:12px">

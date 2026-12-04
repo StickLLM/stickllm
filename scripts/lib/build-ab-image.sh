@@ -72,11 +72,12 @@ mkext4 "$P5_LABEL" "$P5_OFFSET" "$P5_BYTES" "$WORK/data"
 
 echo "[ab-image] boot partition"
 cat > "$WORK/embed.cfg" <<'EOF'
-search --no-floppy --label STICKLLM-BOOT --set=esp
+insmod search_fs_file
+search --no-floppy --file /EFI/stickllm/grub.cfg --set=esp
 configfile ($esp)/EFI/stickllm/grub.cfg
 EOF
 grub-mkstandalone -O x86_64-efi -o "$WORK/BOOTX64.EFI" \
-  --modules="part_gpt part_msdos fat ext2 search search_label normal linux gzio loadenv test echo configfile all_video gfxterm png font terminal" \
+  --modules="part_gpt part_msdos fat ext2 search search_label search_fs_file normal linux gzio loadenv test echo configfile all_video gfxterm png font terminal" \
   --locales="" --themes="" --fonts="" \
   "boot/grub/grub.cfg=$WORK/embed.cfg"
 $TOOL grubenv "$WORK/grubenv"
@@ -101,6 +102,10 @@ sfdisk -J "$IMG" > "$WORK/table.json"
 $TOOL validate "$WORK/table.json" "$IMAGE_BYTES"
 dd if="$IMG" of="$WORK/esp.fat" bs=1M skip="$(( P1_OFFSET / 1048576 ))" count="$(( P1_BYTES / 1048576 ))" status=none
 fsck.fat -n "$WORK/esp.fat" | tail -n 3
+esp_label="$(fatlabel "$WORK/esp.fat" 2>/dev/null | tr -d "[:space:]")"
+if [[ "$esp_label" != "$P1_LABEL" ]]; then
+  echo "ERROR: boot partition label is ${esp_label:-unreadable}, expected ${P1_LABEL} (FAT labels hold 11 characters)"; exit 1
+fi
 rm -f "$WORK/esp.fat"
 for p in 2 3 5; do
   off="P${p}_OFFSET"

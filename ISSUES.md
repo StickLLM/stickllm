@@ -17,6 +17,40 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-185 — First bake would not boot unaided: the FAT boot label was truncated (`STICKLLM-BOOT` stored as `STICKLLM-BO`), GRUB dropped to `grub>` (BTL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image (all modes) |
+| **Status** | In tree → bake v0.8.16 (first bake `30413bc7…` was found defective in QEMU/OVMF and superseded; never flashed) |
+| **Found by** | QEMU/OVMF test of the first v0.8.16 image: embedded GRUB searched for label `STICKLLM-BOOT`, the FAT volume keeps 11 characters, so no ESP was found. The OS booted fine once the ESP was located by file. |
+| **Fix (in tree)** | `LABEL_ESP = "STICKLLM-BT"` (11 chars); GRUB (`boot/grub-ab.cfg` and the embedded `embed.cfg`) finds the ESP by file (`search --file /EFI/stickllm/grub.cfg`, module `search_fs_file` added); `stickllm_layout.label_problems()` rejects labels longer than FAT 11 / ext4 16 and runs in the image validation; the build reads the FAT label back with `fatlabel` and fails if it differs; the updater finds the boot partition with `blkid -L` on the new label. Tests: `tests/test_ab_build_pieces.py`. |
+
+### ISS-186 — First-boot grow never ran: `sfdisk -J` JSON parse died on sfdisk's stderr warnings, so Data stayed 12 GiB ("4.4 GB free") and Agent Zero never loaded (GRW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Status** | In tree → bake v0.8.16 (real defect, not a manual-boot artefact) |
+| **Evidence** | Serial journal of the first image: `stickllm-firstboot` traceback `json.decoder.JSONDecodeError: Extra data` in `_sfdisk`, service "Finished" (exit 0). Offline read of the stick afterwards: GPT unchanged (Data still 12 GiB, backup GPT not at the end), ext4 block count 3,145,728, no `.stickllm/firstboot` state. Reproduced: `sfdisk -J` on a not-yet-grown stick prints `GPT PMBR size mismatch…` and `The backup GPT table is not on the end of the device.` and the runner concatenates stderr to the JSON. The offline tests used a clean fake sfdisk, so they missed it. |
+| **Fix (in tree)** | `parse_sfdisk_json` / `_json_object` take the first JSON object and ignore tool chatter; any unparseable tool output now fails the grow cleanly (retry, then state `failed` with the kiosk message) instead of crashing; the fake disk in `tests/test_firstboot_grow.py` now emits the real stderr lines. |
+
+### ISS-187 — Setup wizard showed "Not verified in the manifest." for the default model when the catalog had not loaded yet (WIZ1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Status** | In tree → bake v0.8.16 (cause inferred from code: the card showed the fallback "about 4 GB", i.e. the catalog was empty when the step rendered; confirmed or not on the new image in QEMU) |
+| **Fix (in tree)** | STEP_MODEL re-reads the catalog (up to 8 tries, 4 s apart) and repaints; while empty it says "Reading the model manifest…" instead of the false "Not verified in the manifest." (`app.js`, overlay and `ui/` twin; `tests/test_default_model_verified.py`). |
+
+### ISS-188 — Release gate: customer-bound images must carry the production update key; lab-key bakes need an explicit opt-in (KEYG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Status** | In tree → bake v0.8.16 (build-time gate, no image content change) |
+| **Fix (in tree)** | `scripts/check-release-key.py` runs first in `scripts/build.sh`: `STICKLLM_BUILD_KIND=release` fails on the lab key and requires the staged `docs/update-pubkey.prod-*.json`; the default `lab` kind needs `STICKLLM_ALLOW_LAB_KEY=1` for a lab key and prints a "NOT FOR CUSTOMERS" banner. Runbook text in `docs/DEV-WORKFLOW.md` and `docs/UPDATE-SIGNING-KEY.md` section 6 (keep the lab seed until lab sticks move to the production key through a lab-signed update). Tests: `tests/test_release_key_gate.py`. v0.8.16 is the deliberate lab-key bake (Nink, 2026-12-04). |
 ### ISS-184 — Stand up the update host: DNS, hosting, signed manifest publishing, production key (UPH1)
 
 | | |
@@ -71,7 +105,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-04 |
 | **Mode** | New A/B image `StickLLM-v0.8.16.img` (UEFI, GPT); hybrid ISO paths unchanged |
 | **Status** | In tree → bake v0.8.16 (offline-tested; image assembly dry-run passed; boot behaviour verified only as listed in NEXT-0.8.16) |
-| **Fix (in tree)** | Layout (`stickllm_layout.py`): 1 STICKLLM-BOOT ESP 512 MiB, 2 STICKLLM-OSA 10 GiB, 3 STICKLLM-OSB 10 GiB, 4 raw 256 MiB settings slot, 5 STICKLLM-DATA 12 GiB grown once at first boot to the end of the stick. GRUB (`boot/grub-ab.cfg`, `grubenv` slot/trial_slot/tries_left/failed_slot) with a tested state machine. `stickllm_firstboot.py` / `stickllm-firstboot.service`: restartable grow (preflight, fix GPT, grow partition, re-read, resize2fs, verify; 3 retries) then the free-space gate (11.4 GiB required) then state files; `stickllm-agent install` loads Agent Zero only when `require-ready` passes for this boot; on failure the screen says "Storage could not be expanded; Agent Zero not installed." or the 64 GB message. `stickllm-os-commit.service` commits the trial slot after a health check. Build: `STICKLLM_LAYOUT=ab` (OS-only squashfs, Spark and Agent Zero bundle live in Data) then `scripts/lib/build-ab-image.sh`. Never mkfs Data or the vault. |
+| **Fix (in tree)** | Layout (`stickllm_layout.py`): 1 STICKLLM-BT ESP 512 MiB (first bake: STICKLLM-BOOT, truncated, ISS-185), 2 STICKLLM-OSA 10 GiB, 3 STICKLLM-OSB 10 GiB, 4 raw 256 MiB settings slot, 5 STICKLLM-DATA 12 GiB grown once at first boot to the end of the stick. GRUB (`boot/grub-ab.cfg`, `grubenv` slot/trial_slot/tries_left/failed_slot) with a tested state machine. `stickllm_firstboot.py` / `stickllm-firstboot.service`: restartable grow (preflight, fix GPT, grow partition, re-read, resize2fs, verify; 3 retries) then the free-space gate (11.4 GiB required) then state files; `stickllm-agent install` loads Agent Zero only when `require-ready` passes for this boot; on failure the screen says "Storage could not be expanded; Agent Zero not installed." or the 64 GB message. `stickllm-os-commit.service` commits the trial slot after a health check. Build: `STICKLLM_LAYOUT=ab` (OS-only squashfs, Spark and Agent Zero bundle live in Data) then `scripts/lib/build-ab-image.sh`. Never mkfs Data or the vault. |
 | **Deviation** | The deliverable is a raw `.img` (plus the OS-only `-ab-source.iso`), not a hybrid `StickLLM-v0.8.16.iso` (D6). |
 
 ### ISS-180 — Spark X2.6 MTP (multi-token prediction) via a custom llama.cpp build: later test, OFF for now (MTP1)
