@@ -350,9 +350,16 @@ ensure_network() {
     fi
     # Also try stickllm-wifi if present in /etc (entered this boot, RAM-only until a vault is unlocked).
     if [[ "$have_ip" -eq 0 ]] && [[ -z "$(lan_ip)" ]]; then
-      if timeout 3 nmcli -t connection show stickllm-wifi >/dev/null 2>&1; then
-        timeout 8 nmcli connection up stickllm-wifi >/dev/null 2>&1 || true
-      fi
+      # One profile per SSID (ISS-168): stickllm-wifi (legacy) and stickllm-wifi-<hash>.
+      _wtry=0
+      while IFS= read -r _wid; do
+        [[ "$_wid" == stickllm-wifi || "$_wid" == stickllm-wifi-* ]] || continue
+        _wtry=$((_wtry + 1))
+        [[ "$_wtry" -le 4 ]] || break
+        timeout 8 nmcli connection up "$_wid" >/dev/null 2>&1 || true
+        [[ -n "$(lan_ip)" ]] && break
+      done < <(timeout 3 nmcli -t -f NAME connection show 2>/dev/null || true)
+
     fi
     while IFS=: read -r dev typ state; do
       [[ "$typ" == "wifi" ]] || continue

@@ -56,7 +56,7 @@ def test_vault_sync_wifi_runs_on_every_mount_refresh():
     assert m, "refresh_gateway_vault_view() not found in stickllm-vault"
     assert "sync_vault_wifi" in m.group(1)
     assert "nmcli connection reload" in text
-    assert "nmcli connection up stickllm-wifi" in text
+    assert 'nmcli connection up "$id"' in text
 
 
 def test_bootstatus_never_restores_wifi_from_data():
@@ -162,6 +162,16 @@ def _tree_files(root: Path) -> list[Path]:
     return [p for p in root.rglob("*") if p.is_file()] if root.exists() else []
 
 
+def _profiles(root: Path) -> dict:
+    """ssid -> profile path for every stickllm-wifi*.nmconnection under root."""
+    out = {}
+    for p in sorted(root.glob("stickllm-wifi*.nmconnection")) if root.exists() else []:
+        m = re.search(r"^ssid=(.*)$", p.read_text(encoding="utf-8"), re.M)
+        if m:
+            out[m.group(1)] = p
+    return out
+
+
 def test_sync_vault_wifi_restore_and_backup_behavior(tmp_path: Path):
     bash = _find_bash()
     if not bash:
@@ -215,9 +225,9 @@ def test_wifi_entered_before_vault_is_ram_only_then_moves_into_vault(tmp_path: P
     res = _run_apply(bash, env, "HomeNet", "s3cret-pass")
     assert res.returncode == 0, res.stderr
     assert "stored=ram" in res.stdout
-    pending = run / "wifi-pending" / "stickllm-wifi.nmconnection"
+    pending = _profiles(run / "wifi-pending")["HomeNet"]
     assert pending.is_file() and "HomeNet" in pending.read_text(encoding="utf-8")
-    assert (nm_dir / "stickllm-wifi.nmconnection").is_file()
+    assert "HomeNet" in _profiles(nm_dir)
     # Never on STICKLLM-DATA, never in the (not yet existing) vault.
     assert not _tree_files(data_dir / "network")
     assert not _tree_files(vault / "settings")
@@ -231,16 +241,16 @@ def test_wifi_entered_before_vault_is_ram_only_then_moves_into_vault(tmp_path: P
     (vault / ".is-mount").write_text("", encoding="utf-8")
     res2 = _run_sync(bash, tmp_path, env)
     assert res2.returncode == 0, res2.stderr
-    vfile = vault / "settings" / "network" / "stickllm-wifi.nmconnection"
+    vfile = _profiles(vault / "settings" / "network")["HomeNet"]
     assert vfile.is_file() and "s3cret-pass" in vfile.read_text(encoding="utf-8")
     assert not pending.exists()
     assert not _tree_files(data_dir / "network")
 
     # Simulated reflash/reboot: RAM state gone, vault persists -> restored automatically.
-    (nm_dir / "stickllm-wifi.nmconnection").unlink()
+    _profiles(nm_dir)["HomeNet"].unlink()
     res3 = _run_sync(bash, tmp_path, env)
     assert res3.returncode == 0, res3.stderr
-    assert "s3cret-pass" in (nm_dir / "stickllm-wifi.nmconnection").read_text(encoding="utf-8")
+    assert "s3cret-pass" in _profiles(nm_dir)["HomeNet"].read_text(encoding="utf-8")
 
 
 def test_wifi_entered_with_unlocked_vault_saves_straight_into_vault(tmp_path: Path):
@@ -252,10 +262,10 @@ def test_wifi_entered_with_unlocked_vault_saves_straight_into_vault(tmp_path: Pa
     vault.mkdir()
     (vault / ".is-mount").write_text("", encoding="utf-8")
     run = tmp_path / "run"
-    res = _run_apply(bash, env, "OfficeNet", "pw-123")
+    res = _run_apply(bash, env, "OfficeNet", "pw-12345")
     assert res.returncode == 0, res.stderr
     assert "stored=vault" in res.stdout
-    assert "OfficeNet" in (vault / "settings" / "network" / "stickllm-wifi.nmconnection").read_text(encoding="utf-8")
+    assert "OfficeNet" in _profiles(vault / "settings" / "network")
     assert not (run / "wifi-pending").exists()
     assert not _tree_files(tmp_path / "data" / "network")
 
@@ -280,7 +290,7 @@ def test_legacy_plaintext_wifi_on_data_is_migrated_and_removed(tmp_path: Path):
 
     # wifi-apply also scrubs legacy copies.
     legacy.write_text("[wifi]\nssid=OldNet\n", encoding="utf-8")
-    assert _run_apply(bash, env, "N2", "pw").returncode == 0
+    assert _run_apply(bash, env, "N2", "pw-12345").returncode == 0
     assert not legacy.exists()
 
 def test_state_says_unsaved_when_vault_has_no_wifi(tmp_path: Path):
@@ -302,9 +312,9 @@ def test_state_says_unsaved_when_vault_has_no_wifi(tmp_path: Path):
     assert not (tmp_path / "nm" / "stickllm-wifi.nmconnection").exists()
 
     # The normal Wi-Fi entry then saves straight into the vault and flips the state.
-    assert _run_apply(bash, env, "CafeNet", "pw-9").returncode == 0
+    assert _run_apply(bash, env, "CafeNet", "pw-99999").returncode == 0
     assert "saved=1" in (run / "wifi-vault.state").read_text(encoding="utf-8")
-    assert "CafeNet" in (vault / "settings" / "network" / "stickllm-wifi.nmconnection").read_text(encoding="utf-8")
+    assert "CafeNet" in _profiles(vault / "settings" / "network")
 
 
 def _load_ctl(monkeypatch):
@@ -403,7 +413,7 @@ def test_wifi_apply_stdin_password_stays_off_data_and_argv(tmp_path: Path):
         input=SECRET + "\n", capture_output=True, text=True, env={**os.environ, **env},
     )
     assert res.returncode == 0, res.stderr
-    prof = (tmp_path / "nm" / "stickllm-wifi.nmconnection").read_text(encoding="utf-8")
+    prof = _profiles(tmp_path / "nm")["HomeNet"].read_text(encoding="utf-8")
     assert f"psk={SECRET}" in prof and "ssid=HomeNet" in prof
     assert SECRET not in nmcli_log.read_text(encoding="utf-8")
     assert SECRET not in res.stdout and SECRET not in res.stderr
@@ -477,3 +487,154 @@ def test_journal_persist_redacts_wifi_secrets_iss166(tmp_path: Path):
     assert SECRET not in out
     assert "ordinary line stays" in out
     assert "[redacted]" in out or "[args redacted]" in out
+
+def _nmcli_env(bash: str, tmp_path: Path, fail_ssids=()):
+    """Fake nmcli: `connection up <id>` fails when that profile's ssid is in fail_ssids
+    (a wrong password). `connection show --active` reports $ACTIVE_FILE content."""
+    env, nmcli_log = _wifi_env(bash, tmp_path)
+    fake_bin = tmp_path / "bin"
+    active = tmp_path / "active"
+    active.write_text("", encoding="utf-8")
+    nm = _posix_path(bash, tmp_path / "nm")
+    fails = "|".join(fail_ssids) or "__none__"
+    (fake_bin / "nmcli").write_text(
+        "#!/bin/bash\n"
+        f'echo "nmcli $*" >> "{_posix_path(bash, nmcli_log)}"\n'
+        'args=" $* "\n'
+        'if [[ "$args" == *" show --active "* ]]; then cat "' + _posix_path(bash, active) + '"; exit 0; fi\n'
+        'if [[ "$args" == *" connection up "* ]]; then\n'
+        '  id="${*: -1}"\n'
+        f'  if grep -qE "^ssid=({fails})$" "{nm}/$id.nmconnection" 2>/dev/null; then exit 4; fi\n'
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake_bin / "nmcli", 0o755)
+    env["STICKLLM_WIFI_RETRY_SLEEP"] = "0"
+    return env, nmcli_log, active
+
+
+def _vault_ready(tmp_path: Path) -> Path:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / ".is-mount").write_text("", encoding="utf-8")
+    return vault
+
+
+def test_wifi_apply_multiple_ssids_keep_one_profile_each_iss168(tmp_path: Path):
+    bash = _find_bash()
+    if not bash:
+        pytest.skip("bash not available on this host")
+    env, _, _ = _nmcli_env(bash, tmp_path)
+    vault = _vault_ready(tmp_path)
+    vnet, nm = vault / "settings" / "network", tmp_path / "nm"
+    assert _run_apply(bash, env, "HomeNet", "home-pass-1").returncode == 0
+    assert _run_apply(bash, env, "OfficeNet", "office-pass-2").returncode == 0
+    v = _profiles(vnet)
+    assert set(v) == {"HomeNet", "OfficeNet"} and v["HomeNet"].name != v["OfficeNet"].name
+    assert set(_profiles(nm)) == {"HomeNet", "OfficeNet"}
+    assert "home-pass-1" in v["HomeNet"].read_text(encoding="utf-8")
+    # Same SSID updates its profile in place; the other one is untouched.
+    office_before = v["OfficeNet"].read_text(encoding="utf-8")
+    assert _run_apply(bash, env, "HomeNet", "home-pass-NEW").returncode == 0
+    v2 = _profiles(vnet)
+    assert len(v2) == 2 and v2["HomeNet"].name == v["HomeNet"].name
+    assert "home-pass-NEW" in v2["HomeNet"].read_text(encoding="utf-8")
+    assert v2["OfficeNet"].read_text(encoding="utf-8") == office_before
+    assert not _tree_files(tmp_path / "data" / "network")
+
+
+def test_wifi_apply_failed_connect_keeps_old_profile_and_vault_iss169(tmp_path: Path):
+    bash = _find_bash()
+    if not bash:
+        pytest.skip("bash not available on this host")
+    env, nmcli_log, active = _nmcli_env(bash, tmp_path, fail_ssids=("HomeNet", "NewNet"))
+    vault = _vault_ready(tmp_path)
+    vnet, nm, run = vault / "settings" / "network", tmp_path / "nm", tmp_path / "run"
+    # A working HomeNet is saved first (fake nmcli only fails while ssid is in fail_ssids,
+    # so write it directly instead of through a successful apply).
+    good = "[connection]\nid=stickllm-wifi-aaaaaaaaaaaa\nuuid=u\n[wifi]\nssid=HomeNet\n[wifi-security]\npsk=good-pass-1\n"
+    vnet.mkdir(parents=True)
+    for d in (vnet, nm):
+        (d / "stickllm-wifi-aaaaaaaaaaaa.nmconnection").write_text(good, encoding="utf-8")
+    active.write_text("stickllm-wifi-aaaaaaaaaaaa:802-11-wireless\n", encoding="utf-8")
+    (run).mkdir(exist_ok=True)
+    (run / "wifi.json").write_text("ssid=HomeNet\nupdated=x\n", encoding="utf-8")
+
+    # 1) Wrong password for a NEW ssid: nothing saved, nothing removed, old network re-activated.
+    res = _run_apply(bash, env, "NewNet", "wrong-pass-1")
+    assert res.returncode != 0 and "FAIL" in res.stderr
+    assert set(_profiles(vnet)) == {"HomeNet"}
+    assert set(_profiles(nm)) == {"HomeNet"}
+    assert _profiles(vnet)["HomeNet"].read_text(encoding="utf-8") == good
+    assert not (run / "wifi-pending").exists()
+    assert "ssid=HomeNet" in (run / "wifi.json").read_text(encoding="utf-8")
+    assert "connection up stickllm-wifi-aaaaaaaaaaaa" in nmcli_log.read_text(encoding="utf-8")
+    assert "wrong-pass-1" not in res.stdout + res.stderr + nmcli_log.read_text(encoding="utf-8")
+
+    # 2) Wrong password for the SAME ssid: its previous good profile is restored, vault copy unchanged.
+    res2 = _run_apply(bash, env, "HomeNet", "wrong-pass-2")
+    assert res2.returncode != 0
+    assert _profiles(nm)["HomeNet"].read_text(encoding="utf-8") == good
+    assert _profiles(vnet)["HomeNet"].read_text(encoding="utf-8") == good
+    assert set(_profiles(vnet)) == {"HomeNet"}
+
+
+def test_wifi_apply_failed_first_connect_leaves_no_profile_anywhere_iss169(tmp_path: Path):
+    bash = _find_bash()
+    if not bash:
+        pytest.skip("bash not available on this host")
+    env, _, _ = _nmcli_env(bash, tmp_path, fail_ssids=("FirstNet",))
+    res = _run_apply(bash, env, "FirstNet", "wrong-pass-3")
+    assert res.returncode != 0
+    assert not _profiles(tmp_path / "nm")
+    assert not _tree_files(tmp_path / "run" / "wifi-pending")
+    assert not _tree_files(tmp_path / "data")
+    assert "wrong-pass-3" not in _all_text(tmp_path / "run") + res.stdout + res.stderr
+
+
+def test_wifi_apply_rejects_invalid_wpa_passphrase_before_touching_anything_iss169(tmp_path: Path):
+    bash = _find_bash()
+    if not bash:
+        pytest.skip("bash not available on this host")
+    env, nmcli_log, _ = _nmcli_env(bash, tmp_path)
+    vault = _vault_ready(tmp_path)
+    for bad in ("short", "x" * 64, "y" * 70):
+        res = _run_apply(bash, env, "AnyNet", bad)
+        assert res.returncode == 2, (bad, res.stderr)
+        assert not _profiles(tmp_path / "nm")
+        assert not _tree_files(vault / "settings")
+    assert not nmcli_log.exists() or "connection up" not in nmcli_log.read_text(encoding="utf-8")
+    assert _run_apply(bash, env, "AnyNet", "g" * 64).returncode == 2
+    assert _run_apply(bash, env, "AnyNet", "ab12" * 16).returncode == 0
+    assert _run_apply(bash, env, "AnyNet2", "eightchr").returncode == 0
+
+
+def test_sync_vault_wifi_restores_every_saved_network_and_keeps_live_iss168(tmp_path: Path):
+    bash = _find_bash()
+    if not bash:
+        pytest.skip("bash not available on this host")
+    env, nmcli_log, _ = _nmcli_env(bash, tmp_path)
+    vault = _vault_ready(tmp_path)
+    vnet, nm = vault / "settings" / "network", tmp_path / "nm"
+    vnet.mkdir(parents=True)
+    mk = lambda name, ssid, psk: f"[connection]\nid={name}\n[wifi]\nssid={ssid}\n[wifi-security]\npsk={psk}\n"
+    (vnet / "stickllm-wifi.nmconnection").write_text(mk("stickllm-wifi", "OldNet", "old-pass-11"), encoding="utf-8")
+    (vnet / "stickllm-wifi-bbbbbbbbbbbb.nmconnection").write_text(mk("stickllm-wifi-bbbbbbbbbbbb", "WorkNet", "work-pass-22"), encoding="utf-8")
+    # A different profile already live this boot must not be overwritten by the vault copy.
+    live_work = mk("stickllm-wifi-bbbbbbbbbbbb", "WorkNet", "live-pass-33")
+    (nm / "stickllm-wifi-bbbbbbbbbbbb.nmconnection").write_text(live_work, encoding="utf-8")
+    os.utime(vnet / "stickllm-wifi-bbbbbbbbbbbb.nmconnection", (1_700_000_100, 1_700_000_100))
+    os.utime(nm / "stickllm-wifi-bbbbbbbbbbbb.nmconnection", (1_700_000_000, 1_700_000_000))
+    res = _run_sync(bash, tmp_path, env)
+    assert res.returncode == 0, res.stderr
+    assert "OldNet" in _profiles(nm)
+    assert (nm / "stickllm-wifi-bbbbbbbbbbbb.nmconnection").read_text(encoding="utf-8") == live_work
+    assert "saved=1" in (tmp_path / "run" / "wifi-vault.state").read_text(encoding="utf-8")
+    assert "connection up stickllm-wifi" in nmcli_log.read_text(encoding="utf-8")
+    assert not _tree_files(tmp_path / "data" / "network")
+
+
+def test_bootstatus_tries_every_saved_wifi_profile_iss168():
+    text = BOOTSTATUS.read_text(encoding="utf-8")
+    assert 'stickllm-wifi-*' in text and 'nmcli connection up "$_wid"' in text

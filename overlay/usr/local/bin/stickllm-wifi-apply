@@ -25,8 +25,7 @@ RUN="${STICKLLM_RUN:-/run/stickllm}"
 DATA="${STICKLLM_DATA_MNT:-/mnt/stickllm-data}"
 VAULT="${STICKLLM_VAULT_MNT:-/var/lib/stickllm/vault}"
 NM_DIR="${STICKLLM_NM_SYS_DIR:-/etc/NetworkManager/system-connections}"
-CONN_NAME="stickllm-wifi"
-UUID="b2c3d4e5-f6a7-8901-bcde-f12345678901"
+PENDING_DIR="$RUN/wifi-pending"
 
 escape_nm() {
   # NM keyfile: escape backslash and semicolon minimally.
@@ -35,6 +34,32 @@ escape_nm() {
 
 SSID_E="$(escape_nm "$SSID")"
 PASS_E="$(escape_nm "$PASS")"
+
+# A WPA2 passphrase is 8..63 characters (or 64 hex digits). Anything else can
+# never associate, and NetworkManager then reports "secrets are required" with
+# no agent. Refuse it before any profile (live, pending or vault) is touched.
+if [[ -n "$PASS" ]]; then
+  _n="$(LC_ALL=C; v="$PASS"; echo "${#v}")"
+  if (( _n < 8 || _n > 64 )) || { (( _n == 64 )) && [[ ! "$PASS" =~ ^[0-9A-Fa-f]{64}$ ]]; }; then
+    echo "FAIL wifi password must be 8-63 characters (or 64 hex digits); nothing changed" >&2
+    exit 2
+  fi
+fi
+
+# ISS-168 (multi-network): one profile per SSID, file/connection id derived from
+# the SSID (same SSID updates its profile, a new SSID adds one). A legacy single
+# profile (stickllm-wifi.nmconnection) for the same SSID keeps its name so it is
+# updated in place instead of duplicated.
+CONN_NAME="stickllm-wifi-$(printf '%s' "$SSID" | sha256sum | cut -c1-12)"
+H="$(printf '%s' "$SSID" | sha256sum | cut -c1-32)"
+UUID="${H:0:8}-${H:8:4}-4${H:13:3}-8${H:17:3}-${H:20:12}"
+for _d in "$NM_DIR" "$VAULT/settings/network" "$PENDING_DIR"; do
+  if [[ -f "$_d/stickllm-wifi.nmconnection" ]] && grep -qxF "ssid=${SSID_E}" "$_d/stickllm-wifi.nmconnection" 2>/dev/null; then
+    CONN_NAME="stickllm-wifi"
+    UUID="b2c3d4e5-f6a7-8901-bcde-f12345678901"
+    break
+  fi
+done
 
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
@@ -74,15 +99,61 @@ EOF
 } >"$tmpdir/${CONN_NAME}.nmconnection"
 chmod 600 "$tmpdir/${CONN_NAME}.nmconnection"
 
-mkdir -p "$NM_DIR"
-install -m 600 "$tmpdir/${CONN_NAME}.nmconnection" \
-  "$NM_DIR/${CONN_NAME}.nmconnection"
+# ISS-169: transactional. The new profile is only *tried* in NetworkManager
+# first. The previous live profile, the vault copy, the RAM pending copy and
+# wifi.json are replaced only after the new network actually connects. A wrong
+# password or an out-of-range SSID restores the previous profile and leaves the
+# saved credential untouched, so a failed attempt can never overwrite or
+# persist bad credentials.
+mkdir -p "$NM_DIR" "$RUN"
+LIVE="$NM_DIR/${CONN_NAME}.nmconnection"
+PREV="$tmpdir/previous.nmconnection"
+HAD_PREV=0
+PREV_ACTIVE="$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | awk -F: '$2=="802-11-wireless"{print $1; exit}' || true)"
+if [[ -f "$LIVE" && ! -L "$LIVE" ]]; then
+  cp -p "$LIVE" "$PREV" && HAD_PREV=1
+fi
+install -m 600 "$tmpdir/${CONN_NAME}.nmconnection" "$LIVE"
+
+systemctl start --no-block NetworkManager.service 2>/dev/null || true
+nmcli connection reload >/dev/null 2>&1 || true
+CONNECTED=0
+if nmcli -w "${STICKLLM_WIFI_WAIT:-40}" connection up "$CONN_NAME" >/dev/null 2>&1; then
+  CONNECTED=1
+else
+  # Never pass the password on a command line: retry the saved profile, and only
+  # an open network falls back to a plain `device wifi connect`.
+  sleep "${STICKLLM_WIFI_RETRY_SLEEP:-2}"
+  nmcli connection reload >/dev/null 2>&1 || true
+  if nmcli -w "${STICKLLM_WIFI_WAIT:-40}" connection up "$CONN_NAME" >/dev/null 2>&1; then
+    CONNECTED=1
+  elif [[ -z "$PASS" ]] && \
+    nmcli -w "${STICKLLM_WIFI_WAIT:-40}" device wifi connect "$SSID" $([[ "$HIDDEN" == 1 ]] && echo "hidden yes") >/dev/null 2>&1; then
+    CONNECTED=1
+  fi
+fi
+
+if [[ "$CONNECTED" != 1 ]]; then
+  if [[ "$HAD_PREV" == 1 ]]; then
+    install -m 600 "$PREV" "$LIVE"
+  else
+    rm -f "$LIVE"
+  fi
+  nmcli connection reload >/dev/null 2>&1 || true
+  # Re-activate whatever Wi-Fi was up before (same SSID prior profile, or another saved network).
+  if [[ -n "$PREV_ACTIVE" && -f "$NM_DIR/${PREV_ACTIVE}.nmconnection" ]]; then
+    nmcli -w 30 connection up "$PREV_ACTIVE" >/dev/null 2>&1 || true
+  elif [[ "$HAD_PREV" == 1 ]]; then
+    nmcli -w 30 connection up "$CONN_NAME" >/dev/null 2>&1 || true
+  fi
+  echo "FAIL wifi could not connect to ssid=${SSID}; nothing saved, other saved networks untouched" >&2
+  exit 1
+fi
 
 # Credentials are never written to STICKLLM-DATA. The only durable home is the
 # encrypted vault (settings/network/). Before a vault exists/is unlocked the
 # profile is held RAM-only: the live NM profile (RAM overlay) plus a 0600 copy
 # under /run (tmpfs) that stickllm-vault moves into the vault on create/unlock.
-PENDING_DIR="$RUN/wifi-pending"
 if [[ -d "$VAULT" && ! -L "$VAULT" ]] && mountpoint -q "$VAULT" 2>/dev/null; then
   mkdir -p "$VAULT/settings/network"
   chmod 700 "$VAULT/settings" "$VAULT/settings/network" 2>/dev/null || true
@@ -90,11 +161,10 @@ if [[ -d "$VAULT" && ! -L "$VAULT" ]] && mountpoint -q "$VAULT" 2>/dev/null; the
     "$VAULT/settings/network/${CONN_NAME}.nmconnection"
   rm -rf "$PENDING_DIR" 2>/dev/null || true
   STORED=vault
-  mkdir -p "$RUN"
   printf 'saved=1\nupdated=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN/wifi-vault.state" 2>/dev/null || true
   chmod 644 "$RUN/wifi-vault.state" 2>/dev/null || true
 else
-  mkdir -p "$RUN" "$PENDING_DIR"
+  mkdir -p "$PENDING_DIR"
   chmod 700 "$PENDING_DIR" 2>/dev/null || true
   install -m 600 "$tmpdir/${CONN_NAME}.nmconnection" \
     "$PENDING_DIR/${CONN_NAME}.nmconnection"
@@ -107,21 +177,8 @@ if [[ -d "$DATA/network" && ! -L "$DATA/network" ]]; then
     shred -u "$legacy" 2>/dev/null || rm -f "$legacy" 2>/dev/null || true
   done
 fi
-mkdir -p "$RUN"
 printf 'ssid=%s\nupdated=%s\n' "$SSID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN/wifi.json"
 chmod 644 "$RUN/wifi.json"
-
-systemctl start --no-block NetworkManager.service 2>/dev/null || true
-nmcli connection reload >/dev/null 2>&1 || true
-if ! nmcli connection up "$CONN_NAME" >/dev/null 2>&1; then
-  # Never pass the password on a command line: retry the saved profile, and only
-  # an open network falls back to a plain `device wifi connect`.
-  sleep 2
-  nmcli connection reload >/dev/null 2>&1 || true
-  if ! nmcli connection up "$CONN_NAME" >/dev/null 2>&1 && [[ -z "$PASS" ]]; then
-    nmcli device wifi connect "$SSID" $([[ "$HIDDEN" == 1 ]] && echo "hidden yes") >/dev/null 2>&1 || true
-  fi
-fi
 
 # DHCP often lags association; publish LAN IP for READY / kiosk / /api/health.
 if [[ -x /usr/local/bin/stickllm-lan-ip ]]; then
