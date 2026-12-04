@@ -16,6 +16,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-173 — Lab stick 10.0.0.165 switched to production StickLink (ops change, SW1)
+
+| | |
+|---|---|
+| **ID** | ISS-173 (short id **SW1**) |
+| **Date** | 2026-12-04 |
+| **Status** | Done on the lab stick only (ops, no code, not a bake item). Rollback: restore the backups below. |
+| **What** | Lab endpoint `https://sticklink-signalling-lab.stickllm.workers.dev` and the lab identity/trial/pairing state moved aside; the peer now uses production `https://link.stickllm.com` (`wss://link.stickllm.com/v1/ws`). Kiosk email trial and QR check follow. |
+| **Gotcha found** | The peer and `stickllm-sticklink-ensure-identity` **restore** identity, pairing, resume token and session key from the USB data partition (`/mnt/stickllm-data/sticklink-identity/`, `/mnt/stickllm-data/sticklink/`). Moving only `/var/lib/sticklink/*` is not enough; the mirrors must be moved aside too (done) or the stick comes back as the lab identity. |
+| **Backups** | PC: `out/backups/lab-identity-20261204T171152Z/{lab-identity,lab-data-partition}.tar` (SHA-256 `31df9b41…`, `816ffe97…`, git-ignored). Stick: `/var/lib/sticklink-backups/lab-20261204T171152Z{,.tar}` and `lab-data-partition-20261204T171152Z.tar` (root only), with the original files under `moved-aside/` and `moved-aside-2/`. |
+
 ### ISS-172 — A0 API keys / tokens must never land on the unencrypted USB data partition (A0K1)
 
 | | |
