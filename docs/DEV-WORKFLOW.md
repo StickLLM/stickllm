@@ -73,6 +73,23 @@ Preserve **N / N-1** restore slots — see [RESTORE.md](RESTORE.md). Current pub
 **v0.8.8** (Drive `StickLLM-v0.8.8.iso`); **N-1** is **v0.8.7**. Never overwrite
 published checksums or shipping tags. **Do not flash v0.3.5** (truncated).
 
+## v0.8.16 A/B image bake (partitioned disk image)
+
+```bash
+STICKLLM_OUT_DIR=/e/stickllm-v0816-out ./scripts/build.sh      # STICKLLM_LAYOUT=ab is the default
+# -> v0.8.16/StickLLM-v0.8.16-ab-source.iso   (OS-only live ISO, intermediate; NOT a product)
+# -> v0.8.16/StickLLM-v0.8.16.img             (GPT: BOOT, OSA, OSB, settings slot, DATA; the flashable product)
+# -> v0.8.16/SHA256SUMS (both files) -> copy to checksums/v0.8.16.sha256 when the bake is accepted
+```
+
+`STICKLLM_LAYOUT=iso` builds the old single-partition hybrid ISO. The image assembler is
+`scripts/lib/build-ab-image.sh` (layout comes from `overlay/usr/local/lib/stickllm_layout.py`; helper
+`scripts/lib/ab_image_tool.py`). Flash with `scripts/flash-image-win.py` (Windows; explicit disk number, exact
+size, serial suffix; refuses on any mismatch; writes the whole image then verifies by read-back) or `dd` on
+Linux. The `.img` is about 32.75 GiB (sparse in the build output; the flash writes all of it). UEFI only; no
+Secure Boot (unsigned GRUB). Signed update bundles: `scripts/make-update-bundle.py` (signing seed stays
+outside the repo). Plan: [../plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md).
+
 ## After flash
 
 - **Consumers:** Rufus DD or `dd` — [FLASH.md](FLASH.md).

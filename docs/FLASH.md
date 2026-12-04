@@ -14,6 +14,15 @@ node / disk number before writing.
 
 N-1 restore: `StickLLM-v0.8.7.iso` — see [RESTORE.md](RESTORE.md).
 
+## v0.8.16 and later: partitioned A/B image (`StickLLM-vX.Y.Z.img`)
+
+From v0.8.16 the product is a raw partitioned disk image, not a hybrid ISO. Write the **whole** image to a
+**64 GB or larger** USB stick (32 GB sticks are unsupported by design). On first boot the Data partition grows
+to the end of the stick, then Agent Zero is loaded; if the stick is too small the screen says so and nothing is
+half-loaded. Windows: Rufus **DD Image** mode, or the maintainer tool `scripts/flash-image-win.py`. Linux: `dd`.
+UEFI only (no legacy BIOS, no Secure Boot). A v0.8.15 stick is reflashed once (re-pair the phone); after that
+updates are in place from About > Updates.
+
 ## Verify SHA-256
 
 ```powershell
