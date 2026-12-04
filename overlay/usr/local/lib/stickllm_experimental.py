@@ -2893,6 +2893,16 @@ def llama_cpp_current_tag(marker: str | Path | None = None) -> str:
     return tag or LLAMA_CPP_BAKED_TAG
 
 
+def llama_cpp_version_label(marker: str | Path | None = None) -> str:
+    """ISS-176: the label About shows, from the same source as Experimental."""
+    st = read_llama_cpp_state(marker)
+    tag = llama_cpp_current_tag(marker)
+    commit = str(st.get("commit") or "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{6,40}", commit):
+        return f"{tag} ({commit[:7]})"
+    return tag
+
+
 def write_llama_engine_env(
     backends: dict[str, str],
     path: str | Path | None = None,

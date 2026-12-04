@@ -1197,6 +1197,46 @@ def publish_reconnecting(*, reason: str = "transport-lost") -> None:
     log(f"published reconnecting reason={reason}")
 
 
+VOLATILE_STATE_FILES = (
+    "sticklink-resume.token",
+    "sticklink-methodc-bearer",
+    "sticklink-join.json",
+    "sticklink-join-remint.json",
+)
+VOLATILE_OWNER_FILE = "sticklink-state.owner"
+
+
+def reconcile_volatile_state(dev_id: str, run: Path | None = None) -> list[str]:
+    """ISS-174: drop /run state that belongs to another device identity.
+
+    The resume token, bearer and join docs live in /run and survive an identity
+    switch (lab to production, new enrollment). They are keyed to the device id:
+    a missing or different owner marker means the state is not ours, so it is
+    removed before the peer mints (a stale token publishes "reconnecting" with
+    no QR).
+    """
+    base = Path(run) if run is not None else RUN
+    owner = base / VOLATILE_OWNER_FILE
+    try:
+        current = owner.read_text(encoding="utf-8").strip()
+    except OSError:
+        current = ""
+    removed: list[str] = []
+    if current != str(dev_id):
+        for name in VOLATILE_STATE_FILES:
+            try:
+                (base / name).unlink()
+                removed.append(name)
+            except OSError:
+                pass
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            owner.write_text(str(dev_id) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    return removed
+
+
 def resume_token_path() -> Path:
     return RUN / "sticklink-resume.token"
 
@@ -1812,6 +1852,9 @@ async def run_one_session(a0_https: str) -> None:
 
     await wait_for_identity()
     ids, seed = load_identity()
+    gone = reconcile_volatile_state(str(ids.get("dev") or ""))
+    if gone:
+        log(f"identity changed: cleared stale /run state {gone}")
     dev = unb64u(ids["dev"], 16)
     home = unb64u(ids["home"], 16)
     stick_priv, stick_pub = load_or_create_stick_noise()

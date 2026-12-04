@@ -3221,14 +3221,10 @@ def system_info() -> dict:
     except OSError:
         pass
     llama = ""
-    for exe in ("/opt/stickllm/bin/llama-server-cpu", "/opt/stickllm/bin/llama-server"):
-        if os.path.isfile(exe):
-            r = sh([exe, "--version"], timeout=8)
-            txt = (r.get("stdout") or "") + (r.get("stderr") or "")
-            m = re.search(r"version:\s*(\d+)\s*\(([0-9a-f]+)\)", txt)
-            if m:
-                llama = f"b{m.group(1)} ({m.group(2)})"
-            break
+    try:
+        llama = __import__("stickllm_experimental").llama_cpp_version_label()
+    except Exception:
+        llama = ""
     active_engine = "llama.cpp"
     try:
         _emod = __import__("stickllm_experimental")

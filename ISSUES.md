@@ -17,6 +17,38 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-183 — Check-for-updates: signed manifest, staged download, inactive-slot install, trial boot, commit or rollback (UPD1)
+
+| | |
+|---|---|
+| **ID** | ISS-183 (short id **UPD1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image only (inert on the hybrid ISO); kiosk Settings > About |
+| **Status** | In tree → bake v0.8.16 (offline-tested; not run on a stick yet) |
+| **Fix (in tree)** | `stickllm_updater.py` + pure-Python Ed25519 (`stickllm_ed25519.py`, RFC 8032 vectors pass) + `stickllm-updater` + `stickllm-updater@.service` + gateway `POST /api/update/check|install` (kiosk UI only: AB layout, loopback, not via StickLink, `X-StickLLM-Client: ui`) + About "Updates" block. Manifest `{payload, sig}` signed over canonical JSON; https only; user-initiated check sending only `User-Agent` and `Accept`; Range-resume staging verified by size and SHA-256; install refuses unless `grubenv slot` equals the booted slot, mkfs the **inactive** slot only, safe tar extract, SLOT-MANIFEST check, ro remount and a read-back hash, then `begin_trial`. Status states: idle, available, downloading, verifying, staged, installing (added to the plan's seven), trial, failed. `scripts/make-update-bundle.py` builds the signed tar + manifest. |
+| **Not done / decision** | D4 (host and signing-key holder) is escalated to Nink; the tree carries the **lab public key** `lab-2026-12` only, so a production manifest cannot verify until the production key replaces it. No update host exists yet. |
+
+### ISS-182 — Finding: the `ui/` twin lacked the ISS-179 context toast; twins had diverged (UI1)
+
+| | |
+|---|---|
+| **ID** | ISS-182 (short id **UI1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | Repo hygiene (`ui/` vs `overlay/opt/stickllm/ui/`) |
+| **Status** | In tree → bake v0.8.16 |
+| **Finding** | At the start of the A/B UI work `ui/app.js` did not contain the ISS-179 "loaded at a smaller context" toast that the shipping overlay copy had; copying `ui/app.js` over the overlay would have silently dropped it. Fixed by restoring the block in `ui/` and keeping both files byte-identical (now also contain the About Updates block). Rule: edit both twins in the same change. |
+
+### ISS-181 — A/B partition image, shared Data, first-boot grow with ordering and free-space gates, os-commit (AB-LAYOUT)
+
+| | |
+|---|---|
+| **ID** | ISS-181 (short id **AB-LAYOUT**; also covers the grow-then-load ordering and free-space gate of ISS-178 / MIN1) |
+| **Date** | 2026-12-04 |
+| **Mode** | New A/B image `StickLLM-v0.8.16.img` (UEFI, GPT); hybrid ISO paths unchanged |
+| **Status** | In tree → bake v0.8.16 (offline-tested; image assembly dry-run passed; boot behaviour verified only as listed in NEXT-0.8.16) |
+| **Fix (in tree)** | Layout (`stickllm_layout.py`): 1 STICKLLM-BOOT ESP 512 MiB, 2 STICKLLM-OSA 10 GiB, 3 STICKLLM-OSB 10 GiB, 4 raw 256 MiB settings slot, 5 STICKLLM-DATA 12 GiB grown once at first boot to the end of the stick. GRUB (`boot/grub-ab.cfg`, `grubenv` slot/trial_slot/tries_left/failed_slot) with a tested state machine. `stickllm_firstboot.py` / `stickllm-firstboot.service`: restartable grow (preflight, fix GPT, grow partition, re-read, resize2fs, verify; 3 retries) then the free-space gate (11.4 GiB required) then state files; `stickllm-agent install` loads Agent Zero only when `require-ready` passes for this boot; on failure the screen says "Storage could not be expanded; Agent Zero not installed." or the 64 GB message. `stickllm-os-commit.service` commits the trial slot after a health check. Build: `STICKLLM_LAYOUT=ab` (OS-only squashfs, Spark and Agent Zero bundle live in Data) then `scripts/lib/build-ab-image.sh`. Never mkfs Data or the vault. |
+| **Deviation** | The deliverable is a raw `.img` (plus the OS-only `-ab-source.iso`), not a hybrid `StickLLM-v0.8.16.iso` (D6). |
+
 ### ISS-180 — Spark X2.6 MTP (multi-token prediction) via a custom llama.cpp build: later test, OFF for now (MTP1)
 
 | | |
@@ -24,7 +56,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **ID** | ISS-180 (short id **MTP1**) |
 | **Date** | 2026-12-04 |
 | **Mode** | Engine / default model (llama.cpp binary, planner, About) |
-| **Status** | Open — **backlog, later test; NOT v0.8.16 scope.** Decision (Nink, 2026-12-04): leave MTP **off**, keep stock llama.cpp. Nothing is built, downloaded or changed for it. |
+| **Status** | Open — **backlog, later test; OUT OF SCOPE for v0.8.16 (dropped from the release).** Decision (Nink, 2026-12-04): leave MTP **off**, keep stock llama.cpp. Nothing is built, downloaded or changed for it. |
 | **What it is** | Multi-token prediction (speculative-style decoding: the model proposes several tokens per step and verifies them), which can raise generation tokens/s. Per Nink, Spark X2.6 has a **custom llama.cpp build** for MTP. Stock llama.cpp runs Spark X2.6 without MTP (native `spark2_5` support from upstream `b10828`; the baked CUDA binary is `b12617`). |
 | **Source of the custom build** | **Unconfirmed.** The Hugging Face model card for `XHToken/Spark-X2.6-4B-GGUF` (read 2026-12-04) mentions only stock llama.cpp `b10828`+, Ollama, LM Studio and Unsloth, with no MTP or custom-build link; its Spark plugin lives at `github.com/XHToken/Spark-plugin` (for vLLM) and `XHToken/Spark-MLX-LLM`. Nink to supply the repo/URL, branch/commit and licence of the MTP build before any test. Nothing was fetched or built. |
 | **Risks** | (1) **Separate binary**: a second llama-server (CUDA, Vulkan, CPU variants) to build, bake, sign and size; the ISO and the llama update path (Settings > Experimental) would have two engines. (2) **Version pinning**: a custom fork lags upstream; every upstream fix (planner-relevant arch support, Vulkan fixes) needs a re-merge; pin by commit and record it. (3) **About tab llama.cpp version row** (ISS-176 / AB1): a second binary needs its own row/tag; today About reads `b12617` from `stickllm_experimental`, which would be wrong or ambiguous while MTP is active. (4) **Planner / KV assumptions**: MTP needs a draft/extra head and extra buffers, so VRAM and KV per token (calibrated 20.7 KB/token, planner 24.6 KB/token, ISS-179) and the context-fit decision change; the 8 GB card margin must be re-measured. (5) Engine selection: which binary Activate launches, fallbacks if the custom one fails, and the Experimental update flow not replacing it. (6) Verification: the Verified record (ISS-177) is for stock llama.cpp; an MTP build is a different engine and needs its own verification before it can be a default. |
@@ -89,7 +121,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **ID** | ISS-176 (short id **AB1**) |
 | **Date** | 2026-12-04 |
 | **Mode** | `stickllm-control` `system_info`, kiosk Settings > About |
-| **Status** | Open — bake in v0.8.16 (Agreed → implement; not implemented). Found on the flashed v0.8.15 ISO. |
+| **Status** | In tree → bake v0.8.16 (offline-tested; also in the lab stick runtime only if applied there). Found on the flashed v0.8.15 ISO. |
 | **Symptom** | Settings > Experimental shows llama.cpp `b12617`; Settings > About "llama.cpp build" shows "—". |
 | **Cause** | `system_info` runs `llama-server-cpu --version` (the CPU fallback, tried first and only) with no `LD_LIBRARY_PATH`, and parses only `version: <n> (<hash>)`. The CPU binary cannot load `libllama-server-impl.so` without a library path, and even with one prints `version: 0.9.0-dev (build 1, commit f477f79)`, which does not match. See ISS-175 for the stick evidence. |
 | **Fix** | Read the version from the same source as Experimental (`stickllm_experimental.llama_cpp_current_tag()` and its baked commit, honouring the update marker), not from the CPU binary. Offline test: no marker gives the baked `b12617`; a marker gives its tag. |
@@ -113,7 +145,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Date** | 2026-12-04 |
 | **Mode** | `stickllm-methodc-peer`, `stickllm-sticklink-ensure-identity`, `/run/stickllm/sticklink-*` |
 | **Severity** | Medium (wrong screen, no QR; self-heals only by clearing the state) |
-| **Status** | Open — bake in v0.8.16 (Agreed → implement; not in the v0.8.15 ISO or any ISO). Workaround on the lab stick: stop the peer, move the four `/run/stickllm` files below aside, start the peer. |
+| **Status** | In tree → bake v0.8.16 (`reconcile_volatile_state` in `methodc_peer.py`, offline-tested; not in any ISO). Workaround on the lab stick: stop the peer, move the four `/run/stickllm` files below aside, start the peer. |
 | **Symptom** | After a fresh enrollment (new trial or a lab to production switch) with **no phone ever paired to the new identity**, the kiosk showed "phone reconnecting" and no QR. |
 | **Cause** | The peer treats an existing `/run/stickllm/sticklink-resume.token` as "a paired phone" without checking that it belongs to the current device identity. It logged "mint needed: resume offer for paired phone", registered the old session's token as a resume offer on the new service, and published `reconnecting reason=resume-offer` (which has no QR). Stale volatile state that survived the switch: `sticklink-resume.token`, `sticklink-methodc-bearer`, `sticklink-join.json`, `sticklink-join-remint.json`. |
 | **Fix** | When the device identity changes or is newly enrolled, delete (or key to the device id and ignore on mismatch) the resume token, bearer and join/remint state in `/run/stickllm` before the peer mints. Add an offline test: old resume token + new identity must yield a fresh QR, not `resume-offer`. |
