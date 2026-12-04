@@ -3141,6 +3141,13 @@ def net_info() -> dict:
     except Exception:
         pass
     ethernet_ok = bool(eth.get("ok"))
+    wifi_vault_saved = None
+    try:
+        for line in (RUN / "wifi-vault.state").read_text(encoding="utf-8").splitlines():
+            if line.startswith("saved="):
+                wifi_vault_saved = line.split("=", 1)[1].strip() == "1"
+    except Exception:
+        pass
     return {
         "iface": iface,
         "type": kind,
@@ -3151,6 +3158,7 @@ def net_info() -> dict:
         "wifi_optional": ethernet_ok,
         "ethernet_iface": eth.get("iface", "") if ethernet_ok else "",
         "ethernet_carrier": bool(eth.get("carrier")),
+        "wifi_vault_saved": wifi_vault_saved,
     }
 
 

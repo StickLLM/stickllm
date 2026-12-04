@@ -339,20 +339,8 @@ ensure_network() {
         timeout 8 nmcli connection up stickllm-ethernet ifname "$phys_eth" >/dev/null 2>&1 || true
       fi
     fi
-    # Restore WiFi profile persisted on STICKLLM-DATA (Local Web / WiFi P0).
-    if [[ -d /mnt/stickllm-data/network ]]; then
-      for f in /mnt/stickllm-data/network/*.nmconnection; do
-        [[ -f "$f" ]] || continue
-        base="$(basename "$f")"
-        install -d -m 755 /etc/NetworkManager/system-connections
-        install -m 600 "$f" "/etc/NetworkManager/system-connections/${base}" 2>/dev/null || true
-      done
-      timeout 3 nmcli connection reload >/dev/null 2>&1 || true
-      if [[ "$have_ip" -eq 0 ]]; then
-        timeout 8 nmcli connection up stickllm-wifi >/dev/null 2>&1 || true
-      fi
-    fi
-    # Also try stickllm-wifi if present in /etc (fresh apply this boot, no DATA yet).
+    # Wi-Fi credentials are never read from STICKLLM-DATA; the vault restores them on unlock (stickllm-vault sync_vault_wifi).
+    # Also try stickllm-wifi if present in /etc (entered this boot, RAM-only until a vault is unlocked).
     if [[ "$have_ip" -eq 0 ]] && [[ -z "$(lan_ip)" ]]; then
       if timeout 3 nmcli -t connection show stickllm-wifi >/dev/null 2>&1; then
         timeout 8 nmcli connection up stickllm-wifi >/dev/null 2>&1 || true

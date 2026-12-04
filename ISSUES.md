@@ -16,6 +16,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-163 — Wi-Fi credentials live only in the vault (RAM-only until a vault exists; prompt when unlocked with none)
+
+| | |
+|---|---|
+| **ID** | ISS-163 (short id **WF2**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Kiosk setup/Settings, `stickllm-wifi-apply`, `stickllm-vault`, `stickllm-bootstatus`, `stickllm-control` `net_info`, `ui/app.js` |
+| **Severity** | Usability (Wi-Fi lost after a reflash/unlock) and security (Wi-Fi password was mirrored in plaintext on the USB `STICKLLM-DATA`) |
+| **Status** | In tree → bake (next version after v0.8.13). Lab-hotfixed on the second lab stick `10.0.0.165`; see the NEXT truth table for what is verified. Not in any ISO. |
+| **Decision** | Nink 2026-12-03: Wi-Fi SSID/password are stored only in the encrypted vault (`settings/network/`). Before a vault exists or is unlocked they are RAM-only (tmpfs, 0600, cleared on reboot/after use). If a vault is already unlocked when Wi-Fi is entered, it is saved straight into it. Never stored outside the vault. |
+| **Fix** | `stickllm-wifi-apply` no longer writes `STICKLLM-DATA/network/`: with the vault mounted it saves into `settings/network/`; otherwise it keeps the live NM profile (RAM overlay) plus a 0600 copy in `/run/stickllm/wifi-pending/` and prints `stored=ram`. `stickllm-vault` `sync_vault_wifi()` now runs on every vault create/unlock (`refresh_gateway_vault_view`): pending RAM profile (wins) or live profile is written into the vault and the RAM copy is shredded; with no live profile the vault copy is restored into NM and brought up (reflash/reboot). Legacy plaintext copies on `STICKLLM-DATA/network/` are migrated into the vault and shredded. `stickllm-bootstatus` no longer restores Wi-Fi from `STICKLLM-DATA`. It also writes `/run/stickllm/wifi-vault.state` (`saved=0|1`, no SSID/secret); `net_info` returns `wifi_vault_saved`. The kiosk opens the existing Settings → Network Wi-Fi entry (same Scan/SSID/password/Connect, no new prompt style) after an unlock when the stick has no network and the vault has no saved Wi-Fi; what is entered is saved in the vault. |
+| **Notes** | Corrects the ISS-155 coverage check: the second stick's vault already held a profile from 17:52, so ISS-155 would have restored Wi-Fi on unlock; the stick simply lacked the ISS-155 code (clean v0.8.13 ISO). `stickllm-control` still passes the password to `stickllm-wifi-apply` as an argument (visible in `ps` for a moment); not changed here. |
+| **Tests** | `tests/test_vault_wifi_restore.py` (RAM-only then vault, straight-into-vault, legacy migration/shred, reflash restore, state file, `net_info`, kiosk prompt logic under node), `tests/test_v061_network.py`. |
 ### ISS-162 — Free 30-day trial by verified email (replaces the USB-serial trial)
 
 | | |

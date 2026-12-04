@@ -9239,6 +9239,30 @@ $("#wifiBtn").onclick = async () => {
     if (btn && !btn.disabled) btn.click();
   });
 });
+// Vault unlocked on a stick with no network and no Wi-Fi saved in the vault:
+// open the normal Settings > Network Wi-Fi entry; what is entered is saved in the vault.
+let wifiVaultPromptBusy = false;
+async function maybePromptWifiAfterUnlock() {
+  if (wifiVaultPromptBusy) return;
+  wifiVaultPromptBusy = true;
+  try {
+    for (let i = 0; i < 8; i++) {
+      const j = await control("net_info").catch(() => null);
+      const n = (j && j.net) || {};
+      if (n.ip || n.ethernet_ok || n.ethernet_carrier) return;
+      if (n.wifi_vault_saved === true) return;
+      if (n.wifi_vault_saved === false) {
+        openSettings("network");
+        toast("No network. Enter your Wi\u2011Fi below; it is saved in your vault.");
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+  } finally {
+    wifiVaultPromptBusy = false;
+  }
+}
+window.addEventListener("stickllm:vault-unlocked", () => { maybePromptWifiAfterUnlock().catch(() => {}); });
 // 0.6.1: WiFi scan list (tap a network to fill the name).
 if ($("#wifiScan")) $("#wifiScan").onclick = async () => {
   const list = $("#wifiList");
