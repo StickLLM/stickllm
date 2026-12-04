@@ -14,7 +14,7 @@ for (const f of ["index.html", "style.css"]) {
 
 const els = {};
 const el = (id) => (els[id] = els[id] || { id, hidden: true, value: "", textContent: "", disabled: false, listeners: {}, addEventListener(n, f) { this.listeners[n] = f; } });
-["#pairEnrollForm", "#pairEnrollCode", "#pairEnrollMsg", "#pairEnrollSubmit", "#pairQrHint", "#pairQrRefresh"].forEach((s) => el(s));
+["#pairEnrollForm", "#pairEnrollCode", "#pairEnrollMsg", "#pairEnrollSubmit", "#pairQrHint", "#pairQrRefresh", "#pairTrialStart", "#pairTrialOr"].forEach((s) => el(s));
 els["#pairQrRefresh"].hidden = false;
 
 const placeholders = [];
@@ -42,15 +42,16 @@ const end = appSrc.indexOf("function paintSticklinkQrPeerDead(");
 assert(start >= 0 && end > start, "enrollment UI block present");
 vm.runInContext(
   appSrc.slice(start, end) +
-    "\nthis.api = { sticklinkNoIdentity, sticklinkNeedsEnrollment, paintSticklinkQrNoIdentity, submitSticklinkEnrollCode, stopSticklinkEnrollPoll };",
+    "\nthis.api = { sticklinkNoIdentity, sticklinkNeedsEnrollment, paintSticklinkQrNoIdentity, submitSticklinkEnrollCode, stopSticklinkEnrollPoll, startSticklinkTrial, sticklinkTrialExpired, paintSticklinkQrTrialExpired };",
   ctx,
 );
-const { sticklinkNeedsEnrollment, paintSticklinkQrNoIdentity, submitSticklinkEnrollCode, stopSticklinkEnrollPoll } = ctx.api;
+const { sticklinkNeedsEnrollment, paintSticklinkQrNoIdentity, submitSticklinkEnrollCode, stopSticklinkEnrollPoll, startSticklinkTrial, sticklinkTrialExpired, paintSticklinkQrTrialExpired } = ctx.api;
 
 // Needs the owner's code: form visible, enrollment wording, Generate hidden.
 paintSticklinkQrNoIdentity({ no_identity: true, needs_enrollment: true, enroll_state: "needs_enrollment", message: "Enter the code" });
 assert.strictEqual(els["#pairEnrollForm"].hidden, false, "code form shown");
-assert.strictEqual(placeholders.at(-1).title, "Enroll this stick");
+assert.strictEqual(placeholders.at(-1).title, "Start your free trial");
+assert.strictEqual(els["#pairTrialStart"].hidden, false, "trial button shown");
 assert.strictEqual(els["#pairQrHint"].textContent, "Enter the code");
 assert.strictEqual(els["#pairQrRefresh"].hidden, true, "Generate hidden while enrolling is needed");
 assert(!/internet/i.test(JSON.stringify(placeholders.at(-1))), "not the connect-to-internet screen");
@@ -99,5 +100,45 @@ assert.strictEqual(sticklinkNeedsEnrollment({ remint: { needs_enrollment: true }
   els["#pairEnrollCode"].value = "  ";
   await submitSticklinkEnrollCode({ preventDefault() {} });
   assert.strictEqual(fetches.length, n);
+  // Free trial: the button posts once and moves to the activating screen.
+  paintSticklinkQrNoIdentity({ no_identity: true, needs_enrollment: true, enroll_state: "needs_enrollment" });
+  fetchReply = { status: 202, body: { ok: true, state: "trial_activating" } };
+  await startSticklinkTrial({ preventDefault() {} });
+  assert.strictEqual(fetches.at(-1).url, "/api/pair/sticklink-trial");
+  assert.strictEqual(fetches.at(-1).opts.method, "POST");
+  assert.strictEqual(placeholders.at(-1).title, "Starting your free trial…");
+  assert.strictEqual(els["#pairEnrollForm"].hidden, true);
+  stopSticklinkEnrollPoll();
+
+  // No usable USB serial: clear message, form stays, nothing else happens.
+  paintSticklinkQrNoIdentity({ no_identity: true, needs_enrollment: true, enroll_state: "needs_enrollment" });
+  fetchReply = { status: 422, body: { ok: false, error: "no_usb_serial", message: "Could not read this USB stick's serial number" } };
+  await startSticklinkTrial({ preventDefault() {} });
+  assert(/serial/.test(els["#pairEnrollMsg"].textContent));
+  assert.strictEqual(els["#pairEnrollForm"].hidden, false);
+
+  // Rate limited from the stick.
+  fetchReply = { status: 429, body: { ok: false, error: "slow_down", retry_after: 2 } };
+  await startSticklinkTrial({ preventDefault() {} });
+  assert(/wait 2s/.test(els["#pairEnrollMsg"].textContent));
+
+  // Terminal refusals hide the trial button and say why.
+  for (const [state, title] of [["trial_serial_in_use", "Free trial already used"], ["trial_expired", "Free trial ended"], ["trial_blocked", "Free trial unavailable"], ["no_usb_serial", "Cannot start the free trial"]]) {
+    paintSticklinkQrNoIdentity({ no_identity: true, needs_enrollment: true, enroll_state: state, trial_available: state === "no_usb_serial", message: "m" });
+    assert.strictEqual(placeholders.at(-1).title, title);
+    assert.strictEqual(els["#pairTrialStart"].hidden, state !== "no_usb_serial");
+  }
+
+  // Offline with a trial pending: waiting screen that says it starts by itself, poll running.
+  paintSticklinkQrNoIdentity({ no_identity: true, needs_enrollment: false, enroll_state: "unreachable", trial_pending: true, message: "No internet" });
+  assert.strictEqual(placeholders.at(-1).title, "Free trial waiting");
+  assert(/online/.test(placeholders.at(-1).sub));
+  stopSticklinkEnrollPoll();
+
+  // Expired trial on an enrolled stick.
+  assert.strictEqual(sticklinkTrialExpired({ trial_expired: true }), true);
+  paintSticklinkQrTrialExpired({ trial_expired: true, message: "The free trial for this stick has ended." });
+  assert.strictEqual(placeholders.at(-1).title, "Free trial ended");
+  assert.strictEqual(els["#pairQrRefresh"].hidden, true);
   console.log("sticklink_enroll_ui ok");
 })().catch((e) => { console.error(e); process.exit(1); });

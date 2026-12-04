@@ -35,7 +35,14 @@ CODE_FILE_NAME = "enroll-code"
 PENDING_SEED_NAME = "device-auth-seed.pending"
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-FINAL_STATES = ("bad_code", "code_expired", "code_used")
+TRIAL_URL = os.environ.get("STICKLINK_TRIAL_URL", "https://link.stickllm.com/v1/trial/activate").strip()
+TRIAL_REQUEST_NAME = "trial-request"
+TRIAL_INFO_NAME = "trial.json"
+TRIAL_EXPIRED_FLAG = Path(os.environ.get("STICKLINK_TRIAL_FLAG", "/run/stickllm/sticklink-trial.json"))
+FINAL_STATES = (
+    "bad_code", "code_expired", "code_used",
+    "no_usb_serial", "trial_serial_in_use", "trial_expired", "trial_blocked",
+)
 # systemd restarts after RestartSec (15 s, ISS-149). Longer waits are served in-process.
 RATE_LIMIT_SLEEP_CAP = 300
 UNAVAILABLE_SLEEP = 45
@@ -148,9 +155,13 @@ def _public_key(seed: bytes) -> str:
 
 def post_enroll(code: str, ak: str) -> tuple[int, dict | None, dict]:
     """POST /v1/enroll. Returns (http status, parsed JSON or None, headers). status 0 = no response."""
-    body = json.dumps({"v": 1, "code": code, "ak": ak}).encode()
+    return _post_json(ENROLL_URL, {"v": 1, "code": code, "ak": ak})
+
+
+def _post_json(url: str, obj: dict) -> tuple[int, dict | None, dict]:
+    body = json.dumps(obj).encode()
     req = urllib.request.Request(
-        ENROLL_URL,
+        url,
         data=body,
         method="POST",
         headers={
@@ -210,14 +221,156 @@ def _promote_identity(seed: bytes, ak: str, doc: dict) -> bool:
     return True
 
 
+def _normalize_serial(raw: object) -> str | None:
+    if "/usr/local/lib" not in sys.path:
+        sys.path.insert(0, "/usr/local/lib")
+    try:
+        from stickllm_boot_serial import normalize_serial
+    except ImportError:
+        return None
+    return normalize_serial(raw)
+
+
+def _read_trial_request() -> dict | None:
+    try:
+        doc = json.loads((ROOT / TRIAL_REQUEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _discard_trial_request() -> None:
+    try:
+        (ROOT / TRIAL_REQUEST_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def trial_body(seed: bytes, serial: str, ts: int) -> dict:
+    """Signed activation body: sig covers b"sl1/trial-activate/v1\\0" + "serial\\nts\\nak" (docs/TRIAL-KIOSK.md)."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    sk = Ed25519PrivateKey.from_private_bytes(seed)
+    ak = _b64u(sk.public_key().public_bytes_raw())
+    msg = b"sl1/trial-activate/v1\x00" + f"{serial}\n{ts}\n{ak}".encode()
+    return {"v": 1, "serial": serial, "ak": ak, "ts": int(ts), "sig": _b64u(sk.sign(msg))}
+
+
+def post_trial(seed: bytes, serial: str, ts: int) -> tuple[int, dict | None, dict]:
+    return _post_json(TRIAL_URL, trial_body(seed, serial, ts))
+
+
+def _save_trial_info(doc: dict) -> None:
+    info = {"ent_until": int(doc.get("ent_until") or 0), "trial_days": int(doc.get("trial_days") or 30)}
+    tmp = ROOT / (TRIAL_INFO_NAME + ".tmp")
+    tmp.write_text(json.dumps(info) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, ROOT / TRIAL_INFO_NAME)
+    try:
+        TRIAL_EXPIRED_FLAG.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def run_trial(req: dict) -> int:
+    """Kiosk "Start free 30-day trial": POST /v1/trial/activate with the stick's own key.
+
+    Idempotent: the seed is persisted before the first request and reused on every retry, the
+    serial comes from the staged request, and the service answers a repeat from the same key with
+    the original dev/home/ent_until (`replayed`). The serial is only an eligibility key; the
+    signature proves the stick holds the key being registered. Never prints serial/seed/signature.
+    """
+    serial = _normalize_serial(req.get("serial"))
+    if serial is None:
+        _discard_trial_request()
+        write_status("no_usb_serial")
+        _log("staged trial request has no usable serial; nothing sent")
+        return 0
+    ts = int(time.time())
+    for attempt in range(2):
+        write_status("trial_activating")
+        seed = _load_or_create_pending_seed()
+        status, doc, headers = post_trial(seed, serial, ts)
+        err = str((doc or {}).get("error") or "")
+        ak = _public_key(seed)
+
+        if status == 200 and doc and doc.get("ok") is True:
+            try:
+                _save_trial_info(doc)
+                ok = _promote_identity(seed, ak, doc)
+            except OSError:
+                ok = False
+            if not ok:
+                write_status("error")
+                _log("trial answered 200 with a bad body")
+                time.sleep(15)
+                return 1
+            _discard_trial_request()
+            write_status("enrolled")
+            _log(f"trial active dev={doc.get('dev')}" + (" (replayed)" if doc.get("replayed") else ""))
+            return 0
+        if status == 0:
+            write_status("unreachable")
+            _log("trial service unreachable; will retry with the same key")
+            return 1
+        if status == 400 and err == "clock_skew" and attempt == 0:
+            try:
+                ts = int(doc.get("now"))
+            except (TypeError, ValueError):
+                ts = int(time.time())
+            _log("clock skew; re-signing with server time")
+            continue
+        final = None
+        if status == 400 and (doc or {}).get("field") == "serial":
+            final = "no_usb_serial"
+        elif status == 409 and err == "serial_in_use":
+            final = "trial_serial_in_use"
+        elif status == 409 and err == "already_entitled" and _already_provisioned():
+            _discard_trial_request()
+            write_status("enrolled")
+            return 0
+        elif status in (400, 401, 403) or (status == 409 and err in ("identity_has_trial", "already_entitled")):
+            final = "trial_blocked"
+        elif status == 410:
+            final = "trial_expired"
+        if final:
+            _discard_trial_request()
+            if final in ("trial_serial_in_use", "trial_expired"):
+                _discard_pending_seed()
+            write_status(final)
+            _log(f"trial refused ({final}, http {status})")
+            return 0
+        if status == 429:
+            wait = _retry_after(doc, headers)
+            write_status("rate_limited", retry_after=wait)
+            _log(f"rate limited; waiting {min(wait, RATE_LIMIT_SLEEP_CAP)}s")
+            time.sleep(min(wait, RATE_LIMIT_SLEEP_CAP))
+            return 1
+        if status == 404 and doc is None:
+            write_status("activation_unavailable")
+            _log("trial route not available yet; retrying later")
+            time.sleep(UNAVAILABLE_SLEEP)
+            return 1
+        write_status("error", detail="server_error" if status == 503 else f"http_{status}")
+        _log(f"trial service answered HTTP {status}; will retry with the same key")
+        return 1
+    write_status("error", detail="clock_skew")
+    return 1
+
+
 def main() -> int:
     ROOT.mkdir(parents=True, exist_ok=True)
     os.chmod(ROOT, 0o700)
 
     if _already_provisioned():
+        _discard_trial_request()
         write_status("enrolled")
         _log("already provisioned")
         return 0
+
+    trial_req = _read_trial_request()
+    if trial_req is not None:
+        return run_trial(trial_req)
 
     raw_code = _read_code()
     if not raw_code:

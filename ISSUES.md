@@ -16,6 +16,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-159 — Free 30-day trial: one-click "Start free 30-day trial" on the kiosk's StickLink setup
+
+| | |
+|---|---|
+| **ID** | ISS-159 (short id **TR1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Kiosk StickLink setup + `stickllm-sticklink-ensure-identity` + `methodc_peer` |
+| **Severity** | Feature (new-customer onboarding) |
+| **Status** | Open — In tree → bake v0.8.14 (not in lab ISO `6e1b8c55…`); lab hotfix on `10.0.0.165` pending backend deploy |
+| **Summary** | A new stick should activate its free trial and show the normal StickLink pairing QR in one click, with no website, serial typing or code copying. |
+| **Fix** | Kiosk button reads the boot USB serial (`stickllm_boot_serial`, udev `ID_SERIAL_SHORT` of the disk behind `/run/live/medium`; refuses before any request if unusable), stages a request, and `ensure-identity` sends it over HTTPS to the StickLink trial endpoint signed with the stick's own key (idempotent retry with the persisted seed; original expiry is returned on retry). The result is saved as a normal identity and the unchanged pairing QR is shown. UI messages for serial unreadable, already used on another device, ended, offline (starts automatically when online) and rate limited. Peer stops reconnecting when the service reports the trial ended and the kiosk shows "Free trial ended". |
+| **Contract** | Server contract: sticklink repo `docs/TRIAL-KIOSK.md`. |
+| **Tests** | `tests/test_trial_kiosk.py`, `tests/sticklink_enroll_ui.test.js`. |
+
 ### ISS-158 — Offline A0 startup uninstalled `numpy` before checking PyPI reachability, breaking preload/memory/TTS/STT
 
 | | |

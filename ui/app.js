@@ -7535,6 +7535,7 @@ function startSticklinkEnrollPoll() {
     }
     if (j && j.state) paintSticklinkQrNoIdentity({
       no_identity: true, needs_enrollment: !!j.needs_enrollment, enroll_state: j.state, message: j.message,
+      trial_available: j.trial_available, trial_pending: !!j.trial_pending,
     });
     sticklinkEnrollTimer = setTimeout(tick, 2000);
   };
@@ -7546,8 +7547,17 @@ function paintSticklinkQrNeedsEnrollment(j) {
     bad_code: ["Code not recognised", "Check it and enter it again"],
     code_expired: ["Code expired", "Ask the owner for a new one"],
     code_used: ["Code already used", "Ask the owner for a new one"],
+    no_usb_serial: ["Cannot start the free trial", "Could not read this USB stick's serial"],
+    trial_serial_in_use: ["Free trial already used", "This stick already has a trial on another device"],
+    trial_expired: ["Free trial ended", "Enter an enrollment code to continue"],
+    trial_blocked: ["Free trial unavailable", "Contact support"],
   };
-  const t = titles[state] || ["Enroll this stick", "Enter the owner's one-time code"];
+  const t = titles[state] || ["Start your free trial", "Or enter the owner's one-time code"];
+  const trialBtn = $("#pairTrialStart");
+  const trialOr = $("#pairTrialOr");
+  const trialOk = !(j && j.trial_available === false) && !["trial_serial_in_use", "trial_expired", "trial_blocked"].includes(state);
+  if (trialBtn) trialBtn.hidden = !trialOk;
+  if (trialOr) trialOr.hidden = !trialOk;
   pairQrAwaitingPhone = false;
   showPairQrPlaceholder("expired", t[0], t[1]);
   const hint = $("#pairQrHint");
@@ -7570,12 +7580,18 @@ function paintSticklinkQrNoIdentity(j) {
     || "StickLink identity is not registered yet — connect to the internet, then try again.";
   pairQrAwaitingPhone = false;
   setPairEnrollForm(false);
-  if (state === "enrolling" || state === "rate_limited" || state === "enroll_unavailable") {
+  const trialWait = !!(j && j.trial_pending) || state === "trial_activating";
+  if (trialWait || state === "enrolling" || state === "rate_limited" || state === "enroll_unavailable") {
+    const busy = state === "enrolling" || state === "trial_activating";
     showPairQrPlaceholder(
-      state === "enrolling" ? "busy" : "expired",
-      state === "enrolling" ? "Enrolling this stick…" : "Enrollment waiting",
+      busy ? "busy" : "expired",
+      trialWait
+        ? (busy ? "Starting your free trial…" : "Free trial waiting")
+        : (busy ? "Enrolling this stick…" : "Enrollment waiting"),
       state === "rate_limited" ? "Too many attempts — retrying automatically"
-        : state === "enroll_unavailable" ? "Service not available yet — retrying" : "Contacting the StickLink service",
+        : state === "unreachable" ? "No internet — will start automatically when online"
+        : (state === "enroll_unavailable" || state === "activation_unavailable") ? "Service not available yet — retrying"
+        : "Contacting the StickLink service",
     );
     const hint = $("#pairQrHint");
     if (hint) hint.textContent = msg;
@@ -7626,9 +7642,59 @@ async function submitSticklinkEnrollCode(ev) {
     if (btn) btn.disabled = false;
   }
 }
+async function startSticklinkTrial(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const btn = $("#pairTrialStart");
+  const msg = $("#pairEnrollMsg");
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = "Starting your free trial…";
+  try {
+    const r = await fetch("/api/pair/sticklink-trial", {
+      method: "POST",
+      cache: "no-store",
+      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+      body: "{}",
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 202 || (r.ok && j && j.ok)) {
+      if (msg) msg.textContent = "";
+      setPairEnrollForm(false);
+      showPairQrPlaceholder("busy", "Starting your free trial…", "Contacting the StickLink service");
+      const hint = $("#pairQrHint");
+      if (hint) hint.textContent = "Starting your free 30-day trial…";
+      startSticklinkEnrollPoll();
+    } else if (r.status === 409 && j && j.error === "already_enrolled") {
+      setPairEnrollForm(false);
+      refreshSticklinkQr(false);
+    } else if (msg) {
+      msg.textContent = r.status === 429
+        ? "Please wait " + Math.max(1, Number(j && j.retry_after) || 2) + "s and try again."
+        : (j && (j.message || j.error)) || ("Could not start the trial (" + r.status + ").");
+    }
+  } catch (_) {
+    if (msg) msg.textContent = "Could not reach the stick. Try again.";
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+function sticklinkTrialExpired(j) {
+  return !!(j && j.trial_expired);
+}
+function paintSticklinkQrTrialExpired(j) {
+  pairQrAwaitingPhone = false;
+  setPairEnrollForm(false);
+  showPairQrPlaceholder("expired", "Free trial ended", "Remote access is off for this stick");
+  const hint = $("#pairQrHint");
+  if (hint) hint.textContent = (j && j.message) || "The free trial for this stick has ended.";
+  setPairQrButton("generate");
+  const btn = $("#pairQrRefresh");
+  if (btn) btn.hidden = true;
+}
 (function wireSticklinkEnrollForm() {
   const form = document.getElementById("pairEnrollForm");
   if (form) form.addEventListener("submit", submitSticklinkEnrollCode);
+  const trial = document.getElementById("pairTrialStart");
+  if (trial) trial.addEventListener("click", startSticklinkTrial);
 })();
 function paintSticklinkQrPeerDead(j) {
   const msg = (j && (j.message || (j.remint && j.remint.message)))
@@ -7674,6 +7740,10 @@ async function refreshSticklinkQr(force) {
           paintSticklinkQrRateLimited(preJ);
           return;
         }
+        if (sticklinkTrialExpired(preJ)) {
+          paintSticklinkQrTrialExpired(preJ);
+          return;
+        }
         if (sticklinkNoIdentity(preJ)) {
           paintSticklinkQrNoIdentity(preJ);
           return;
@@ -7695,6 +7765,10 @@ async function refreshSticklinkQr(force) {
           body: "{}",
         });
         const reqJ = await req.json().catch(() => ({}));
+        if (sticklinkTrialExpired(reqJ)) {
+          paintSticklinkQrTrialExpired(reqJ);
+          return;
+        }
         if (sticklinkNoIdentity(reqJ)) {
           paintSticklinkQrNoIdentity(reqJ);
           return;
@@ -7721,6 +7795,10 @@ async function refreshSticklinkQr(force) {
           await new Promise((r) => setTimeout(r, 400));
           const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
           const j = await r.json().catch(() => ({}));
+          if (sticklinkTrialExpired(j)) {
+            paintSticklinkQrTrialExpired(j);
+            return;
+          }
           if (sticklinkPeerDead(j)) {
             paintSticklinkQrPeerDead(j);
             return;
@@ -7750,6 +7828,10 @@ async function refreshSticklinkQr(force) {
     if (pairQrMinting) return;
     const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
+    if (sticklinkTrialExpired(j)) {
+      paintSticklinkQrTrialExpired(j);
+      return;
+    }
     if (sticklinkNoIdentity(j)) {
       paintSticklinkQrNoIdentity(j);
       return;

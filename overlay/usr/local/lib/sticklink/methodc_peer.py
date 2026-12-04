@@ -15,6 +15,7 @@ import hashlib
 import http.cookiejar
 import json
 import os
+import re
 import ssl
 import subprocess
 import time
@@ -1410,6 +1411,31 @@ def parse_rate_retry(err: BaseException | dict | str) -> int | None:
     return None
 
 
+TRIAL_EXPIRED_RECHECK_SEC = 3600
+TRIAL_EXPIRED_MESSAGE = "The free trial for this stick has ended."
+TRIAL_EXPIRED_FLAG = RUN / "sticklink-trial.json"
+
+
+def is_trial_expired(err: object) -> bool:
+    """Server refused remote access because the free trial ended (err trial_expired / close 4402)."""
+    blob = str(err)
+    return "trial_expired" in blob or bool(re.search(r"(?:received|code)\D{0,4}4402\b", blob))
+
+
+def enter_trial_expired() -> None:
+    """Stop reconnecting: flag it for the kiosk and park the peer (re-checked rarely)."""
+    clear_remint_req()
+    try:
+        RUN.mkdir(parents=True, exist_ok=True)
+        TRIAL_EXPIRED_FLAG.write_text(
+            json.dumps({"state": "expired", "at": int(time.time())}) + "\n", encoding="utf-8"
+        )
+    except OSError:
+        pass
+    publish_remint_status("idle", message=TRIAL_EXPIRED_MESSAGE, trial_expired=True)
+    log("free trial ended (trial_expired) — not reconnecting")
+
+
 class RateLimited(RuntimeError):
     def __init__(self, retry: int, detail: str = ""):
         self.retry = retry
@@ -1706,6 +1732,10 @@ async def run_one_session(a0_https: str) -> None:
             "ready",
         )
         log("signalling ready")
+        try:
+            TRIAL_EXPIRED_FLAG.unlink(missing_ok=True)
+        except OSError:
+            pass
         mint_mode = await wait_for_mint_needed(sw)
         resume_mint = mint_mode == "resume"
         # Remint used to unlink the sess static after load_or_create; rewrite now
@@ -2361,6 +2391,8 @@ async def run_one_session(a0_https: str) -> None:
                     code = str(m.get("code") or "")
                     why = str(m.get("why") or m.get("reason") or "")
                     log(f"signalling err code={code} why={why or 'unspecified'}")
+                    if code == "trial_expired":
+                        raise RuntimeError("trial_expired")
                     # 4001 is the Worker's stick-offline close: transport only,
                     # pairing stays so the phone can resume.
                     if code in ("4001", "stick-offline"):
@@ -2610,6 +2642,11 @@ async def main() -> None:
             publish_idle(reason="rate-limit-clear")
             resume_fail_streak = 0
         except Exception as e:
+            if is_trial_expired(e):
+                enter_trial_expired()
+                await sleep_interruptible(TRIAL_EXPIRED_RECHECK_SEC, check_remint=False)
+                resume_fail_streak = 0
+                continue
             retry = parse_rate_retry(e)
             if retry is not None:
                 retry = enter_rate_limit_backoff(
