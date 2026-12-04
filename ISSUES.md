@@ -1,4 +1,4 @@
-﻿# StickLLM Issues Log
+# StickLLM Issues Log
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 

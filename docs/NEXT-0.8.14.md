@@ -20,11 +20,16 @@ Retargeted from [NEXT-0.8.13.md](NEXT-0.8.13.md) after lab hardware boot of `Sti
 4. **Agent Zero locked-vault boot + late unlock (`ISS-136`, `ISS-139`…`ISS-145`; `BT1`, `BT4`…`BT10`)** and **Vault → Ephemeral switch (`BT7`)**.
 5. **Strata flat-tarball loading (`ISS-146 / ST2`).** Strata v0.2.24+ / engine 0.1.72 loads via Set default.
 
-## Must bake — new in v0.8.14 (post-`07a80dc`)
+## Next unreleased version (number open) — not in the v0.8.14 lab ISO
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
 | **TR1** | "Start free 30-day trial" button on the kiosk StickLink setup: boot-USB serial read, signed idempotent activation, normal pairing QR, clear errors, trial-ended handling (ISS-159) | In tree → bake v0.8.14 (not in lab ISO `6e1b8c55…`; lab hotfix pending backend deploy) | `stickllm_boot_serial.py`, `stickllm-gateway` (`/api/pair/sticklink-trial`), `stickllm-sticklink-ensure-identity` (`run_trial`), `methodc_peer.py` (trial-ended stop), `ui/app.js` + `index.html`. Contract: sticklink `docs/TRIAL-KIOSK.md`. Tests: `tests/test_trial_kiosk.py`, `tests/sticklink_enroll_ui.test.js`. |
+
+## Must bake — new in v0.8.14 (post-`07a80dc`)
+
+| # | Item | Status | Notes |
+|---|------|--------|-------|
 | **NM3** | **RELEASE-BLOCKING.** NetworkManager no longer hijacks Docker `veth*` with `stickllm-ethernet` (which detached `veth*` from `stickllm-a0` and broke Agent Zero `:5099` with `503` / dead input) (ISS-157) | In tree → bake v0.8.14 | `overlay/etc/NetworkManager/conf.d/stickllm-no-block.conf` (`unmanaged-devices`) + `overlay/usr/local/bin/stickllm-bootstatus` (`is_physical_eth()`). Test: `tests/test_vault_wifi_restore.py`. |
 | **A0N1** | Offline A0 startup downloads replacement `numpy` wheel before uninstalling existing `numpy` (ISS-158) | In tree → bake v0.8.14 | Prevents offline `stickllm-agent-entrypoint` from stripping `numpy` out of `/opt/venv-a0`. Test: `tests/test_vault_wifi_restore.py`. |
 | **WF1** | Persist Wi-Fi `.nmconnection` in encrypted vault + auto-restore on vault unlock across USB reflashes (ISS-155) | In tree → bake v0.8.14 | `stickllm-wifi-apply` mirrors to `$VAULT/settings/network/`; `stickllm-vault` `sync_vault_wifi()` restores to NM + `STICKLLM-DATA/network/` and connects `stickllm-wifi` on unlock (or backs up a pre-unlock live profile). Test: `tests/test_vault_wifi_restore.py`. |
