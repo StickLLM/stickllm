@@ -30,7 +30,7 @@ Tell the agent the public key and the fingerprint (or the `update-pubkey.json` f
 
 1. Replace `overlay/usr/local/share/stickllm/update-pubkey.json` with the generated `update-pubkey.json` (commit it).
 2. Rebake the image (new version, new SHA-256). Before shipping, test with a lab stick that has the production key: a production-signed manifest is accepted, a lab-signed one is rejected, and with no server the screen says "No update server is available yet."
-3. Sign and publish updates with `scripts/publish-update.py --seed-file <path to update-signing-seed.bin>`, run from the offline PC with the USB attached.
+3. Sign with `scripts/make-update-bundle.py --seed-file <path to update-signing-seed.bin> ...` (signing runs on the offline PC with the USB attached), then publish the bundle with `scripts/publish-update.py --bundle-dir <folder> --channel stable --confirm-stable PUBLISH-STABLE`. The publish script refuses a manifest signed by the lab key, and never overwrites an existing update file.
 
 ## 5. Rotating the key
 
