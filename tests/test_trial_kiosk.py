@@ -231,6 +231,7 @@ class TestEnsureIdentityTrial:
         (401, {"error": "bad_proof"}, "trial_blocked"),
         (403, {"error": "device_disabled"}, "trial_blocked"),
         (409, {"error": "identity_has_trial"}, "trial_blocked"),
+        (409, {"error": "identity_not_eligible"}, "trial_blocked"),
         (400, {"error": "invalid_input", "field": "serial"}, "no_usb_serial"),
     ])
     def test_terminal_refusals(self, ident, sim, status, doc, final):

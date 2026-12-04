@@ -329,7 +329,7 @@ def run_trial(req: dict) -> int:
             _discard_trial_request()
             write_status("enrolled")
             return 0
-        elif status in (400, 401, 403) or (status == 409 and err in ("identity_has_trial", "already_entitled")):
+        elif status in (400, 401, 403) or (status == 409 and err in ("identity_has_trial", "already_entitled", "identity_not_eligible")):
             final = "trial_blocked"
         elif status == 410:
             final = "trial_expired"
