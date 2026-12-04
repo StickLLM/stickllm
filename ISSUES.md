@@ -16,13 +16,13 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
-### ISS-175 — Full production customer flow passed on the v0.8.15 candidate (lab stick, production backend) (PF1)
+### ISS-175 — Full production customer flow passed on the flashed v0.8.15 ISO (production backend) (PF1)
 
 | | |
 |---|---|
 | **ID** | ISS-175 (short id **PF1**) |
 | **Date** | 2026-12-04, about 12:24 EST |
-| **Status** | Verification record only (no code, not a bake item). It is **not** an ISO result: the stick `10.0.0.165` still runs the clean `v0.8.13` ISO plus in-place hotfixes of the v0.8.15 candidate tree; no v0.8.15 ISO exists yet. The result must be repeated on the flashed v0.8.15 ISO before it ships. |
+| **Status** | Verification record only (no code, not a bake item). Result is on the **flashed v0.8.15 ISO**: the running stick `10.0.0.165` reports (`/opt/stickllm/ui/stickllm.json`) `version` `0.8.15`, `commit` `f4f7b0e`, `build_time` `2026-12-04T07:44:59Z`, `profile` `amd-rtx3090`, `mode` ephemeral; `f4f7b0e` is the "Bump version to 0.8.15" commit and every commit after it on the integration branch is docs only. Build `out/v0.8.15/StickLLM-v0.8.15.iso` (9,466,910,720 bytes) has SHA-256 `2b3553503497e42bcd732cac2b0950fbcc202574f30a8e40de75c82529ab326b` (matches the `.sha256` file and the flash+readback record, 03:28 ET). On this branch it has no `v0.8.15` tag and no `checksums/v0.8.15.sha256`, so it is not yet a published ship. An earlier version of this entry wrongly called it a v0.8.13 ISO plus hotfixes; that was wrong. |
 | **Passed (Nink, on the phone)** | Kiosk email OTP, trial, QR, pairing, then Work chat and Direct chat, each with voice and text, over production (`link.stickllm.com`, production StickApp, Worker version `ea3b34c5`). |
 | **Log corroboration** | Peer: joined 12:21:15 to 12:21:22 (datachannel open, noise ok, `pair_psk+confirm ok`, `published connected`, `sess.open ok`, `resume.put durable ok`). Through 12:24:52 the peer served 89 phone requests via the mux (85 A0 `poll`, 1 `chat_create`, 1 `message_async`, `csrf_token`, `/api/chat/status`), all 200, no non-2xx, no peer leave or error after the 12:21:22 reconnect blip. Local model served 13 tasks in the same window. `trial.json` has `caps` (`bytes_day`, `bytes_total`), `ent_until` 2027-01-03 (30 days) and `trial_days` 30. The logs do not independently show Direct chat or voice requests (only the one A0 chat appears in the mux log), so those two rest on Nink's report. |
 | **Follow-ups** | ISS-174 (stale `/run` resume token) hit once during this switch, worked around by hand. |
