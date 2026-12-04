@@ -1665,6 +1665,23 @@ GPU_SUITABLE_MIB = 16000
 GPU_BUFFER_BYTES = int(1.5 * (1024**3))
 # Product floor for Agent Zero / tools. Never Load below this.
 LLAMA_CTX_FLOOR = 32768
+# Default context when the caller does not choose one (0.8.16, DM1/ISS-177). The planner
+# still caps it to what fits the card (4/6 GB cards land on the floor). CPU-only stays on
+# the floor: 64K of prompt on CPU is unusably slow even though it would fit in RAM.
+LLAMA_CTX_DEFAULT = 65536
+LLAMA_CTX_DEFAULT_CPU = LLAMA_CTX_FLOOR
+
+
+def default_ctx_for(m: dict | None = None) -> int:
+    """Default context for a Load with no explicit choice: 64K on a GPU, the 32K floor on CPU."""
+    try:
+        if (m or {}).get("backend") == "cpu" or not planning_gpu_rows():
+            return LLAMA_CTX_DEFAULT_CPU
+    except Exception:
+        return LLAMA_CTX_DEFAULT_CPU
+    return LLAMA_CTX_DEFAULT
+
+
 # KV cache byte multiplier vs f16 (llama.cpp --cache-type-k/v).
 _KV_BYTE_MUL = {
     "f16": 1.0,
@@ -2939,7 +2956,7 @@ def restore_last_model() -> dict:
         ctx_arg = int(ctx) if ctx is not None else None
     except (TypeError, ValueError):
         ctx_arg = None
-    # Stale ships remembered 8192; re-pick via activate defaults (32K when fit).
+    # Stale ships remembered 8192; re-pick via activate defaults (64K on a GPU, 32K on CPU; capped to what fits).
     if ctx_arg is not None and ctx_arg < LLAMA_CTX_FLOOR:
         ctx_arg = None
     kv = last.get("kv_type")
@@ -9132,7 +9149,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         }
     ctx_hi = int(m.get("ctx_max") or LLAMA_CTX_FLOOR)
     if ctx_size is None:
-        ctx = LLAMA_CTX_FLOOR
+        ctx = default_ctx_for(m)
     else:
         try:
             ctx = int(ctx_size)

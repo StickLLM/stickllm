@@ -24,6 +24,8 @@ Apache-2.0). First-run setup asks whether to load it; it carries a **Verified** 
 Settings and About. Why it replaced Qwen2.5-7B: the 7B looped on tool calls in Agent Zero
 on small cards. How to change the default again: [CHANGE-DEFAULT-MODEL.md](CHANGE-DEFAULT-MODEL.md).
 
+Spark X2.6 is **Apache-2.0** (Copyright 2026 XHToken), shipped unmodified; the licence text and a source note ship next to the model and in the UI (`licenses/`, [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). Default and setup context is **64K**; the planner caps it on 4 and 6 GB cards (32K floor) and the CPU-only default stays 32K. On CPU the model runs but very slowly (not tested).
+
 **Through shipped v0.8.15** the ISO bakes **Qwen2.5-7B Instruct Q4_K_M** (official split GGUF under
 `/opt/stickllm/models/appagent/`, catalog id `qwen25-7b-q4km`); in v0.8.16 it is an optional download. **Q5_K_M** stays a pinned optional download (catalog
 `min_vram_gb = 10`) — slightly better quality, but tight on a true 8 GB card at

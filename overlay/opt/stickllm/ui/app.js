@@ -4513,6 +4513,10 @@ async function refreshModelsNow(opts) {
     gpu: String(st.gpu || probe.gpu || hwInfo.gpu || ""),
     name: "This machine",
   };
+  if (cpuOnlyHost() && !localStorage.getItem(TUNE_KEY) && $("#ctx") && +$("#ctx").value > DEFAULT_CTX_CPU) {
+    $("#ctx").value = DEFAULT_CTX_CPU;
+    try { paintCtxVal(); syncPresetHighlight(); } catch (_) {}
+  }
   hwWarnings = Array.isArray(st.hw_warnings) ? st.hw_warnings.filter((w) => typeof w === "string" && w) : [];
   if (hwWarnings.length && !hwWarnToasted) {
     hwWarnToasted = true;
@@ -4908,6 +4912,16 @@ function preloadFit(m, ctx, kv, poolGb = vramPoolGb()) {
 }
 const TUNE_KEY = "stickllm_tune";
 const LLAMA_CTX_FLOOR = 32768; // below this, show the Agent Zero hint (llama-start honours the value)
+// 0.8.16 (DM1/ISS-177): default and setup context is 64K; the server planner still caps it to what the
+// card holds (4/6 GB cards land on the 32K floor). CPU-only stays on the floor: 64K of prompt on CPU is
+// unusably slow even when it fits in RAM.
+const DEFAULT_CTX = 65536;
+const DEFAULT_CTX_CPU = LLAMA_CTX_FLOOR;
+function cpuOnlyHost() {
+  const b = String(hwInfo.backend || "").toLowerCase();
+  return b === "cpu" || (b !== "" && !(Number(hwInfo.vram) > 0) && !(Number(hwInfo.vramEach) > 0));
+}
+function defaultCtx() { return cpuOnlyHost() ? DEFAULT_CTX_CPU : DEFAULT_CTX; }
 function tuneNow() {
   const num = (sel, d) => { const el = $(sel); const v = el ? Number(el.value) : NaN; return Number.isFinite(v) ? v : d; };
   return {
@@ -10873,7 +10887,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
               startLoadPoll();
               const res = await control("model_activate", {
                 id: m.id,
-                ctx_size: +($("#ctx")?.value || 32768),
+                ctx_size: +($("#ctx")?.value || defaultCtx()),
                 kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "q8_0",
               });
               loadActivateSettled = true;
@@ -11592,8 +11606,8 @@ if ($("#resetPreset")) {
 try {
   const saved = JSON.parse(localStorage.getItem(TUNE_KEY) || "null");
   if (saved) applyTune(saved);
-  else applyPreset("fast");
-} catch (_) { applyPreset("fast"); }
+  else applyPreset("balanced");
+} catch (_) { applyPreset("balanced"); }
 let modelVision = false;
 function syncAttach() {
   const btn = $("#attachBtn");

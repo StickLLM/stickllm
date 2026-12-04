@@ -287,6 +287,15 @@ done
 chmod 755 config/includes.chroot/opt/stickllm \
   config/includes.chroot/opt/stickllm/models \
   config/includes.chroot/opt/stickllm/models/appagent
+# Apache-2.0 for the baked model: licence text travels with the weights and with the UI notices
+# (licenses/README.md, THIRD_PARTY_NOTICES.md). Unmodified upstream LICENSE; no NOTICE file upstream.
+SPARK_LIC="Spark-X2.6-4B-GGUF-LICENSE.txt"
+test -f "/stickllm/licenses/${SPARK_LIC}"
+echo "525c465ab952779d2d360a9ff36f7f49ae018a23d80302ff839a850a77784c36  /stickllm/licenses/${SPARK_LIC}" | sha256sum -c -
+install -m 644 "/stickllm/licenses/${SPARK_LIC}" "config/includes.chroot/opt/stickllm/models/appagent/LICENSE-Spark-X2.6-4B-GGUF.txt"
+install -D -m 644 "/stickllm/licenses/${SPARK_LIC}" "config/includes.chroot/opt/stickllm/ui/licenses/${SPARK_LIC}"
+install -m 644 /stickllm/licenses/Spark-X2.6-4B-GGUF-SOURCE.txt "config/includes.chroot/opt/stickllm/models/appagent/SOURCE-Spark-X2.6-4B-GGUF.txt"
+install -D -m 644 /stickllm/licenses/Spark-X2.6-4B-GGUF-SOURCE.txt "config/includes.chroot/opt/stickllm/ui/licenses/Spark-X2.6-4B-GGUF-SOURCE.txt"
 # Do not also bake the old 4B / 3B / Qwen2.5-7B next to the default.
 rm -f config/includes.chroot/opt/stickllm/models/appagent/Qwen3.5-4B-Q4_K_M.gguf
 if compgen -G "config/includes.chroot/opt/stickllm/models/*3b*" >/dev/null; then

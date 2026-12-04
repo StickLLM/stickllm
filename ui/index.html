@@ -380,7 +380,7 @@
     <summary>Advanced</summary>
     <div class="advBody">
       <label class="field"><span>Context size <b id="ctxVal">8,192</b> tokens</span>
-        <input type="range" id="ctx" min="32768" max="131072" step="1024" value="32768"></label>
+        <input type="range" id="ctx" min="32768" max="131072" step="1024" value="65536"></label>
       <p class="muted small" id="ctxNote">StickLLM requires at least 32,768 tokens of context. Models that cannot fit that are refused.</p>
       <div class="vram">
         <div class="vramBar" aria-label="VRAM usage"><i class="w" id="vW"></i><i class="kv" id="vKV"></i><i class="free" id="vFree"></i></div>
@@ -781,6 +781,7 @@
       <div class="row"><span>Default engine</span><span class="mono" id="aboutEngine">—</span></div>
       <div class="row"><span>llama.cpp build</span><span class="mono" id="aboutLlama">—</span></div>
       <div class="row"><span>License</span><span>PolyForm-Noncommercial-1.0.0</span></div>
+      <div class="row"><span>Third-party licences</span><a href="/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Notices (incl. default model, Apache-2.0)</a></div>
       <div class="row"><span>Website</span><a href="http://stickllm.com" target="_blank" rel="noopener noreferrer">stickllm.com</a></div>
     </div>
     <h3 style="margin-top:16px">Keyboard (stick screen)</h3>

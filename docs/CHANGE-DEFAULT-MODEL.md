@@ -65,7 +65,7 @@ Tick each in the commit message or the ISS entry. "How" is what changed for the 
 ### llama.cpp (engine and planner)
 - [ ] **Custom build or minimum build:** read the model card. Spark X2.6 needs native `spark2_5` support, upstream `b10828` or later; the baked CUDA `llama-server` is `b12617`, so stock is enough. The Vulkan and CPU binaries print `build 1` (commits `afe77e1`, `f477f79`): Vulkan verified loading it on the lab stick; **the CPU fallback was not tested**. If a model needs a custom build (for example Spark's MTP build, ISS-180): **record the decision here and in the ISS entry** (stock vs custom, binary name, pinning, About row). Default decision for Spark X2.6: stock llama.cpp, MTP off.
 - [ ] Planner profile: does the arch need an entry in `gguf_arch_dims` (sliding window or hybrid)? `SWA_FULL_LAYER_DIVISOR` for Spark (`spark2_5`: 3). Measure KV per token on the stick (VRAM at two contexts, `docs/hotfix-iss179-ctx.diff`, ISS-179) and compare with the planner; recalibrate before shipping.
-- [ ] KV type and context defaults (`q8_0`, slider max = planner max, 64K+ fits on 8 GB for Spark); `-ngl`/offload plan; context presets.
+- [ ] KV type and context defaults (`q8_0`, slider max = planner max, 64K+ fits on 8 GB for Spark); `-ngl`/offload plan; context presets. **Default context is 64K** (`LLAMA_CTX_DEFAULT` in `stickllm-control`, `DEFAULT_CTX` / Balanced preset / `#ctx` slider value in both `app.js` and `index.html` twins); **CPU-only default is the 32K floor** (`LLAMA_CTX_DEFAULT_CPU`, `defaultCtx()`). Re-run the planner at 4, 6, 8, 12 and 24 GB and CPU for the new model (`tests/test_default_ctx_license_dm1.py`): it must cap, never refuse above the floor and never pick an unusable CPU default.
 - [ ] Chat template and stop tokens: the GGUF carries the template (Spark: `enable_thinking`, `reasoning_effort` high/low; default sampling temp 1.0, top_p 0.95, top_k off). Confirm llama-server `--jinja` handling and that stop tokens end a turn (V5). Thinking effort changes output length; Agent Zero tool-call parsing must tolerate it (V3, V4).
 
 ### Tiers and hardware
@@ -98,7 +98,9 @@ Tick each in the commit message or the ISS entry. "How" is what changed for the 
 - [ ] `tests/test_ctx_honour_iss179.py` if the planner profile for the arch changed.
 
 ### License and attribution
-- [ ] `license` in the manifest row; confirm the model card license text (Apache-2.0 for Spark X2.6); add attribution where the project lists third-party components (see `README.md` / `docs/` credits); note the hosting source and that there is a single-repo dependency (no mirror).
+- [ ] `license` in the manifest row; confirm the model card license text (Apache-2.0 for Spark X2.6) and read the repo's `LICENSE` and any `NOTICE` file.
+- [ ] **Apache-2.0 (or other attribution licence) steps, with the concrete locations:** (1) copy the upstream `LICENSE` verbatim to `licenses/<model>-LICENSE.txt` and record its SHA-256; (2) write `licenses/<model>-SOURCE.txt` (repo link, copyright holder exactly as the licence states it, licence, **changes: none** or the changes made, GGUF SHA-256); (3) add a section to `THIRD_PARTY_NOTICES.md` (shipped in the ISO as `/opt/stickllm/ui/THIRD_PARTY_NOTICES.md`, served at `/THIRD_PARTY_NOTICES.md`; About links to it) and update the `README.md` licence paragraph; (4) `scripts/lib/docker-build-live.sh` verifies the licence hash and installs both files next to the model (`/opt/stickllm/models/appagent/`) and into `/opt/stickllm/ui/licenses/`; (5) update `licenses/README.md`; (6) `tests/test_default_ctx_license_dm1.py`. State only what the model card and licence say; do not invent claims. If the licence needs a NOTICE file, ship it too.
+- [ ] Note the hosting source and that there is a single-repo dependency (no mirror).
 - [ ] Do not bake or redistribute a model whose license forbids it; record the check.
 
 ## 3. Verification list
@@ -133,4 +135,4 @@ Hits in historical docs (`docs/NEXT-0.8.x.md`, CHANGELOG of shipped versions, `u
 
 | Date | Change | Notes |
 |---|---|---|
-| 2026-12-04 | Qwen2.5-7B Q4_K_M to Spark X2.6 4B Q8_0 (v0.8.16, ISS-177 / DM1) | Verified by Nink on 8 GB RX 580 and 24 GB RTX 3090; MTP custom llama.cpp deliberately off (ISS-180); open decisions listed in ISS-177 |
+| 2026-12-04 | Qwen2.5-7B Q4_K_M to Spark X2.6 4B Q8_0 (v0.8.16, ISS-177 / DM1) | Verified by Nink on 8 GB RX 580 and 24 GB RTX 3090; MTP custom llama.cpp deliberately off (ISS-180); decisions 2026-12-04: baked Spark on all cards, default context 64K (CPU 32K), Apache-2.0 attribution shipped, CPU fallback runs very slowly (not tested); remaining open items in ISS-177 |

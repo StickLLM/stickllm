@@ -202,6 +202,9 @@ GitHub: [github.com/StickLLM](https://github.com/StickLLM).
 
 Bundled and downloaded third-party components (Debian/Linux, llama.cpp, Agent Zero,
 NVIDIA drivers, model weights, companion apps, etc.) remain under their own licenses.
+The baked default model, Spark X2.6 4B Q8_0 by XHToken / SparkLLM Team, is Apache-2.0
+(Copyright 2026 XHToken), shipped unmodified with its licence text; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [licenses/](licenses/).
 
 ## StickLink
 
