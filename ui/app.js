@@ -3905,6 +3905,53 @@ function defaultModelLabel() {
   const m = defaultModelRow();
   return (m && (m.name || m.id)) || STARTER_MODEL_NAME;
 }
+/** About: OS updates on the A/B image. The kiosk (loopback) is the only place that can start them. */
+let updTimer = null;
+let updUntil = 0;
+function updPaint(st) {
+  const box = $("#aboutUpdates");
+  if (!box) return;
+  box.hidden = !(st && st.updater_implemented);
+  if (box.hidden) return;
+  const state = String(st.state || "idle");
+  const busy = ["downloading", "verifying", "installing"].includes(state);
+  let msg = st.message || "";
+  if (state === "available") msg = "StickLLM " + st.available_version + " is available." + (st.notes ? " " + st.notes : "");
+  else if (state === "trial" && st.reboot_required) msg = msg || "Restart to finish the update.";
+  else if (!msg && state === "idle") msg = "Not checked yet.";
+  $("#updMsg").textContent = msg;
+  $("#updBarRow").hidden = !(busy && st.progress_percent != null);
+  if (st.progress_percent != null) $("#updBar").value = Number(st.progress_percent) || 0;
+  $("#updCheck").disabled = busy;
+  $("#updInstall").hidden = !["available", "staged"].includes(state);
+  $("#updInstall").disabled = busy;
+  const ss = st.storage_setup;
+  const bad = ss && ["failed", "space_low"].includes(String(ss.state));
+  $("#updStorageRow").hidden = !bad;
+  if (bad) $("#updStorage").textContent = String(ss.message || "");
+  if (busy && !updTimer) updTimer = setInterval(() => refreshUpdateStatus().catch(() => {}), 2000);
+  if (!busy && updTimer && Date.now() > updUntil) { clearInterval(updTimer); updTimer = null; }
+}
+async function refreshUpdateStatus() {
+  const r = await fetch("/api/update/status", { cache: "no-store" });
+  if (!r.ok) return;
+  updPaint(await r.json());
+}
+async function updStart(cmd) {
+  const r = await fetch("/api/update/" + cmd, { method: "POST", headers: { "X-StickLLM-Client": "ui" } });
+  if (!r.ok) { $("#updMsg").textContent = "Updates can only be started on the stick screen."; return; }
+  $("#updMsg").textContent = cmd === "check" ? "Checking..." : "Starting...";
+  updUntil = Date.now() + 30000;
+  setTimeout(() => refreshUpdateStatus().catch(() => {}), 1500);
+  if (!updTimer) updTimer = setInterval(() => refreshUpdateStatus().catch(() => {}), 2000);
+}
+document.addEventListener("click", (ev) => {
+  const t = ev.target;
+  if (!t || !t.id) return;
+  if (t.id === "updCheck") updStart("check");
+  else if (t.id === "updInstall") updStart("install");
+});
+
 /** Settings and About: the default model with its Verified label from the manifest. */
 function paintDefaultModelRows() {
   const m = defaultModelRow();
@@ -5573,6 +5620,10 @@ $("#activate").onclick = async () => {
     if (res.id && String(res.id) !== String(m.id)) {
       showLoadMismatch(res.name || res.id);
       return;
+    }
+    if (res.ctx_applied && res.ctx_requested && Number(res.ctx_applied) !== Number(res.ctx_requested)) {
+      if ($("#ctx")) $("#ctx").value = res.ctx_applied;
+      toast(res.ctx_note || `Context set to ${Math.round(res.ctx_applied / 1024)}K to fit this GPU`);
     }
     if (res.running || res.load_state === "running") {
       finishLoadSuccess(res.name || name);
@@ -9427,6 +9478,7 @@ async function refreshSystemInfo() {
   if ($("#sysRam")) $("#sysRam").textContent = sy.ram_total_gb ? sy.ram_total_gb + " GB" : "—";
   if ($("#aboutLlama")) $("#aboutLlama").textContent = sy.llama_version || "—";
   paintDefaultModelRows();
+  refreshUpdateStatus().catch(() => {});
   {
     const eng = String(sy.active_engine || state.activeEngine || "llama.cpp");
     const label = eng === "ninfer-all" ? "NInfer"

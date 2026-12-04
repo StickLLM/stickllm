@@ -3479,7 +3479,7 @@ def update_status_snapshot() -> dict:
         "reason": "",
         "at": None,
     }
-    return {
+    doc = {
         "ok": True,
         "read_only": True,
         "updater_implemented": False,
@@ -3493,6 +3493,53 @@ def update_status_snapshot() -> dict:
         "last_rollback": last_rollback,
         "last_result": last_result,
     }
+    if ab_layout_active():
+        up = read_json_safe(Path(os.environ.get("STICKLLM_UPDATER_STATUS_PATH") or str(RUN_DIR / "update.json"))) or {}
+        ustate = str(up.get("state") or "idle")
+        total = up.get("bytes") or 0
+        done = up.get("done") or 0
+        doc.update(
+            {
+                "updater_implemented": True,
+                "layout": "ab",
+                "state": ustate,
+                "phase": ustate,
+                "update_in_progress": ustate in ("downloading", "verifying", "installing"),
+                "progress_percent": int(100 * done / total) if total and done else raw.get("progress_percent"),
+                "available_version": up.get("version") if ustate in ("available", "staged", "trial") else None,
+                "message": str(up.get("message") or ""),
+                "reboot_required": bool(up.get("reboot_required")),
+                "rolled_back": bool(up.get("rolled_back")),
+                "blocked": bool(up.get("blocked")),
+                "notes": str(up.get("notes") or ""),
+            }
+        )
+        fb = read_json_safe(Path(os.environ.get("STICKLLM_FIRSTBOOT_STATUS") or str(RUN_DIR / "firstboot.json"))) or {}
+        if fb:
+            doc["storage_setup"] = {k: fb.get(k) for k in ("state", "message")}
+    return doc
+
+
+def ab_layout_active() -> bool:
+    try:
+        cmd = Path(os.environ.get("STICKLLM_CMDLINE") or "/proc/cmdline").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "stickllm.layout=ab" in cmd.split()
+
+
+def start_updater(cmd: str) -> bool:
+    """Kiosk-only: run the updater as a transient systemd job (own cgroup, survives a UI restart)."""
+    if cmd not in ("check", "install"):
+        return False
+    try:
+        r = subprocess.run(
+            ["systemctl", "start", "--no-block", f"stickllm-updater@{cmd}.service"],
+            capture_output=True, timeout=15, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
 
 
 def vault_host_mounted() -> bool:
@@ -9300,6 +9347,16 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(200, {"ok": True, "t": ticket, "ttl": UI_EVENTS_TICKET_TTL})
             return
 
+        if path in ("/api/update/check", "/api/update/install"):
+            if (
+                ab_layout_active()
+                and self._is_loopback()
+                and not self._is_sticklink_proxy()
+                and stickllm_ui_client(self.headers)
+            ):
+                ok = start_updater(path.rsplit("/", 1)[-1])
+                self._json(202 if ok else 500, {"ok": ok, "started": ok})
+                return
         if path == "/api/update" or path.startswith("/api/update/"):
             self._reject_update_write()
             return

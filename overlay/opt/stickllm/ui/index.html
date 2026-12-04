@@ -776,13 +776,26 @@
     <h3>StickLLM</h3>
     <p class="muted">Private AI on a bootable USB stick. Models run locally. Nothing leaves this machine unless you turn on web lookup.</p>
     <div class="group">
-      <div class="row"><span>Version</span><span class="mono" id="aboutVer">StickLLM v0.8.15</span></div>
+      <div class="row"><span>Version</span><span class="mono" id="aboutVer">StickLLM v0.8.16</span></div>
       <div class="row"><span>Default model</span><span id="aboutModel">—</span></div>
       <div class="row"><span>Default engine</span><span class="mono" id="aboutEngine">—</span></div>
       <div class="row"><span>llama.cpp build</span><span class="mono" id="aboutLlama">—</span></div>
       <div class="row"><span>License</span><span>PolyForm-Noncommercial-1.0.0</span></div>
       <div class="row"><span>Third-party licences</span><a href="/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Notices (incl. default model, Apache-2.0)</a></div>
       <div class="row"><span>Website</span><a href="http://stickllm.com" target="_blank" rel="noopener noreferrer">stickllm.com</a></div>
+    </div>
+    <div class="group" id="aboutUpdates" hidden>
+      <div class="row"><span>Updates</span><span id="updMsg" class="muted">Not checked yet.</span></div>
+      <div class="row" id="updStorageRow" hidden><span>Storage setup</span><span id="updStorage"></span></div>
+      <div class="row" id="updBarRow" hidden><span>Progress</span><progress id="updBar" max="100" value="0" style="width:60%"></progress></div>
+      <div class="row">
+        <span></span>
+        <span>
+          <button class="btn sm" id="updCheck" type="button">Check for updates</button>
+          <button class="btn sm primary" id="updInstall" type="button" hidden>Download and install</button>
+        </span>
+      </div>
+      <p class="muted small" id="updHint">Checking sends only the update channel and this version. Nothing is installed until you restart.</p>
     </div>
     <h3 style="margin-top:16px">Keyboard (stick screen)</h3>
     <div class="group kbd">
