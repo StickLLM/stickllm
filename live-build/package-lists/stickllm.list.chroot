@@ -18,6 +18,8 @@ network-manager
 openssh-client
 openssh-server
 parted
+gdisk
+dosfstools
 e2fsprogs
 fdisk
 util-linux

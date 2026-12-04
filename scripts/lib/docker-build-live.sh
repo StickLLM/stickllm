@@ -3,6 +3,12 @@
 # /stickllm = repo (ro), /work = Linux filesystem volume (rw) for live-build.
 set -euo pipefail
 
+# STICKLLM_LAYOUT=ab: OS-only squashfs. Agent Zero's image ships as the bundle on the medium and is
+# loaded into the grown Data partition on first boot (no baked docker graph, no baked model copy).
+if [[ "${STICKLLM_LAYOUT:-iso}" == "ab" ]]; then
+  export STICKLLM_A0_SEED=0
+fi
+
 # 0.8.16: ISO bakes one model, Spark X2.6 4B Q8_0. Qwen2.5-7B and the rest are catalog downloads.
 # 0.8.0: fresh Debian 13 (trixie) image for NInfer-all / Experimental engines.
 
@@ -276,6 +282,15 @@ for pair in "${AA_GGUF_1}|${AA_SHA_1}"; do
   if [[ ! -f "/stickllm/models/appagent/${f}" ]]; then
     echo "ERROR: models/appagent/${f} missing (the 0.8.16 base model)" >&2
     exit 1
+  fi
+  if [[ "${STICKLLM_LAYOUT:-iso}" == "ab" ]]; then
+    # A/B image: the OS slot carries no weights. The assembler copies this exact file into
+    # Data (stickllm/models/appagent) and the slot only holds a symlink to it.
+    echo "[stickllm] A/B layout: verify base model ${f} (kept out of the OS slot)..."
+    echo "${sha}  /stickllm/models/appagent/${f}" | sha256sum -c -
+    ln -sfn "/mnt/stickllm-data/stickllm/models/appagent/${f}" \
+      "config/includes.chroot/opt/stickllm/models/appagent/${f}"
+    continue
   fi
   echo "[stickllm] bake base model ${f}..."
   mkdir -p config/includes.chroot/opt/stickllm/models/appagent

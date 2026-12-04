@@ -16,9 +16,19 @@ PROFILE="amd-rtx3090"
 # Next unshipped bake. Override only for a *new* version name.
 # Never point this at a published or lab ISO (see refuse list below).
 # Do not rebuild under 0.7.0–0.8.14 / methodc-a / nvidia-kms — those names are cut.
-VERSION="${STICKLLM_VERSION:-0.8.15}"
+VERSION="${STICKLLM_VERSION:-0.8.16}"
 VERSION_DIR="v${VERSION}"
-ISO_NAME="${STICKLLM_ISO_NAME:-StickLLM-v${VERSION}.iso}"
+# 0.8.16: STICKLLM_LAYOUT=ab (default) builds an OS-only source ISO and then the partitioned A/B
+# disk image StickLLM-vX.Y.Z.img (scripts/lib/build-ab-image.sh). STICKLLM_LAYOUT=iso keeps the
+# old single-partition hybrid ISO named StickLLM-vX.Y.Z.iso.
+LAYOUT="${STICKLLM_LAYOUT:-ab}"
+if [[ "$LAYOUT" == "ab" ]]; then
+  ISO_NAME="${STICKLLM_ISO_NAME:-StickLLM-v${VERSION}-ab-source.iso}"
+  IMG_NAME="StickLLM-v${VERSION}.img"
+else
+  ISO_NAME="${STICKLLM_ISO_NAME:-StickLLM-v${VERSION}.iso}"
+  IMG_NAME=""
+fi
 OUT_DIR="${STICKLLM_OUT_DIR:-out}"
 # STICKLLM_OUT_DIR may be absolute (e.g. /e/stickllm-build/out on another local
 # drive when C: is short on space); otherwise it is relative to the repo root.
@@ -106,6 +116,8 @@ docker run --rm --privileged --network host \
   -e "STICKLLM_DEBIAN_MIRROR=${STICKLLM_DEBIAN_MIRROR:-}" \
   -e "STICKLLM_DEBIAN_SECURITY_MIRROR=${STICKLLM_DEBIAN_SECURITY_MIRROR:-}" \
   -e "STICKLLM_A0_BUNDLE=${STICKLLM_A0_BUNDLE:-1}" \
+  -e "STICKLLM_LAYOUT=${LAYOUT}" \
+  -e "STICKLLM_A0_SEED=${STICKLLM_A0_SEED:-1}" \
   "${TOKEN_CHECK_ARGS[@]}" \
   -v "${ROOT}:/stickllm:ro" \
   -v "${OUT_HOST}:/stickllm-out" \
@@ -170,6 +182,26 @@ else
   ls -lh "${OUT_DIR}/${VERSION_DIR}/${ISO_NAME}"
   echo "=== Build complete: ${OUT_DIR}/${VERSION_DIR}/${ISO_NAME} ==="
   echo "Checksum: ${CHECKSUM_FILE}"
+fi
+if [[ "$LAYOUT" == "ab" ]]; then
+  echo "=== Assembling A/B disk image ${IMG_NAME} ==="
+  docker run --rm --network host \
+    -e "MODEL_GGUF=${BASE_GGUF_1}" \
+    -v "${ROOT}:/stickllm:ro" \
+    -v "${OUT_HOST}:/stickllm-out" \
+    -v "${VOL_WORK}:/work" \
+    -w //work \
+    debian:bookworm \
+    bash //stickllm/scripts/lib/build-ab-image.sh \
+      "/stickllm-out/${VERSION_DIR}/${ISO_NAME}" "/stickllm-out/${VERSION_DIR}/${IMG_NAME}" "${VERSION}"
+  (
+    cd "${OUT_HOST}/${VERSION_DIR}"
+    sha256sum -b "${IMG_NAME}" "${ISO_NAME}" > SHA256SUMS
+    cat SHA256SUMS
+  )
+  if [[ "$OUT_DIR" == "out" ]]; then
+    cp -f "${OUT_HOST}/${VERSION_DIR}/SHA256SUMS" "$CHECKSUM_FILE"
+  fi
 fi
 echo "Flash: docs/FLASH.md (Rufus DD on Windows, or dd on Linux)"
 echo "Note: does not overwrite checksums/v0.3.6.sha256 or Drive golden; Naming: StickLLM-vX.Y.Z.iso"

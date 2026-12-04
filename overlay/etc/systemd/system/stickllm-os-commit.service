@@ -1,0 +1,12 @@
+[Unit]
+Description=StickLLM A/B health check: commit a healthy trial boot, report a rollback
+ConditionKernelCommandLine=stickllm.layout=ab
+After=stickllm-ui.service stickllm-control.service stickllm-usb.service stickllm-firstboot.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=600
+ExecStart=/usr/local/bin/stickllm-updater commit
+
+[Install]
+WantedBy=multi-user.target
