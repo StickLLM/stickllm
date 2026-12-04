@@ -7,10 +7,18 @@ if ! findmnt -n "$DATA" >/dev/null 2>&1; then
   exit 0
 fi
 mkdir -p "$DEST" || exit 0
+# STICKLLM-DATA is not encrypted: never let a Wi-Fi password or its command line
+# reach it (ISS-166). The apply helper now reads the password from stdin, so this
+# is defence in depth against older callers and NetworkManager/sudo log lines.
+redact() {
+  sed -E \
+    -e 's/(stickllm-wifi-(apply|setup))[^|]*$/\1 [args redacted]/' \
+    -e 's/(psk|password|passphrase|wpa-psk)([= ]+)[^[:space:]]+/\1\2[redacted]/Ig'
+}
 # Snapshot current journal (best-effort; ignore permission noise)
-journalctl -b -n 5000 --no-pager >"$DEST/journal-current.txt" 2>/dev/null || true
+journalctl -b -n 5000 --no-pager 2>/dev/null | redact >"$DEST/journal-current.txt" || true
 # Keep last boot too if available
-journalctl -b -1 -n 5000 --no-pager >"$DEST/journal-previous.txt" 2>/dev/null || true
+journalctl -b -1 -n 5000 --no-pager 2>/dev/null | redact >"$DEST/journal-previous.txt" || true
 # Kernel ring specifically (amdgpu failures show here)
 dmesg -T >"$DEST/dmesg-current.txt" 2>/dev/null || true
 # Rotate lightly

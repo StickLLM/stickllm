@@ -368,3 +368,112 @@ def test_ui_prompts_existing_wifi_section_only_when_offline_and_unsaved(tmp_path
 
     out = json.loads(res.stdout.strip().splitlines()[-1])
     assert out == {"offline_unsaved": ["network"], "offline_saved": [], "has_ip": [], "ethernet": []}
+
+JOURNAL_PERSIST = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-journal-persist"
+CONTROL = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-control"
+WIFI_SETUP = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-wifi-setup"
+SECRET = "Zq9-test-PSK-7731"
+
+
+def _all_text(root: Path) -> str:
+    return "".join(p.read_text(encoding="utf-8", errors="ignore") for p in _tree_files(root))
+
+
+def test_wifi_password_never_in_argv_iss166():
+    ctl = CONTROL.read_text(encoding="utf-8")
+    m = re.search(r"def wifi_connect\(.*?\n    r = sh\(cmd[^\n]*\n", ctl, re.S)
+    assert m, "wifi_connect() not found"
+    body = m.group(0)
+    assert '"--pass-stdin"' in body and "input_text=stdin_text" in body
+    assert "password or" not in body
+    setup = WIFI_SETUP.read_text(encoding="utf-8")
+    assert "--pass-stdin" in setup
+    assert '"$APPLY" "$ssid" "$pass"' not in setup
+    apply_txt = WIFI_APPLY.read_text(encoding="utf-8")
+    assert 'password "$PASS"' not in apply_txt, "nmcli must not take the password in argv"
+
+
+def test_wifi_apply_stdin_password_stays_off_data_and_argv(tmp_path: Path):
+    bash = _find_bash()
+    if not bash:
+        pytest.skip("bash not available on this host")
+    env, nmcli_log = _wifi_env(bash, tmp_path)
+    res = subprocess.run(
+        [bash, _posix_path(bash, WIFI_APPLY), "HomeNet", "--pass-stdin"],
+        input=SECRET + "\n", capture_output=True, text=True, env={**os.environ, **env},
+    )
+    assert res.returncode == 0, res.stderr
+    prof = (tmp_path / "nm" / "stickllm-wifi.nmconnection").read_text(encoding="utf-8")
+    assert f"psk={SECRET}" in prof and "ssid=HomeNet" in prof
+    assert SECRET not in nmcli_log.read_text(encoding="utf-8")
+    assert SECRET not in res.stdout and SECRET not in res.stderr
+    assert not _tree_files(tmp_path / "data")
+    assert SECRET not in _all_text(tmp_path / "run").replace(f"psk={SECRET}", "")
+
+
+def test_boot_quarantine_moves_legacy_data_copy_to_ram_then_vault_iss166(tmp_path: Path):
+    bash = _find_bash()
+    if not bash:
+        pytest.skip("bash not available on this host")
+    env, nmcli_log = _wifi_env(bash, tmp_path)
+    legacy = tmp_path / "data" / "network"
+    legacy.mkdir(parents=True)
+    prof = f"[connection]\nid=stickllm-wifi\n[wifi]\nssid=HomeNet\n[wifi-security]\npsk={SECRET}\n"
+    (legacy / "stickllm-wifi.nmconnection").write_text(prof, encoding="utf-8")
+
+    vault_txt = VAULT_SCRIPT.read_text(encoding="utf-8")
+    m = re.search(r"(cmd_wifi_quarantine_legacy\(\)\s*\{.*?\n\})", vault_txt, re.S)
+    assert m, "cmd_wifi_quarantine_legacy() not found"
+    harness = tmp_path / "quarantine.sh"
+    harness.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\nneed_root() { :; }\n" + m.group(1) + "\ncmd_wifi_quarantine_legacy\n",
+        encoding="utf-8",
+    )
+    res = subprocess.run([bash, _posix_path(bash, harness)], capture_output=True, text=True, env={**os.environ, **env})
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == "quarantined"
+    assert not _tree_files(tmp_path / "data"), "no plaintext may remain on STICKLLM-DATA after boot"
+    assert (tmp_path / "run" / "wifi-pending" / "stickllm-wifi.nmconnection").is_file()
+    assert (tmp_path / "nm" / "stickllm-wifi.nmconnection").is_file()
+    assert "quarantined-legacy-data-copy" in (tmp_path / "run" / "vault-wifi-restore.log").read_text(encoding="utf-8")
+    assert SECRET not in (tmp_path / "run" / "vault-wifi-restore.log").read_text(encoding="utf-8")
+
+    vault = tmp_path / "vault"
+    (vault / "settings" / "network").mkdir(parents=True)
+    (vault / ".is-mount").write_text("", encoding="utf-8")
+    res2 = _run_sync(bash, tmp_path, env)
+    assert res2.returncode == 0, res2.stderr
+    assert (vault / "settings" / "network" / "stickllm-wifi.nmconnection").read_text(encoding="utf-8") == prof
+    assert not (tmp_path / "run" / "wifi-pending").exists()
+    assert not _tree_files(tmp_path / "data")
+
+
+def test_journal_persist_redacts_wifi_secrets_iss166(tmp_path: Path):
+    bash = _find_bash()
+    if not bash:
+        pytest.skip("bash not available on this host")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    lines = (
+        f"sudo: user : COMMAND=/usr/local/bin/stickllm-wifi-apply HomeNet {SECRET}\\n"
+        f"nm: wifi-sec.psk={SECRET}\\n"
+        f"cmd nmcli device wifi connect HomeNet password {SECRET} hidden yes\\n"
+        "ordinary line stays\\n"
+    )
+    (fake_bin / "journalctl").write_text(f"#!/bin/sh\nprintf '{lines}'\n", encoding="utf-8")
+    (fake_bin / "findmnt").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "dmesg").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for n in ("journalctl", "findmnt", "dmesg"):
+        os.chmod(fake_bin / n, 0o755)
+    data = tmp_path / "data"
+    data.mkdir()
+    env = {
+        "PATH": f"{_posix_path(bash, fake_bin)}:" + os.environ.get("PATH", ""),
+        "STICKLLM_DATA_MNT": _posix_path(bash, data),
+    }
+    res = subprocess.run([bash, _posix_path(bash, JOURNAL_PERSIST)], capture_output=True, text=True, env={**os.environ, **env})
+    assert res.returncode == 0, res.stderr
+    out = (data / "logs" / "journal-current.txt").read_text(encoding="utf-8")
+    assert SECRET not in out
+    assert "ordinary line stays" in out
+    assert "[redacted]" in out or "[args redacted]" in out

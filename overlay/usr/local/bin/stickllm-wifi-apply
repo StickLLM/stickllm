@@ -3,13 +3,23 @@
 set -euo pipefail
 
 SSID="${1:-}"
-PASS="${2:-}"
+PASS=""
 HIDDEN=0
-[[ "${3:-}" == "--hidden" ]] && HIDDEN=1
 if [[ -z "$SSID" ]]; then
-  echo "usage: stickllm-wifi-apply <ssid> [password]" >&2
+  echo "usage: stickllm-wifi-apply <ssid> [--pass-stdin] [--hidden]" >&2
   exit 2
 fi
+shift
+# The password is read from stdin (--pass-stdin) so it never appears in a command
+# line, `ps`, or a sudo journal line. A positional password is still accepted for
+# old callers but should not be used.
+for _a in "$@"; do
+  case "$_a" in
+    --hidden) HIDDEN=1 ;;
+    --pass-stdin) IFS= read -r PASS || true; PASS="${PASS%$'\r'}" ;;
+    *) [[ -z "$PASS" ]] && PASS="$_a" ;;
+  esac
+done
 
 RUN="${STICKLLM_RUN:-/run/stickllm}"
 DATA="${STICKLLM_DATA_MNT:-/mnt/stickllm-data}"
@@ -104,9 +114,11 @@ chmod 644 "$RUN/wifi.json"
 systemctl start --no-block NetworkManager.service 2>/dev/null || true
 nmcli connection reload >/dev/null 2>&1 || true
 if ! nmcli connection up "$CONN_NAME" >/dev/null 2>&1; then
-  if [[ -n "$PASS" ]]; then
-    nmcli device wifi connect "$SSID" password "$PASS" $([[ "$HIDDEN" == 1 ]] && echo "hidden yes") >/dev/null 2>&1 || true
-  else
+  # Never pass the password on a command line: retry the saved profile, and only
+  # an open network falls back to a plain `device wifi connect`.
+  sleep 2
+  nmcli connection reload >/dev/null 2>&1 || true
+  if ! nmcli connection up "$CONN_NAME" >/dev/null 2>&1 && [[ -z "$PASS" ]]; then
     nmcli device wifi connect "$SSID" $([[ "$HIDDEN" == 1 ]] && echo "hidden yes") >/dev/null 2>&1 || true
   fi
 fi

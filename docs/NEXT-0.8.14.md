@@ -41,7 +41,7 @@ Retargeted from [NEXT-0.8.13.md](NEXT-0.8.13.md) after lab hardware boot of `Sti
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
-| **WF3** | **SECURITY (high):** Wi-Fi password was stored in plaintext on the USB `STICKLLM-DATA` (stock `wifi-apply` wrote it, `bootstatus` restored it before unlock) in v0.8.13 and earlier (ISS-166) | In tree + lab stick → bake (fix is WF2; gap list in ISSUES.md ISS-166 not yet implemented) | **Do not bake `v0.8.14` from `f88f8a8`: it lacks WF2 (`9bd69c2`).** Test A (stock reboot of `10.0.0.165`) FAILED the Wi-Fi check; Test B (hotfix reapplication) purged the legacy copy. See Truth table. |
+| **WF3** | **SECURITY (high):** Wi-Fi password was stored in plaintext on the USB `STICKLLM-DATA` (stock `wifi-apply` wrote it, `bootstatus` restored it before unlock) in v0.8.13 and earlier (ISS-166) | In tree (WF2 `9bd69c2` + gap closure commit) + lab stick (WF2 only) → bake **MUST SHIP** (still open: RAM NM profile not scrubbed on lock, decision for Nink; see ISS-166) | **Do not bake `v0.8.14` from `f88f8a8`: it lacks WF2 (`9bd69c2`).** Test A (stock reboot of `10.0.0.165`) FAILED the Wi-Fi check; Test B (hotfix reapplication) purged the legacy copy. See Truth table. |
 | **TR4** | Junk-folder hint and sender (`no-reply@mail.stickllm.com`) on the trial code-entry screen and resend state (ISS-164); 2026-12-04 wording now "Check your spam or junk folder ... then mark the email Not junk" (in tree only; the lab stick still has the first wording) | In tree + lab stick (first wording only) -> bake v0.8.14 (second stick `10.0.0.165` only; UI files; backup `/var/tmp/junkhint-backup-20261203-233946/`; not in any ISO) | `ui/index.html`, `ui/app.js` = `overlay/opt/stickllm/ui/*`; `tests/sticklink_enroll_ui.test.js`. |
 | **NM3** | **RELEASE-BLOCKING.** NetworkManager no longer hijacks Docker `veth*` with `stickllm-ethernet` (which detached `veth*` from `stickllm-a0` and broke Agent Zero `:5099` with `503` / dead input) (ISS-157) | In tree → bake v0.8.14 | `overlay/etc/NetworkManager/conf.d/stickllm-no-block.conf` (`unmanaged-devices`) + `overlay/usr/local/bin/stickllm-bootstatus` (`is_physical_eth()`). Test: `tests/test_vault_wifi_restore.py`. |
 | **A0N1** | Offline A0 startup downloads replacement `numpy` wheel before uninstalling existing `numpy` (ISS-158) | In tree → bake v0.8.14 | Prevents offline `stickllm-agent-entrypoint` from stripping `numpy` out of `/opt/venv-a0`. Test: `tests/test_vault_wifi_restore.py`. |
@@ -67,7 +67,9 @@ All items from [NEXT-0.8.13.md](NEXT-0.8.13.md) are included in `v0.8.14`:
 2. **Wi-Fi restores automatically after vault unlock** (using the profile saved in `$VAULT/settings/network/stickllm-wifi.nmconnection`).
 3. **Model loads** (`Qwen2.5-7B Instruct Q4_K_M` or chosen vault model loads cleanly to `Running`).
 4. **No `veth*` drop** (`nmcli device status` lists `veth*` / `stickllm-a0` as `unmanaged`, `bridge link show` keeps the container `veth` attached to `stickllm-a0`).
-5. Use the **F10 SSH password** from this boot if SSH inspection is needed.
+5. **WF3 / ISS-166 (MUST PASS, security):** on a freshly flashed build, (a) enter Wi-Fi once; then STICKLLM-DATA (/mnt/stickllm-data) holds **no** *nmconnection* file and 
+etwork/ is empty or absent; (b) a grep of the whole data partition for the Wi-Fi password line (psk=<value>) and ssid= line returns nothing, including logs/journal-*.txt (check without printing the password); (c) reboot with the vault locked: Wi-Fi is not restored from the USB; after unlock it is restored from $VAULT/settings/network/; with no saved profile the kiosk asks for Wi-Fi after unlock; (d) on a stick that still has a legacy STICKLLM-DATA/network/*.nmconnection, it is gone after the first boot (before any unlock); (e) ps/journal during Wi-Fi setup show no password in the stickllm-wifi-apply command line.
+6. Use the **F10 SSH password** from this boot if SSH inspection is needed.
 
 ## Product rules
 

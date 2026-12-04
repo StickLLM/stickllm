@@ -340,6 +340,14 @@ ensure_network() {
       fi
     fi
     # Wi-Fi credentials are never read from STICKLLM-DATA; the vault restores them on unlock (stickllm-vault sync_vault_wifi).
+    # An older build's plaintext copy there is moved to RAM and shredded once per boot (ISS-166); the vault gets it on unlock.
+    if [[ ! -e /run/stickllm/wifi-legacy-checked ]] && [[ -x /usr/local/bin/stickllm-vault ]]; then
+      mkdir -p /run/stickllm 2>/dev/null || true
+      : >/run/stickllm/wifi-legacy-checked 2>/dev/null || true
+      if [[ "$(timeout 20 /usr/local/bin/stickllm-vault wifi-quarantine-legacy 2>/dev/null || true)" == "quarantined" ]]; then
+        timeout 3 nmcli connection reload >/dev/null 2>&1 || true
+      fi
+    fi
     # Also try stickllm-wifi if present in /etc (entered this boot, RAM-only until a vault is unlocked).
     if [[ "$have_ip" -eq 0 ]] && [[ -z "$(lan_ip)" ]]; then
       if timeout 3 nmcli -t connection show stickllm-wifi >/dev/null 2>&1; then
@@ -1021,7 +1029,7 @@ draw_ready() {
   if [[ -z "${ip:-}" ]]; then
     say "  No network yet (browser Settings cannot reach the stick):"
     say "    Ctrl+Alt+F2 (console) -> stickllm-wifi-setup"
-    say "    Or: Local once to save WiFi on DATA, then reboot Server"
+    say "    Or: enter WiFi in the console (kept in RAM, saved in the vault once unlocked)"
     say "    Or: plug Ethernet once, then Settings -> Network in the UI"
   else
     say "  How to connect:"
@@ -1112,7 +1120,7 @@ while (( SECONDS < deadline )); do
     ensure_network
     ip="$(lan_ip)"
   elif [[ "$mode" == "chat" || "$mode" == "local" || "$LOCAL_YIELD" -eq 1 ]]; then
-    # Still nudge NM so WiFi profiles from DATA can come up.
+    # Still nudge NM so a WiFi profile entered this boot (RAM) can come up.
     ensure_network
   fi
   # Keep gateway/control up even while waiting for DHCP. Do not start llama at boot.

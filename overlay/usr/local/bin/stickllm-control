@@ -978,9 +978,9 @@ def vault_download_models_dir() -> Path | None:
     return best
 
 
-def sh(cmd: list[str], timeout: int = 600) -> dict:
+def sh(cmd: list[str], timeout: int = 600, input_text: str | None = None) -> dict:
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False, input=input_text)
         return {
             "ok": p.returncode == 0,
             "code": p.returncode,
@@ -9455,10 +9455,15 @@ def wifi_connect(ssid: str, password: str, hidden: bool = False) -> dict:
     ssid = (ssid or "").strip()
     if not ssid:
         return {"ok": False, "error": "ssid required"}
-    cmd = ["/usr/local/bin/stickllm-wifi-apply", ssid, password or ""]
+    # The password goes over stdin, never on the command line (ps / sudo journal).
+    cmd = ["/usr/local/bin/stickllm-wifi-apply", ssid]
+    stdin_text = None
+    if password:
+        cmd.append("--pass-stdin")
+        stdin_text = str(password).replace("\r", "").replace("\n", "") + "\n"
     if hidden:
         cmd.append("--hidden")
-    r = sh(cmd, timeout=120)
+    r = sh(cmd, timeout=120, input_text=stdin_text)
     online = False
     try:
         p = subprocess.run(

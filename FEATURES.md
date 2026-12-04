@@ -142,7 +142,7 @@ Parked with security (do not build yet):
   - Paste / camera UX polish still open
 
 ## Client and networking
-- [x] P0 WiFi setup (SSID + password) — Settings → Network (when LAN already up); NM profile on STICKLLM-DATA (v0.3; Local WiFi HW OK)
+- [x] P0 WiFi setup (SSID + password) — Settings → Network (when LAN already up); NM profile in RAM until the vault is unlocked, then saved only in the encrypted vault; no copy on STICKLLM-DATA since the WF2 fix (ISS-163 / ISS-166; v0.3 to v0.8.13 kept a plaintext copy on STICKLLM-DATA; Local WiFi HW OK)
   - Ethernet DHCP still default; web WiFi form works on Local / Server / Term browsers after uplink exists
 - [x] P0 Console WiFi bootstrap (no browser) — `stickllm-wifi-setup` on Term/tty2 (scan + password); same `stickllm-wifi-apply` profile (v0.3.1)
   - Server with no Ethernet: Ctrl+Alt+F2 → `user` / `stickllm` → `stickllm-wifi-setup`; or Local-first WiFi then reboot Server; or one-time Ethernet

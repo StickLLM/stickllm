@@ -18,14 +18,16 @@ need_cmd() {
 }
 
 run_apply() {
-  local ssid="$1" pass="$2"
-  if [[ "$(id -u)" -eq 0 ]]; then
-    "$APPLY" "$ssid" "$pass"
-  elif command -v sudo >/dev/null 2>&1; then
-    sudo "$APPLY" "$ssid" "$pass"
+  local ssid="$1" pass="$2" runner=()
+  if [[ "$(id -u)" -ne 0 ]]; then
+    command -v sudo >/dev/null 2>&1 || { err "need root or sudo to run $APPLY"; exit 1; }
+    runner=(sudo)
+  fi
+  # Password over stdin, never in argv (ps / sudo journal line).
+  if [[ -n "$pass" ]]; then
+    printf '%s\n' "$pass" | "${runner[@]}" "$APPLY" "$ssid" --pass-stdin
   else
-    err "need root or sudo to run $APPLY"
-    exit 1
+    "${runner[@]}" "$APPLY" "$ssid"
   fi
 }
 
@@ -142,7 +144,7 @@ stickllm-wifi-setup — keyboard WiFi bootstrap (no browser)
     stickllm-wifi-setup -h
 
   No-network Server tip: Ctrl+Alt+F2 (console) → this command.
-  Or: Local mode once to save WiFi on DATA, then reboot into Server.
+  Wi-Fi is kept in RAM until the vault is unlocked, then saved in the encrypted vault (never on the USB data partition).
   Or: plug Ethernet once, then Settings → Network in the browser.
 EOF
 }

@@ -2270,6 +2270,40 @@ purge_legacy_wifi_on_data() {
     echo "ts=$(date -Is) action=purged-legacy-data-copy file=$base" >>"$log" 2>/dev/null || true
   done
 }
+cmd_wifi_quarantine_legacy() {
+  # Boot-time (no vault needed). A plaintext Wi-Fi profile left on STICKLLM-DATA
+  # by an older build is moved to RAM (tmpfs pending dir, same flow as a profile
+  # entered before the vault is unlocked) and shredded from the USB, so the
+  # password does not stay on the stick if the vault is never unlocked. The vault
+  # copy is written by sync_vault_wifi on the next unlock. ISS-166.
+  need_root
+  local data_dir="${STICKLLM_DATA_MNT:-/mnt/stickllm-data}"
+  local run_dir="${STICKLLM_RUN:-/run/stickllm}"
+  local nm_dir="${STICKLLM_NM_SYS_DIR:-/etc/NetworkManager/system-connections}"
+  local pending_dir="$run_dir/wifi-pending"
+  local log="$run_dir/vault-wifi-restore.log"
+  local f base moved=0
+  umask 077
+  [[ -d "$data_dir/network" && ! -L "$data_dir/network" ]] || { echo "none"; return 0; }
+  mkdir -p "$run_dir" 2>/dev/null || true
+  for f in "$data_dir/network"/*.nmconnection; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    base="$(basename "$f")"
+    mkdir -p "$pending_dir" 2>/dev/null || continue
+    chmod 700 "$pending_dir" 2>/dev/null || true
+    [[ -f "$pending_dir/$base" ]] || cp "$f" "$pending_dir/$base" 2>/dev/null || continue
+    chmod 600 "$pending_dir/$base" 2>/dev/null || true
+    if [[ ! -f "$nm_dir/$base" ]]; then
+      mkdir -p "$nm_dir" 2>/dev/null || true
+      cp "$f" "$nm_dir/$base" 2>/dev/null && chmod 600 "$nm_dir/$base" 2>/dev/null || true
+    fi
+    shred -u "$f" 2>/dev/null || rm -f "$f" 2>/dev/null || true
+    echo "ts=$(date -Is) action=quarantined-legacy-data-copy file=$base" >>"$log" 2>/dev/null || true
+    moved=1
+  done
+  rmdir "$data_dir/network" 2>/dev/null || true
+  [[ "$moved" -eq 1 ]] && echo "quarantined" || echo "none"
+}
 start_agent_addon() {
   # Docker, Agent Zero and ONLYOFFICE Docs stay down until this vault is mounted.
   if [[ -x /usr/local/bin/stickllm-agent ]]; then
@@ -3873,6 +3907,7 @@ main() {
     erase-setup|erase_setup) cmd_erase_setup "$@" ;;
     ui-mount-status|ui-ns) cmd_ui_mount_status ;;
     ui-refresh) cmd_ui_refresh ;;
+    wifi-quarantine-legacy) cmd_wifi_quarantine_legacy ;;
     ensure-addons) cmd_ensure_addons ;;
     move-model) cmd_move_model "$@" ;;
     list-movable) cmd_list_movable "$@" ;;
