@@ -37,7 +37,7 @@ def test_wizard_open_model_first_and_rescue():
     app = (ROOT / "ui/app.js").read_text(encoding="utf-8")
     assert "STEP_WELCOME" not in app
     assert "STEP_MODEL" in app
-    assert "Our default installed model is" in app
+    assert "Load the default model?" in app  # 0.8.16 DM1 (was: Our default installed model is)
     assert "rescueStuckVaultWizard" in app
     assert "dismissSetupWizard" in app
     assert "showRecoveryPhraseOnce" in app

@@ -26,6 +26,7 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 | [DEV-WORKFLOW.md](DEV-WORKFLOW.md) | Hotfix loop, product vs A0 fork |
 | [MAINTAINER.md](MAINTAINER.md) | Lab flash / integrity / not for end users |
 | [MODELS.md](MODELS.md) | Baked vs catalog models |
+| [CHANGE-DEFAULT-MODEL.md](CHANGE-DEFAULT-MODEL.md) | Runbook: everything to change (and verify) when the default model changes; verified-default gate |
 | [DEBIAN13-EXPERIMENTAL.md](DEBIAN13-EXPERIMENTAL.md) | Experimental tab / NInfer / unlocks |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | PR / ship rules |
 

@@ -27,12 +27,10 @@ case "$OUT_DIR" in
   *) OUT_HOST="${ROOT}/${OUT_DIR}" ;;
 esac
 CHECKSUM_FILE="checksums/v${VERSION}.sha256"
-# 0.6.7+: baked default is Qwen2.5-7B Instruct Q4_K_M (official split GGUF).
-BASE_GGUF_1="qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
-BASE_GGUF_2="qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
-BASE_SHA_1="dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db"
-BASE_SHA_2="539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a"
-BASE_HF_REPO="Qwen/Qwen2.5-7B-Instruct-GGUF"
+# 0.8.16+: baked default is Spark X2.6 4B Q8_0 (single GGUF). Change it with docs/CHANGE-DEFAULT-MODEL.md.
+BASE_GGUF_1="Spark-X2.6-4B-Q8_0.gguf"
+BASE_SHA_1="145c2aa606820663f26ad530b8fc141ed885e2e9ca29f9be7c3bfe8931d58b81"
+BASE_HF_REPO="XHToken/Spark-X2.6-4B-GGUF"
 VOL_WORK="stickllm-lb-work"
 
 case "$VERSION_DIR" in
@@ -53,9 +51,9 @@ fi
 echo "=== StickLLM build (${ISO_NAME}) ==="
 ./scripts/verify-host.sh
 
-# 0.6.7: one baked model, Qwen2.5-7B Instruct Q4_K_M (chat + app agent).
+# 0.8.16: one baked model, Spark X2.6 4B Q8_0 (chat + app agent).
 mkdir -p models/appagent
-for pair in "${BASE_GGUF_1}|${BASE_SHA_1}" "${BASE_GGUF_2}|${BASE_SHA_2}"; do
+for pair in "${BASE_GGUF_1}|${BASE_SHA_1}"; do
   f="${pair%%|*}"
   sha="${pair##*|}"
   if [[ ! -f "models/appagent/${f}" ]]; then

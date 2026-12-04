@@ -71,7 +71,7 @@ Parked with security (do not build yet):
 - [x] P0 Accurate loaded-model identity in UI/status (show what's actually loaded)
 - [x] P0 Model load progress UX — clear Loading model / progress so Term/LAN 503 isn't mistaken for broken pairing. v0.4.2: the status poll does not paint Loading until the browser is paired, and the meter starts at 1% instead of jumping to a fake 30%
 - [x] P0 Signed model catalog, pinned SHA-256, re-checked at load (v0.3: fatal sha256 on download)
-- [x] Baked default GGUF: **Qwen2.5-7B Instruct Q4_K_M** (current ship v0.8.8). **Q5_K_M** remains download-only. Earlier slim-ISO “3B only” experiment is historical — see [docs/MODELS.md](docs/MODELS.md)
+- [x] Baked default GGUF: **Qwen2.5-7B Instruct Q4_K_M** through v0.8.15; **Spark X2.6 4B Q8_0** (Verified, manifest-driven) from v0.8.16 (in tree, not shipped; runbook `docs/CHANGE-DEFAULT-MODEL.md`). **Q5_K_M** remains download-only. Earlier slim-ISO “3B only” experiment is historical — see [docs/MODELS.md](docs/MODELS.md)
 - [x] Hugging Face search, one-at-a-time download queue (stop / start / delete, resume), hash check, and VRAM fit labels — v0.3.9
 - [x] **v0.8.9** Model **Info** card popup before Download / Load (catalog notes + HF link) — ISS-084
 - [x] **v0.8.9** NInfer ram+usb: no double fallocate stub / “32 GB of 16 GB” (ISS-086)

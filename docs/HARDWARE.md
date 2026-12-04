@@ -9,7 +9,7 @@
 
 Do **not** advertise **4 GB** GPU (or lower) as supported. **Qwen3.5-4B** remains
 an optional catalog download for weak cards / RAM-only; it is not a product tier
-and is not the Open default. Default baked model is **Qwen2.5-7B Instruct Q4_K_M**
+and is not the Open default. Default baked model is **Spark X2.6 4B Q8_0** (v0.8.16; Verified on 8 GB RX 580 and 24 GB RTX 3090)
 for the **8 GB** minimum. See [MAINTAINER.md](MAINTAINER.md) and [MODELS.md](MODELS.md).
 
 ## GPU backends
@@ -59,7 +59,7 @@ See [MODELS.md](MODELS.md) for the full recommend table. Advertised hosts start 
 | VRAM | Recommend | Role |
 |---|---|---|
 | Below 8 GB (not advertised) | Qwen3.5-4B (optional download) | Weak-host fallback only |
-| **8 GB** (minimum) | **Qwen2.5-7B Q4_K_M** (baked) | Installed default |
+| **8 GB** (minimum) | **Spark X2.6 4B Q8_0** (baked, v0.8.16) | Installed default |
 | 12 GB | Qwen2.5-14B Q4_K_M | Optional download |
 | 16 GB | Qwen2.5-32B Q3_K_M | Optional download |
 | **24 GB** | **Qwen3.8-27B Q4_K_M** | Optional download |

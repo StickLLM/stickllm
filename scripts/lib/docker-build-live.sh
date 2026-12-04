@@ -3,7 +3,7 @@
 # /stickllm = repo (ro), /work = Linux filesystem volume (rw) for live-build.
 set -euo pipefail
 
-# 0.6.7: ISO bakes one model, Qwen2.5-7B Instruct Q4_K_M. 4B/Q5 are catalog downloads.
+# 0.8.16: ISO bakes one model, Spark X2.6 4B Q8_0. Qwen2.5-7B and the rest are catalog downloads.
 # 0.8.0: fresh Debian 13 (trixie) image for NInfer-all / Experimental engines.
 
 export DEBIAN_FRONTEND=noninteractive
@@ -241,7 +241,7 @@ PY
 fi
 
 mkdir -p config/includes.chroot/opt/stickllm/models
-# 0.6.7: Qwen2.5-7B Instruct Q4_K_M is the baked base model (4B is download-only limp).
+# 0.8.16: Spark X2.6 4B Q8_0 is the baked base model.
 
 mkdir -p config/includes.chroot/etc/stickllm config/includes.chroot/etc/stickllm/models
 cp /stickllm/config/profiles/amd-rtx3090.toml config/includes.chroot/etc/stickllm/profile.toml
@@ -262,22 +262,19 @@ test -x config/includes.chroot/opt/stickllm/bin/llama-server
 test -x config/includes.chroot/opt/stickllm/bin/llama-server-cpu
 test -f config/includes.chroot/opt/stickllm/lib/libllama-server-impl.so
 
-# Base model (0.6.7): Qwen2.5-7B Instruct Q4_K_M (~4.4 GB split), chat + app agent.
+# Base model (0.8.16): Spark X2.6 4B Q8_0 (~4.4 GB, single GGUF), chat + app agent.
 # Required: never downloaded here (scripts/build.sh fetches it before the build).
-AA_GGUF_1="qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
-AA_GGUF_2="qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
-AA_SHA_1="dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db"
-AA_SHA_2="539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a"
-# Per-part mkdir: lb clean / Windows bind mounts can drop the dest dir between
-# the two split GGUF copies (part1 OK then part2 "No such file or directory").
+AA_GGUF_1="Spark-X2.6-4B-Q8_0.gguf"
+AA_SHA_1="145c2aa606820663f26ad530b8fc141ed885e2e9ca29f9be7c3bfe8931d58b81"
+# mkdir before the copy: lb clean / Windows bind mounts can drop the dest dir.
 # Use a literal path (not a temp var) — set -u once tripped AA_DEST_DIR unbound
 # after both parts hashed OK on a Windows→Docker bind mount bake.
 mkdir -p config/includes.chroot/opt/stickllm/models/appagent
-for pair in "${AA_GGUF_1}|${AA_SHA_1}" "${AA_GGUF_2}|${AA_SHA_2}"; do
+for pair in "${AA_GGUF_1}|${AA_SHA_1}"; do
   f="${pair%%|*}"
   sha="${pair##*|}"
   if [[ ! -f "/stickllm/models/appagent/${f}" ]]; then
-    echo "ERROR: models/appagent/${f} missing (the 0.6.7 base model)" >&2
+    echo "ERROR: models/appagent/${f} missing (the 0.8.16 base model)" >&2
     exit 1
   fi
   echo "[stickllm] bake base model ${f}..."
@@ -290,16 +287,30 @@ done
 chmod 755 config/includes.chroot/opt/stickllm \
   config/includes.chroot/opt/stickllm/models \
   config/includes.chroot/opt/stickllm/models/appagent
-# Do not also bake the old 4B / 3B next to the 7B.
+# Do not also bake the old 4B / 3B / Qwen2.5-7B next to the default.
 rm -f config/includes.chroot/opt/stickllm/models/appagent/Qwen3.5-4B-Q4_K_M.gguf
 if compgen -G "config/includes.chroot/opt/stickllm/models/*3b*" >/dev/null; then
-  echo "ERROR: 0.6.7 bakes one model (the 7B Q4); no 3B at models root" >&2
+  echo "ERROR: one baked model only (Spark X2.6 4B Q8_0); no 3B at models root" >&2
   exit 1
 fi
-if compgen -G "config/includes.chroot/opt/stickllm/models/qwen2.5-7b-instruct-q5*" >/dev/null; then
-  echo "ERROR: 7B Q5 must not be baked; Q4 is the default" >&2
+if compgen -G "config/includes.chroot/opt/stickllm/models/qwen2.5-7b-instruct-*" >/dev/null \
+   || compgen -G "config/includes.chroot/opt/stickllm/models/appagent/qwen2.5-7b-instruct-*" >/dev/null; then
+  echo "ERROR: Qwen2.5-7B must not be baked; Spark X2.6 4B Q8_0 is the default" >&2
   exit 1
 fi
+# The default must be verified in the manifest (docs/CHANGE-DEFAULT-MODEL.md).
+python3 - config/includes.chroot/etc/stickllm/models/catalog.toml <<'PYV'
+import re, sys
+t = open(sys.argv[1], encoding="utf-8").read()
+base = re.search(r'^base_model_id\s*=\s*"([^"]+)"', t, re.M).group(1)
+blk = [b for b in re.split(r"\n\[\[model\]\]\n", t)[1:] if re.search(r'^id\s*=\s*"%s"' % re.escape(base), b, re.M)]
+assert blk, "base_model_id %s has no [[model]] row" % base
+b = blk[0]
+for key in ("verified_date", "verified_tester", "verified_hardware", "verified_checks", "verified_evidence"):
+    assert re.search(r"^%s\s*=" % key, b, re.M), "default model %s lacks %s" % (base, key)
+assert re.search(r"^verified\s*=\s*true", b, re.M), "default model %s is not verified = true" % base
+print("default model verified:", base)
+PYV
 
 # Voice weights live in /opt/stickllm/speech (a normal folder). Not the SSD vault.
 echo "[stickllm] bake speech (whisper.cpp CPU + KittenTTS mini 0.8)…"
@@ -319,7 +330,7 @@ if find config/includes.chroot -path '*vault*' \( -name 'ggml-tiny.en.bin' -o -n
 fi
 test -x config/includes.chroot/usr/local/bin/stickllm-kiosk
 test -f config/includes.chroot/etc/systemd/system/stickllm-kiosk.service
-grep -q 'base_model_id = "qwen25-7b-q4km"' config/includes.chroot/etc/stickllm/models/catalog.toml
+grep -q 'base_model_id = "spark-x26-4b-q8"' config/includes.chroot/etc/stickllm/models/catalog.toml
 grep -q 'stickllm-llama-start' config/includes.chroot/etc/systemd/system/stickllm-llama.service
 grep -q 'STICKLLM_LLAMA_HOST=127.0.0.1' config/includes.chroot/etc/systemd/system/stickllm-llama.service
 test -f config/includes.chroot/usr/local/share/stickllm/agent-zero.pin

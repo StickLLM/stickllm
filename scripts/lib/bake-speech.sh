@@ -111,6 +111,6 @@ test -x "$BIN_DIR/whisper-server"
 test -f "$DEST/ggml-tiny.en.bin"
 test -f "$DEST/kitten_tts_mini_v0_8.onnx"
 test -f "$DEST/voices.npz"
-# The base model bake (0.6.7: shared Qwen2.5-7B Q4_K_M) is separate and must still be present.
+# The base model bake (0.8.16: Spark X2.6 4B Q8_0) is separate and must still be present.
 compgen -G "$ROOT/config/includes.chroot/opt/stickllm/models/appagent/*.gguf" >/dev/null
 echo "bake-speech: OK (/opt/stickllm/speech, not the vault)"

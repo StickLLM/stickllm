@@ -34,11 +34,10 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("STICKLLM_CONTROL_PORT", "8091"))
 BAKED_3B = Path("/opt/stickllm/models/qwen2.5-3b-instruct-q4_k_m.gguf")
 BAKED_7B = Path("/opt/stickllm/models/qwen2.5-7b-instruct-q5_k_m-00001-of-00002.gguf")
-# 0.6.7 baked default (chat + app agent). Catalog row qwen25-7b-q4km; never deletable.
-BAKED_BASE = Path(
-    "/opt/stickllm/models/appagent/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
-)
-BAKED_BASE_ID = "qwen25-7b-q4km"
+# 0.8.16 baked default (chat + app agent). Catalog row spark-x26-4b-q8; never deletable.
+# Changing it: docs/CHANGE-DEFAULT-MODEL.md (must be verified in the catalog manifest).
+BAKED_BASE = Path("/opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf")
+BAKED_BASE_ID = "spark-x26-4b-q8"
 # Legacy limp path (may be absent; 0.6.7 no longer bakes the 4B).
 BAKED_4B = Path("/opt/stickllm/models/appagent/Qwen3.5-4B-Q4_K_M.gguf")
 BAKED_4B_ID = "qwen35-4b-q4km"
@@ -2996,7 +2995,7 @@ def appagent_status() -> dict:
 
 def appagent_set(on: bool, autoload: bool = False) -> dict:
     """0.5.9 / 0.8.0: with autoload, turning the agent on with no model loaded
-    loads the baked Qwen2.5-7B Instruct (qwen25-7b-q4km) as the chat model when
+    loads the baked default (BAKED_BASE_ID, Spark X2.6 4B Q8_0) as the chat model when
     that GGUF is on the stick — never the optional Qwen3.5-4B catalog download."""
     loaded_now = None
     if on and autoload:
@@ -3010,7 +3009,7 @@ def appagent_set(on: bool, autoload: bool = False) -> dict:
             else:
                 loaded_now = {
                     "ok": False,
-                    "error": "no model loaded — open Models and pick one (baked Qwen2.5-7B missing)",
+                    "error": "no model loaded — open Models and pick one (baked default model missing)",
                 }
     r = sh(["systemctl", "start" if on else "stop", APPAGENT_UNIT], timeout=60)
     if on:
@@ -4009,6 +4008,21 @@ def parse_catalog() -> list[dict]:
         files = re.findall(r'"([^"]*)"', fm.group(1)) if fm else []
         sm = re.search(r"^sha256\s*=\s*\[(.*?)\]", b, re.M | re.S)
         hashes = [h.lower() for h in re.findall(r'"([0-9a-fA-F]{64})"', sm.group(1))] if sm else []
+
+        def glist(key: str) -> list[str]:
+            lm = re.search(rf"^{key}\s*=\s*\[(.*?)\]", b, re.M | re.S)
+            return re.findall(r'"([^"]*)"', lm.group(1)) if lm else []
+
+        verified: dict = {}
+        if g("verified", "false").lower() == "true":
+            verified = {
+                "verified": True,
+                "date": g("verified_date"),
+                "tester": g("verified_tester"),
+                "hardware": glist("verified_hardware"),
+                "checks": glist("verified_checks"),
+                "evidence": g("verified_evidence"),
+            }
         # Baked 7B may have no need to re-download but is installed
         if mid == "qwen25-7b-q5km" and not files:
             files = [
@@ -4029,6 +4043,8 @@ def parse_catalog() -> list[dict]:
                 "hf_files": files,
                 "sha256": hashes,
                 "notes": g("notes"),
+                "license": g("license"),
+                "verified": verified,
             }
         )
     out.sort(key=lambda m: -m["quality_rank"])
@@ -8383,7 +8399,7 @@ def _hf_local_row(model_id: str) -> dict | None:
     """Map a Hugging Face search id (hf:<repo>:<file>) to the GGUF already on disk.
 
     hf_search marks a hit "installed" when its filename exists in any model_dirs()
-    root, including baked /opt/stickllm/models/** (e.g. appagent/7B Q4). Those
+    root, including baked /opt/stickllm/models/** (e.g. appagent/Spark X2.6 4B). Those
     files are not in parse_catalog()/discover_local_ggufs(), so Load used to fail
     with "unknown model". Build a one-off row for the matching file instead.
     """
@@ -8598,7 +8614,7 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
                 is_active = Path(active).resolve() == Path(first).resolve()
             except Exception:
                 is_active = os.path.basename(active) == os.path.basename(first)
-        elif active and m["id"] == BAKED_BASE_ID and "qwen2.5-7b" in active.lower() and "q4_k_m" in active.lower():
+        elif active and m["id"] == BAKED_BASE_ID and os.path.basename(active).lower() == BAKED_BASE.name.lower():
             is_active = True
         elif active and m["id"] == "qwen25-7b-q5km" and "qwen2.5-7b" in active.lower() and "q5_k_m" in active.lower():
             is_active = True
@@ -8737,6 +8753,7 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
             "ram_gb": round(ram_gb, 1),
             "backend": backend,
             "deletable": deletable,
+            "is_default": m["id"] == BAKED_BASE_ID,
             "max_context": budget["ctx_model_max"],
             "ctx_min": budget["ctx_min"],
             "ctx_max": budget["ctx_max"],

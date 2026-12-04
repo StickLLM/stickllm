@@ -1111,8 +1111,7 @@ dump_svc_diag() {
     printf 'passwd stickllm-llama: '; getent passwd stickllm-llama || echo MISSING
     ls -la /usr/local/bin/stickllm-llama-start 2>&1 || true
     ls -lad /var/lib/stickllm /mnt/stickllm-data 2>&1 || true
-    ls -la /opt/stickllm/models/appagent/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf 2>&1 || true
-    ls -la /opt/stickllm/models/appagent/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf 2>&1 || true
+    ls -la /opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf 2>&1 || true
     systemctl status stickllm-ui.service --no-pager -l 2>&1 | head -50 || true
     systemctl status stickllm-llama.service --no-pager -l 2>&1 | head -50 || true
     journalctl -b -u stickllm-ui.service --no-pager -n 50 2>&1 || true

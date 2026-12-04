@@ -2241,7 +2241,7 @@ function messagesForRequestBase(voiceOn) {
 }
 // ---- App agent (0.5.6): requests aimed at an app go to stickllm-appagent
 // (/appagent/act through the gateway) instead of the chat model. It shares the
-// chat model (baked Qwen2.5-7B Q4) and only runs when the user loads it here.
+// chat model (the baked default model) and only runs when the user loads it here.
 // No picker: the target is the app window used last (focus), "in <App>, ..."
 // names one, a keyword router covers the rest (installed apps only), and a
 // search box + recent-apps row pick one by hand. Browser apps (Notepad,
@@ -2405,7 +2405,7 @@ async function appAgentToggle() {
     appAgentOn = !!(j && j.running);
     if (j && j.autoloaded) toast("Loading the on-stick model for the app agent…");
     else if (appAgentOn && j && j.model_loaded === false) {
-      toast("App agent loaded. Load a model on the Models page (Qwen2.5-7B Q4 is on the stick) before asking an app.");
+      toast("App agent loaded. Load a model on the Models page (" + defaultModelLabel() + " is on the stick) before asking an app.");
     }
   } catch (e) {
     toast(`App agent: ${e.message || e}`);
@@ -3880,6 +3880,38 @@ function syncEngineTuneChrome(ninferMode) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. Models that cannot fit that are refused.";
   }
 }
+
+/** Verification record from the model manifest (catalog.toml verified_* fields); never hard coded. */
+function modelVerified(m) {
+  const v = m && m.verified;
+  return v && v.verified ? v : null;
+}
+function verifiedWhat(v) {
+  if (!v) return "";
+  const hw = (v.hardware || []).join(", ");
+  const checks = (v.checks || []).join("; ");
+  return "Verified" + (v.date ? " " + v.date : "") + (v.tester ? " by " + v.tester : "")
+    + (hw ? " on " + hw : "") + (checks ? ". " + checks : "") + ".";
+}
+function verifiedPill(m) {
+  const v = modelVerified(m);
+  return v ? `<span class="pill ok" title="${esc(verifiedWhat(v))}">Verified</span>` : "";
+}
+function defaultModelRow() {
+  return (lastCatalog || []).find((m) => m && m.is_default)
+    || (lastCatalog || []).find((m) => m && m.id === STARTER_MODEL_ID) || null;
+}
+function defaultModelLabel() {
+  const m = defaultModelRow();
+  return (m && (m.name || m.id)) || STARTER_MODEL_NAME;
+}
+/** Settings and About: the default model with its Verified label from the manifest. */
+function paintDefaultModelRows() {
+  const m = defaultModelRow();
+  const html = esc(defaultModelLabel()) + (m ? " " + verifiedPill(m) : "");
+  ["#aboutModel", "#advDefaultModel"].forEach((sel) => { const el = $(sel); if (el) el.innerHTML = html; });
+}
+
 function renderModelsList() {
   const list = $("#modelList");
   if (!list) return;
@@ -4063,7 +4095,7 @@ function renderModelsList() {
         <div class="mcName"><b>${esc(name)}</b><small>${esc(q)} · ${have ? gbTxt + " on disk" : "~" + gbTxt}${have && !(fastDisk && where === "stick") ? " · on " + where : ""}${rec ? " · recommended" : ""}${have && fastDisk && where === "stick" ? ' <span class="pill slowUsb" title="Loads from the USB stick; a copy on the SSD loads much faster">Slow USB load</span>' : ""}</small></div>
         ${run ? '<span class="pill ok">running</span>' : ""}${loading ? '<span class="pill warn">loading</span>' : ""}${rec ? '<span class="pill acc">recommended</span>' : ""}
       </div>
-      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
+      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${verifiedPill(m)}${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
       <div class="mcFoot">
         <span class="fit ${fit.cls}" title="Needs ~${fit.need.toFixed(1)} GB">${fit.label}</span>${m.ram_warning && fit.k !== "no" ? `<span class="pill warn" title="${esc(m.ram_warning)}">low RAM</span>` : ""}${m.arch_warning ? `<span class="pill warn" title="${esc(m.arch_warning)}">experimental</span>` : ""}
         <span class="grow"></span>${actions}
@@ -4326,6 +4358,7 @@ function openModelCard(id) {
   pills.push(`<span class="trust ${t.c}" title="${esc(t.d)}">${esc(t.l)}</span>`);
   pills.push(`<span class="pill cap">${esc(fmt)}</span>`);
   if (m.recommended) pills.push('<span class="pill acc">recommended</span>');
+  if (modelVerified(m)) pills.push(verifiedPill(m));
   if (modelSees(m)) pills.push('<span class="pill acc">vision</span>');
   if (run) pills.push('<span class="pill ok">running</span>');
   else if (have) pills.push('<span class="pill ok">installed</span>');
@@ -4465,6 +4498,7 @@ async function refreshModelsNow(opts) {
   } else {
     lastCatalog = st.catalog || [];
   }
+  try { paintDefaultModelRows(); } catch (_) {}
   const probe = st.probe || {};
   const gpuCount = Number(st.gpu_count ?? (Array.isArray(st.gpus) ? st.gpus.length : 0)) || 0;
   // No made-up defaults (0.5.6): an unknown or GPU-less host shows 0 GB VRAM, not 24.
@@ -9378,6 +9412,7 @@ async function refreshSystemInfo() {
   if ($("#sysData")) $("#sysData").textContent = sy.data_free_gb != null ? sy.data_free_gb + " GiB free" : "Not mounted";
   if ($("#sysRam")) $("#sysRam").textContent = sy.ram_total_gb ? sy.ram_total_gb + " GB" : "—";
   if ($("#aboutLlama")) $("#aboutLlama").textContent = sy.llama_version || "—";
+  paintDefaultModelRows();
   {
     const eng = String(sy.active_engine || state.activeEngine || "llama.cpp");
     const label = eng === "ninfer-all" ? "NInfer"
@@ -9753,11 +9788,14 @@ async function ensureAgentZeroStarted() {
 /* ---- 0.6.7 first-boot / vault setup ----
    1) Mount SSD if present; look for an existing vault.
    2) Vault found → passcode only (reuse Wi‑Fi/settings) — no full wizard.
-   3) No vault → Open model (7B Q4) → Network → Storage → Vault → Ready.
+   3) No vault → Load default model (confirm/skip) → Network → Storage → Vault → Ready.
    Setup-complete lives on STICKLLM-DATA (stickllm-setup.json), not only localStorage. */
 const SETUP_KEY = "stickllm.setup.v067";
 const SETUP_KEY_OLD = ["stickllm.setup.v066", "stickllm.setup.v063"];
-const STARTER_MODEL_ID = "qwen25-7b-q4km";
+// Fallback only: the default model row is the catalog entry the control marks is_default
+// (base_model_id in catalog.toml). Change the default in the manifest, not here.
+const STARTER_MODEL_ID = "spark-x26-4b-q8";
+const STARTER_MODEL_NAME = "Spark X2.6 4B Q8_0";
 let setupStateCache = null; // { setup_complete, vault_unlocked, vault_path, … }
 let setupGateBusy = false;
 function setupDoneLocal() {
@@ -10188,7 +10226,7 @@ async function openSetupWizard(opts) {
       }
     }
   }
-  // Open model → Network → Storage → Vault → Recovery → System ready.
+  // Load default model (confirm/skip) → Network → Storage → Vault → Recovery → System ready.
   // Recovery is a wizard step (not #confirm): confirm was z-index 60 under
   // #setupWizard (9999), so the phrase modal never appeared and create looked stuck.
   const STEP_MODEL = 0, STEP_NET = 1, STEP_STOR = 2, STEP_VAULT = 3, STEP_RECOVERY = 4, STEP_READY = 5;
@@ -10327,9 +10365,7 @@ async function openSetupWizard(opts) {
   }
 
   function starterModel() {
-    return findModel(STARTER_MODEL_ID)
-      || (lastCatalog || []).find((m) => m && (m.id === STARTER_MODEL_ID || /qwen2\.?5-?7b.*q4/i.test(String(m.id || "") + " " + String(m.name || ""))))
-      || null;
+    return defaultModelRow() || findModel(STARTER_MODEL_ID) || null;
   }
 
   function render() {
@@ -10346,23 +10382,29 @@ async function openSetupWizard(opts) {
       if (!(busy && busy.classList.contains("show")) && !wiz.modelLoadBusy) $("#setupNext").disabled = false;
     } catch (_) {}
     if (step === STEP_MODEL) {
-      $("#setupTitle").textContent = "Open model";
+      $("#setupTitle").textContent = "Load the default model?";
       const m = starterModel();
-      const label = (m && (m.name || m.id)) || "Qwen2.5-7B Instruct Q4_K_M";
+      const label = (m && (m.name || m.id)) || STARTER_MODEL_NAME;
       const where = m ? modelWhere(m) : "stick";
+      const gb = m && Number(m.approx_size_gb) > 0 ? Number(m.approx_size_gb).toFixed(1) + " GB" : "about 4 GB";
+      const v = modelVerified(m);
+      const verifiedHtml = v
+        ? `<div style="margin-top:6px"><span class="pill ok">Verified</span> <span class="muted small">${esc(verifiedWhat(v))}</span></div>`
+        : `<div class="muted small" style="margin-top:6px">Not verified in the manifest.</div>`;
       body.innerHTML = `
-<p>Our default installed model is <strong>${esc(label)}</strong> (Qwen2.5-7B Instruct Q4_K_M) — text chat only. Open now or Skip and download your own later.</p>
+<p>StickLLM's default model is <strong>${esc(label)}</strong>${v ? ", Verified" : ""}. Load it now, or skip and pick another later.</p>
 <div class="card" style="margin:12px 0;padding:12px">
-  <div><b>${esc(label)}</b></div>
-  <div class="muted small">On the ${esc(where)} · id <code>${esc(STARTER_MODEL_ID)}</code> · no vision</div>
+  <div><b>${esc(label)}</b>${v ? " " + verifiedPill(m) : ""}</div>
+  <div class="muted small">${esc(gb)} · on the ${esc(where)} · text chat only (no vision)</div>
+  ${verifiedHtml}
 </div>
-<p class="muted small">Continue loads this text model. For images, download a vision model (Inkling, Qwen2.5-VL, …), tap its grey <b>vision</b> pill for mmproj, then Load it.</p>`;
+<p class="muted small">You can change the model any time in Settings or on the Models page. For images, download a vision model there, tap its grey <b>vision</b> pill for mmproj, then Load it.</p>`;
       $("#setupSkip").textContent = "Skip";
       if (wiz.modelLoadBusy) {
         $("#setupNext").textContent = "Loading…";
         $("#setupNext").disabled = true;
       } else {
-        $("#setupNext").textContent = "Open now";
+        $("#setupNext").textContent = "Load it";
       }
     } else if (step === STEP_NET) {
       $("#setupTitle").textContent = "Network";
@@ -10810,7 +10852,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
         statusEl.id = "wizModelLoadStatus";
         statusEl.className = "muted small";
         statusEl.setAttribute("aria-live", "polite");
-        statusEl.textContent = "Starting the on-stick model — this can take a minute…";
+        statusEl.textContent = "Starting the default model — this can take a minute…";
         try {
           const old = $("#wizModelLoadStatus");
           if (old) old.remove();
@@ -10837,7 +10879,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
               wiz.modelLoadBusy = false;
               if (nextBtn) {
                 nextBtn.disabled = false;
-                nextBtn.textContent = "Open now";
+                nextBtn.textContent = "Load it";
               }
               try { statusEl.remove(); } catch (_) {}
               showErr("Could not start the on-stick model: " + (e.message || e) + " — Continue again or Skip.");
@@ -10850,7 +10892,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
           wiz.modelLoadBusy = false;
           if (nextBtn) {
             nextBtn.disabled = false;
-            nextBtn.textContent = "Open now";
+            nextBtn.textContent = "Load it";
           }
           try { statusEl.remove(); } catch (_) {}
           throw e;
@@ -11155,7 +11197,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
       showErr(String(e.message || e));
     }
   };
-  // Prefetch catalog so the Open model step can name the 4B.
+  // Prefetch catalog so the default-model step can name the model and show its Verified record.
   refreshModels().catch(() => {});
   render();
 }
