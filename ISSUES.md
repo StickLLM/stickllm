@@ -16,6 +16,22 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-166 — SECURITY (high): Wi-Fi password stored in plaintext on the USB data partition (v0.8.13 and earlier)
+
+| | |
+|---|---|
+| **ID** | ISS-166 (short id **WF3**, security) |
+| **Date** | 2026-12-04 |
+| **Mode** | all (any stick that ever saved Wi-Fi): `stickllm-wifi-apply`, `stickllm-bootstatus`, `stickllm-vault`, `stickllm-journal-persist` |
+| **Severity** | **High / security.** The Wi-Fi SSID and WPA password are readable in clear text by anyone who can read the USB stick offline; the "your secrets are only in the vault" expectation does not hold for Wi-Fi. |
+| **Found by** | Lab Test A (stock reboot of `10.0.0.165`, clean `v0.8.13` ISO, 2026-12-04 01:12 EST): Wi-Fi came up before the vault was unlocked. Trace: `stickllm-wifi-apply` (stock) wrote `/mnt/stickllm-data/network/stickllm-wifi.nmconnection` (dir 0700, file 0600 root, plaintext NM keyfile with `ssid=` and `psk=`, on the unencrypted ext4 `STICKLLM-DATA`), and stock `stickllm-bootstatus` `ensure_network()` copied it into `/etc/NetworkManager/system-connections/` (RAM) and ran `nmcli connection up stickllm-wifi` at every boot, with no vault involved. |
+| **Affected** | Every ISO that contains stock `stickllm-wifi-apply` writing `$DATA/network` and `stickllm-bootstatus` restoring it: present in the oldest history in this tree (v0.7.5 import `72ccb9a`, 2026-11-19) through the `v0.8.13` lab ISO `07a80dc`, including shipped `v0.8.11` and earlier sticks of that line (earlier ISOs not inspected). The unreleased lab ISO `StickLLM-v0.8.14.iso` (from `f88f8a8`) is also affected: it does **not** contain WF2 (`9bd69c2` is not an ancestor of `f88f8a8`) and its ISS-155/WF1 code still wrote `$DATA/network`. `STICKLLM-DATA` survives reflash, so an old plaintext copy stays on a stick until a build with WF2 runs and the vault is unlocked. |
+| **Status** | Fix = ISS-163 / WF2 (`9bd69c2`). In tree → bake in the next build; **do not bake v0.8.14 from `f88f8a8`**. Lab-hotfixed on `10.0.0.165` (Test B, 2026-12-04 01:18:43 EST; legacy copy purged 01:18:52); not in any ISO. Open until a WF2 ISO is flashed, the legacy copy is gone from the stick, and the gaps below are closed. |
+| **Other places a Wi-Fi password can exist outside the vault** | (1) legacy `STICKLLM-DATA/network/` copy (above); (2) the live NM profile in `/etc/NetworkManager/system-connections/` (RAM overlay; needed for the link; not scrubbed on vault lock); (3) `/run/stickllm/wifi-pending/` (tmpfs, until unlock); (4) argv: `stickllm-control` and `stickllm-wifi-setup` pass the password to `stickllm-wifi-apply` on the command line (`ps`, and a `sudo` journal line when run via `sudo`), and the fallback `nmcli ... password` does the same; (5) `stickllm-journal-persist` copies the last 5000 journal lines to `STICKLLM-DATA/logs/journal-current.txt` in clear (checked on the lab stick: no password in it); (6) `stickllm-hotfix` installs any `*.nmconnection` found in a hotfix bundle; (7) PC backups of a stick (lab: see `WIFI-TRACE-stock-vs-WF2.md`); (8) flash remnants after delete/`shred` on USB flash. |
+| **Gaps WF2 leaves** | Scrub the RAM NM profile and pending copy on vault lock (or document that Wi-Fi stays up); never pass the password in argv (stdin/env/file) and drop `nmcli ... password`; exclude NM secrets and `sudo` command lines from the persisted journal; migration of a legacy copy only runs on vault unlock (a stick that is never unlocked keeps the plaintext); `shred -u` is not reliable on flash (advise reflash/erase of an affected data partition); WF1's text in CHANGELOG saying it restores into `STICKLLM-DATA/network/` is superseded by WF2. |
+| **Fix** | WF2 as recorded in ISS-163 plus the gap list above (to be agreed with Nink; not yet implemented). Website/in-product claims are audited separately (no edits applied). |
+| **Evidence** | `C:\Users\peter\stick-backups\10.0.0.165-2026-12-04\WIFI-TRACE-stock-vs-WF2.md` and `TEST-A-result.md` (Wi-Fi = FAIL). |
+
 ### ISS-165 — Lab StickApp: relay allowance used up is explained (not "Connection interrupted"), resume pauses until reset
 
 | | |
