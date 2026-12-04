@@ -521,6 +521,11 @@ ensure_nft() {
   }
 }
 
+FIRSTBOOT_LIB="${STICKLLM_FIRSTBOOT_LIB:-/usr/local/lib/stickllm_firstboot.py}"
+ab_layout() {
+  grep -q 'stickllm.layout=ab' "${STICKLLM_CMDLINE:-/proc/cmdline}" 2>/dev/null
+}
+
 cmd_install() {
   if ! "$PYBIN" "$LIB" docker-may-start; then
     refuse_no_drive
@@ -567,10 +572,20 @@ cmd_install() {
     cmd_run_container
     exit 0
   fi
-  echo "stickllm-agent: Agent Zero missing from OS install (/opt/stickllm/docker)" >&2
-  "$PYBIN" "$LIB" write-status --state needs_install --image_present false \
-    --message "Agent Zero is not installed in this image." >/dev/null || true
-  exit 1
+  if ! ab_layout; then
+    echo "stickllm-agent: Agent Zero missing from OS install (/opt/stickllm/docker)" >&2
+    "$PYBIN" "$LIB" write-status --state needs_install --image_present false \
+      --message "Agent Zero is not installed in this image." >/dev/null || true
+    exit 1
+  fi
+  # A/B image: Agent Zero ships as a bundle in Data and is loaded once, only after the
+  # verified Data grow and the free-space gate (stickllm-firstboot).
+  if ! why="$("$PYBIN" "$FIRSTBOOT_LIB" require-ready 2>&1)"; then
+    echo "stickllm-agent: refusing docker load: ${why}" >&2
+    "$PYBIN" "$LIB" write-status --state needs_install --image_present false \
+      --message "Agent Zero is waiting for storage setup (${why})." >/dev/null || true
+    exit 0
+  fi
   ensure_dockerd agent-install
   # Success or failure, the installer's own hold on dockerd ends with it.
   trap 'release_dockerd agent-install' EXIT

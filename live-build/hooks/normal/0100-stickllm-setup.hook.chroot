@@ -130,6 +130,8 @@ systemctl enable stickllm-exp-engine.service || true
 systemctl enable stickllm-ui.service || true
 systemctl enable stickllm-control.service || true
 systemctl enable stickllm-usb.service || true
+systemctl enable stickllm-firstboot.service || true
+systemctl enable stickllm-os-commit.service || true
 systemctl enable stickllm-experimental-host.service || true
 systemctl enable stickllm-bootstatus.service || true
 systemctl enable stickllm-local.service || true
@@ -197,7 +199,8 @@ if [[ -f /opt/stickllm/lib/stickllm-cuda-register.so ]]; then
   chmod 755 /opt/stickllm/lib/stickllm-cuda-register.so
 fi
 # The baked default model must be present for this ship.
-test -f /opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf
+# A/B image: the weights live in Data and the slot holds a symlink (dangling until Data is mounted).
+test -f /opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf || test -L /opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf
 # default-model.env must name the baked default (assignments only — ignore comments).
 if [[ -f /etc/stickllm/default-model.env ]]; then
   grep -E '^STICKLLM_MODEL=' /etc/stickllm/default-model.env | grep -q 'Spark-X2.6-4B-Q8_0.gguf' \

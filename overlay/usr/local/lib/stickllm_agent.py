@@ -69,7 +69,8 @@ MOVE_STATUS = Path(os.environ.get(
 # Agent Zero image bundled on the ISO (scripts/lib/a0_bundle.py).
 A0_BUNDLE_DIRS = tuple(Path(p) for p in os.environ.get(
     "STICKLLM_A0_BUNDLE_DIRS",
-    "/run/live/medium/stickllm/agent-zero:/lib/live/mount/medium/stickllm/agent-zero",
+    "/run/live/medium/stickllm/agent-zero:/lib/live/mount/medium/stickllm/agent-zero"
+    ":/mnt/stickllm-data/stickllm/agent-zero",
 ).split(":") if p)
 A0_LOCAL_REPO = "stickllm/agent-zero"
 # llama-server stays on 127.0.0.1:8080. The container reaches it through a
