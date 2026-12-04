@@ -1,4 +1,8 @@
-# v0.8.15 — NEXT (not shipped)
+# v0.8.15 — SHIPPED 2026-12-04
+
+**SHIPPED.** `StickLLM-v0.8.15.iso`, tag `v0.8.15` on `f4f7b0e`, SHA-256 `2b3553503497e42bcd732cac2b0950fbcc202574f30a8e40de75c82529ab326b` ([`checksums/v0.8.15.sha256`](../checksums/v0.8.15.sha256)). Flashed and read back OK 2026-12-04 03:28 ET; kiosk verified; full production customer flow passed (ISS-175). Running stamp on the stick: `version` `0.8.15`, `commit` `f4f7b0e`, `build_time` `2026-12-04T07:44:59Z`. Everything below that was "In tree" at `f4f7b0e` is in this ISO; the "not shipped" wording in the rest of this file is history from before the ship. **Next: [NEXT-0.8.16.md](NEXT-0.8.16.md).**
+
+# v0.8.15 — NEXT (was: not shipped)
 
 Retargeted from [NEXT-0.8.13.md](NEXT-0.8.13.md) after lab hardware boot of `StickLLM-v0.8.13.iso` (`07a80dc`, SHA-256 `89695700…`) surfaced **ISS-155 … ISS-158** (including release-blocking **ISS-157 / NM3** where NetworkManager detached Agent Zero's Docker `veth*` from `stickllm-a0`). Using a fresh version number (`v0.8.14`) guarantees the rebuilt ISO cannot be confused with `v0.8.13`.
 

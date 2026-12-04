@@ -1,0 +1,38 @@
+# v0.8.16 — NEXT (not shipped; plan only)
+
+Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` on `f4f7b0e`, SHA-256 `2b355350…ab326b` ([`checksums/v0.8.15.sha256`](../checksums/v0.8.15.sha256)). Design: [plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md). **No implementation, build or flash until Nink approves the plan.**
+
+## Truth (read this first)
+
+| Where | Notes |
+|-------|-------|
+| **`StickLLM-v0.8.15.iso`** | SHIPPED (N). Does **not** contain anything below. |
+| **`StickLLM-v0.8.11.iso`** | N-1 restore slot. |
+| **Branch `cursor/v0.8.12-integration`** | Holds the v0.8.15 history plus docs-only commits since; no v0.8.16 code is in tree yet. |
+| **Plan** | [plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md): A/B layout, check-for-updates, queued fixes, risks, test plan, rollback, decisions D1 to D10. |
+
+## Must bake
+
+| # | Item | Status | Notes |
+|---|------|--------|-------|
+| **SR1** | Stale `/run/stickllm` resume token no longer shows "phone reconnecting" with no QR after an identity change (ISS-174) | Agreed → implement | Not in the v0.8.15 ISO or any ISO. |
+| **AB1** | About's llama.cpp row reads the same source as Experimental (b12617) instead of showing "—" (ISS-176) | Agreed → implement | Fix: `stickllm_experimental.llama_cpp_current_tag()` plus the baked commit. Offline test. |
+| **DM1** | Better default model for 8 GB-class hardware (ISS-177) | Agreed → implement. **Candidate "sparkx 2.6": 3090 pass, 8 GB card test pending** | Acceptance: "Reply with PHONE OK" Work test on the 8 GB model with no tool loop. Consider Agent Zero loop guards / prompt limits. Nothing downloaded or loaded on the stick without Nink's go. |
+| **AB-LAYOUT** | A/B OS slots, shared Data, models and Agent Zero outside the OS image, first-boot Data growth (plan sections 2, 3, 5) | Agreed → plan; design only | Pending Nink's decisions D1 to D7, D10. |
+| **UPD1** | Check-for-updates: signed manifest, staged verified download, inactive-slot write, trial boot, commit or rollback (plan section 4) | Agreed → plan; design only | Pending D4, D5. Kiosk-only control; StickLink writes stay blocked. |
+| **A0W1** | Read-only Agent Zero container (remainder of ISS-167) | Open — bake in v0.8.16 | v0.8.15 shipped the interim (ISS-170 / ISS-172). |
+
+## Carried open (not ISO work, or needs a decision)
+
+| Item | State |
+|------|-------|
+| ISS-166 WF3 | RAM NM Wi-Fi profile is not scrubbed on lock (by decision); hardware checklist remainder to confirm on the v0.8.15 stick. |
+| ISS-160 TR2 | Production backend rebind: confirm deployed before the A/B reflash step relies on it. |
+| ISS-161 PX1 | Superseded by flashing v0.8.15; close. |
+| ISS-165 RC1 | Lab StickApp only; production StickApp separate (untouched here). |
+| Peer flips connected/reconnecting every few minutes when idle | Observation; no fix agreed. |
+| Older Open rows in ISSUES (0.8.9-era) | Need a triage pass; statuses are stale. |
+
+## Rules
+
+Record every newly agreed fix here, in ISSUES.md and in CHANGELOG Unreleased in the same turn. v0.8.15 and v0.8.11 are immutable (N and N-1).
