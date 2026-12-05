@@ -139,6 +139,25 @@ def test_grub_finds_the_boot_partition_by_file_not_label():
     assert 'fatlabel "$WORK/esp.fat"' in script, "the build must read back the FAT label it wrote"
 
 
+def test_grub_refuses_empty_osroot_and_reprobes_in_menuentries():
+    """ISS-191: ()/... becomes 'no server is specified' on real UEFI USB."""
+    cfg = (ROOT / "boot" / "grub-ab.cfg").read_text().replace("\r", "")
+    script = (ROOT / "scripts" / "lib" / "build-ab-image.sh").read_text().replace("\r", "")
+    qemu = (ROOT / "scripts" / "qemu-ab-usb-boot.sh").read_text().replace("\r", "")
+    head, _, _ = cfg.partition("menuentry")
+    assert "linux ($osroot)" not in head, "osroot must not be used before menuentries"
+    assert "search --no-floppy --label $os_label --set=osroot" not in head
+    assert cfg.count("search --no-floppy --file /live/vmlinuz --set=osroot") >= 4
+    assert "if [ -z \"$osroot\" ]" in cfg
+    assert "linux ($osroot)/live/vmlinuz" in cfg
+    assert "insmod sleep" in cfg
+    assert re.search(r"if \[ -z \"\$esp\" \]; then\s*\n\s*configfile", script) is None
+    assert "else\n  configfile ($esp)/EFI/stickllm/grub.cfg" in script
+    assert "sleep 2" in script and "sleep 3" in script
+    assert "usb-storage,drive=stick,removable=on" in qemu
+    assert "-device virtio-blk" not in qemu and "if=virtio,format" not in qemu
+
+
 def test_updater_finds_the_boot_partition_with_the_short_label():
     src = (ROOT / "overlay" / "usr" / "local" / "lib" / "stickllm_updater.py").read_text()
     assert "layout.LABEL_ESP" in src and "STICKLLM-BOOT" not in src

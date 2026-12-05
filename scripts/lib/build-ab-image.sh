@@ -71,13 +71,24 @@ echo "[ab-image] Data"
 mkext4 "$P5_LABEL" "$P5_OFFSET" "$P5_BYTES" "$WORK/data"
 
 echo "[ab-image] boot partition"
+# ISS-191: never configfile with an empty ($esp). Real UEFI USB can be late;
+# retry the file search before giving up. QEMU's fast USB hid this.
 cat > "$WORK/embed.cfg" <<'EOF'
 insmod search_fs_file
+insmod echo
+set esp=
 search --no-floppy --file /EFI/stickllm/grub.cfg --set=esp
-configfile ($esp)/EFI/stickllm/grub.cfg
+if [ -z "$esp" ]; then sleep 2; search --no-floppy --file /EFI/stickllm/grub.cfg --set=esp; fi
+if [ -z "$esp" ]; then sleep 3; search --no-floppy --file /EFI/stickllm/grub.cfg --set=esp; fi
+if [ -z "$esp" ]; then
+  echo "StickLLM: boot partition not found"
+  sleep 10
+else
+  configfile ($esp)/EFI/stickllm/grub.cfg
+fi
 EOF
 grub-mkstandalone -O x86_64-efi -o "$WORK/BOOTX64.EFI" \
-  --modules="part_gpt part_msdos fat ext2 search search_label search_fs_file normal linux gzio loadenv test echo configfile all_video gfxterm png font terminal" \
+  --modules="part_gpt part_msdos fat ext2 search search_label search_fs_file normal linux gzio loadenv test echo configfile sleep all_video gfxterm png font terminal" \
   --locales="" --themes="" --fonts="" \
   "boot/grub/grub.cfg=$WORK/embed.cfg"
 $TOOL grubenv "$WORK/grubenv"

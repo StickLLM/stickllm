@@ -17,6 +17,27 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-191 — Real UEFI USB: GRUB "no server is specified" / "you need to load the kernel first" (USB1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image UEFI boot (all modes) |
+| **Status** | In tree + lab stick (Drive F / disk 3 Lexar ESP hotfix) → bake next image (no rebuild without Nink approval) |
+| **Found by** | Nink, real hardware: USB boot of Drive F (v0.8.16 bake 5, `6323d04c…`, no internal SSD, 8 GB GPU). QEMU/OVMF with the same image had passed. Screen: `error: no server is specified.` / `error: you need to load the kernel first.` / `Press any key to continue...` |
+| **Cause** | After ISS-185, `boot/grub-ab.cfg` still did a one-shot `search --label $os_label --set=osroot` at config parse time, then every menuentry ran `linux ($osroot)/live/vmlinuz`. On real firmware the OS partitions can still be invisible at that moment, so `$osroot` stays empty; `($osroot)/…` expands to `()/…`, which GRUB treats as a net/tftp path ("no server is specified") and never loads the kernel. v0.8.15 avoided this by `search --file /.disk/info` then relative `/live/vmlinuz`. Fast OVMF hid the race. |
+| **Fix (in tree)** | Re-probe label then `/live/vmlinuz` by file inside each menuentry; refuse `linux`/`initrd` when `$osroot` is empty; embedded `embed.cfg` retries the ESP file search with sleeps and never `configfile` with an empty `($esp)`. Tests: `test_grub_refuses_empty_osroot_and_reprobes_in_menuentries`. QEMU A/B helper must attach the image as `usb-storage,removable=on` (`scripts/qemu-ab-usb-boot.sh`). |
+| **Lab stick** | 2026-12-04: copied fixed `boot/grub-ab.cfg` onto disk 3 Lexar (`UniqueId …6940`, 61865984000 B) `EFI\stickllm\grub.cfg`; SRC/DST SHA-256 `798E1B12…DEA3` match. Bake-5 image/ISO on disk and any R2 upload of that checksum still carry the bug until a new bake. **R2 downloads publish HOLD.** |
+
+### ISS-190 — ISO downloads move from Google Drive to R2 (`updates.stickllm.com/downloads/`), N and N-1 only (DL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Release hosting (outside the ISO content) |
+| **Status** | In tree → operate (publish script + token path; public GitHub/website links wait for Nink's ISO confirmation) |
+| **Fix (in tree)** | `scripts/publish-downloads.py` uploads verified artefacts + `SHA256SUMS` to `downloads/vX.Y.Z/`, writes `downloads/latest.json` (current + previous), verifies by HEAD size and range GET, then prunes older than N-1. R2 token lives at `C:\Users\peter\.stickllm-secrets\cloudflare-r2-token.txt` (path only in docs); override with `STICKLLM_R2_TOKEN_FILE`. Approximate cost above the 10 GB free tier: about US$0.015/GB-month. |
+
 ### ISS-189 — On a larger disk, first-boot grow trusted the stale GPT `lastlba` before `sgdisk -e`, skipped the grow, then tripped the free-space gate (GRW2)
 
 | | |
