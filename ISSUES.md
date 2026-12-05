@@ -17,6 +17,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-194 — GRUB startup: `insmod sleep` not in bake-5 BOOTX64 → error + "Press any key"; menu timeout eaten (USB3)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B UEFI GRUB (`boot/grub-ab.cfg` on ESP) |
+| **Status** | In tree + lab stick (Drive F ESP hotfix) → bake next image |
+| **Found by** | Nink retest after ISS-192 rewrite: no menu delay; had to smash keys through "Press any key to continue" to reach the menu / test entry. |
+| **Cause** | Hotfixed `grub.cfg` ran `insmod sleep`, but bake-5 `BOOTX64.EFI` was built without the `sleep` module (`grub-mkstandalone --modules=…` had echo/configfile but not sleep). Failed `insmod` prints an error and pauses; that eats `timeout=5` so the menu never idles visibly. v0.8.15 used `timeout=20` and never needed `sleep`. |
+| **Fix (in tree)** | Drop `insmod sleep` and all `sleep` calls from `grub-ab.cfg`; retry with repeated `search --file` only. `timeout=10`, `timeout_style=menu`, `pager=0`. Nested `load_env`/`loadfont` so a miss does not pause. Next bake still embeds `sleep` in BOOTX64 for embed.cfg retries. |
+| **Lab stick** | Source ready (no `insmod sleep`, `timeout=10`, `timeout_style=menu`, SHA `490C57B5…D7F8`). **ESP write pending** — Drive F was in the test PC (Debian up after Test). Apply when stick returns to desktop disk 3 Lexar `…6940`. No build. |
+
 ### ISS-193 — Lab flash of bake 5 verified layout only; OSA/DATA on Drive F were corrupt (FLV1)
 
 | | |
@@ -37,7 +49,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Found by** | Nink retest after ISS-191: `error: no such device StickLLM-OSA` (mixed case as typed; FS/PART labels are all-caps `STICKLLM-OSA`). |
 | **Cause** | `search --label` only sees filesystem volume labels, not GPT PARTLABELs. On the corrupt stick there was no FS label. Even on a healthy stick, label lookup on slow USB is fragile vs v0.8.15's `search --file`. |
 | **Fix (in tree)** | Menuentries find `/live/vmlinuz` by file only (retries/sleeps), `set root`, relative `linux`/`initrd`. `live-media=/dev/disk/by-label/STICKLLM-OSA` stays for the kernel. No `search --label` / `search_label` in `grub-ab.cfg`. Tests updated. |
-| **Lab stick** | 2026-12-04: bake-5 `6323d04c…` rewritten to disk 3 Lexar `…6940` with full SHA-256 read-back match (write ~47 MB/s, verify ~172 MB/s); OSA/OSB/DATA now valid ext4 (`STICKLLM-OSA` etc.). ESP `grub.cfg` ISS-192 hotfix SHA `FE89FE18…3E79` (file-only search). **Ask Nink to retest. No bake 6. R2 HOLD.** |
+| **Lab stick** | 2026-12-04: bake-5 rewrite + ESP file-only grub. **Confirmed on hardware (Nink):** Test entry loads Debian (kernel/initrd). Menu still paused by ISS-194 until ESP updated. **R2 HOLD.** |
 
 ### ISS-191 — Real UEFI USB: GRUB "no server is specified" / "you need to load the kernel first" (USB1)
 
@@ -49,7 +61,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Found by** | Nink, real hardware: USB boot of Drive F (v0.8.16 bake 5, `6323d04c…`, no internal SSD, 8 GB GPU). QEMU/OVMF with the same image had passed. Screen: `error: no server is specified.` / `error: you need to load the kernel first.` / `Press any key to continue...` |
 | **Cause** | After ISS-185, `boot/grub-ab.cfg` still did a one-shot `search --label $os_label --set=osroot` at config parse time, then every menuentry ran `linux ($osroot)/live/vmlinuz`. On real firmware the OS partitions can still be invisible at that moment, so `$osroot` stays empty; `($osroot)/…` expands to `()/…`, which GRUB treats as a net/tftp path ("no server is specified") and never loads the kernel. v0.8.15 avoided this by `search --file /.disk/info` then relative `/live/vmlinuz`. Fast OVMF hid the race. |
 | **Fix (in tree)** | Re-probe label then `/live/vmlinuz` by file inside each menuentry; refuse `linux`/`initrd` when `$osroot` is empty; embedded `embed.cfg` retries the ESP file search with sleeps and never `configfile` with an empty `($esp)`. Tests: `test_grub_refuses_empty_osroot_and_reprobes_in_menuentries`. QEMU A/B helper must attach the image as `usb-storage,removable=on` (`scripts/qemu-ab-usb-boot.sh`). |
-| **Lab stick** | 2026-12-04: copied fixed `boot/grub-ab.cfg` onto disk 3 Lexar (`UniqueId …6940`, 61865984000 B) `EFI\stickllm\grub.cfg`; SRC/DST SHA-256 `801CD137…151B` match (menuentries re-probe, `set root`, relative `linux`/`initrd` like v0.8.15). Bake-5 image/ISO on disk and any R2 upload of that checksum still carry the bug until a new bake. **R2 downloads publish HOLD.** Nink detail: menu loaded after keypress; all 4 entries looped the same error — matches the shared empty-`$osroot` parse-time search. |
+| **Lab stick** | 2026-12-04: ESP hotfixes + bake-5 rewrite with full read-back. **Confirmed on hardware (Nink):** after ISS-192 file-only search + healthy OSA, selecting Test loads Debian (kernel/initrd OK). Superseded for menu-pause by ISS-194. **R2 HOLD.** |
 
 ### ISS-190 — ISO downloads move from Google Drive to R2 (`updates.stickllm.com/downloads/`), N and N-1 only (DL1)
 

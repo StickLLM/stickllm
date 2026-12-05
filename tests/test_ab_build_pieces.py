@@ -140,7 +140,7 @@ def test_grub_finds_the_boot_partition_by_file_not_label():
 
 
 def test_grub_refuses_empty_osroot_and_reprobes_in_menuentries():
-    """ISS-191/192: empty ($osroot) and label-only lookup fail on real UEFI USB."""
+    """ISS-191/192/194: empty osroot, no label search, no sleep insmod on stick GRUB."""
     cfg = (ROOT / "boot" / "grub-ab.cfg").read_text().replace("\r", "")
     script = (ROOT / "scripts" / "lib" / "build-ab-image.sh").read_text().replace("\r", "")
     qemu = (ROOT / "scripts" / "qemu-ab-usb-boot.sh").read_text().replace("\r", "")
@@ -150,6 +150,10 @@ def test_grub_refuses_empty_osroot_and_reprobes_in_menuentries():
     assert "--set=osroot" not in head
     assert "search --label" not in code, "ISS-192: GRUB must not search --label for the OS slot"
     assert "insmod search_label" not in code
+    assert "insmod sleep" not in code, "ISS-194: sleep is not in bake BOOTX64; failed insmod pauses"
+    assert re.search(r"^sleep\b", code, re.M) is None
+    assert "set timeout=10" in code
+    assert "set timeout_style=menu" in code
     assert code.count("search --no-floppy --file /live/vmlinuz --set=osroot") >= 8
     assert "if [ -z \"$osroot\" ]" in code
     assert "set root=$osroot" in code
@@ -157,13 +161,11 @@ def test_grub_refuses_empty_osroot_and_reprobes_in_menuentries():
     assert "initrd /live/initrd.img" in code
     assert "live-media=/dev/disk/by-label/STICKLLM-OSA" in code or "live-media=/dev/disk/by-label/${os_label}" in code
     assert "STICKLLM-OSA" in code and "StickLLM-OSA" not in code
-    assert "insmod sleep" in cfg
     assert re.search(r"if \[ -z \"\$esp\" \]; then\s*\n\s*configfile", script) is None
     assert "else\n  configfile ($esp)/EFI/stickllm/grub.cfg" in script
     assert "sleep 2" in script and "sleep 3" in script
     assert "usb-storage,drive=stick,removable=on" in qemu
     assert "-device virtio-blk" not in qemu and "if=virtio,format" not in qemu
-    assert "ISS-192" in qemu or "removable=on" in qemu
 
 
 def test_updater_finds_the_boot_partition_with_the_short_label():
