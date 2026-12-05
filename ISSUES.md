@@ -12,6 +12,28 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-225 — No hardcoded/default passwords in any shipped artefact (CRED1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Release / ISO / update tar / squashfs |
+| **Status** | Open — Agreed → implement gate (no bake yet) |
+| **Found by** | Nink: per-boot Test/Terminal passwords OK; **no** backdoor/hardcoded/default passwords or credentials in any shipped file. |
+| **Rule** | Fail release if ISO/update tar/squashfs/rootfs contains hardcoded passwords, password hashes for `stickllm`/`root`/`user` that are not locked, empty-password sshd, or default creds. Test-mode generator may ship **only** if gated so it cannot run on shipping boot (menu 1 / no `stickllm.ssh`). |
+| **Scan (read-only 2026-12-05)** | `StickLLM-os-0.8.19.tar` + latest ISO `StickLLM-v0.8.15.iso`: `/etc/shadow` **root** and **stickllm** locked (`*`/`!`); bootstrap uses `$PASS` (no literal chpasswd); `stickllm-ssh.service` has `ConditionKernelCommandLine=stickllm.ssh`; GRUB menu 1 is `stickllm.chat` only (no SSH). 0.8.19 tar bakes **lab-2026-12** pubkey (not a password; still violates UPK1 for customer ship). |
+| **Proposed gate** | Extend release checklist / `scripts/check-release-creds.py` (name TBD): unpack squashfs; refuse non-locked shadow for interactive users; refuse `PermitEmptyPasswords yes`; refuse hardcoded `chpasswd` literals; require SSH unit condition; require GRUB menu 1 without `stickllm.ssh`; keep existing `check-release-key.py` for prod pubkey. Short id **CRED1**. |
+
+### ISS-226 — Update image must stamp real UI version + trial health/model (VER1 / TRIAL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Updates / A/B trial |
+| **Status** | Open — Agreed → implement (no bake yet) |
+| **Found by** | Path L 0.8.19: `SLOT-MANIFEST` 0.8.19 but `/api/health` + `stickllm.json` still **0.8.16**; trial boot had llama down → `/health` 503 until manual model load blocked auto-commit. |
+| **Fix (agreed)** | (VER1) Bake/retarget must set `opt/stickllm/ui/stickllm.json` version to the ship version. (TRIAL1) Trial boot must load a model or commit health must not require llama Running without a defined path. Short ids **VER1**, **TRIAL1**. |
+
 ### ISS-224 — Settings → System “Online check for updates” permanently disabled (SU1)
 
 | | |
