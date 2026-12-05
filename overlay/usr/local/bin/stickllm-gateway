@@ -144,6 +144,14 @@ def csp_for_path(path: str, host: str = "") -> str:
         return "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors " + addon_framers(host)
     if bare.startswith("/apps/"):
         policy = policy.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+    elif bare == "/api/files/read" or (
+        bare.startswith("/api/files/attachments/") and bare.rstrip("/").endswith("/content")
+    ):
+        # ISS-214 / FW1: Files (and Media) open/preview same-origin file bodies
+        # in a desk iframe or Chromium window. frame-ancestors 'none' made
+        # Chromium report "127.0.0.1 refused to connect" when WinBox framed
+        # /api/files/read. Allow only this stick's UI to frame file bytes.
+        policy = policy.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
     elif policy is CSP:
         # 0.5.6: the desktop layout opens installed apps (their own relay ports)
         # and Agent Zero in windows (iframes) on this page. Only this stick's own

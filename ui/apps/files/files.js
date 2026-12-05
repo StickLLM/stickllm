@@ -3,9 +3,6 @@
   "use strict";
   if (typeof document === "undefined") return;
   const $ = (s) => document.querySelector(s);
-  // Follow the StickLLM theme. In a desktop window or the fallback panel the
-  // parent page is same-origin and carries html[data-theme]; standalone tabs
-  // fall back to the system colour scheme.
   function parentTheme() {
     try {
       if (window.parent !== window) return window.parent.document.documentElement.dataset.theme || "";
@@ -96,6 +93,10 @@
   function isOfficeName(name) {
     return /\.(pptx?|docx?|xlsx?|od[tsp]|pdf)$/i.test(String(name || ""));
   }
+  function absUrl(path) {
+    try { return new URL(path, window.location.origin).href; }
+    catch (e) { return path; }
+  }
   function parentDesk() {
     try {
       const p = window.parent;
@@ -106,37 +107,30 @@
     }
   }
   /**
-   * ISS-214 / FW1: open inside the stick kiosk desktop WinBox (title + taskbar).
-   * Never window.open / _blank, and never stickDesk.openBrowser (native Chromium).
+   * ISS-214 / FW1: same window type as the Browser desktop icon —
+   * stickDesk.openBrowser(url, title) with app=false (Chromium --new-window:
+   * address bar + StickLLM taskbar toggle). Never WinBox preview, never --app,
+   * never window.open/_blank.
    */
   function openEntry(entry) {
     if (entry.outside || entry.symlink) { say("That link points outside the allowed folders."); return; }
     if (entry.dir) { rel = join(entry.name); refresh(); return; }
     const path = join(entry.name);
     const desk = parentDesk();
-    if (!desk) {
-      say("Open Files from the stick desktop to view files in a window.");
+    if (!desk || typeof desk.openBrowser !== "function") {
+      say("Open Files from the stick desktop to view files in a Browser window.");
       return;
     }
     try {
+      let href;
       if (isOfficeName(entry.name)) {
         const doc = root === "a0work" ? path : (root + "/" + path);
-        const href = "/apps/docs/?open=" + encodeURIComponent(doc);
-        if (typeof desk.openAppWithUrl === "function") {
-          desk.openAppWithUrl("onlyoffice", href, "Office");
-          return;
-        }
+        href = absUrl("/apps/docs/?open=" + encodeURIComponent(doc));
+      } else {
+        href = absUrl("/api/files/read?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(path));
       }
-      const readUrl = "/api/files/read?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(path);
-      if (typeof desk.openFileWindow === "function") {
-        desk.openFileWindow(readUrl, entry.name);
-        return;
-      }
-      if (typeof desk.openAppWithUrl === "function") {
-        desk.openAppWithUrl("fileview", readUrl, entry.name);
-        return;
-      }
-      say("Desktop windows are not available yet — wait for the desk to finish loading.");
+      // Match Browser app exactly: omit app flag so Chromium keeps the URL bar.
+      desk.openBrowser(href, entry.name);
     } catch (e) {
       say(e.message || "Could not open that file.");
     }

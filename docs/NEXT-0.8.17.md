@@ -15,7 +15,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | # | Item | Status | Notes |
 |---|------|--------|-------|
 | **WPX1** | Remove zero-identity `#wp1:` Wi‑Fi pair UI + offer/claim (keep StickLink `#sl1:` + F9 LAN code; keep device ID discovery) (ISS-213) | In tree + lab stick → bake v0.8.17 | Offer/claim return 410 `wp1_removed`. Devices copy points at F9 + StickLink. |
-| **FW1** | Files double-click opens in a kiosk desk WinBox (taskbar / title bar), not fullscreen / separate browser (ISS-214) | In tree + lab stick → bake v0.8.17 | `openFileWindow` + `openAppWithUrl` via `wm.open` only; first hotfix reverted then re-fixed. |
+| **FW1** | Files open in Browser window (URL bar + taskbar), same-origin file/docs URLs; `/api/files/read` allows `frame-ancestors 'self'` (ISS-214) | In tree + lab stick → bake v0.8.17 | WinBox + `frame-ancestors 'none'` caused “127.0.0.1 refused to connect”; fixed to `openBrowser` (app=false) + CSP. |
 | **WC1** | Welcome / setup default-model centre block no longer dumps RX 580 / “no tool looping” verified prose (ISS-215) | In tree + lab stick → bake v0.8.17 | Verified pill only on setup default-model card. |
 | **VP1** | Vault create progress includes keygen; 100% only when fully done (ISS-216) | In tree + lab stick → bake v0.8.17 | `keygen` stage + rebalanced percents; 100 only on `done`. |
 | **PH1** | BIP39-style vault recovery phrases (~≥100 bits) + SSH word-phrase proposal/impl (ISS-217) | In tree + lab stick → bake v0.8.17 | BIP39 12-word vault; 10-word SSH phrase (~110 bits); OCR fallback. |

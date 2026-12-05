@@ -28,17 +28,18 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Fix (in tree)** | Kiosk: remove Wi‑Fi pair (no account) button/QR mint; Devices copy points at F9 + StickLink. Gateway `/api/lan-pair/offer` + `/claim` return 410 `wp1_removed`. Keep `/api/lan-pair/ping` + `/info` device ID (ISS-208). Short id **WPX1**. |
 | **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-05 (America/Toronto): offer/claim 410; UI button gone; `stickllm-ui` restarted. |
 
-### ISS-214 — Files open as desk window, not fullscreen (FW1)
+### ISS-214 — Files open as Browser window with URL bar (FW1)
 
 | | |
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | Files app (kiosk desk) |
 | **Status** | Open — In tree + lab stick → bake v0.8.17 |
-| **Found by** | Nink: double-click in Files opened a naked fullscreen tab. |
-| **Fix (in tree)** | `desktop.js` adds `openFileWindow` + `openAppWithUrl` (WinBox/`wm.open` inside the kiosk shell). `files.js` `openEntry` calls only those — never `window.open`/`_blank`, never `openBrowser`/`openStickApp`. Office/PDF -> OnlyOffice WinBox; other files -> preview WinBox; folders navigate in Files. Short id **FW1**. |
-| **Break (first hotfix)** | First attempt called `openStickApp` (falls through to named-tab/`window.open` when desk `handles("onlyoffice")` is false; can return true before opening via async `refreshApps`) and `stickDesk.openBrowser` (native Chromium via `browser_open`, not a WinBox). Wrong for kiosk-in-shell; Nink saw Files broken / fullscreen. Reverted live to v0.8.16 `files.js` (`8711e82e4a17`), then re-fixed. |
-| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-05 (America/Toronto): WinBox-only path; `stickllm-ui` restarted. |
+| **Found by** | Nink: double-click in Files opened a naked fullscreen tab; later WinBox preview showed “127.0.0.1 refused to connect” on `.png` and lacked a URL bar. |
+| **Root cause** | WinBox iframes `/api/files/read`, but gateway CSP used `frame-ancestors 'none'` on that route — Chromium blocks framing and surfaces it as connection refused on `127.0.0.1`. URL bar missing because WinBox ≠ Browser (`browser_open` with `app=false` / `--new-window`). |
+| **Fix (in tree)** | `files.js` opens via `stickDesk.openBrowser(absUrl, name)` (same origin as the UI; no hard-coded host/port; omit `app` so Chromium keeps the address bar + taskbar toggle). Office/PDF → `/apps/docs/?open=…`; image/text/other → `/api/files/read?…`. Gateway `csp_for_path` sets `frame-ancestors 'self'` for `/api/files/read` (+ attachment content) so same-origin iframes (Media, any desk preview) also work. Short id **FW1**. |
+| **Break (first hotfixes)** | (1) `openStickApp` / `openBrowser(app=true)` → fullscreen / broken; reverted to v0.8.16 `files.js` (`8711e82e4a17`). (2) WinBox `openFileWindow` → no URL bar + CSP frame block on png. |
+| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-05 (America/Toronto): Browser-path `files.js` + gateway CSP; `stickllm-ui` restarted. |
 
 ### ISS-215 — Welcome centre dumps RX 580 / no-looping verified prose (WC1)
 

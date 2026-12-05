@@ -2178,7 +2178,15 @@ def test_app_pages_may_be_framed_by_stickllm_only(tmp_path, monkeypatch):
         policy = gw.csp_for_path(path)
         assert "frame-ancestors 'self'" in policy, path
         assert "frame-ancestors 'none'" not in policy, path
-    for path in ("/", "/index.html", "/app.js", "/api/ui/events", "/appsx/"):
+    # ISS-214 / FW1: file bodies may be framed by the StickLLM UI (Media / desk).
+    for path in (
+        "/api/files/read?root=a0work&path=documents/x.png",
+        "/api/files/attachments/abc/content",
+    ):
+        policy = gw.csp_for_path(path)
+        assert "frame-ancestors 'self'" in policy, path
+        assert "frame-ancestors 'none'" not in policy, path
+    for path in ("/", "/index.html", "/app.js", "/api/ui/events", "/appsx/", "/api/files/list"):
         assert "frame-ancestors 'none'" in gw.csp_for_path(path), path
     assert gw.csp_for_path("/apps/solitaire/") == gw.CSP_VENDORED.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
     assert "embedded" in gw.OPEN_APP_SEEN_RESULTS

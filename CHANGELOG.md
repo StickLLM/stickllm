@@ -1,7 +1,7 @@
 ## Unreleased (→ v0.8.17)
 
 - **Remove `#wp1:` zero-identity Wi‑Fi pair (ISS-213 / WPX1).** Kiosk no longer mints WP1; `/api/lan-pair/offer` and `/claim` return 410 `wp1_removed`. StickLink `#sl1:` and F9 LAN code kept; device ID discovery kept. Lab stick hotfixed 2026-12-05.
-- **Files open in a kiosk desk WinBox with title/taskbar, not fullscreen (ISS-214 / FW1).** `openFileWindow` / `openAppWithUrl` use `wm.open` inside the stick kiosk shell; no `window.open`/`openBrowser`. First hotfix path was wrong (reverted); re-fixed 2026-12-05.
+- **Files open in a Browser window with URL bar; file read CSP allows same-origin framing (ISS-214 / FW1).** `files.js` uses `stickDesk.openBrowser` (app=false, same-origin `/api/files/read` or `/apps/docs/?open=`); gateway `frame-ancestors 'self'` on file read (fixes “127.0.0.1 refused to connect” from WinBox + `frame-ancestors 'none'`).
 - **Welcome centre no longer dumps RX 580 / no-looping verified prose (ISS-215 / WC1).** Setup default-model card keeps Verified pill only.
 - **Vault create progress includes keygen; 100% only when done (ISS-216 / VP1).** New `keygen` stage; percents rebalanced.
 - **BIP39 vault phrases + SSH word phrase (ISS-217 / PH1).** BIP39 12-word recovery (~128-bit); Test-mode SSH uses 10 BIP39 words (~110-bit) with OCR fallback.
