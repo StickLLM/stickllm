@@ -3923,6 +3923,7 @@ function updPaint(st) {
   let msg = st.message || "";
   if (state === "available") msg = "StickLLM " + st.available_version + " is available." + (st.notes ? " " + st.notes : "");
   else if (state === "trial" && st.reboot_required) msg = msg || "Restart to finish the update.";
+  else if (state === "idle" && (st.server_available === false || /current version/i.test(msg) || /up to date/i.test(msg))) msg = "Current Version";
   else if (!msg && state === "idle") msg = "Not checked yet.";
   $("#updMsg").textContent = msg;
   $("#updBarRow").hidden = !(busy && st.progress_percent != null);
@@ -8858,13 +8859,11 @@ async function copyTextToClipboard(text) {
     }
   }
 }
-/** ISS-209 / PW1: OCR display for grouped SSH passwords (aaaa-bbbb-cccc-dddd). */
+/** ISS-217 / PH1: word-phrase display (hyphen-joined). ISS-209 4-group form still works. */
 function formatSshPasswordDisplay(pass) {
   const raw = String(pass || "").replace(/\s+/g, "").trim();
-  const parts = raw.split("-");
-  if (parts.length === 4 && parts.every((p) => p.length > 0)) {
-    return parts.join("  -  ");
-  }
+  const parts = raw.split("-").filter(Boolean);
+  if (parts.length >= 4) return parts.join("  -  ");
   return raw;
 }
 /** Bridge SSH password onto stick X11 CLIPBOARD/PRIMARY (loopback control). */

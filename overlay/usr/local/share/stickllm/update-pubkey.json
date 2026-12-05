@@ -1,6 +1,6 @@
 {
   "alg": "ed25519",
-  "key_id": "lab-2026-12",
-  "public_key": "mWeMSrKwZt5/m1zZriBEekMEx2osdsHmeBPNPAfQPjo=",
-  "note": "LAB KEY. Not the production update key (decision D4)."
+  "key_id": "prod-2026-12",
+  "public_key": "Gbdqz/xFAtbDzpNo8D1B5/KroyvSRANj2Y8zRSGYucA=",
+  "note": "PRODUCTION update key. Private seed is held offline by Nink."
 }

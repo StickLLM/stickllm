@@ -386,7 +386,7 @@ def test_unreachable_or_missing_manifest_says_no_server_yet(tmp_path, exc):
     op = _raises(exc)
     st = U.check("0.8.16", PUB, None, op, tmp_path / "s.json", cooldown=0)
     assert st["state"] == "idle"
-    assert st["message"] == "No update server is available yet."
+    assert st["message"] == U.NO_SERVER_MESSAGE == "Current Version"
     assert st["server_available"] is False
     assert not st.get("manifest") and st["state"] != "failed"
     assert len(op.calls) == 1 and op.calls[0] <= 10
@@ -463,4 +463,4 @@ def test_cli_check_exits_zero_when_no_server(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(U.urllib.request, "urlopen", boom)
     assert U.main(["x", "check"]) == 0
-    assert "No update server is available yet." in capsys.readouterr().out
+    assert U.NO_SERVER_MESSAGE in capsys.readouterr().out

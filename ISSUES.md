@@ -45,7 +45,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | Setup / welcome default-model step |
-| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Status** | Open — In tree → bake v0.8.17 |
 | **Found by** | Nink: centre block shows RX 580 + “no tool looping” verified detail. |
 | **Fix** | Keep Verified pill; remove long `verifiedWhat` hardware/checks centre copy from the welcome/setup default-model card. Short id **WC1**. |
 
@@ -55,7 +55,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | Vault create |
-| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Status** | Open — In tree → bake v0.8.17 |
 | **Found by** | Nink: progress does not include keygen; can read 100% before done. |
 | **Fix** | Rebalance `_vault_setup_progress` `stage_pct` so keys/keygen is visible; `100` only on `done`. Short id **VP1**. |
 
@@ -65,7 +65,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | Vault / Terminal (Test boot) |
-| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Status** | Open — In tree → bake v0.8.17 |
 | **Found by** | Nink: want BIP39-style vault recovery (~≥100 bits) and a word-phrase SSH proposal/impl. |
 | **Fix** | Replace/extend vault phrase generator with BIP39 (~≥100 bits); propose + implement SSH word phrase alongside OCR charset (ISS-209). Short id **PH1**. |
 
@@ -75,7 +75,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | About > Updates / bake gate |
-| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Status** | Open — In tree → bake v0.8.17 |
 | **Found by** | Nink: bake production update public key; when no server / already latest show “Current Version”. |
 | **Fix** | Bake `docs/update-pubkey.prod-2026-12.json` into overlay; About Updates idle wording. Release gate remains. Short id **UPK1**. |
 
@@ -85,7 +85,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | Models catalog / build |
-| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Status** | Open — In tree → bake v0.8.17 |
 | **Found by** | Nink: catalog pins stale; confirm release-gate. |
 | **Fix** | Refresh stale `catalog.toml` hashes/sizes; keep `scripts/check-release-key.py` + tests green. Short id **CG1**. |
 

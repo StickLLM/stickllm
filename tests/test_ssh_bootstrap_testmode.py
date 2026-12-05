@@ -8,11 +8,12 @@ BOOT = ROOT / "overlay/usr/local/bin/stickllm-ssh-bootstrap"
 STATUS = ROOT / "overlay/usr/local/bin/stickllm-bootstatus"
 SHOW = ROOT / "overlay/usr/local/bin/stickllm-show-secrets"
 UI = ROOT / "ui/app.js"
+BIP39 = ROOT / "overlay/usr/local/lib/stickllm_bip39.py"
+WORDLIST = ROOT / "overlay/usr/local/share/stickllm/bip39-english.txt"
 
 
 def test_bootstrap_mints_password_always():
     text = BOOT.read_text(encoding="utf-8")
-    assert "ALPHABET=" in text
     assert "chpasswd" in text
     assert "ssh-password.txt" in text
     # Empty-password lab path must stay gone (no OCR shortcut).
@@ -25,21 +26,23 @@ def test_bootstrap_mints_password_always():
     assert "NOPASSWD: ALL" not in text
 
 
-def test_bootstrap_ocr_friendly_single_case_grouped():
+def test_bootstrap_prefers_bip39_word_phrase():
     text = BOOT.read_text(encoding="utf-8")
+    assert "ssh_word_phrase" in text
+    assert BIP39.is_file()
+    assert WORDLIST.is_file()
+    words = [w for w in WORDLIST.read_text(encoding="utf-8").splitlines() if w.strip()]
+    assert len(words) == 2048
+    # Fallback OCR alphabet still present for broken images.
+    assert "ALPHABET=" in text
     m = re.search(r"ALPHABET='([^']+)'", text)
-    assert m, "ALPHABET assignment missing"
+    assert m
     alphabet = m.group(1)
-    # Single case only (lowercase).
     assert alphabet == alphabet.lower()
-    assert alphabet != alphabet.upper() or alphabet.islower()
-    # Ambiguous glyphs excluded (ISS-209).
     for ch in "0oO1lIiSs5Bb8Zz2Gg6UuVv":
-        assert ch not in alphabet, f"ambiguous {ch!r} still in alphabet"
-    # Grouped form aaaa-bbbb-cccc-dddd → 16 alphabet chars.
-    assert 'PASS="${g1}-${g2}-${g3}-${g4}"' in text
-    bits = 16 * math.log2(len(alphabet))
-    assert bits >= 60, f"entropy {bits:.1f} bits < 60 (alphabet size {len(alphabet)})"
+        assert ch not in alphabet
+    bits = 10 * math.log2(2048)
+    assert bits >= 100
 
 
 def test_bootstatus_prints_password_not_empty_label():

@@ -116,13 +116,12 @@ say_screen() {
   printf '%s\n' "$*" >>"$TTY" 2>/dev/null || true
 }
 
-# ISS-209 / PW1: OCR-friendly grouped display (stored as aaaa-bbbb-cccc-dddd).
+# ISS-217 / PH1: word-phrase display (stored hyphen-joined). ISS-209 4-group form still works.
 ssh_password_display() {
-  local raw="$1" g1 g2 g3 g4
+  local raw="$1"
   raw="$(printf '%s' "$raw" | tr -d '[:space:]')"
-  IFS='-' read -r g1 g2 g3 g4 <<<"$raw"
-  if [[ -n "$g1" && -n "$g2" && -n "$g3" && -n "$g4" ]]; then
-    printf '%s' "${g1}  -  ${g2}  -  ${g3}  -  ${g4}"
+  if [[ "$raw" == *-* ]]; then
+    printf '%s' "${raw//-/  -  }"
   else
     printf '%s' "$raw"
   fi

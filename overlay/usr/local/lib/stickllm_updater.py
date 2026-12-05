@@ -54,7 +54,9 @@ CHANNEL = os.environ.get("STICKLLM_UPDATE_CHANNEL", "stable")
 UPDATE_CONFIG_PATH = Path(os.environ.get("STICKLLM_UPDATE_CONFIG", "/usr/local/share/stickllm/update-config.json"))
 URL_OVERRIDE_PATH = Path(os.environ.get("STICKLLM_UPDATE_URL_FILE", str(DATA_MNT / "stickllm" / "update-url")))
 DEFAULT_MANIFEST_URL = "https://updates.stickllm.com/v1/{channel}/manifest.json"
-NO_SERVER_MESSAGE = "No update server is available yet."
+# ISS-218 / UPK1: idle copy when no server / already latest.
+NO_SERVER_MESSAGE = "Current Version"
+CURRENT_VERSION_MESSAGE = "Current Version"
 CHECK_TIMEOUT_S = 10
 CHECK_COOLDOWN_S = 60
 DATA_FORMAT = 1
@@ -145,7 +147,7 @@ def evaluate(payload: dict, installed: str, data_format: int = DATA_FORMAT) -> d
     """available / current / blocked, with a plain reason for blocked."""
     new_v, cur_v = version_tuple(payload["version"]), version_tuple(installed)
     if new_v <= cur_v:
-        return {"result": "current", "message": f"StickLLM {installed} is up to date."}
+        return {"result": "current", "message": CURRENT_VERSION_MESSAGE}
     if cur_v < version_tuple(payload["min_version_to_update_from"]):
         return {
             "result": "blocked",

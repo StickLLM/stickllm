@@ -2562,6 +2562,21 @@ PY
 }
 
 gen_recovery() {
+  # ISS-217 / PH1: BIP39 English 12-word mnemonic (~128-bit entropy + checksum).
+  local out=""
+  if out="$(python3 - <<'PY'
+import sys
+sys.path.insert(0, "/usr/local/lib")
+from stickllm_bip39 import mnemonic
+print(mnemonic(12))
+PY
+)"; then
+    if [[ -n "$out" ]]; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+  fi
+  # Fallback if the helper / wordlist is missing on a broken image.
   if [[ -f /usr/share/dict/words ]]; then
     python3 <<'PY'
 import random, pathlib
@@ -3104,6 +3119,8 @@ cmd_setup() {
   SETUP_FMT_START_SECTORS=0
   write_setup_progress 1 "preparing" "Preparing ${size_gb} GiB vault file"
 
+  # ISS-216 / VP1: keygen is its own progress stage (not silent under preparing).
+  write_setup_progress 1 "keygen" "Generating recovery phrase and stick key"
   local recovery
   recovery="$(gen_recovery)"
   echo

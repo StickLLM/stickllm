@@ -2,11 +2,11 @@
 
 - **Remove `#wp1:` zero-identity Wi‑Fi pair (ISS-213 / WPX1).** Kiosk no longer mints WP1; `/api/lan-pair/offer` and `/claim` return 410 `wp1_removed`. StickLink `#sl1:` and F9 LAN code kept; device ID discovery kept. Lab stick hotfixed 2026-12-05.
 - **Files open in a desk window with taskbar, not fullscreen (ISS-214 / FW1).** Files uses `openStickApp` / `stickDesk.openBrowser`; desk gains `openAppWithUrl`. Lab stick hotfixed 2026-12-05.
-- **Welcome centre no longer dumps RX 580 / no-looping verified prose (ISS-215 / WC1).** Agreed → implement.
-- **Vault create progress includes keygen; 100% only when done (ISS-216 / VP1).** Agreed → implement.
-- **BIP39-style vault phrases (~≥100 bits) + SSH word phrase (ISS-217 / PH1).** Agreed → implement.
-- **Bake production update public key + “Current Version” idle copy (ISS-218 / UPK1).** Agreed → implement.
-- **Refresh stale catalog pins + release-gate check (ISS-219 / CG1).** Agreed → implement.
+- **Welcome centre no longer dumps RX 580 / no-looping verified prose (ISS-215 / WC1).** Setup default-model card keeps Verified pill only.
+- **Vault create progress includes keygen; 100% only when done (ISS-216 / VP1).** New `keygen` stage; percents rebalanced.
+- **BIP39 vault phrases + SSH word phrase (ISS-217 / PH1).** BIP39 12-word recovery (~128-bit); Test-mode SSH uses 10 BIP39 words (~110-bit) with OCR fallback.
+- **Production update public key baked + “Current Version” idle copy (ISS-218 / UPK1).** Overlay `prod-2026-12`; no-server / already-latest → Current Version.
+- **Catalog pins audited + release-gate check (ISS-219 / CG1).** HF LFS 13/13 match; `scripts/check-catalog-pins.py`; release-key gate green.
 
 ## Unreleased notes carried from v0.8.16 (lab bake; not a public ship)
 

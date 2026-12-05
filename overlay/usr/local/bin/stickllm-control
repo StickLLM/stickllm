@@ -131,13 +131,15 @@ def _vault_setup_progress() -> dict:
     elapsed_sec = max(0, now - started) if started > 0 else 0
     written_bytes = None
     percent = None
+    # ISS-216 / VP1: keygen visible; 100% only on done (never pin 100 early).
     stage_pct = {
-        "preparing": 3.0,
-        "encrypting": 8.0,
-        "keys": 15.0,
-        "formatting": 55.0 if sparse else 18.0,
-        "mounting": 97.0,
-        "syncing": 99.0,
+        "preparing": 4.0,
+        "keygen": 12.0,
+        "encrypting": 22.0,
+        "keys": 30.0,
+        "formatting": 55.0 if sparse else 35.0,
+        "mounting": 88.0,
+        "syncing": 95.0,
         "done": 100.0,
     }
     percent = stage_pct.get(stage)

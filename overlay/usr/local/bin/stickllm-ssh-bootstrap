@@ -4,20 +4,30 @@ set -euo pipefail
 RUN="${STICKLLM_RUN:-/run/stickllm}"
 mkdir -p "$RUN"
 
-# OCR-friendly, single-case password (ISS-209 / PW1).
-# Lowercase only. Excludes look-alikes: 0/o, 1/l/i, 5/s, 8/b, 2/z, 6/g, u/v.
-# Alphabet size 20 → 16 chars ≈ 69 bits (>= 60 bits required).
-# Stored grouped with hyphens for typing; display adds wide spacing.
-ALPHABET='acdefhkmnpqrtxy3479'
-gen_group() {
-  tr -dc "$ALPHABET" </dev/urandom | head -c 4 || true
-}
-g1="$(gen_group)"; g2="$(gen_group)"; g3="$(gen_group)"; g4="$(gen_group)"
-if [[ ${#g1} -lt 4 || ${#g2} -lt 4 || ${#g3} -lt 4 || ${#g4} -lt 4 ]]; then
-  raw="$(openssl rand 512 | tr -dc "$ALPHABET" | head -c 16)"
-  g1="${raw:0:4}"; g2="${raw:4:4}"; g3="${raw:8:4}"; g4="${raw:12:4}"
+# ISS-217 / PH1: BIP39-word SSH phrase (10 words ≈ 110 bits), hyphen-joined for chpasswd.
+# Display layers add wide spacing between words. Falls back to OCR alphabet (ISS-209) if BIP39 missing.
+PASS=""
+if PASS="$(python3 - <<'PY'
+import sys
+sys.path.insert(0, "/usr/local/lib")
+from stickllm_bip39 import ssh_word_phrase
+print(ssh_word_phrase(10))
+PY
+)"; then
+  :
+else
+  # OCR-friendly fallback (ISS-209 / PW1): lowercase alphabet, 16 chars grouped.
+  ALPHABET='acdefhkmnpqrtxy3479'
+  gen_group() {
+    tr -dc "$ALPHABET" </dev/urandom | head -c 4 || true
+  }
+  g1="$(gen_group)"; g2="$(gen_group)"; g3="$(gen_group)"; g4="$(gen_group)"
+  if [[ ${#g1} -lt 4 || ${#g2} -lt 4 || ${#g3} -lt 4 || ${#g4} -lt 4 ]]; then
+    raw="$(openssl rand 512 | tr -dc "$ALPHABET" | head -c 16)"
+    g1="${raw:0:4}"; g2="${raw:4:4}"; g3="${raw:8:4}"; g4="${raw:12:4}"
+  fi
+  PASS="${g1}-${g2}-${g3}-${g4}"
 fi
-PASS="${g1}-${g2}-${g3}-${g4}"
 
 echo "stickllm:${PASS}" | chpasswd
 umask 077
