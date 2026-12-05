@@ -445,11 +445,25 @@ def drives_block(sys_block: Path | None = None, mounts_text: str | None = None,
                 # (io_ticks ms delta over the sample interval), like iostat %util.
                 if ticks is not None and len(prev) > 3 and prev[3] is not None:
                     row["busy_percent"] = round(min(100.0, max(0, ticks - prev[3]) / (dt * 1000.0) * 100.0), 1)
+        # ISS-198: do not sum boot medium + settings + DATA into one "USB free"
+        # figure (that made a 37G Data partition look like "~27 GB free" by
+        # adding OSA free). Prefer STICKLLM-DATA; else sum non-boot mounts.
         tot = [m for m in row["mounts"] if "total" in m]
         if tot:
-            row["fs_total"] = sum(m["total"] for m in tot)
-            row["fs_used"] = sum(m["used"] for m in tot)
-            row["fs_free"] = sum(m["free"] for m in tot)
+            data_mnts = [
+                m for m in tot
+                if str(m.get("mount") or "").rstrip("/") in (
+                    "/mnt/stickllm-data",
+                    os.environ.get("STICKLLM_DATA", "/mnt/stickllm-data").rstrip("/"),
+                )
+            ]
+            usable = data_mnts or [
+                m for m in tot
+                if str(m.get("mount") or "").rstrip("/") != LIVE_MEDIUM.rstrip("/")
+            ] or tot
+            row["fs_total"] = sum(m["total"] for m in usable)
+            row["fs_used"] = sum(m["used"] for m in usable)
+            row["fs_free"] = sum(m["free"] for m in usable)
     order = {"boot": 0, "models": 1, "vault": 2}
     return sorted(disks.values(), key=lambda r: (min([order[x] for x in r["roles"]] or [9]), r["name"]))
 

@@ -17,6 +17,75 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-200 — No Wi‑Fi-only pair QR without StickLink registration (LP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Devices & Pairing (kiosk), unregistered stick |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on Drive F / `10.0.0.165`: cannot pair a phone over Wi‑Fi/LAN without registering the stick; unregistered UI has **no button** to generate a pair QR. |
+| **Design** | StickLink cellular QR needs cloud identity (trial/enroll). LAN pair is a separate 6-digit code (`/api/pair/remint`, F9) that never needed registration — but the Devices page only showed digits + "New code", and StickLink's Generate is **hidden** while `needs_enrollment`. |
+| **Cause** | `paintSticklinkQrNeedsEnrollment` sets `#pairQrRefresh.hidden = true`. No alternate Wi‑Fi QR path existed. StickApp is not required for LAN browser pair. |
+| **Fix (in tree)** | Devices card **Pair phone (Wi‑Fi only)**: remints a LAN code, draws a QR for `http://<lan>/#lanpair=<code>`, phone browser auto-pairs from the hash. Independent of StickLink enrollment. Short id **LP1**. |
+| **StickApp** | No StickApp change. Cellular StickLink QR still needs registration by design; report only. |
+
+### ISS-199 — Agent Zero status file stuck at "starting" while container already answers (A0S2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | First-boot / vault unlock (A/B bake 5, Drive F @ 10.0.0.165) |
+| **Status** | Open — observe; bake if still stale after next A0 start path change |
+| **Found by** | Nink hardware test; SSH check after Test entry |
+| **Summary** | `/run/stickllm/agent-status.json` stayed at `state=starting` / step 6 health wait while `stickllm-agent` was active, A0 websockets accepted, and StickLLM chat returned PONG. Desktop usable; status chip can look stuck. |
+| **Notes** | Not blocking tonight's setup hotfix. Confirm whether status writer only flips on a specific health URL. |
+
+### ISS-198 — System monitor "USB ~27 GB free" sums boot + Data + settings (MON1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Desktop System monitor |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on Drive F after grow: monitor showed "USB 27GB free" with a ~37G Data partition (~20G Data free alone). |
+| **Cause** | `stickllm_system` summed `fs_free` across every mount on the USB disk (`/run/live/medium` ~7.5G free + DATA ~20G + settings ~0.2G ≈ 27.6G). |
+| **Fix (in tree)** | Prefer `/mnt/stickllm-data` for USB free/used/total; else sum non-boot mounts. Short id **MON1**. |
+
+### ISS-197 — Vault recovery phrase screen empty after create ("no phrase in response") (VR1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | First-boot setup wizard |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink: recovery step showed "(no phrase in response — check stick logs)"; `recovery.sha256` was written (phrase generated). |
+| **Cause** | UI races `vault_setup` vs unlock poll. When unlock wins, it waited only **8s** for the RPC phrase; this create took ~89s so the phrase was dropped. Same class as older ISS-096 timeout races. |
+| **Fix (in tree)** | Await the full `vault_setup` RPC after unlock; control writes a 0600 one-shot `/run/stickllm/vault-recovery-once` that `setup_status` returns once. Short id **VR1**. |
+
+### ISS-196 — Wizard vault on stick DATA used 32→shrink (~19 GiB) instead of PDF/CLI 8 GiB (VS2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | First-boot setup (no SSD; stick DATA) |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink: no SSD; expected ~8 GB vault from product PDF; got **19 GiB** vault on grown Data. |
+| **Spec** | CLI `stickllm-vault setup` defaults to **8 GiB**. `docs/VAULT.md` previously said wizard default **32 GiB** (shrink). No PDF checked into this repo; CLI + printed PDF both say 8. A/B Data itself is not user-sized (grows to fill the stick; here 12→~36.9 GiB). |
+| **Cause** | Sparse DATA path had no size picker and always requested 32 GiB, then ISS-097 shrink left 19 GiB (free − reserve after models/A0 seed). |
+| **Fix (in tree)** | Stick DATA default **8 GiB** with 8/16/32 picker; host SSD stays 32. Docs updated. Short id **VS2**. Existing 19 GiB vault on the lab stick is left as-is (no destroy). |
+
+### ISS-195 — Setup "Load default model" blocked the wizard until activate finished (ML1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | First-boot setup wizard |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink: chose Load early so setup could continue in parallel; wizard stayed on the model step until he pressed Skip. |
+| **Cause** | `STEP_MODEL` `await`ed `model_activate` before `step += 1`. |
+| **Fix (in tree)** | Fire `model_activate` in the background, keep load UI/poll running, advance setup immediately. Short id **ML1**. |
+
 ### ISS-194 — GRUB startup: `insmod sleep` not in bake-5 BOOTX64 → error + "Press any key"; menu timeout eaten (USB3)
 
 | | |
@@ -27,7 +96,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Found by** | Nink retest after ISS-192 rewrite: no menu delay; had to smash keys through "Press any key to continue" to reach the menu / test entry. |
 | **Cause** | Hotfixed `grub.cfg` ran `insmod sleep`, but bake-5 `BOOTX64.EFI` was built without the `sleep` module (`grub-mkstandalone --modules=…` had echo/configfile but not sleep). Failed `insmod` prints an error and pauses; that eats `timeout=5` so the menu never idles visibly. v0.8.15 used `timeout=20` and never needed `sleep`. |
 | **Fix (in tree)** | Drop `insmod sleep` and all `sleep` calls from `grub-ab.cfg`; retry with repeated `search --file` only. `timeout=10`, `timeout_style=menu`, `pager=0`. Nested `load_env`/`loadfont` so a miss does not pause. Next bake still embeds `sleep` in BOOTX64 for embed.cfg retries. |
-| **Lab stick** | Source ready (no `insmod sleep`, `timeout=10`, `timeout_style=menu`, SHA `490C57B5…D7F8`). **ESP write pending** — Drive F was in the test PC (Debian up after Test). Apply when stick returns to desktop disk 3 Lexar `…6940`. No build. |
+| **Lab stick** | Source ready (no `insmod sleep`, `timeout=10`, `timeout_style=menu`, SHA `490C57B5…D7F8`). **ESP write still pending** — Drive F remains in the test PC after Nink's Test entry (Debian/SSH up). Apply when stick returns to desktop disk 3 Lexar `…6940`. No build. |
 
 ### ISS-193 — Lab flash of bake 5 verified layout only; OSA/DATA on Drive F were corrupt (FLV1)
 

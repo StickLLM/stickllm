@@ -3249,7 +3249,12 @@ function openSettings(sec = "general") {
   if (sec === "storage") refreshStorage().catch((e) => showError(e, "Storage"));
   if (sec === "devices" || sec === "network" || sec === "system" || sec === "about")
     refreshStatus().catch(() => {});
-  if (sec === "devices") refreshSticklinkQr(false).catch(() => {});
+  if (sec === "devices") {
+    refreshSticklinkQr(false).catch(() => {});
+    // ISS-200: StickLink Generate is hidden until enrollment — show Wi‑Fi QR
+    // from the current code when possible (do not remint just by opening).
+    if (detectLocalHost()) paintLanPairQrFromStatus().catch(() => {});
+  }
   if (sec === "chats") { renderSaved(); refreshChatStore().catch(() => {}); }
   refreshSecLive(sec === "__nav" ? "general" : sec);
   if (desk && window.stickDesk.onSettings) window.stickDesk.onSettings(sec === "__nav" ? "general" : sec);
@@ -6635,6 +6640,8 @@ $("#unlockForm").onsubmit = async (e) => {
 
 /** ISS-097 / VS1 + ISS-112 / VT2: 32 GiB on sparse FS; 4-8 GiB on exFAT (3 GiB max on FAT32); shrink to free − 1 GiB reserve. 0 = too small. */
 const VAULT_DEFAULT_GIB = 32;
+/** On-stick DATA default matches CLI/PDF (8 GiB); host SSD keeps 32 GiB. ISS-196 */
+const VAULT_STICK_DEFAULT_GIB = 8;
 const VAULT_NONSPARSE_DEFAULT_GIB = 4;
 const VAULT_NONSPARSE_MAX_GIB = 8;
 const VAULT_FAT32_MAX_GIB = 3;
@@ -7269,6 +7276,158 @@ function pushSystemMsg(text) {
 function formatPairCode(code) {
   const c = String(code || "").trim();
   return c.length === 6 ? c.slice(0, 3) + " " + c.slice(3) : c;
+}
+
+/** ISS-200: LAN / Wi‑Fi-only pair QR (no StickLink registration). */
+function currentLanPairBase() {
+  const raw = String(($("#lanUrl2") && $("#lanUrl2").textContent)
+    || ($("#netUrl") && $("#netUrl").textContent)
+    || "").trim();
+  if (/^https?:\/\//i.test(raw) && !/…|\.\.\./.test(raw)) {
+    return raw.replace(/\/?$/, "/");
+  }
+  const h = String(location.hostname || "").toLowerCase();
+  if (h && h !== "127.0.0.1" && h !== "localhost" && h !== "::1") {
+    return location.origin.replace(/\/?$/, "/") ;
+  }
+  return "";
+}
+function lanPairJoinUrl(code) {
+  const base = currentLanPairBase();
+  const digits = String(code || "").replace(/\D/g, "");
+  if (!base || !/^\d{4,8}$/.test(digits)) return "";
+  return base.replace(/#.*$/, "") + "#lanpair=" + digits;
+}
+function paintLanPairQr(joinUrl, code) {
+  const host = $("#lanPairQr");
+  const hint = $("#lanPairQrHint");
+  const urlEl = $("#lanPairQrUrl");
+  if (!host) return;
+  const digits = String(code || "").replace(/\D/g, "");
+  if (!joinUrl) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No LAN address yet</span><span>Connect Wi‑Fi or Ethernet, then try again</span></div>';
+    host.style.padding = "";
+    if (hint) hint.textContent = "Waiting for a LAN IP…";
+    if (urlEl) { urlEl.hidden = true; urlEl.textContent = ""; }
+    return;
+  }
+  if (typeof QRCode === "undefined") {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>QR library missing</span><span>Refresh the page</span></div>';
+    return;
+  }
+  try {
+    const modules = pairQrModuleCount(joinUrl);
+    const lay = modules ? pairQrLayout(modules) : { size: 200, quiet: 10 };
+    host.innerHTML = "";
+    host.style.padding = lay.quiet + "px";
+    new QRCode(host, {
+      text: joinUrl,
+      width: lay.size,
+      height: lay.size,
+      colorDark: "#000000",
+      colorLight: "#ffffff",
+      correctLevel: QRCode.CorrectLevel.L,
+    });
+    host.querySelectorAll("canvas").forEach((el) => el.remove());
+    const img = host.querySelector("img");
+    if (img) {
+      img.alt = "Wi‑Fi pair QR";
+      img.style.width = lay.size + "px";
+      img.style.height = lay.size + "px";
+    }
+  } catch (_) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not draw QR</span><span>Use the pair code below</span></div>';
+  }
+  if (hint) {
+    hint.textContent = digits
+      ? ("Scan on the same Wi‑Fi. Code " + formatPairCode(digits) + " — no StickLink registration needed.")
+      : "Scan on the same Wi‑Fi. No StickLink registration needed.";
+  }
+  if (urlEl) {
+    urlEl.hidden = false;
+    urlEl.textContent = joinUrl;
+  }
+  if (digits && $("#pairCodeShow") && detectLocalHost()) {
+    $("#pairCodeShow").textContent = formatPairCode(digits);
+  }
+}
+async function paintLanPairQrFromStatus() {
+  if (!detectLocalHost() || !$("#lanPairQr")) return;
+  try { await refreshNetwork(); } catch (_) {}
+  let code = "";
+  try {
+    const st = await fetch("/api/pair/status", { cache: "no-store", headers: authHeaders() }).then((r) => r.json());
+    code = pairDigits(st && (st.remint_code || st.pair_code)) || "";
+  } catch (_) {}
+  if (!code) {
+    const shown = String(($("#pairCodeShow") && $("#pairCodeShow").textContent) || "").replace(/\D/g, "");
+    if (/^\d{4,8}$/.test(shown)) code = shown;
+  }
+  const join = lanPairJoinUrl(code);
+  if (join) paintLanPairQr(join, code);
+  else if (!$("#lanPairQr").querySelector("img")) {
+    $("#lanPairQr").innerHTML = '<div class="pairQrPlaceholder" role="status"><span>Wi‑Fi pair QR</span><span>Tap Pair phone (Wi‑Fi only)</span></div>';
+    const hint = $("#lanPairQrHint");
+    if (hint) hint.textContent = "Works without StickLink registration. Same Wi‑Fi as this stick.";
+  }
+}
+async function issueLanWifiPairQr() {
+  if (!detectLocalHost()) {
+    toast("Make the Wi‑Fi pair QR on the stick's own screen");
+    return;
+  }
+  const btn = $("#lanPairQrBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
+  try {
+    try { await refreshNetwork(); } catch (_) {}
+    const j = await remintPairCode();
+    clearPairSession();
+    const rid = String(j.remint_id || "").trim();
+    if (rid) lastRemintId = rid;
+    const code = String(j.pair_code || "").trim();
+    if (!code) throw new Error("No pair code returned — check the stick screen");
+    const join = lanPairJoinUrl(code);
+    if (!join) throw new Error("No LAN address yet — connect Wi‑Fi or Ethernet first");
+    showPairCodeOnStick(code);
+    paintLanPairQr(join, code);
+    pushSystemMsg(
+      `Wi‑Fi pair QR ready. Code ${formatPairCode(code)} — scan on the same network (no StickLink registration).`
+    );
+    toast("Wi‑Fi pair QR ready — " + formatPairCode(code));
+    await refreshStatus();
+  } catch (e) {
+    showError(e);
+    const host = $("#lanPairQr");
+    if (host) {
+      host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not mint pair code</span><span>' +
+        esc(String(e.message || e)) + "</span></div>";
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Pair phone (Wi‑Fi only)"; }
+  }
+}
+/** Phone opened http://stick/#lanpair=NNNNNN — auto-enter the LAN pair code. */
+async function maybeConsumeLanPairHash() {
+  const m = String(location.hash || "").match(/^#lanpair=(\d{4,8})$/i);
+  if (!m) return false;
+  const code = m[1];
+  try {
+    history.replaceState(null, "", location.pathname + location.search);
+  } catch (_) {
+    try { location.hash = ""; } catch (_e) {}
+  }
+  if (detectLocalHost()) return false;
+  try {
+    await pairWithCode(code);
+    toast("Paired over Wi‑Fi");
+    await afterPairSuccess();
+    return true;
+  } catch (e) {
+    showNotPaired(String(e.message || e) || "Pair code failed — enter it manually");
+    const inp = $("#npCode") || $("#pairIn");
+    if (inp) inp.value = code;
+    return false;
+  }
 }
 
 /** StickLink join URL QR (cellular) — NOT the LAN address. */
@@ -8487,6 +8646,8 @@ async function issuePairHotkey() {
     const code = String(j.pair_code || "").trim();
     if (code) {
       showPairCodeOnStick(code);
+      const join = lanPairJoinUrl(code);
+      if (join) paintLanPairQr(join, code);
       toast("New pair code " + formatPairCode(code));
     } else {
       if ($("#pairCodeShow")) $("#pairCodeShow").textContent = "(see stick screen)";
@@ -8628,17 +8789,25 @@ $("#remint").onclick = () => { issuePairHotkey(); };
 if ($("#pairQrRefresh")) {
   $("#pairQrRefresh").onclick = () => { refreshSticklinkQr(true).catch(() => {}); };
 }
+if ($("#lanPairQrBtn")) {
+  $("#lanPairQrBtn").onclick = () => { issueLanWifiPairQr().catch((e) => showError(e)); };
+}
 ensureSticklinkQrPoll();
 refreshSticklinkQr(false).catch(() => {});
+maybeConsumeLanPairHash().catch(() => {});
 /** LAN browsers: no code, no New code. Both live on the kiosk only. */
 function applyPairKioskUi() {
   if (detectLocalHost()) return;
   const btn = $("#remint");
   if (btn) { btn.hidden = true; btn.disabled = true; }
+  const lanBtn = $("#lanPairQrBtn");
+  if (lanBtn) { lanBtn.hidden = true; lanBtn.disabled = true; }
   const label = $("#sec-devices .code small");
   if (label) label.textContent = "Pair code (shown only on the stick's screen; press F9 there)";
   const show = $("#pairCodeShow");
   if (show) show.textContent = "(see stick screen)";
+  const hint = $("#lanPairQrHint");
+  if (hint) hint.textContent = "Wi‑Fi pair QR is only shown on the stick screen.";
 }
 applyPairKioskUi();
 /** Open Agent Zero for kiosk + paired LAN / StickLink clients.
@@ -10709,35 +10878,41 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
       const drvNonSparse = (wiz.drive && wiz.drive.sparse === false) || isNonSparseFstype(drvFs);
       const drvFat32 = isFat32Fstype(drvFs);
       const drvFree = wiz.drive && wiz.drive.free_gb != null ? Number(wiz.drive.free_gb) : NaN;
+      const onStickData = /\/mnt\/stickllm-data(\/|$)/.test(String(wiz.vaultPath || ""));
+      const wantDefault = onStickData ? VAULT_STICK_DEFAULT_GIB : VAULT_DEFAULT_GIB;
       if (wiz.vaultMode !== "unlock") {
         if (wiz.vaultSizeDrivePath !== wiz.vaultPath) {
           wiz.vaultSizeDrivePath = wiz.vaultPath;
-          wiz.vaultSizeGb = suggestVaultSizeGiB(drvFree, VAULT_DEFAULT_GIB, {
+          wiz.vaultSizeGb = suggestVaultSizeGiB(drvFree, wantDefault, {
             fstype: drvFs,
             sparse: !drvNonSparse,
-          }) || (drvFat32 ? VAULT_FAT32_MAX_GIB : (drvNonSparse ? VAULT_NONSPARSE_DEFAULT_GIB : VAULT_DEFAULT_GIB));
-          wiz.vaultSizeExplicit = drvNonSparse;
+            explicit: onStickData,
+          }) || (drvFat32 ? VAULT_FAT32_MAX_GIB : (drvNonSparse ? VAULT_NONSPARSE_DEFAULT_GIB : wantDefault));
+          // Stick DATA: treat 8 GiB as an explicit pick (PDF/CLI). Host sparse: auto 32.
+          wiz.vaultSizeExplicit = drvNonSparse || onStickData;
         }
       }
       const fsLabel = formatFsLabel(drvFs);
       let sizeBoxHtml = "";
-      if (wiz.vaultMode !== "unlock" && drvNonSparse) {
-        const rawOpts = drvFat32 ? [2, 3] : [4, 8];
+      if (wiz.vaultMode !== "unlock" && (drvNonSparse || onStickData)) {
+        const rawOpts = drvFat32 ? [2, 3] : (onStickData && !drvNonSparse ? [8, 16, 32] : [4, 8]);
         const maxAvail = Number.isFinite(drvFree) && drvFree > 0 ? Math.floor(drvFree - VAULT_RESERVE_GIB) : 999;
         const validOpts = rawOpts.filter((g) => g <= maxAvail);
-        const opts = validOpts.length ? validOpts : (maxAvail >= 1 ? [maxAvail] : [rawOpts[0]]);
+        const opts = validOpts.length ? validOpts : (maxAvail >= 1 ? [Math.min(maxAvail, rawOpts[rawOpts.length - 1])] : [rawOpts[0]]);
         if (!opts.includes(wiz.vaultSizeGb)) wiz.vaultSizeGb = opts[0];
         const btns = opts.map((g, idx) =>
-          `<button type="button" class="vault-size-opt${wiz.vaultSizeGb === g ? " selected" : ""}" data-wiz-size="${g}">${g} GiB${idx === 0 ? " (recommended)" : ""}</button>`
+          `<button type="button" class="vault-size-opt${wiz.vaultSizeGb === g ? " selected" : ""}" data-wiz-size="${g}">${g} GiB${g === opts[0] ? " (recommended)" : ""}</button>`
         ).join("");
         sizeBoxHtml = `<div class="vault-size-box" id="wizSizeWrap">
-  <div class="small"><b>Target filesystem:</b> ${esc(fsLabel || "non-sparse")} (allocates full size during creation)</div>
+  <div class="small"><b>Target filesystem:</b> ${esc(fsLabel || (onStickData ? "ext4" : "non-sparse"))}${drvNonSparse ? " (allocates full size during creation)" : " (sparse; grows as you use it)"}</div>
   <div class="vault-size-opts">${btns}</div>
-  <div class="muted small">Choosing ${esc(String(opts[0]))}–${esc(String(opts[opts.length - 1]))} GiB creates much faster than 32 GiB on ${esc(fsLabel || "this drive")}. Models are stored outside the vault.</div>
+  <div class="muted small">${onStickData
+    ? "Recommended 8 GiB matches the product PDF / CLI default and leaves room for models and Agent Zero on Data. Models stay outside the vault."
+    : `Choosing ${esc(String(opts[0]))}–${esc(String(opts[opts.length - 1]))} GiB creates much faster than 32 GiB on ${esc(fsLabel || "this drive")}. Models are stored outside the vault.`}</div>
 </div>`;
       } else if (wiz.vaultMode !== "unlock" && fsLabel) {
-        const sparseSz = suggestVaultSizeGiB(drvFree, VAULT_DEFAULT_GIB, { fstype: drvFs, sparse: true });
-        sizeBoxHtml = `<p class="muted small" id="wizSizeWrap">Target filesystem: <b>${esc(fsLabel)}</b> · ${esc(String(sparseSz || VAULT_DEFAULT_GIB))} GiB sparse encrypted vault (models stay outside the vault).</p>`;
+        const sparseSz = suggestVaultSizeGiB(drvFree, wantDefault, { fstype: drvFs, sparse: true });
+        sizeBoxHtml = `<p class="muted small" id="wizSizeWrap">Target filesystem: <b>${esc(fsLabel)}</b> · ${esc(String(sparseSz || wantDefault))} GiB sparse encrypted vault (models stay outside the vault).</p>`;
       }
       body.innerHTML = `
 <form autocomplete="off" onsubmit="return false">
@@ -10936,29 +11111,27 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
           try { await refreshModels({ fresh: true }); } catch (_) {}
           const m = starterModel();
           if (m) {
-            try {
-              selectedModelId = m.id;
-              if (statusEl) statusEl.textContent = "Loading " + (m.name || m.id) + "…";
-              beginModelLoadUi(m.id, m.name || m.id);
-              startLoadPoll();
-              const res = await control("model_activate", {
-                id: m.id,
-                ctx_size: +($("#ctx")?.value || defaultCtx()),
-                kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "q8_0",
-              });
+            // ISS-195: start model load in the background and continue setup.
+            // Awaiting model_activate blocked the wizard until load finished,
+            // so users had to Skip despite choosing Load early for parallelism.
+            selectedModelId = m.id;
+            if (statusEl) statusEl.textContent = "Loading " + (m.name || m.id) + " in the background…";
+            beginModelLoadUi(m.id, m.name || m.id);
+            startLoadPoll();
+            toast("Loading " + (m.name || m.id) + " — setup continues");
+            control("model_activate", {
+              id: m.id,
+              ctx_size: +($("#ctx")?.value || defaultCtx()),
+              kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "q8_0",
+            }).then((res) => {
               loadActivateSettled = true;
-              if (res && res.ok === false && res.error) throw new Error(res.error);
-              toast("Loading " + (m.name || m.id) + "…");
-            } catch (e) {
-              wiz.modelLoadBusy = false;
-              if (nextBtn) {
-                nextBtn.disabled = false;
-                nextBtn.textContent = "Load it";
+              if (res && res.ok === false && res.error) {
+                toast("Model load failed: " + res.error + " — use Models later", { warn: true, force: true });
               }
-              try { statusEl.remove(); } catch (_) {}
-              showErr("Could not start the on-stick model: " + (e.message || e) + " — Continue again or Skip.");
-              return;
-            }
+            }).catch((e) => {
+              loadActivateSettled = true;
+              toast("Model load failed: " + (e && e.message ? e.message : e) + " — use Models later", { warn: true, force: true });
+            });
           } else {
             toast("On-stick model not listed yet — you can load it from Models later");
           }
@@ -10972,6 +11145,10 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
           throw e;
         }
         wiz.modelLoadBusy = false;
+        if (nextBtn) {
+          nextBtn.disabled = false;
+          nextBtn.textContent = "Continue";
+        }
       }
       if (step === STEP_NET) {
         wiz.ssid = ($("#wizSsid")?.value || "").trim();
@@ -11099,11 +11276,14 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
                 } catch (_) {}
               }
               const nonSparse = fsSparse === false || isNonSparseFstype(fsType);
-              const wantGb = nonSparse && wiz.vaultSizeGb ? Number(wiz.vaultSizeGb) : VAULT_DEFAULT_GIB;
+              const onStickData = /\/mnt\/stickllm-data(\/|$)/.test(String(path || ""));
+              const wantGb = (nonSparse || onStickData) && wiz.vaultSizeGb
+                ? Number(wiz.vaultSizeGb)
+                : (onStickData ? VAULT_STICK_DEFAULT_GIB : VAULT_DEFAULT_GIB);
               const sizeN = suggestVaultSizeGiB(freeGb, wantGb, {
                 fstype: fsType,
                 sparse: !nonSparse,
-                explicit: !!(nonSparse && wiz.vaultSizeExplicit),
+                explicit: !!(wiz.vaultSizeExplicit || onStickData),
               });
               if (sizeN === 0) {
                 showVaultCreating(false);
@@ -11157,15 +11337,24 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
                 throw new Error(raced.r.error || "Vault creation failed");
               }
               if (raced.kind === "poll") {
-                // Vault is open — still prefer recovery_phrase from the create RPC.
+                // ISS-197: vault unlocks before vault_setup HTTP returns the phrase
+                // (create can take >1 min). Await the RPC (and one-shot status) —
+                // do not give up after 8s or the recovery screen shows empty.
                 let phrase = wiz.recoveryPhrase || "";
                 try {
-                  const late = await Promise.race([
-                    setupP.then((x) => x && x.r),
-                    new Promise((r) => setTimeout(() => r(null), 8000)),
-                  ]);
+                  const late = await setupP.then((x) => x && x.r).catch(() => null);
                   if (late && late.recovery_phrase) phrase = late.recovery_phrase;
                 } catch (_) {}
+                if (!phrase) {
+                  try {
+                    for (let i = 0; i < 30 && !phrase; i++) {
+                      const st = await control("setup_status").catch(() => null);
+                      const once = st && st.recovery_phrase_once;
+                      if (once) { phrase = String(once); break; }
+                      await new Promise((r) => setTimeout(r, 1000));
+                    }
+                  } catch (_) {}
+                }
                 await advanceAfterVaultCreate(phrase);
                 return;
               }

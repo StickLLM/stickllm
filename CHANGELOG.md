@@ -1,5 +1,10 @@
 ## Unreleased (→ v0.8.16)
 
+- **Wi‑Fi-only pair QR without StickLink registration (ISS-200 / LP1).** Devices → **Pair phone (Wi‑Fi only)** mints a LAN code and QR (`#lanpair=`); works while the stick is still `needs_enrollment`. StickApp unchanged.
+- **Setup Load default model no longer blocks the wizard (ISS-195 / ML1).** Activate runs in the background so later steps continue while the model loads.
+- **Stick DATA vault default is 8 GiB with an 8/16/32 picker (ISS-196 / VS2).** Matches CLI/PDF; host SSD stays 32 GiB sparse default.
+- **Vault recovery phrase is not dropped when unlock races create (ISS-197 / VR1).** UI awaits the full setup RPC; control keeps a one-shot phrase for `setup_status`.
+- **System monitor USB free prefers STICKLLM-DATA (ISS-198 / MON1).** No longer sums boot medium + Data + settings into a misleading "~27 GB free".
 - **A/B partition image, first-boot Data grow, free-space gate, os-commit (ISS-181 / AB-LAYOUT).** New partitioned UEFI image `StickLLM-v0.8.16.img` (BOOT ESP, OS slots A and B, 256 MiB settings slot, Data grown once on first boot); GRUB slot/trial state machine; Agent Zero and Spark live in Data, loaded only after a verified grow and a passing free-space gate. Build: `STICKLLM_LAYOUT=ab` plus `scripts/lib/build-ab-image.sh`. Hybrid-ISO paths unchanged.
 - **Real UEFI USB GRUB: empty `($osroot)` became "no server is specified" / "load the kernel first" (ISS-191 / USB1).** Menuentries must not call `linux`/`initrd` with an empty device; embedded GRUB retries the ESP file search. Lab stick follow-up in ISS-192.
 - **GRUB finds the OS slot by `search --file /live/vmlinuz` only, not `search --label` (ISS-192 / USB2).** Label lookup misses GPT PARTLABELs and fails on late USB; relative `linux`/`initrd` like v0.8.15. Drive F rewritten from bake-5 with full read-back, then ESP hotfixed.

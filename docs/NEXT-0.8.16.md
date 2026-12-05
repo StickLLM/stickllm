@@ -32,7 +32,12 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 | **USB1** | Real UEFI USB: never `linux`/`initrd` with empty `($osroot)` — re-probe in each menuentry + file fallback; `set root` + relative paths like v0.8.15; embed.cfg retries ESP search (ISS-191) | In tree + lab stick → bake next image | Superseded on stick by USB2 rewrite; keep in next bake. |
 | **USB2** | GRUB finds OS by `search --file /live/vmlinuz` only (no `search --label`); retries; relative linux/initrd (ISS-192) | In tree + lab stick → bake next image | Label search fails when only GPT PARTLABEL exists or USB is late. |
 | **FLV1** | Flash must full SHA-256 read-back the written range; layout-only verify is not enough (ISS-193) | In tree → operate | Bake-5 first flash left corrupt OSA/DATA on Drive F; caught on inspect. |
-| **USB3** | No `insmod sleep` in ESP grub.cfg (not in bake BOOTX64); visible menu `timeout=10` (ISS-194) | In tree → apply ESP when F returns; bake next image | Failed insmod caused "Press any key" and ate the menu delay. Source SHA `490C57B5…D7F8`. ISS-191/192 confirmed on hardware (Debian after Test). |
+| **USB3** | No `insmod sleep` in ESP grub.cfg (not in bake BOOTX64); visible menu `timeout=10` (ISS-194) | In tree → apply ESP when F returns; bake next image | Failed insmod caused "Press any key" and ate the menu delay. Source SHA `490C57B5…D7F8`. ISS-191/192 confirmed on hardware (Debian after Test). ESP write still waits on F returning to the desktop. |
+| **ML1** | Setup Load default model continues in parallel (does not block wizard) (ISS-195) | In tree + lab stick → bake v0.8.16 | Nink had to Skip while Spark loaded. |
+| **VS2** | Stick DATA vault default 8 GiB (PDF/CLI); size picker 8/16/32 (ISS-196) | In tree + lab stick → bake v0.8.16 | Lab stick already has 19 GiB vault from prior 32→shrink; left alone. |
+| **VR1** | Recovery phrase always reaches the setup screen after create (ISS-197) | In tree + lab stick → bake v0.8.16 | Await full vault_setup + one-shot phrase file. |
+| **MON1** | Monitor USB free = DATA free, not boot+Data+settings sum (ISS-198) | In tree + lab stick → bake v0.8.16 | Was ~27 GB aggregated; Data alone ~20 GB free. |
+| **LP1** | Wi‑Fi-only pair QR without StickLink registration (ISS-200) | In tree + lab stick → bake v0.8.16 | Button + QR `#lanpair=`; StickApp unchanged. |
 | **A0W1** | Read-only Agent Zero container (remainder of ISS-167) | **Deferred (not in v0.8.16)**; bake in a later version | v0.8.15 shipped the interim (ISS-170 / ISS-172). |
 
 ## Open follow-up (outside this bake)

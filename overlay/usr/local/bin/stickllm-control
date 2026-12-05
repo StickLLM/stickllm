@@ -66,6 +66,8 @@ def _data_mounted() -> bool:
 
 _NONSPARSE_FSTYPES = frozenset({"exfat", "vfat", "msdos", "fat", "fat32", "fuse.exfat", "fuse.vfat"})
 VAULT_SETUP_PROGRESS_FILE = RUN / "vault-setup-progress.json"
+# ISS-197: one-shot recovery phrase for UI if vault_setup HTTP loses the race.
+VAULT_RECOVERY_ONCE_FILE = RUN / "vault-recovery-once"
 
 
 def _fstype_is_sparse(fstype: str) -> bool:
@@ -252,6 +254,16 @@ def setup_status() -> dict:
     elif unlocked and source == "none":
         source = "unlocked"
 
+    # ISS-197: hand the recovery phrase to the UI exactly once if the create
+    # RPC raced ahead of the HTTP response.
+    recovery_once = ""
+    try:
+        if VAULT_RECOVERY_ONCE_FILE.is_file():
+            recovery_once = VAULT_RECOVERY_ONCE_FILE.read_text(encoding="utf-8").strip()
+            VAULT_RECOVERY_ONCE_FILE.unlink(missing_ok=True)
+    except OSError:
+        recovery_once = ""
+
     return {
         "ok": True,
         "setup_complete": configured,
@@ -260,6 +272,7 @@ def setup_status() -> dict:
         "vault_skipped": vault_skipped,
         "vault_path": vault_path,
         "vault_setup_progress": setup_prog,
+        "recovery_phrase_once": recovery_once,
         "blob": blob if blob_exists else "",
         "blob_exists": blob_exists,
         "data_mounted": _data_mounted(),
@@ -12227,6 +12240,13 @@ def vault_action(cmd: str, params: dict) -> dict:
                 elif line.startswith("TARGET_SPARSE:"):
                     val = line.split(":", 1)[1].strip()
                     target_sparse = (val == "1")
+            if p.returncode == 0 and recovery:
+                try:
+                    VAULT_RECOVERY_ONCE_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    VAULT_RECOVERY_ONCE_FILE.write_text(recovery + "\n", encoding="utf-8")
+                    os.chmod(VAULT_RECOVERY_ONCE_FILE, 0o600)
+                except OSError:
+                    pass
             r = {
                 "ok": p.returncode == 0,
                 "code": p.returncode,
