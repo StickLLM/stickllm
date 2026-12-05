@@ -41,6 +41,7 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 | **MH1** | Qwen3.5-4B Q4_K_M catalog SHA pin matches current HF LFS (ISS-201) | In tree + lab stick → bake v0.8.16 | Stale pin `25082a7d…` → `00fe7986…`; size ~2.74 GB. |
 | **GL1** | Settings System GPU driver never shows raw nvidia-smi errors on AMD (ISS-202) | In tree + lab stick → bake v0.8.16 | amdgpu/sysfs/rocm-smi; version-shaped NVIDIA only. |
 | **LV1** | Settings About llama.cpp build shows tag+commit+backend (ISS-203) | In tree + lab stick → bake v0.8.16 | `_experimental_mod()` load; `b12617 (44c20b1) · Vulkan` on lab stick. |
+| **OF1** | A0 Office/Impress canvas opens PPTX; no looping plugin-reload toast (ISS-205) | In tree + lab stick → bake v0.8.16 | Hotfix bind-mounts: docs `0644`, no Escape on open, skip `_office`/`_desktop` sticky reload toast. |
 | **A0W1** | Read-only Agent Zero container (remainder of ISS-167) | **Deferred (not in v0.8.16)**; bake in a later version | v0.8.15 shipped the interim (ISS-170 / ISS-172). |
 
 ## Open follow-up (outside this bake)

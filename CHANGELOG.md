@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.16)
 
+- **A0 Office PPTX canvas + plugin-reload toast (ISS-205 / OF1).** Workdir Office docs default `0644`; desktop open skips Escape-after-fit; plugin reload toast no longer sticky-loops on `_office`/`_desktop` watchdog noise. Lab stick hotfixed (bind-mounts).
 - **Settings System GPU driver is vendor-aware (ISS-202 / GL1).** AMD hosts no longer show raw `NVIDIA-SMI has failed…` as the driver string; use amdgpu/sysfs (or rocm-smi) and only accept version-shaped NVIDIA output.
 - **Settings About llama.cpp build shows tag, commit, and backend (ISS-203 / LV1).** Loads the Experimental version source via file import (bare import failed on the stick), includes the baked commit, appends `· Vulkan`/`CUDA`/`CPU` from the running server breadcrumb.
 - **Qwen3.5-4B Q4_K_M catalog SHA-256 pin updated to current Hugging Face LFS (ISS-201 / MH1).** Download hit hash mismatch because unsloth re-pushed the GGUF; pin `25082a7d…` → `00fe7986…`.
