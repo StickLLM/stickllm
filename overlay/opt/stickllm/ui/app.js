@@ -8897,6 +8897,15 @@ async function copyTextToClipboard(text) {
     }
   }
 }
+/** ISS-209 / PW1: OCR display for grouped SSH passwords (aaaa-bbbb-cccc-dddd). */
+function formatSshPasswordDisplay(pass) {
+  const raw = String(pass || "").replace(/\s+/g, "").trim();
+  const parts = raw.split("-");
+  if (parts.length === 4 && parts.every((p) => p.length > 0)) {
+    return parts.join("  -  ");
+  }
+  return raw;
+}
 /** Bridge SSH password onto stick X11 CLIPBOARD/PRIMARY (loopback control). */
 async function bridgeSshPasswordClipboard() {
   try {
@@ -8933,21 +8942,25 @@ function paintSshDetails(connect) {
     line.textContent = `${user}@${host}`;
     if (passRow) passRow.hidden = false;
     if (hint) hint.hidden = false;
-    if (passShow) passShow.textContent = pass;
+    if (passShow) {
+      passShow.textContent = formatSshPasswordDisplay(pass);
+      passShow.dataset.sshPass = pass; // exact stored form for copy fallback
+    }
     if (copyBtn) copyBtn.disabled = false;
     if (pasteBtn) pasteBtn.disabled = false;
   } else {
     line.textContent = `SSH is on (${user}@${host}) — password not ready yet; press F10 or wait a moment.`;
     if (passRow) passRow.hidden = true;
     if (hint) hint.hidden = true;
-    if (passShow) passShow.textContent = "";
+    if (passShow) { passShow.textContent = ""; delete passShow.dataset.sshPass; }
     if (copyBtn) copyBtn.disabled = true;
     if (pasteBtn) pasteBtn.disabled = true;
   }
 }
 if ($("#sshCopyPass")) {
   $("#sshCopyPass").onclick = async () => {
-    const pass = String(($("#sshPassShow") && $("#sshPassShow").textContent) || "").trim();
+    const el = $("#sshPassShow");
+    const pass = String((el && (el.dataset.sshPass || el.textContent)) || "").replace(/\s+/g, "").trim();
     if (!pass) { toast("Password not ready yet"); return; }
     const bridged = await bridgeSshPasswordClipboard();
     const ok = bridged || await copyTextToClipboard(pass);
@@ -8965,7 +8978,8 @@ if ($("#sshCopyPass")) {
 }
 if ($("#sshPastePass")) {
   $("#sshPastePass").onclick = async () => {
-    const pass = String(($("#sshPassShow") && $("#sshPassShow").textContent) || "").trim();
+    const el = $("#sshPassShow");
+    const pass = String((el && (el.dataset.sshPass || el.textContent)) || "").replace(/\s+/g, "").trim();
     if (!pass) { toast("Password not ready yet"); return; }
     const btn = $("#sshPastePass");
     if (btn) btn.disabled = true;

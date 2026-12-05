@@ -3,13 +3,22 @@
 set -euo pipefail
 RUN="${STICKLLM_RUN:-/run/stickllm}"
 mkdir -p "$RUN"
-# No look-alike characters: 0 O o 1 l I i J j are left out so the password
-# can be read off the console and typed without guessing.
-ALPHABET='ABCDEFGHKLMNPQRSTUVWXYZabcdefghkmnpqrstuvwxyz23456789'
-PASS="$(tr -dc "$ALPHABET" </dev/urandom | head -c 16 || true)"
-if [[ ${#PASS} -lt 16 ]]; then
-  PASS="$(openssl rand 512 | tr -dc "$ALPHABET" | head -c 16)"
+
+# OCR-friendly, single-case password (ISS-209 / PW1).
+# Lowercase only. Excludes look-alikes: 0/o, 1/l/i, 5/s, 8/b, 2/z, 6/g, u/v.
+# Alphabet size 20 → 16 chars ≈ 69 bits (>= 60 bits required).
+# Stored grouped with hyphens for typing; display adds wide spacing.
+ALPHABET='acdefhkmnpqrtxy3479'
+gen_group() {
+  tr -dc "$ALPHABET" </dev/urandom | head -c 4 || true
+}
+g1="$(gen_group)"; g2="$(gen_group)"; g3="$(gen_group)"; g4="$(gen_group)"
+if [[ ${#g1} -lt 4 || ${#g2} -lt 4 || ${#g3} -lt 4 || ${#g4} -lt 4 ]]; then
+  raw="$(openssl rand 512 | tr -dc "$ALPHABET" | head -c 16)"
+  g1="${raw:0:4}"; g2="${raw:4:4}"; g3="${raw:8:4}"; g4="${raw:12:4}"
 fi
+PASS="${g1}-${g2}-${g3}-${g4}"
+
 echo "stickllm:${PASS}" | chpasswd
 umask 077
 printf '%s\n' "$PASS" >"$RUN/ssh-password.txt"
