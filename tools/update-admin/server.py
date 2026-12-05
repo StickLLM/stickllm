@@ -167,6 +167,134 @@ def fetch_manifest(channel: str) -> dict:
         return {"ok": False, "channel": channel, "error": str(exc)[:160], "url": url}
 
 
+def _version_higher(candidate: str, current: str) -> bool:
+    """True if candidate is strictly greater than current (X.Y.Z)."""
+    try:
+        a = updater.version_tuple(candidate)
+        b = updater.version_tuple(current)
+    except Exception:
+        return False
+    return a > b
+
+
+def _bump_patch(version: str) -> str:
+    try:
+        major, minor, patch = updater.version_tuple(version)
+        return f"{major}.{minor}.{patch + 1}"
+    except Exception:
+        return ""
+
+
+def find_newest_os_tar() -> dict:
+    """Pick newest StickLLM-os-*.tar under out/ that has a SLOT-MANIFEST (no path typing)."""
+    out_root = ROOT / "out"
+    if not out_root.is_dir():
+        return {"ok": False, "message": "No out/ folder yet. Put a StickLLM-os-*.tar under the repo out/ folder."}
+    cands: list[Path] = []
+    try:
+        for p in out_root.rglob("StickLLM-os-*.tar"):
+            if not p.is_file():
+                continue
+            name = p.name.lower()
+            if "fixture" in str(p).lower() or "0.0.0" in name or "test.tar" in name:
+                continue
+            cands.append(p)
+    except OSError as exc:
+        return {"ok": False, "message": f"Could not scan out/: {type(exc).__name__}"}
+    if not cands:
+        return {"ok": False, "message": "No StickLLM-os-*.tar found under out/. Copy one there first."}
+    cands.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    import tarfile
+
+    for p in cands[:12]:
+        try:
+            with tarfile.open(p, "r") as tar:
+                members = updater.safe_members(tar)
+                names = {m.name.lstrip("./") for m in members}
+                if "SLOT-MANIFEST" not in names:
+                    continue
+                raw = tar.extractfile("SLOT-MANIFEST")
+                slot_ver = ""
+                if raw is not None:
+                    doc = json.loads(raw.read().decode("utf-8"))
+                    slot_ver = str(doc.get("version") or "")
+            return {
+                "ok": True,
+                "path": str(p.resolve()),
+                "name": p.name,
+                "bytes": p.stat().st_size,
+                "slot_version": slot_ver,
+            }
+        except Exception:
+            continue
+    return {
+        "ok": False,
+        "message": "Found .tar files but none looked like a valid StickLLM OS update (missing SLOT-MANIFEST).",
+    }
+
+
+def auto_detect_key() -> dict:
+    """Scan removable drives for a 32-byte seed; remember the first good one."""
+    cfg = load_config()
+    remembered = Path(cfg.get("seed_path") or "")
+    if remembered.is_file() and remembered.stat().st_size == 32:
+        try:
+            info = seed_info(remembered)
+            return {
+                "ok": True,
+                "key_id": info["key_id"],
+                "fingerprint": info["fingerprint"],
+                "path": info["path"],
+                "source": "remembered",
+            }
+        except Exception:
+            pass
+    hits: list[Path] = []
+    for d in removable_drives():
+        hits.extend(find_seeds_on_drive(Path(d)))
+    # Prefer prod-looking paths
+    hits.sort(key=lambda p: (0 if "prod" in str(p).lower() else 1, str(p)))
+    for p in hits:
+        try:
+            info = seed_info(p)
+            cfg["seed_path"] = str(p.resolve())
+            save_config(cfg)
+            return {
+                "ok": True,
+                "key_id": info["key_id"],
+                "fingerprint": info["fingerprint"],
+                "path": info["path"],
+                "source": "scanned",
+            }
+        except Exception:
+            continue
+    return {
+        "ok": False,
+        "message": "Insert your USB key (the one with update-signing-seed.bin), then click Retry.",
+    }
+
+
+def ready_payload() -> dict:
+    key = auto_detect_key()
+    file = find_newest_os_tar()
+    lab = fetch_manifest("lab")
+    stable = fetch_manifest("stable")
+    suggested = ""
+    if stable.get("ok") and stable.get("version"):
+        suggested = _bump_patch(str(stable["version"]))
+    elif lab.get("ok") and lab.get("version"):
+        suggested = _bump_patch(str(lab["version"]))
+    return {
+        "ok": True,
+        "key": key,
+        "file": file,
+        "published": {"lab": lab, "stable": stable},
+        "suggested_version": suggested,
+        "default_channel": "stable",
+        "token_ok": DEFAULT_TOKEN.is_file(),
+    }
+
+
 def stick_status() -> dict:
     """Best-effort LAN probe of the lab stick (no secrets returned)."""
     host = load_config().get("stick_host") or "10.0.0.165"
@@ -319,6 +447,9 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if path == "/api/ready":
+            json_response(self, 200, ready_payload())
+            return
         self.send_error(404)
 
     def do_POST(self) -> None:
@@ -361,6 +492,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/publish":
             self._publish(body)
+            return
+        if path == "/api/ship":
+            self._ship(body)
             return
         self.send_error(404)
 
@@ -408,27 +542,21 @@ class Handler(BaseHTTPRequestHandler):
             info = seed_info(seed_path)
 
             if existing_tar.is_file():
-                tar_path = existing_tar
-                h = hashlib.sha256()
-                with open(tar_path, "rb") as fh:
-                    for chunk in iter(lambda: fh.read(1 << 20), b""):
-                        h.update(chunk)
-                payload = {
-                    "version": version,
-                    "os_image_url": url,
-                    "os_image_sha256": h.hexdigest(),
-                    "os_image_bytes": tar_path.stat().st_size,
-                    "min_version_to_update_from": min_from,
-                    "data_format": 1,
-                }
-                if notes:
-                    payload["notes"] = notes
-                doc = updater.sign_manifest(payload, seed)
+                # ISS-221: version bumps must rewrite SLOT-MANIFEST inside the tar
+                # (not just rename/copy). Otherwise the stick fails install with
+                # "slot manifest is for a different version".
+                import importlib.util
+
+                spec = importlib.util.spec_from_file_location(
+                    "make_update_bundle", ROOT / "scripts" / "make-update-bundle.py"
+                )
+                mod = importlib.util.module_from_spec(spec)
+                assert spec.loader
+                spec.loader.exec_module(mod)
                 out_dir.mkdir(parents=True, exist_ok=True)
-                dest_tar = out_dir / f"StickLLM-os-{version}.tar"
-                if dest_tar.resolve() != tar_path.resolve():
-                    dest_tar.write_bytes(tar_path.read_bytes())
-                (out_dir / "manifest.json").write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+                doc = mod.build_from_existing_tar(
+                    existing_tar, version, url, seed, out_dir, min_from, notes
+                )
             elif slot_dir.is_dir():
                 import importlib.util
 
@@ -555,6 +683,212 @@ class Handler(BaseHTTPRequestHandler):
             return
         verify = fetch_manifest(channel)
         json_response(self, 200, {"ok": True, "published": True, "plan": summary, "verify": verify})
+
+    def _ship(self, body: dict) -> None:
+        """Idiot-proof flow: prepare (sign + dry-run) or commit (upload after Yes)."""
+        import importlib.util
+
+        phase = str(body.get("phase") or "prepare").strip()
+        if phase == "commit":
+            # Reuse publish path; Yes button supplies PUBLISH-STABLE for stable.
+            body = dict(body)
+            body["dry_run"] = False
+            if str(body.get("channel") or "stable") == "stable":
+                body["confirm_stable"] = "PUBLISH-STABLE"
+            self._publish(body)
+            return
+
+        # --- prepare ---
+        channel = str(body.get("channel") or "stable").strip()
+        if channel not in ("lab", "stable"):
+            json_response(
+                self,
+                400,
+                {"ok": False, "error": "Channel must be stable or lab.", "hint": "Use Advanced to switch."},
+            )
+            return
+        version = str(body.get("version") or "").strip()
+        try:
+            updater.version_tuple(version)
+        except Exception:
+            json_response(
+                self,
+                400,
+                {
+                    "ok": False,
+                    "error": "Version must look like 0.8.19 (three numbers).",
+                    "hint": "Fix the version box and try again.",
+                },
+            )
+            return
+        published = fetch_manifest(channel)
+        if published.get("ok") and published.get("version"):
+            cur = str(published["version"])
+            if not _version_higher(version, cur):
+                json_response(
+                    self,
+                    400,
+                    {
+                        "ok": False,
+                        "error": f"Version {version} is not higher than what is already on {channel} ({cur}).",
+                        "hint": f"Use a bigger number than {cur}, for example {_bump_patch(cur) or 'the next patch'}.",
+                    },
+                )
+                return
+        if not DEFAULT_TOKEN.is_file():
+            json_response(
+                self,
+                400,
+                {
+                    "ok": False,
+                    "error": "The R2 token file is missing on this PC.",
+                    "hint": f"Put the Cloudflare R2 token file at {DEFAULT_TOKEN} (signing still needs the USB).",
+                },
+            )
+            return
+
+        cfg = load_config()
+        seed_path = Path(cfg.get("seed_path") or "")
+        if not seed_path.is_file():
+            key = auto_detect_key()
+            if not key.get("ok"):
+                json_response(
+                    self,
+                    400,
+                    {
+                        "ok": False,
+                        "error": key.get("message") or "USB key not found.",
+                        "hint": "Insert the prod USB key and click Retry.",
+                    },
+                )
+                return
+            seed_path = Path(key["path"])
+
+        existing = Path(str(body.get("existing_tar") or ""))
+        if not existing.is_file():
+            found = find_newest_os_tar()
+            if not found.get("ok"):
+                json_response(
+                    self,
+                    400,
+                    {
+                        "ok": False,
+                        "error": found.get("message") or "No update file found.",
+                        "hint": "Put a StickLLM-os-*.tar under the repo out/ folder.",
+                    },
+                )
+                return
+            existing = Path(found["path"])
+
+        min_from = str(body.get("min_from") or "").strip()
+        if not min_from:
+            if published.get("ok") and published.get("version"):
+                min_from = str(published["version"])
+            else:
+                min_from = "0.8.16"
+        notes = str(body.get("notes") or "").strip()
+        if not notes:
+            notes = f"StickLLM {version} ({channel})"
+        out_dir = Path(str(body.get("out_dir") or (ROOT / "out" / f"update-{version}-{channel}")))
+        url = f"{PUBLIC_BASE}/v1/{channel}/StickLLM-os-{version}.tar"
+
+        # Sign via shared retarget path (SLOT-MANIFEST rewrite).
+        sign_body = {
+            "seed_path": str(seed_path),
+            "version": version,
+            "channel": channel,
+            "min_from": min_from,
+            "notes": notes,
+            "existing_tar": str(existing),
+            "out_dir": str(out_dir),
+        }
+        # Call _sign logic inline to capture response — use a tiny buffer handler pattern.
+        try:
+            seed = seed_path.read_bytes()
+            if len(seed) != 32:
+                raise ValueError("seed must be 32 bytes")
+            info = seed_info(seed_path)
+            pub = ed.public_key(seed)
+            spec = importlib.util.spec_from_file_location(
+                "make_update_bundle", ROOT / "scripts" / "make-update-bundle.py"
+            )
+            mod = importlib.util.module_from_spec(spec)
+            assert spec.loader
+            spec.loader.exec_module(mod)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            doc = mod.build_from_existing_tar(existing, version, url, seed, out_dir, min_from, notes)
+            got = updater.verify_manifest(doc, pub)
+            pub_doc = {
+                "alg": "ed25519",
+                "key_id": info["key_id"],
+                "public_key": base64.b64encode(pub).decode(),
+                "note": "Written by Update Admin after sign (public half only).",
+            }
+            pub_path = out_dir / "signing-pubkey.json"
+            pub_path.write_text(json.dumps(pub_doc, indent=2) + "\n", encoding="utf-8")
+            del seed
+        except Exception as exc:
+            json_response(
+                self,
+                400,
+                {
+                    "ok": False,
+                    "error": f"Could not sign: {exc}"[:300],
+                    "hint": "Check the USB key is inserted and the update file is a real StickLLM OS tar.",
+                },
+            )
+            return
+
+        # Dry-run publish plan (never uploads).
+        pub_spec = importlib.util.spec_from_file_location("publish_update", ROOT / "scripts" / "publish-update.py")
+        pub_mod = importlib.util.module_from_spec(pub_spec)
+        assert pub_spec.loader
+        pub_spec.loader.exec_module(pub_mod)
+        try:
+            plan = pub_mod.plan(
+                out_dir,
+                channel,
+                pubkey_path=pub_path,
+                confirm_stable="PUBLISH-STABLE" if channel == "stable" else "",
+            )
+        except Exception as exc:
+            msg = str(exc)
+            hint = "Fix the problem above and try again."
+            if "already exists" in msg.lower():
+                hint = (
+                    "That version’s file is already on the host and cannot be overwritten. "
+                    "Bump the version number (for example to the next patch) and try again."
+                )
+            json_response(self, 400, {"ok": False, "error": msg[:300], "hint": hint})
+            return
+
+        json_response(
+            self,
+            200,
+            {
+                "ok": True,
+                "phase": "prepare",
+                "key_id": info["key_id"],
+                "fingerprint": info["fingerprint"],
+                "bundle_dir": str(out_dir),
+                "pubkey_file": str(pub_path),
+                "tar_name": f"StickLLM-os-{version}.tar",
+                "payload": {
+                    "version": got["version"],
+                    "os_image_bytes": got["os_image_bytes"],
+                    "os_image_sha256": got["os_image_sha256"],
+                    "notes": got.get("notes") or "",
+                },
+                "plan": {
+                    "channel": plan["channel"],
+                    "key_id": plan["key_id"],
+                    "version": plan["version"],
+                    "tar_key": plan["tar_key"],
+                    "manifest_key": plan["manifest_key"],
+                    "tar_bytes": plan["tar_bytes"],
+                },
+            },
+        )
 
 
 def main() -> int:

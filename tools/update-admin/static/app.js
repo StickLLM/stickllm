@@ -1,229 +1,230 @@
-/* StickLLM Update Admin — localhost UI. Never displays seed bytes. */
+/* StickLLM Update Admin — simple ship UI. Never displays seed bytes. */
+
+const state = {
+  ready: null,
+  pending: null, // prepare result awaiting Yes
+};
 
 async function api(path, opts) {
   const r = await fetch(path, Object.assign({ headers: { "Content-Type": "application/json" } }, opts || {}));
   const text = await r.text();
   let data;
   try { data = JSON.parse(text); } catch (_) { data = { ok: false, error: text || r.statusText }; }
-  if (!r.ok && data && !data.error) data.error = r.statusText;
+  if (!r.ok && data && !data.error) data.error = r.statusText || ("HTTP " + r.status);
   return data;
 }
 
 function el(id) { return document.getElementById(id); }
 
-function show(id, obj, ok) {
+function setBanner(id, text, kind) {
   const node = el(id);
-  if (typeof obj === "string") {
-    node.textContent = obj;
-  } else {
-    node.textContent = JSON.stringify(obj, null, 2);
-  }
+  node.textContent = text;
+  node.classList.remove("ok", "bad", "muted");
+  node.classList.add(kind || "muted");
+}
+
+function setBox(id, text, kind) {
+  const node = el(id);
+  node.textContent = text;
   node.classList.remove("ok", "bad");
-  if (ok === true) node.classList.add("ok");
-  if (ok === false) node.classList.add("bad");
+  if (kind === "ok") node.classList.add("ok");
+  if (kind === "bad") node.classList.add("bad");
 }
 
-function fpShort(fp) {
-  if (!fp) return "";
-  return String(fp).slice(0, 19) + "…";
+function bytesLabel(n) {
+  if (!n || n <= 0) return "";
+  const gb = n / (1024 ** 3);
+  if (gb >= 0.1) return gb.toFixed(2) + " GB";
+  const mb = n / (1024 ** 2);
+  return mb.toFixed(1) + " MB";
 }
 
-async function refreshStatus() {
-  const [status, seed, cfg] = await Promise.all([
-    api("/api/status"),
-    api("/api/seed-status"),
-    api("/api/config"),
-  ]);
-  const lines = [];
-  lines.push("repo: " + (cfg.repo || "?"));
-  if (cfg.default_token_exists) {
-    lines.push("R2 token file: present (value never shown)");
+function channel() {
+  return (el("channel").value || "stable").trim();
+}
+
+function applyReady(data) {
+  state.ready = data;
+  const key = data.key || {};
+  if (key.ok) {
+    setBanner("key-banner", "Key found: " + key.key_id, "ok");
   } else {
-    lines.push("R2 token file: missing — publish needs it; sign still works offline");
+    setBanner("key-banner", key.message || "Insert your USB key", "bad");
   }
-  if (seed && seed.present && seed.ok !== false) {
-    lines.push("remembered key: " + seed.key_id + "  fp=" + fpShort(seed.fingerprint));
-    lines.push("seed path: " + seed.path);
-    el("seed-path").value = seed.path || el("seed-path").value;
-  } else if (seed && seed.path) {
-    lines.push("remembered path (USB missing?): " + (seed.path || cfg.seed_path || ""));
-    lines.push("error: " + (seed.error || seed.message || "unavailable"));
-    if (cfg.seed_path) el("seed-path").value = cfg.seed_path;
+
+  const file = data.file || {};
+  if (file.ok) {
+    setBanner(
+      "file-banner",
+      file.name + "  ·  " + bytesLabel(file.bytes) + (file.slot_version ? "  ·  slot " + file.slot_version : ""),
+      "ok"
+    );
+    if (!el("existing-tar").value) el("existing-tar").value = file.path || "";
   } else {
-    lines.push("remembered key: (none) — " + ((seed && seed.message) || "insert USB and remember path"));
-    if (cfg.seed_path) el("seed-path").value = cfg.seed_path;
+    setBanner("file-banner", file.message || "No OS update file found under out/", "bad");
   }
-  if (status.lab) {
-    if (status.lab.ok) {
-      lines.push("lab channel: v" + status.lab.version + (status.lab.notes ? " — " + status.lab.notes : ""));
-    } else {
-      lines.push("lab channel: " + (status.lab.error || "unreachable"));
-    }
+
+  const pub = (data.published && data.published[channel()]) || {};
+  if (pub.ok && pub.version) {
+    el("published-line").textContent = "Currently published (" + channel() + "): " + pub.version;
+  } else if (pub.http === 404) {
+    el("published-line").textContent = "Currently published (" + channel() + "): none yet";
+  } else {
+    el("published-line").textContent =
+      "Currently published (" + channel() + "): unknown — " + (pub.error || "could not read host");
   }
-  if (status.stable) {
-    if (status.stable.ok) {
-      lines.push("stable channel: v" + status.stable.version + (status.stable.notes ? " — " + status.stable.notes : ""));
-    } else {
-      lines.push("stable channel: " + (status.stable.error || "unreachable"));
-    }
+
+  if (pub.ok && pub.version && !el("min-from").value) {
+    el("min-from").placeholder = pub.version;
   }
-  if (status.stick) {
-    const s = status.stick;
-    if (s.reachable) {
-      lines.push("lab stick: reachable @ " + s.host + (s.version ? " (v" + s.version + ")" : ""));
-      if (s.pubkey) {
-        lines.push("stick trusts key_id=" + s.pubkey.key_id + " fp=" + fpShort(s.pubkey.fingerprint));
-      } else if (s.pubkey_error) {
-        lines.push("stick pubkey: " + s.pubkey_error);
-      } else {
-        lines.push("stick pubkey: (not fetched — use SSH or open stick Files)");
-      }
-    } else {
-      lines.push("lab stick: " + (s.error || "unreachable") + " @ " + (s.host || "?"));
-    }
+  if (data.suggested_version && !el("version").value) {
+    el("version").value = data.suggested_version;
   }
-  show("status", lines.join("\n"));
+  validateVersionLocal();
 }
 
-async function scanDrives() {
-  const data = await api("/api/drives");
-  const box = el("drives");
-  box.innerHTML = "";
+function validateVersionLocal() {
+  const hint = el("version-hint");
+  const v = el("version").value.trim();
+  const pub = (state.ready && state.ready.published && state.ready.published[channel()]) || {};
+  if (!v) {
+    hint.textContent = "Enter the new version, for example 0.8.19.";
+    return false;
+  }
+  if (!/^\d+\.\d+\.\d+$/.test(v)) {
+    hint.textContent = "Version must look like 0.8.19 (three numbers).";
+    return false;
+  }
+  if (pub.ok && pub.version) {
+    const a = pub.version.split(".").map(Number);
+    const b = v.split(".").map(Number);
+    let higher = false;
+    for (let i = 0; i < 3; i++) {
+      if (b[i] > a[i]) { higher = true; break; }
+      if (b[i] < a[i]) break;
+    }
+    if (!higher) {
+      hint.textContent =
+        "That is not higher than what is already published (" + pub.version + "). Pick a bigger number.";
+      return false;
+    }
+  }
+  hint.textContent = "";
+  return true;
+}
+
+async function refreshReady() {
+  setBanner("key-banner", "Looking for your USB key…", "muted");
+  setBanner("file-banner", "Looking for an OS update file…", "muted");
+  const data = await api("/api/ready");
   if (!data.ok) {
-    box.textContent = data.error || "scan failed";
+    setBanner("key-banner", data.error || "Could not load status", "bad");
     return;
   }
-  if (!data.drives || !data.drives.length) {
-    box.innerHTML = "<p class='muted'>No removable drives found.</p>";
-    return;
-  }
-  let any = false;
-  for (const d of data.drives) {
-    const seeds = d.seed_files || [];
-    const div = document.createElement("div");
-    div.className = "drive";
-    const title = document.createElement("div");
-    title.textContent = (d.root || "?") + (seeds.length ? "" : "  (no seed file found)");
-    div.appendChild(title);
-    for (const path of seeds) {
-      any = true;
-      const meta = (d.seed_meta && d.seed_meta[path]) || {};
-      const row = document.createElement("div");
-      row.textContent = path + (meta.key_id ? "  →  " + meta.key_id + "  fp=" + fpShort(meta.fingerprint) : "");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = "Use this key";
-      btn.onclick = () => {
-        el("seed-path").value = path;
-        rememberSeed();
-      };
-      row.appendChild(document.createElement("br"));
-      row.appendChild(btn);
-      div.appendChild(row);
+  applyReady(data);
+}
+
+async function shipPrepare() {
+  setBox("ship-result", "Checking, rewriting SLOT-MANIFEST if needed, signing, and dry-running…");
+  el("btn-ship").disabled = true;
+  try {
+    if (!validateVersionLocal()) {
+      setBox("ship-result", el("version-hint").textContent, "bad");
+      return;
     }
-    box.appendChild(div);
-  }
-  if (!any) {
-    const p = document.createElement("p");
-    p.className = "muted";
-    p.textContent = "No update-signing-seed.bin / seed.bin (32 bytes) on removable drives. Paste the path below.";
-    box.appendChild(p);
+    const body = {
+      phase: "prepare",
+      version: el("version").value.trim(),
+      channel: channel(),
+      notes: el("notes").value.trim(),
+      existing_tar: el("existing-tar").value.trim() || null,
+      min_from: el("min-from").value.trim() || null,
+      out_dir: el("out-dir").value.trim() || null,
+    };
+    const data = await api("/api/ship", { method: "POST", body: JSON.stringify(body) });
+    if (!data.ok) {
+      setBox("ship-result", plainError(data), "bad");
+      return;
+    }
+    state.pending = data;
+    const gb = bytesLabel(data.plan.tar_bytes);
+    const ch = data.plan.channel;
+    const warn =
+      ch === "stable"
+        ? "This goes to STABLE — the channel every shipped stick checks.\n"
+        : "This goes to LAB only (test channel).\n";
+    el("confirm-text").textContent =
+      warn +
+      "Publishing version " + data.plan.version + " to " + ch + ", " + gb + ".\n" +
+      "Key: " + data.key_id + "\n" +
+      "File: " + data.tar_name + "\n\n" +
+      "Continue?";
+    el("confirm-dialog").showModal();
+  } finally {
+    el("btn-ship").disabled = false;
   }
 }
 
-async function rememberSeed() {
-  const path = el("seed-path").value.trim();
-  const data = await api("/api/remember-seed-path", { method: "POST", body: JSON.stringify({ path }) });
-  if (data.ok) {
-    show("seed-info", {
-      key_id: data.key_id,
-      fingerprint: data.fingerprint,
-      path: data.path,
-      note: "Seed bytes are never returned to the browser.",
-    }, true);
+function plainError(data) {
+  const e = (data && (data.error || data.message)) || "Something went wrong.";
+  const tip = data && data.hint ? "\n\nWhat to do: " + data.hint : "";
+  return e + tip;
+}
+
+async function shipCommit() {
+  if (!state.pending || !state.pending.bundle_dir) {
+    setBox("ship-result", "Nothing ready to publish. Click Sign and publish again.", "bad");
+    return;
+  }
+  setBox("ship-result", "Uploading (large files can take several minutes; retries are on)…");
+  el("btn-ship").disabled = true;
+  try {
+    const data = await api("/api/ship", {
+      method: "POST",
+      body: JSON.stringify({
+        phase: "commit",
+        bundle_dir: state.pending.bundle_dir,
+        pubkey_file: state.pending.pubkey_file,
+        channel: state.pending.plan.channel,
+        confirm_stable: "PUBLISH-STABLE",
+      }),
+    });
+    if (!data.ok) {
+      setBox("ship-result", plainError(data), "bad");
+      return;
+    }
+    state.pending = null;
+    setBox(
+      "ship-result",
+      "Published and verified\n" +
+        "Channel: " + data.plan.channel + "\n" +
+        "Version: " + data.plan.version + "\n" +
+        (data.verify && data.verify.version ? "Host now shows: " + data.verify.version : ""),
+      "ok"
+    );
+    refreshReady();
+  } finally {
+    el("btn-ship").disabled = false;
+  }
+}
+
+el("btn-retry-key").onclick = refreshReady;
+el("btn-ship").onclick = shipPrepare;
+el("version").addEventListener("input", validateVersionLocal);
+el("channel").addEventListener("change", () => {
+  if (state.ready) applyReady(state.ready);
+  else refreshReady();
+});
+
+el("confirm-form").addEventListener("submit", (ev) => {
+  const val = ev.submitter && ev.submitter.value;
+  if (val === "yes") {
+    // dialog closes via method=dialog; then commit
+    setTimeout(shipCommit, 0);
   } else {
-    show("seed-info", data, false);
+    state.pending = null;
+    setBox("ship-result", "Cancelled. Nothing was uploaded.", "muted");
   }
-  refreshStatus();
-}
+});
 
-async function seedStatus() {
-  const data = await api("/api/seed-status");
-  show("seed-info", data, !!(data.ok && data.present));
-}
-
-async function doSign() {
-  const body = {
-    version: el("version").value.trim(),
-    min_from: el("min-from").value.trim(),
-    notes: el("notes").value.trim(),
-    channel: el("sign-channel").value,
-    existing_tar: el("existing-tar").value.trim() || null,
-    slot_dir: el("slot-dir").value.trim() || null,
-    out_dir: el("out-dir").value.trim() || null,
-    seed_path: el("seed-path").value.trim() || null,
-  };
-  show("sign-result", "Signing… (offline OK; seed read from USB only)");
-  el("btn-sign").disabled = true;
-  try {
-    const data = await api("/api/sign", { method: "POST", body: JSON.stringify(body) });
-    show("sign-result", data, !!(data.ok && data.verify === "PASS"));
-    if (data.ok && data.bundle_dir) {
-      el("bundle-dir").value = data.bundle_dir;
-      if (data.pubkey_file) el("pubkey-file").value = data.pubkey_file;
-    }
-  } finally {
-    el("btn-sign").disabled = false;
-  }
-}
-
-async function doPublish(dry) {
-  const body = {
-    bundle_dir: el("bundle-dir").value.trim(),
-    pubkey_file: el("pubkey-file").value.trim() || null,
-    channel: el("pub-channel").value,
-    confirm_stable: el("confirm-stable").value.trim(),
-    dry_run: !!dry,
-  };
-  show("pub-result", dry ? "Planning…" : "Publishing…");
-  const btn = dry ? el("btn-dry") : el("btn-publish");
-  btn.disabled = true;
-  try {
-    const data = await api("/api/publish", { method: "POST", body: JSON.stringify(body) });
-    show("pub-result", data, !!data.ok);
-    if (data.ok && !dry) refreshStatus();
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function fillDefaults() {
-  const cfg = await api("/api/config");
-  const d = (cfg && cfg.defaults) || {};
-  if (d.existing_tar) el("existing-tar").value = d.existing_tar;
-  if (d.out_dir) el("out-dir").value = d.out_dir;
-  if (d.version) el("version").value = d.version;
-  if (d.min_from) el("min-from").value = d.min_from;
-  if (d.notes) el("notes").value = d.notes;
-  el("sign-channel").value = "lab";
-  el("slot-dir").value = "";
-  const hint = el("path-hint");
-  if (hint && d.note) hint.textContent = d.note + (d.existing_tar ? " Default tar: " + d.existing_tar : "");
-  if (!d.existing_tar && d.fixture_tar) {
-    el("existing-tar").value = d.fixture_tar;
-    el("version").value = "0.0.0";
-    show("sign-result", "No lab 0.8.17 tar; filled tiny fixture tar for UI smoke only.", false);
-  }
-}
-
-el("btn-refresh-status").onclick = refreshStatus;
-el("btn-scan").onclick = scanDrives;
-el("btn-remember").onclick = rememberSeed;
-el("btn-seed-status").onclick = seedStatus;
-el("btn-sign").onclick = doSign;
-el("btn-dry").onclick = () => doPublish(true);
-el("btn-publish").onclick = () => doPublish(false);
-el("btn-fill-defaults").onclick = fillDefaults;
-
-refreshStatus();
-fillDefaults();
+refreshReady();

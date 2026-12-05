@@ -68,13 +68,23 @@ def cmd_create(a: argparse.Namespace) -> int:
     seed = seed_path.read_bytes()
     if len(seed) != 32:
         _die("seed file must be exactly 32 raw bytes")
-    slot = Path(a.slot_dir)
-    for rel in updater.SLOT_FILES:
-        if not (slot / rel).is_file():
-            _die(f"missing {slot / rel}")
     url = a.url or f"{PUBLIC_BASE}/v1/{a.channel}/StickLLM-os-{a.version}.tar"
     out = Path(a.out_dir or (ROOT / "out" / f"update-{a.version}-{a.channel}"))
-    doc = bundle_mod.build(slot, a.version, url, seed, out, a.min_from, a.notes or "")
+    existing = Path(a.existing_tar) if a.existing_tar else None
+    if existing is not None:
+        if not existing.is_file():
+            _die(f"existing tar not found: {existing}")
+        doc = bundle_mod.build_from_existing_tar(
+            existing, a.version, url, seed, out, a.min_from, a.notes or ""
+        )
+    else:
+        slot = Path(a.slot_dir)
+        if not slot.is_dir():
+            _die("--slot-dir or --existing-tar is required")
+        for rel in updater.SLOT_FILES:
+            if not (slot / rel).is_file():
+                _die(f"missing {slot / rel}")
+        doc = bundle_mod.build(slot, a.version, url, seed, out, a.min_from, a.notes or "")
     if a.pubkey_file:
         pub_src = Path(a.pubkey_file)
         if not pub_src.is_file():
@@ -157,7 +167,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("create", help="build + sign StickLLM-os-<ver>.tar and manifest.json")
-    c.add_argument("--slot-dir", required=True)
+    c.add_argument("--slot-dir", default="", help="slot directory with live/* (or use --existing-tar)")
+    c.add_argument(
+        "--existing-tar",
+        default="",
+        help="retarget an existing StickLLM-os-*.tar (rewrites SLOT-MANIFEST to --version)",
+    )
     c.add_argument("--version", required=True)
     c.add_argument("--channel", default="lab", choices=("lab", "stable"))
     c.add_argument("--seed-file", required=True, help="32-byte Ed25519 seed (never print)")

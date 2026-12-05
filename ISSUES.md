@@ -12,6 +12,28 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-222 — Update Admin one-page ship UI (UA1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Maintainer Update Admin (localhost) |
+| **Status** | Open — In tree → bake v0.8.17 (Desktop launcher points at worktree) |
+| **Found by** | Nink: panel too many lab/path fields; wants key → file → version → Sign and publish. |
+| **Fix (in tree)** | Default view: auto USB key detect, auto newest `StickLLM-os-*.tar`, version gate vs currently published, one **Sign and publish** (prepare dry-run + Yes/Cancel, then upload with R2 retries). Channel defaults to **stable**; lab only under Advanced. Stable confirm is a single **Yes** (backend still sends `PUBLISH-STABLE`). Short id **UA1**. |
+| **Lab stick note** | Stick `update-url` → lab is unchanged. To test on lab stick without removing the override: Advanced → channel **lab**. Do not clear the stick override without Nink’s OK. |
+
+### ISS-221 — Existing-tar version bump must rewrite SLOT-MANIFEST (SM1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Updates (A/B) + Update Admin |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Prod-signed lab `0.8.18` Check passed on stick; Install failed: `slot manifest is for a different version` (outer 0.8.18, tar SLOT-MANIFEST still 0.8.17). |
+| **Fix (in tree)** | `make-update-bundle.retarget_existing_tar` / `build_from_existing_tar`; Update Admin + `ship-update.py --existing-tar` rewrite SLOT-MANIFEST and re-tar. Short id **SM1**. |
+| **Publish note** | Bad `v1/lab/StickLLM-os-0.8.18.tar` cannot be overwritten — prefer publish **0.8.19** (no unpublish) or CLI `--unpublish-lab 0.8.18` then republish. Agent does not R2-write. |
+
 ### ISS-220 — Lab update host e2e + ship-update runbook (UPH1 / Path L)
 
 | | |

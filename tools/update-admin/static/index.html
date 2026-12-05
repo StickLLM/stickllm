@@ -9,90 +9,70 @@
 <body>
   <header>
     <h1>StickLLM Update Admin</h1>
-    <p class="sub">Localhost only · seed stays on the USB · never shown</p>
+    <p class="sub">One page · USB key stays on the stick · localhost only</p>
   </header>
 
-  <section class="panel" id="status-panel">
-    <h2>Host status</h2>
-    <div id="status" class="muted">Loading…</div>
-    <button type="button" id="btn-refresh-status">Refresh</button>
+  <section class="panel" id="key-panel">
+    <h2>1. Key</h2>
+    <div id="key-banner" class="banner muted">Looking for your USB key…</div>
+    <button type="button" id="btn-retry-key">Retry</button>
   </section>
 
-  <section class="panel">
-    <h2>1. USB signing key</h2>
-    <p class="hint">Insert the prod (or lab) key USB. Pick <code>update-signing-seed.bin</code> once; only the path is remembered.</p>
-    <div class="row">
-      <button type="button" id="btn-scan">Scan USB drives</button>
-      <button type="button" id="btn-seed-status">Check remembered key</button>
-    </div>
-    <div id="drives"></div>
-    <label class="block">Seed file path
-      <input type="text" id="seed-path" placeholder="E:\stickllm-update-key-prod-2026-12\update-signing-seed.bin" spellcheck="false" />
-    </label>
-    <button type="button" id="btn-remember">Remember this path</button>
-    <div id="seed-info" class="box"></div>
+  <section class="panel" id="file-panel">
+    <h2>2. Update file</h2>
+    <div id="file-banner" class="banner muted">Looking for an OS update file…</div>
   </section>
 
-  <section class="panel">
-    <h2>2. Bundle + sign (offline OK)</h2>
-    <label class="block">Version
-      <input type="text" id="version" value="0.8.17" />
+  <section class="panel" id="ver-panel">
+    <h2>3. Version</h2>
+    <p id="published-line" class="hint">Currently published: …</p>
+    <label class="block">New version
+      <input type="text" id="version" placeholder="0.8.19" autocomplete="off" spellcheck="false" />
     </label>
-    <label class="block">Min version to update from
-      <input type="text" id="min-from" value="0.8.16" />
+    <div id="version-hint" class="hint"></div>
+  </section>
+
+  <section class="panel" id="go-panel">
+    <button type="button" id="btn-ship" class="primary big">Sign and publish</button>
+    <div id="ship-result" class="box"></div>
+  </section>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog" id="confirm-form">
+      <h2>Confirm publish</h2>
+      <p id="confirm-text" class="confirm-body"></p>
+      <div class="row">
+        <button type="submit" value="cancel">Cancel</button>
+        <button type="submit" value="yes" class="primary" id="btn-confirm-yes">Yes, publish</button>
+      </div>
+    </form>
+  </dialog>
+
+  <details class="panel advanced" id="advanced">
+    <summary>Advanced (lab / paths)</summary>
+    <p class="hint">Default channel is <strong>stable</strong> (what shipped sticks check). Use <strong>lab</strong> only for stick tests while the lab stick still has an <code>update-url</code> override. Do not change the stick without asking.</p>
+    <label class="block">Channel
+      <select id="channel">
+        <option value="stable" selected>stable (shipping)</option>
+        <option value="lab">lab (test only)</option>
+      </select>
     </label>
-    <label class="block">Notes
+    <label class="block">Notes (optional)
       <input type="text" id="notes" value="" />
     </label>
-    <label class="block">Channel for URL inside manifest
-      <select id="sign-channel">
-        <option value="lab">lab</option>
-        <option value="stable">stable</option>
-      </select>
+    <label class="block">Override update file path
+      <input type="text" id="existing-tar" spellcheck="false" placeholder="(auto)" />
     </label>
-    <p class="hint" id="path-hint">Prefer <strong>Existing tar</strong> (the <code>.tar</code> file). Slot/squashfs only if you have a full slot tree.</p>
-    <label class="block">Existing tar (optional — skip slot build)
-      <input type="text" id="existing-tar" placeholder="C:\…\StickLLM-os-0.8.17.tar" spellcheck="false" />
-    </label>
-    <div class="row">
-      <button type="button" id="btn-fill-defaults">Fill lab 0.8.17 default paths</button>
-    </div>
-    <label class="block">Or slot directory (live/vmlinuz + initrd + squashfs)
-      <input type="text" id="slot-dir" placeholder="(none on this PC — use Existing tar)" spellcheck="false" />
+    <label class="block">Min version sticks may update from
+      <input type="text" id="min-from" value="" placeholder="(auto = currently published)" />
     </label>
     <label class="block">Output folder
-      <input type="text" id="out-dir" placeholder="(default out/update-&lt;ver&gt;-&lt;channel&gt;)" spellcheck="false" />
+      <input type="text" id="out-dir" spellcheck="false" placeholder="(auto)" />
     </label>
-    <button type="button" id="btn-sign" class="primary">Sign with USB seed</button>
-    <div id="sign-result" class="box"></div>
-  </section>
-
-  <section class="panel">
-    <h2>3. Publish to R2</h2>
-    <label class="block">Bundle folder (from sign step)
-      <input type="text" id="bundle-dir" spellcheck="false" />
-    </label>
-    <label class="block">Pubkey JSON (from sign step)
-      <input type="text" id="pubkey-file" spellcheck="false" />
-    </label>
-    <label class="block">Channel
-      <select id="pub-channel">
-        <option value="lab">lab</option>
-        <option value="stable">stable</option>
-      </select>
-    </label>
-    <label class="block">Confirm stable (type PUBLISH-STABLE)
-      <input type="text" id="confirm-stable" autocomplete="off" spellcheck="false" />
-    </label>
-    <div class="row">
-      <button type="button" id="btn-dry">Dry-run plan</button>
-      <button type="button" id="btn-publish" class="primary">Publish</button>
-    </div>
-    <div id="pub-result" class="box"></div>
-  </section>
+  </details>
 
   <footer>
-    <p>Repo scripts: <code>docs/UPDATE-SHIP.md</code> · <code>scripts/ship-update.py</code></p>
+    <p>Never overwrites a published file. Seed bytes never leave the USB.</p>
   </footer>
   <script src="/app.js"></script>
 </body>

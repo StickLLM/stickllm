@@ -21,7 +21,9 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | **PH1** | BIP39-style vault recovery phrases (~≥100 bits) + SSH word-phrase proposal/impl (ISS-217) | In tree + lab stick → bake v0.8.17 | BIP39 12-word vault; 10-word SSH phrase (~110 bits); OCR fallback. |
 | **UPK1** | Bake production update public key + About Updates idle says “Current Version” when no server / already latest (ISS-218) | In tree + lab stick → bake v0.8.17 | Overlay carries `prod-2026-12`; updater idle/current → “Current Version”. |
 | **CG1** | Refresh stale catalog pins + release-gate check (ISS-219) | In tree → bake v0.8.17 | HF LFS audit 13/13 OK; `scripts/check-catalog-pins.py` added; release-gate green on prod key. |
-| **UPH1L** | Lab update host e2e + ship-update runbook (ISS-220) | In tree + lab stick → bake v0.8.17 | `v1/lab/` signed 0.8.17; stick committed slot B; `scripts/ship-update.py` + `docs/UPDATE-SHIP.md`; stable still needs Nink prod sign. |
+| **UPH1L** | Lab update host e2e + ship-update runbook (ISS-220) | In tree + lab stick → bake v0.8.17 | `v1/lab/` exercised; stick committed slot B; `scripts/ship-update.py` + `docs/UPDATE-SHIP.md`; stable still needs Nink prod sign. |
+| **SM1** | Existing-tar version bump rewrites SLOT-MANIFEST (ISS-221) | In tree → bake v0.8.17 | Fixes stick “slot manifest is for a different version” on resign bumps. |
+| **UA1** | Update Admin one-page Sign and publish (ISS-222) | In tree → bake v0.8.17 | Stable default; lab under Advanced; R2 part retries included. |
 
 ## Rules
 
