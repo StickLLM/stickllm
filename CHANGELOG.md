@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.16)
 
+- **Lab bake 6 + Disk 3 flash (2026-12-05).** Lab-key `StickLLM-v0.8.16.img` SHA-256 `5aad02bc…9075` (commit `8cb9c69`); full write + SHA-256 read-back match on Lexar Disk 3 (…6940). Disk 2 (128 GB) untouched. Not a public ship (lab key; no R2/tag).
 - **Test-mode SSH passwords are OCR-friendly (ISS-209 / PW1).** Lowercase alphabet without look-alikes; grouped `aaaa-bbbb-cccc-dddd`; READY/F10/kiosk show wide spaces for phone photos; copy keeps exact stored form.
 - **Kiosk no longer sticks on “load failed” when llama actually loaded (ISS-211 / LF1).** Activate transport abort (BrokenPipe) no longer stamps sticky Load failed over a healthy Spark.
 - **Public durable LAN device ID for `#wp1:` discovery (ISS-208 / DI1).** Stick mints `stk_…` once on DATA; public ping/info expose device id + LAN address; offer QR optional `D=` (V=1). Lab Phase1/2 + reboot accepted. iOS HTTPS→HTTP LAN failure tracked as ISS-207.
