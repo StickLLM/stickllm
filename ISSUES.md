@@ -23,11 +23,11 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-04 |
 | **Mode** | Agent Zero Office / Desktop canvas (kiosk) |
-| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Status** | In tree + lab stick → bake v0.8.16 — **Nink confirmed on hardware** 2026-12-04 (America/Toronto): PowerPoint displays in the Office canvas. |
 | **Found by** | Nink on lab stick: Agent Zero opened a page at `127.0.0.1` → “refused to connect”. |
 | **Diagnosis** | A0 virtual-desktop / Xpra listens on **container** `127.0.0.1:14500` and publishes session URLs as same-origin `/desktop/session/<token>/`. The Office iframe resolves that against the **StickLLM host** (`:80`/`:443`), which did not proxy `/desktop/` to A0 `:5099` (only `:5099` itself did) → host 404 / connection failure. Separately, `/agent-zero/desktop/...` ran the A0 embed HTML rewriter on Xpra pages (layout CSS + path prefix), which also broke the canvas. Not Collabora; not a missing docker `-p 14500`. Related to ISS-205 canvas symptoms. |
 | **Fix** | Gateway proxies `/desktop/*` (HTTP + WebSocket) to `127.0.0.1:5099` with no HTML rewrite; `/agent-zero/desktop/*` also skips embed rewrite. Short id **VD1**. |
-| **Lab stick** | Hotfixed gateway 2026-12-04 ~23:10 America/Toronto; `/desktop/session/…` returns Xpra HTML on host `:80`. |
+| **Lab stick** | Hotfixed gateway 2026-12-04 ~23:10 America/Toronto; `/desktop/session/…` returns Xpra HTML on host `:80`. **Confirmed** by Nink (PPTX displays). |
 
 ### ISS-205 — A0 Office/Impress canvas broken icon + looping plugin-reload toast (OF1)
 
@@ -35,11 +35,11 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-04 |
 | **Mode** | Agent Zero Office / Desktop canvas |
-| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Status** | In tree + lab stick → bake v0.8.16 — **Nink confirmed on hardware** 2026-12-04 (America/Toronto): plugin-reload toast no longer loops; PowerPoint displays. |
 | **Found by** | Nink on lab stick `10.0.0.165`: Agent Zero created `Benefits of AI.pptx` under `/a0/usr/workdir/documents/`, opened it in the Office/Impress canvas, panel showed a broken-file icon; toast “Plugins with frontend extensions updated, page reload recommended” with Reload looped. |
 | **Diagnosis** | (1) Agent-created Office docs were `0600`; LibreOffice open could fail / show a dialog, then a post-open **Escape** dismissed the dialog and left an empty frame that looked like a broken file. (2) Plugin watchdog treated `_office`/`_desktop` hooks/state churn as frontend-extension updates and fired a sticky (`display_time=0`) reload toast; Reload re-armed the same toast. Not Collabora; path-with-spaces was fine (argv element). No prior ISS for this toast loop. |
 | **Fix** | Bind-mount hotfix `overlay/usr/local/share/stickllm/a0-office-hotfix/`: `document_store` defaults new workdir docs to `0644`; `desktop_session` chmod-readable before open, uses proper `UserInstallation` URI, **no Escape on first fit**; `helpers/plugins.py` skips empty/`_office`/`_desktop` reload toasts and uses `display_time=8`. `stickllm-agent` mounts the three files over `/a0`. Short id **OF1**. |
-| **Lab stick** | Hotfixed 2026-12-04 ~22:57 America/Toronto; agent restarted; mounts present; PPTX `0644`. |
+| **Lab stick** | Hotfixed 2026-12-04 ~22:57 America/Toronto; agent restarted; mounts present; PPTX `0644`. **Confirmed** by Nink (toast stopped looping; PPTX displays with ISS-206). |
 
 ### ISS-203 — Settings About/System llama.cpp build shows "—" (no version/backend) (LV1)
 
