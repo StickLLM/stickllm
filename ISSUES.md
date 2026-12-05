@@ -26,8 +26,8 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Status** | In tree + lab stick → bake v0.8.16 — StickApp `#wp1:` parse/claim still Nink |
 | **Found by** | Nink: wants phone pair on a fresh stick with **no** StickLink identity, email, or trial (ISS-200 `#sl1:` still needs identity). |
 | **Diagnosis** | StickApp only accepts `#sl1:` / `sl1:` today. Homemade `#lanpair=` is rejected. True zero-identity needs a new fragment scheme plus stick-side mint/claim over LAN HTTP (Chrome LNA; no self-signed HTTPS for StickApp-from-web). |
-| **Fix (in tree + lab)** | Gateway `/api/lan-pair/{ping,status,offer,claim}`; kiosk button **Wi‑Fi pair (no StickLink)** mints `#wp1:C&H&P&S&E&N&V=1` QR; claim returns normal Bearer pair token (`paired_via=lan-pair-wp1`). CORS for stickllm.com + Private Network. Spec: [docs/WIFI-PAIR-WP1.md](docs/WIFI-PAIR-WP1.md). Demo: `scripts/demo-lan-pair-wp1.py`. Short id **WP1**. |
-| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-04 (America/Toronto): ping/CORS, offer on kiosk, claim+chat while WAN blocked (`OFFLINE_LAN_OK`). |
+| **Fix (in tree + lab)** | Gateway `/api/lan-pair/{ping,status,offer,claim}`; kiosk button **Wi‑Fi pair (no StickLink)** mints `#wp1:C&H&P&S&E&N&V=1` QR; claim returns normal Bearer pair token (`paired_via=lan-pair-wp1`). CORS for stickllm.com + Private Network. Kiosk discloses unencrypted Wi‑Fi pair and links to the existing free 30-day trial for encrypted internet. Spec: [docs/WIFI-PAIR-WP1.md](docs/WIFI-PAIR-WP1.md). Demo: `scripts/demo-lan-pair-wp1.py`. Short id **WP1**. |
+| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-04 (America/Toronto): ping/CORS, offer on kiosk, claim+chat while WAN blocked (`OFFLINE_LAN_OK`); encryption notice + trial link on kiosk UI. |
 | **StickApp** | **Read-only here.** Nink implements `#wp1:` parse + LNA/claim in StickApp. |
 
 ### ISS-206 — A0 Office/Desktop canvas `127.0.0.1` refused (container xpra not on host) (VD1)

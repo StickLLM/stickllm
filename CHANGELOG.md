@@ -1,6 +1,6 @@
 ## Unreleased (→ v0.8.16)
 
-- **Zero-identity StickApp Wi‑Fi pair via `#wp1:` (ISS-204 / WP1).** Kiosk **Wi‑Fi pair (no StickLink)** mints a short-lived LAN offer; StickApp claims over HTTP with Chrome LNA (no StickLink identity/email/trial). StickApp parse still Nink. Spec `docs/WIFI-PAIR-WP1.md`.
+- **Zero-identity StickApp Wi‑Fi pair via `#wp1:` (ISS-204 / WP1).** Kiosk **Wi‑Fi pair (no StickLink)** mints a short-lived LAN offer; StickApp claims over HTTP with Chrome LNA (no StickLink identity/email/trial). Kiosk states Wi‑Fi pairing is not encrypted and links to the free 30-day trial for an encrypted internet link. StickApp parse still Nink. Spec `docs/WIFI-PAIR-WP1.md`.
 - **A0 Office/Desktop canvas reaches container Xpra via host `/desktop/` (ISS-206 / VD1).** Gateway proxies `/desktop/*` (HTTP+WebSocket) to A0 `:5099` and skips embed HTML rewrite on virtual-desktop pages so the kiosk iframe no longer hits host `127.0.0.1` refuse/404.
 - **A0 Office PPTX canvas + plugin-reload toast (ISS-205 / OF1).** Workdir Office docs default `0644`; desktop open skips Escape-after-fit; plugin reload toast no longer sticky-loops on `_office`/`_desktop` watchdog noise. Lab stick hotfixed (bind-mounts).
 - **Settings System GPU driver is vendor-aware (ISS-202 / GL1).** AMD hosts no longer show raw `NVIDIA-SMI has failed…` as the driver string; use amdgpu/sysfs (or rocm-smi) and only accept version-shaped NVIDIA output.

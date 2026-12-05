@@ -6,6 +6,8 @@
 
 **Lab demo:** `scripts/demo-lan-pair-wp1.py` (ping / claim-from-URL / optional SSH mint + chat).
 
+**Encryption (Nink 2026-12-04):** Unencrypted Wi‑Fi/LAN pairing is **acceptable** for `#wp1:`. Kiosk copy (and this doc): *Wi‑Fi pairing is not encrypted. For a fully encrypted link over the internet, start your free 30-day trial.* The kiosk link scrolls to the existing StickLink trial email panel.
+
 ---
 
 ## 1. Warning-free HTTPS page → LAN stick (step 1 evidence)
@@ -188,7 +190,7 @@ Offer mint: `403 ui_only` / `kiosk_only`, `429 rate_limited`.
 5. Persist bearer; open chat UI against `http://H:P` (or stick HTTPS only if you accept cert UX — **not recommended**).
 6. If claim fails with `already_used` / `expired`, prompt to rescan.
 
-Kiosk UI already has **Wi‑Fi pair (no StickLink)** → `POST /api/lan-pair/offer` and draws the `#wp1:` QR.
+Kiosk UI already has **Wi‑Fi pair (no StickLink)** → `POST /api/lan-pair/offer` and draws the `#wp1:` QR, plus the short notice that Wi‑Fi pairing is not encrypted and a link to **start your free 30-day trial** (existing StickLink email OTP panel).
 
 ---
 
@@ -199,7 +201,7 @@ Kiosk UI already has **Wi‑Fi pair (no StickLink)** → `POST /api/lan-pair/off
 | **Brute-force `C`** | ~128-bit urlsafe code; rate limit 8 fails / 300 s + lockout; need matching `N`. |
 | **Replay** | Offer `used=true` after first success → `409 already_used`. |
 | **QR shoulder-surfing** | 5-minute TTL; one-time; attacker still needs same LAN + race before owner claims. |
-| **LAN attacker (MITM HTTP)** | v1 trades TLS for no-cert UX on LAN. Attacker on LAN can MITM HTTP. Acceptable for local USB stick trust model similar to existing `:80` pair; do not send cloud secrets on this channel. Future: optional `S=https` + pin. |
+| **LAN attacker (MITM HTTP)** | v1 trades TLS for no-cert UX on LAN. Attacker on LAN can MITM HTTP. **Accepted (Nink):** unencrypted Wi‑Fi pair is OK; kiosk discloses it and points to the free 30-day trial for a fully encrypted internet link. Do not send cloud secrets on this channel. |
 | **Evil QR / phishing** | Fragment never hits stickllm.com; StickApp must not reflect `H` to non-RFC1918/link-local without warning. |
 | **CSRF from other sites** | Origin allowlist on claim; no wildcard `*`. |
 | **StickLink confusion** | Different scheme `wp1` vs `sl1`; no identity required. |

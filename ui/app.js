@@ -7468,7 +7468,10 @@ function paintWifiPairWp1Qr(joinUrl, note) {
   if (!joinUrl) {
     host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No Wi‑Fi pair QR yet</span><span>Tap Wi‑Fi pair (no StickLink)</span></div>';
     host.style.padding = "";
-    if (hint) hint.textContent = note || "Short-lived #wp1: QR — no StickLink identity, email, or trial.";
+    if (hint) {
+      hint.textContent = note
+        || "Short-lived #wp1: QR — no StickLink identity, email, or trial. Wi‑Fi pairing is not encrypted.";
+    }
     if (urlEl) { urlEl.hidden = true; urlEl.textContent = ""; }
     return;
   }
@@ -7507,11 +7510,33 @@ function paintWifiPairWp1Qr(joinUrl, note) {
   }
   if (hint) {
     hint.textContent = note
-      || "Scan with StickApp on the same Wi‑Fi. Uses #wp1: (no StickLink). StickApp must implement this scheme.";
+      || "Scan with StickApp on the same Wi‑Fi. Uses #wp1: (no StickLink). Wi‑Fi pairing is not encrypted.";
   }
   if (urlEl) {
     urlEl.hidden = false;
     urlEl.textContent = joinUrl;
+  }
+}
+/** Scroll to the existing StickLink free-trial panel (email OTP). */
+function focusFreeTrialSignup() {
+  const card = document.querySelector(".sticklinkPairCard") || $("#pairQrBlock");
+  const panel = $("#pairTrialPanel");
+  const email = $("#pairTrialEmail");
+  const start = $("#pairTrialStart");
+  if (card && typeof card.scrollIntoView === "function") {
+    card.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  if (panel && panel.hidden) {
+    // Panel is shown by enroll/trial state; if already enrolled, StickLink QR is the encrypted path.
+    toast("Use StickLink below for an encrypted internet link (free 30-day trial or enrollment).");
+  } else if (panel) {
+    trialSetHidden("pairTrialPanel", false);
+    if (!trialUi.stage || trialUi.stage === "email") showSticklinkTrialStage("email");
+  }
+  if (email && !email.closest("[hidden]")) {
+    try { email.focus(); } catch (_) {}
+  } else if (start && !start.closest("[hidden]")) {
+    try { start.focus(); } catch (_) {}
   }
 }
 async function issueWifiPairNoIdentityQr() {
@@ -7538,7 +7563,7 @@ async function issueWifiPairNoIdentityQr() {
     }
     paintWifiPairWp1Qr(
       j.url,
-      "Scan with StickApp on the same Wi‑Fi. No StickLink / email / trial. Expires in " +
+      "Scan with StickApp on the same Wi‑Fi. No StickLink / email / trial. Wi‑Fi pairing is not encrypted. Expires in " +
         (j.ttl_s || 300) + "s (one-time)."
     );
     pushSystemMsg("Zero-identity Wi‑Fi pair QR ready (#wp1:) — scan in StickApp on the same network.");
@@ -8936,6 +8961,9 @@ if ($("#lanPairQrBtn")) {
 }
 if ($("#lanPairWp1Btn")) {
   $("#lanPairWp1Btn").onclick = () => { issueWifiPairNoIdentityQr().catch((e) => showError(e)); };
+}
+if ($("#lanPairWp1TrialLink")) {
+  $("#lanPairWp1TrialLink").onclick = () => { focusFreeTrialSignup(); };
 }
 ensureSticklinkQrPoll();
 refreshSticklinkQr(false).catch(() => {});
