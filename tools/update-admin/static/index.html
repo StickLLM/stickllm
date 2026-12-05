@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StickLLM Update Admin</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <h1>StickLLM Update Admin</h1>
+    <p class="sub">Localhost only · seed stays on the USB · never shown</p>
+  </header>
+
+  <section class="panel" id="status-panel">
+    <h2>Host status</h2>
+    <div id="status" class="muted">Loading…</div>
+    <button type="button" id="btn-refresh-status">Refresh</button>
+  </section>
+
+  <section class="panel">
+    <h2>1. USB signing key</h2>
+    <p class="hint">Insert the prod (or lab) key USB. Pick <code>update-signing-seed.bin</code> once; only the path is remembered.</p>
+    <div class="row">
+      <button type="button" id="btn-scan">Scan USB drives</button>
+      <button type="button" id="btn-seed-status">Check remembered key</button>
+    </div>
+    <div id="drives"></div>
+    <label class="block">Seed file path
+      <input type="text" id="seed-path" placeholder="E:\stickllm-update-key-prod-2026-12\update-signing-seed.bin" spellcheck="false" />
+    </label>
+    <button type="button" id="btn-remember">Remember this path</button>
+    <div id="seed-info" class="box"></div>
+  </section>
+
+  <section class="panel">
+    <h2>2. Bundle + sign (offline OK)</h2>
+    <label class="block">Version
+      <input type="text" id="version" value="0.8.17" />
+    </label>
+    <label class="block">Min version to update from
+      <input type="text" id="min-from" value="0.8.16" />
+    </label>
+    <label class="block">Notes
+      <input type="text" id="notes" value="" />
+    </label>
+    <label class="block">Channel for URL inside manifest
+      <select id="sign-channel">
+        <option value="lab">lab</option>
+        <option value="stable">stable</option>
+      </select>
+    </label>
+    <label class="block">Existing tar (optional — skip slot build)
+      <input type="text" id="existing-tar" placeholder="C:\…\StickLLM-os-0.8.17.tar" spellcheck="false" />
+    </label>
+    <label class="block">Or slot directory (live/vmlinuz + initrd + squashfs)
+      <input type="text" id="slot-dir" placeholder="C:\…\slot" spellcheck="false" />
+    </label>
+    <label class="block">Output folder
+      <input type="text" id="out-dir" placeholder="(default out/update-&lt;ver&gt;-&lt;channel&gt;)" spellcheck="false" />
+    </label>
+    <button type="button" id="btn-sign" class="primary">Sign with USB seed</button>
+    <div id="sign-result" class="box"></div>
+  </section>
+
+  <section class="panel">
+    <h2>3. Publish to R2</h2>
+    <label class="block">Bundle folder (from sign step)
+      <input type="text" id="bundle-dir" spellcheck="false" />
+    </label>
+    <label class="block">Pubkey JSON (from sign step)
+      <input type="text" id="pubkey-file" spellcheck="false" />
+    </label>
+    <label class="block">Channel
+      <select id="pub-channel">
+        <option value="lab">lab</option>
+        <option value="stable">stable</option>
+      </select>
+    </label>
+    <label class="block">Confirm stable (type PUBLISH-STABLE)
+      <input type="text" id="confirm-stable" autocomplete="off" spellcheck="false" />
+    </label>
+    <div class="row">
+      <button type="button" id="btn-dry">Dry-run plan</button>
+      <button type="button" id="btn-publish" class="primary">Publish</button>
+    </div>
+    <div id="pub-result" class="box"></div>
+  </section>
+
+  <footer>
+    <p>Repo scripts: <code>docs/UPDATE-SHIP.md</code> · <code>scripts/ship-update.py</code></p>
+  </footer>
+  <script src="/app.js"></script>
+</body>
+</html>
