@@ -55,5 +55,15 @@ def test_bootstatus_prints_password_not_empty_label():
 def test_show_secrets_and_ui_format_groups():
     show = SHOW.read_text(encoding="utf-8")
     assert "ssh_password_display" in show
+    # Display must not insert spaces around dashes (photo / agent readability).
+    assert 'raw//-/  -  ' not in show
+    assert "${raw//-/  -  }" not in STATUS.read_text(encoding="utf-8")
     ui = UI.read_text(encoding="utf-8")
     assert "formatSshPasswordDisplay" in ui
+    assert 'parts.join("  -  ")' not in ui
+    assert 'parts.join("  -  ")' not in (ROOT / "overlay/opt/stickllm/ui/app.js").read_text(
+        encoding="utf-8"
+    )
+    css = (ROOT / "overlay/opt/stickllm/ui/style.css").read_text(encoding="utf-8")
+    assert "#sshPassShow" in css
+    assert "font-size:22px" in css

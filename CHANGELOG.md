@@ -1,7 +1,9 @@
 ## Unreleased (→ v0.8.17)
 
-- **No hardcoded/default passwords in shipped artefacts (ISS-225 / CRED1).** Nink rule: per-boot Test/Terminal passwords OK; release must refuse ISO/tar/squashfs with hardcoded or default creds / unlocked shadow hashes / empty-password sshd. Gate agreed (not built yet). Scan of 0.8.19 tar + v0.8.15 ISO: interactive users locked; SSH generator gated by `stickllm.ssh`.
-- **Update image version stamp + trial model/health (ISS-226 / VER1 / TRIAL1).** Retargeted 0.8.19 left `stickllm.json` at 0.8.16; trial commit waited on model load. Agreed for next bake (no build yet).
+- **No hardcoded/default passwords in shipped artefacts (ISS-225 / CRED1).** `scripts/check-release-creds.py` runs in `build.sh` (pre-bake overlay/GRUB + post-bake ISO). Per-boot Test/Terminal passwords OK; shipping menu 1 must not enable SSH.
+- **Update image version stamp + trial model/health (ISS-226 / VER1 / TRIAL1).** Bake stamps `stickllm.json` **0.8.17**; trial `os_commit` kicks default Spark load so `/health` can reach 200.
+- **v0.8.17 bake (Nink-approved):** UPK1 prod key, SU1 Settings check (`2e9eb03`), STI-46 polish (WC1/VP1/CG1), PH1 BIP39 already in tree.
+- **SSH test-password display (ISS-209 / PW1):** show exact `word1-…-word10` (lowercase BIP39, dashes, no spaces around them) at large kiosk font; READY/F10 match. Entropy unchanged (~110 bits); per-boot Test/Terminal only.
 - **Settings → System Online check for updates works (ISS-224 / SU1).** Removed permanent Coming-soon stub on `#checkUpd`; same check path as About Updates (`2e9eb03`). Unrelated to lab `update-url` or an in-progress install.
 - **Update Admin refuses stacked stale servers (ISS-223 / UA2).** Bat kills prior `:8765` listeners; server disables port reuse; UI explains a 404 as “old Update Admin still running.” Fixes Nink’s plain Python `http.server` 404 after the one-page UI landed.
 - **Update Admin one-page ship UI (ISS-222 / UA1).** Default: auto-find USB key + newest OS tar, version must be higher than published, one **Sign and publish** with Yes/Cancel (stable). Lab channel hidden under Advanced. R2 multipart part retries (ConnectionReset/timeouts, 5 tries, 600s) in `scripts/lib/r2_s3.py`.

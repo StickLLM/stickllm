@@ -553,14 +553,41 @@ def real_probe(name: str) -> bool:
     return False
 
 
+def ensure_trial_default_model() -> None:
+    """ISS-226 / TRIAL1: best-effort load baked default so /health can reach 200 on trial boots.
+
+    /health stays 503 until a model is Running. Commit used to wait forever on a cold trial.
+    Never raises; never logs secrets.
+    """
+    try:
+        body = json.dumps(
+            {"action": "model_activate", "params": {"id": "spark-x26-4b-q8"}}
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1/api/control",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-StickLLM-Client": "ui",
+                "User-Agent": "StickLLM-os-commit/1",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=45):
+            pass
+    except Exception:
+        return
+
+
 def os_commit(
     run: Runner = real_runner,
     cmdline: str | None = None,
     probe: Callable[[str], bool] = real_probe,
     esp_mount: Path | None = None,
     status_path: Path | None = None,
-    wait_s: float = 240.0,
+    wait_s: float = 480.0,
     sleep: Callable[[float], None] = time.sleep,
+    ensure_model: Callable[[], None] | None = ensure_trial_default_model,
 ) -> dict:
     """Run at every boot of the A/B image: commit a healthy trial, report a rolled-back one."""
     cl = cmdline if cmdline is not None else (CMDLINE_PATH.read_text(encoding="utf-8") if CMDLINE_PATH.exists() else "")
@@ -580,6 +607,7 @@ def os_commit(
         env = layout.read_env_file(env_path)
         if env.get("trial_slot") == booted:
             deadline = time.monotonic() + wait_s
+            kicked = False
             while True:
                 ok, bad = health_ok(probe)
                 if ok:
@@ -591,6 +619,9 @@ def os_commit(
                     commit_slot(env_path, booted)
                     return write_status({"state": "idle", "committed": booted, "installed": installed_version(),
                                          "message": "Update installed and confirmed."}, status_path)
+                if not kicked and ensure_model is not None:
+                    ensure_model()
+                    kicked = True
                 if time.monotonic() >= deadline:
                     return write_status({"state": "trial", "slot": booted, "unhealthy": bad,
                                          "message": "The new version has not passed its health check yet."}, status_path)

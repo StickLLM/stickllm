@@ -8872,12 +8872,9 @@ async function copyTextToClipboard(text) {
     }
   }
 }
-/** ISS-217 / PH1: word-phrase display (hyphen-joined). ISS-209 4-group form still works. */
+/** ISS-209 / PW1: display exact stored form — lowercase, dashes, no spaces around dashes (photo-readable). */
 function formatSshPasswordDisplay(pass) {
-  const raw = String(pass || "").replace(/\s+/g, "").trim();
-  const parts = raw.split("-").filter(Boolean);
-  if (parts.length >= 4) return parts.join("  -  ");
-  return raw;
+  return String(pass || "").replace(/\s+/g, "").trim();
 }
 /** Bridge SSH password onto stick X11 CLIPBOARD/PRIMARY (loopback control). */
 async function bridgeSshPasswordClipboard() {

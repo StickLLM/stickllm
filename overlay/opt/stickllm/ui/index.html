@@ -584,7 +584,10 @@
         <small>SSH (GRUB Test / Terminal boots only — stick screen)</small>
         <p class="mono" id="sshLine"></p>
         <div class="sshPassRow" id="sshPassRow" hidden>
-          <span class="mono">password: <b id="sshPassShow"></b></span>
+          <div class="sshPassBlock">
+            <small>password (Test / Terminal boot only)</small>
+            <b class="mono sshPassShow" id="sshPassShow"></b>
+          </div>
           <button type="button" class="btn sm" id="sshCopyPass" title="Copy password to the stick clipboard (Terminal: Ctrl+Shift+V)">Copy</button>
           <button type="button" class="btn sm" id="sshPastePass" title="Copy password, paste into StickLLM Terminal (Ctrl+Shift+V), and press Enter">Paste into Terminal</button>
         </div>
@@ -787,7 +790,7 @@
     <h3>StickLLM</h3>
     <p class="muted">Private AI on a bootable USB stick. Models run locally. Nothing leaves this machine unless you turn on web lookup.</p>
     <div class="group">
-      <div class="row"><span>Version</span><span class="mono" id="aboutVer">StickLLM v0.8.16</span></div>
+      <div class="row"><span>Version</span><span class="mono" id="aboutVer">StickLLM v0.8.17</span></div>
       <div class="row"><span>Default model</span><span id="aboutModel">—</span></div>
       <div class="row"><span>Default engine</span><span class="mono" id="aboutEngine">—</span></div>
       <div class="row"><span>llama.cpp build</span><span class="mono" id="aboutLlama">—</span></div>

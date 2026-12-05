@@ -62,10 +62,13 @@ echo "=== StickLLM build (${ISO_NAME}) ==="
 # Which update public key goes into this image (ISS-188): release = production key only; lab needs an opt-in.
 if [[ -x /c/Python314/python.exe ]]; then
   /c/Python314/python.exe scripts/check-release-key.py
+  /c/Python314/python.exe scripts/check-release-creds.py
 elif command -v python3 >/dev/null 2>&1; then
   python3 scripts/check-release-key.py
+  python3 scripts/check-release-creds.py
 else
   python scripts/check-release-key.py
+  python scripts/check-release-creds.py
 fi
 ./scripts/verify-host.sh
 
@@ -210,6 +213,19 @@ if [[ "$LAYOUT" == "ab" ]]; then
   if [[ "$OUT_DIR" == "out" ]]; then
     cp -f "${OUT_HOST}/${VERSION_DIR}/SHA256SUMS" "$CHECKSUM_FILE"
   fi
+fi
+# CRED1: scan built ISO (and update-shaped source ISO) for hardcoded/default creds.
+echo "=== CRED1 credential gate on build outputs ==="
+CRED_ARGS=(--overlay overlay --grub boot/grub-ab.cfg)
+if [[ -f "${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}" ]]; then
+  CRED_ARGS+=(--iso "${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}")
+fi
+if [[ -x /c/Python314/python.exe ]]; then
+  /c/Python314/python.exe scripts/check-release-creds.py "${CRED_ARGS[@]}"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 scripts/check-release-creds.py "${CRED_ARGS[@]}"
+else
+  python scripts/check-release-creds.py "${CRED_ARGS[@]}"
 fi
 echo "Flash: docs/FLASH.md (Rufus DD on Windows, or dd on Linux)"
 echo "Note: does not overwrite checksums/v0.3.6.sha256 or Drive golden; Naming: StickLLM-vX.Y.Z.iso"

@@ -18,7 +18,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | Release / ISO / update tar / squashfs |
-| **Status** | Open — Agreed → implement gate (no bake yet) |
+| **Status** | Open — In tree → bake v0.8.17 (`scripts/check-release-creds.py` + build.sh) |
 | **Found by** | Nink: per-boot Test/Terminal passwords OK; **no** backdoor/hardcoded/default passwords or credentials in any shipped file. |
 | **Rule** | Fail release if ISO/update tar/squashfs/rootfs contains hardcoded passwords, password hashes for `stickllm`/`root`/`user` that are not locked, empty-password sshd, or default creds. Test-mode generator may ship **only** if gated so it cannot run on shipping boot (menu 1 / no `stickllm.ssh`). |
 | **Scan (read-only 2026-12-05)** | `StickLLM-os-0.8.19.tar` + latest ISO `StickLLM-v0.8.15.iso`: `/etc/shadow` **root** and **stickllm** locked (`*`/`!`); bootstrap uses `$PASS` (no literal chpasswd); `stickllm-ssh.service` has `ConditionKernelCommandLine=stickllm.ssh`; GRUB menu 1 is `stickllm.chat` only (no SSH). 0.8.19 tar bakes **lab-2026-12** pubkey (not a password; still violates UPK1 for customer ship). |
@@ -30,9 +30,9 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | Updates / A/B trial |
-| **Status** | Open — Agreed → implement (no bake yet) |
+| **Status** | Open — In tree → bake v0.8.17 |
 | **Found by** | Path L 0.8.19: `SLOT-MANIFEST` 0.8.19 but `/api/health` + `stickllm.json` still **0.8.16**; trial boot had llama down → `/health` 503 until manual model load blocked auto-commit. |
-| **Fix (agreed)** | (VER1) Bake/retarget must set `opt/stickllm/ui/stickllm.json` version to the ship version. (TRIAL1) Trial boot must load a model or commit health must not require llama Running without a defined path. Short ids **VER1**, **TRIAL1**. |
+| **Fix (in tree)** | (VER1) `stickllm.json` + About default bumped to **0.8.17** for this bake. (TRIAL1) `os_commit` kicks `model_activate` for baked Spark default and waits up to 480s for `/health` 200. Short ids **VER1**, **TRIAL1**. |
 
 ### ISS-224 — Settings → System “Online check for updates” permanently disabled (SU1)
 
@@ -175,9 +175,9 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | Terminal / Test boot (console + F10 + kiosk SSH row) |
-| **Status** | Open — In tree + lab stick → bake v0.8.16 (bake 6 `5aad02bc…` on Disk 3 …6940; lab-key, not public ship) |
-| **Found by** | Nink: boot-screen password mixed-case / look-alikes hard to read from a phone photo. |
-| **Fix (in tree)** | `stickllm-ssh-bootstrap`: lowercase OCR alphabet `acdefhkmnpqrxy3479`, grouped `aaaa-bbbb-cccc-dddd`. Display with wide spaces in bootstatus, show-secrets, kiosk F10/`paintSshDetails` (`formatSshPasswordDisplay`); copy uses exact stored hyphenated form. Unit: `tests/test_ssh_bootstrap_testmode.py`. Short id **PW1**. |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: boot-screen password mixed-case / look-alikes hard to read from a phone photo. Agents later struggled with spaced dashes in photos; Nink reads fine — keep format, fix display only. |
+| **Fix (in tree)** | Primary: PH1 **10 lowercase BIP39 words** hyphen-joined (`word1-…-word10`, ≈110 bits). Display = **exact stored form** (dashes, **no spaces** around them) + **large** kiosk font (~22px). Fallback OCR alphabet `acdefhkmnpqrtxy3479` as `aaaa-bbbb-cccc-dddd` (no `0/O 1/l/I 5/S 8/B…`). Per-boot, `stickllm.ssh` only. Unit: `tests/test_ssh_bootstrap_testmode.py`. Short id **PW1**. |
 
 ### ISS-212 — Settings control to set default model; persist across update (DM3)
 

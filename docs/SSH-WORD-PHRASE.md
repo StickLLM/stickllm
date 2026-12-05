@@ -1,19 +1,19 @@
-﻿# SSH word phrase (ISS-217 / PH1)
+﻿# SSH word phrase (ISS-217 / PH1) + display (ISS-209 / PW1)
 
-## Proposal (accepted in tree for v0.8.17)
+## Final SSH test-password format (v0.8.17 bake)
 
-Test/Terminal SSH passwords are **10 BIP39 English words**, hyphen-joined in storage
-(`word1-word2-…-word10`, ≈ **110 bits**). READY / F10 / kiosk show the same words with
-wide separators for phone photos.
+| | |
+|---|---|
+| **When** | Per-boot, **Test / Terminal only** (`stickllm.ssh` on the kernel cmdline). Shipping menu 1 never enables SSH. |
+| **Stored / typed** | `word1-word2-word3-word4-word5-word6-word7-word8-word9-word10` |
+| **Words** | 10 random BIP39 English words, **all lowercase**, hyphen-joined |
+| **Entropy** | ≈ **110 bits** (`10 × log2(2048)`) |
+| **Display** | **Exact same string** — dashes with **no spaces** around them; kiosk Settings shows it at **large font** (~22px bold mono). READY / F10 / console show the same hyphenated form. |
+| **Copy / Paste** | Uses the exact stored hyphenated string (spaces stripped if any). |
+| **Fallback** | If BIP39 helper/wordlist missing: OCR alphabet `acdefhkmnpqrtxy3479` as `aaaa-bbbb-cccc-dddd` (lowercase, no look-alikes `0/O 1/l/I 5/S 8/B …`). |
 
-Vault recovery uses a full **BIP39 12-word** mnemonic (128-bit entropy + checksum).
+Vault recovery stays a full **BIP39 12-word** mnemonic (128-bit entropy + checksum) — separate from SSH.
 
-## Why not keep OCR groups only?
+## Why this display
 
-ISS-209 OCR groups (`aaaa-bbbb-cccc-dddd`, alphabet `acdefhkmnpqrtxy3479`) stay as a
-**fallback** if the BIP39 helper or wordlist is missing on a broken image. Word phrases
-are easier to dictate and still avoid look-alike digits/letters.
-
-## Charset look-alikes (OCR fallback)
-
-Alphabet excludes `0/o`, `1/l/i`, `5/s`, `8/b`, `2/z`, `6/g`, `u/v` (same as PW1).
+Nink reads the password fine; agents struggled with phone photos when display used wide spaces around dashes (`word  -  word`). Display now matches storage: single case, tight hyphens, large UI font.

@@ -116,15 +116,10 @@ say_screen() {
   printf '%s\n' "$*" >>"$TTY" 2>/dev/null || true
 }
 
-# ISS-217 / PH1: word-phrase display (stored hyphen-joined). ISS-209 4-group form still works.
+# ISS-209 / PW1: exact stored form (hyphens, no spaces around dashes) for photo readability.
 ssh_password_display() {
   local raw="$1"
-  raw="$(printf '%s' "$raw" | tr -d '[:space:]')"
-  if [[ "$raw" == *-* ]]; then
-    printf '%s' "${raw//-/  -  }"
-  else
-    printf '%s' "$raw"
-  fi
+  printf '%s' "$(printf '%s' "$raw" | tr -d '[:space:]')"
 }
 
 ssh_password_line() {
