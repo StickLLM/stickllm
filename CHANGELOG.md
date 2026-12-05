@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.17)
 
+- **Lab update channel live + ship runbook (ISS-220 / UPH1L).** Lab-signed `0.8.17` on `https://updates.stickllm.com/v1/lab/`; `scripts/ship-update.py` + `docs/UPDATE-SHIP.md`; `publish-update.py --pubkey-file`. Lab stick restored to `lab-2026-12` (prod pubkey kept for restore), pointed at lab manifest, Check→Install→trial→commit on slot B. Stable still empty (needs Nink prod sign).
 - **Remove `#wp1:` zero-identity Wi‑Fi pair (ISS-213 / WPX1).** Kiosk no longer mints WP1; `/api/lan-pair/offer` and `/claim` return 410 `wp1_removed`. StickLink `#sl1:` and F9 LAN code kept; device ID discovery kept. Lab stick hotfixed 2026-12-05.
 - **Files open in a Browser window with URL bar; file read CSP allows same-origin framing (ISS-214 / FW1).** `files.js` uses `stickDesk.openBrowser` (app=false, same-origin `/api/files/read` or `/apps/docs/?open=`); gateway `frame-ancestors 'self'` on file read (fixes “127.0.0.1 refused to connect” from WinBox + `frame-ancestors 'none'`).
 - **Welcome centre no longer dumps RX 580 / no-looping verified prose (ISS-215 / WC1).** Setup default-model card keeps Verified pill only.

@@ -121,6 +121,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--channel", default="lab", choices=CHANNELS)
     ap.add_argument("--confirm-stable", default="")
     ap.add_argument("--token-file", default=None, help="local R2 credentials file (default: the maintainer's file)")
+    ap.add_argument(
+        "--pubkey-file",
+        default=None,
+        help="public key JSON used to verify the manifest before upload (default: overlay update-pubkey.json)",
+    )
     ap.add_argument("--bucket", default=BUCKET)
     ap.add_argument("--dry-run", action="store_true", help="validate and show the plan; no credentials read, nothing uploaded")
     ap.add_argument("--unpublish-lab", metavar="VERSION", help="delete the lab manifest and that version's lab tar")
@@ -134,7 +139,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if not a.bundle_dir:
             raise PublishError("--bundle-dir is required")
-        p = plan(Path(a.bundle_dir), a.channel, confirm_stable=a.confirm_stable)
+        pubkey_path = Path(a.pubkey_file) if a.pubkey_file else PUBKEY_PATH
+        p = plan(Path(a.bundle_dir), a.channel, pubkey_path=pubkey_path, confirm_stable=a.confirm_stable)
         print(f"plan: version {p['version']} -> {PUBLIC_BASE}/v1/{p['channel']}/  (signed by key {p['key_id']}, tar {p['tar_bytes']:,} bytes)")
         if a.dry_run:
             print("dry run: nothing uploaded")

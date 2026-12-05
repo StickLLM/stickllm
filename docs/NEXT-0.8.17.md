@@ -8,7 +8,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 |-------|-------|
 | **v0.8.16 lab bake 6** | Flashed Disk 3 …6940; Nink boot-tested 2026-12-05. Lab-key only. |
 | **Branch `cursor/v0.8.17-followups-2433`** | Holds the rows below. Nothing here is in a shipping ISO. |
-| **Lab stick `10.0.0.165`** | Live hotfixes for WPX1 + FW1 applied 2026-12-05 (America/Toronto); reboot may drop unsquashed overlays unless reapplied / baked. |
+| **Lab stick `10.0.0.165`** | Live hotfixes for WPX1 + FW1 + UPH1L (lab update e2e, slot B committed) applied 2026-12-05 (America/Toronto); reboot may drop unsquashed overlays unless reapplied / baked. |
 
 ## Must bake
 
@@ -21,6 +21,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | **PH1** | BIP39-style vault recovery phrases (~≥100 bits) + SSH word-phrase proposal/impl (ISS-217) | In tree + lab stick → bake v0.8.17 | BIP39 12-word vault; 10-word SSH phrase (~110 bits); OCR fallback. |
 | **UPK1** | Bake production update public key + About Updates idle says “Current Version” when no server / already latest (ISS-218) | In tree + lab stick → bake v0.8.17 | Overlay carries `prod-2026-12`; updater idle/current → “Current Version”. |
 | **CG1** | Refresh stale catalog pins + release-gate check (ISS-219) | In tree → bake v0.8.17 | HF LFS audit 13/13 OK; `scripts/check-catalog-pins.py` added; release-gate green on prod key. |
+| **UPH1L** | Lab update host e2e + ship-update runbook (ISS-220) | In tree + lab stick → bake v0.8.17 | `v1/lab/` signed 0.8.17; stick committed slot B; `scripts/ship-update.py` + `docs/UPDATE-SHIP.md`; stable still needs Nink prod sign. |
 
 ## Rules
 

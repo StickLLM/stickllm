@@ -12,6 +12,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-220 — Lab update host e2e + ship-update runbook (UPH1 / Path L)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Updates (A/B) + R2 host |
+| **Status** | Open — In tree + lab stick → bake v0.8.17 (lab channel live; stable still empty) |
+| **Found by** | Nink: Check for Updates unavailable; approved Path L to make shipping an update work. |
+| **Fix (in tree)** | Lab-signed `0.8.17` published to `v1/lab/` only; `scripts/ship-update.py` + `docs/UPDATE-SHIP.md`; `publish-update.py --pubkey-file`. Stick `10.0.0.165`: restored `lab-2026-12` pubkey (prod kept at `update-pubkey.prod-2026-12.keep.json` + Data copy), `update-url` → lab manifest; Check → Install → trial reboot slot B → commit after model load. Short id **UPH1L**. |
+| **Lab stick** | Hotfixed 2026-12-05 (America/Toronto): lab pubkey restored; update-url set; committed on slot `b`. UI `stickllm.json` still 0.8.16 inside squashfs (test bundle reused live bits; SLOT-MANIFEST `0.8.17`). |
+| **Needs Nink for stable** | Prod seed offline sign + `--confirm-stable PUBLISH-STABLE`; no agent holds prod seed. |
+
 **Source of truth for next bake:** [docs/NEXT-0.8.17.md](docs/NEXT-0.8.17.md) (v0.8.17). Lab v0.8.16 bake 6 inventory remains in [docs/NEXT-0.8.16.md](docs/NEXT-0.8.16.md).  
 **v0.8.15 SHIPPED** 2026-12-04 (tag `v0.8.15` on `f4f7b0e`, `StickLLM-v0.8.15.iso`, SHA-256 `2b355350…ab326b`, [checksum](checksums/v0.8.15.sha256)); inventory in [docs/NEXT-0.8.15.md](docs/NEXT-0.8.15.md). ISS-127…138 and ISS-146…172 (except ISS-159 TR1, superseded; ISS-160 TR2 backend rebind; ISS-161 PX1; ISS-165 lab StickApp; ISS-166 WF3 checklist; ISS-167 A0W1 remainder) are marked **Closed — shipped in v0.8.15 ISO** in their Status rows; the entries are not yet moved into a Closed section.  
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
