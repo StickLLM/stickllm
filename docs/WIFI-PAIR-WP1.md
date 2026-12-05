@@ -8,6 +8,8 @@
 
 **Encryption (Nink 2026-12-04):** Unencrypted Wi‑Fi/LAN pairing is **acceptable** for `#wp1:`. Kiosk copy (and this doc): *Wi‑Fi pairing is not encrypted. For a fully encrypted link over the internet, start your free 30-day trial.* The kiosk link scrolls to the existing StickLink trial email panel.
 
+**Kiosk UI (consolidated):** Devices → **Same Wi‑Fi — no account** has one button **Wi‑Fi pair (no account)** (`#wp1:`). **Internet pair (StickLink)** is the separate card (trial / `#sl1:`). The old dual Wi‑Fi buttons were confusing: ISS-200 `#sl1:` remint lives under StickLink as **Remint StickLink Wi‑Fi QR**.
+
 ---
 
 ## 1. Warning-free HTTPS page → LAN stick (step 1 evidence)
@@ -190,7 +192,7 @@ Offer mint: `403 ui_only` / `kiosk_only`, `429 rate_limited`.
 5. Persist bearer; open chat UI against `http://H:P` (or stick HTTPS only if you accept cert UX — **not recommended**).
 6. If claim fails with `already_used` / `expired`, prompt to rescan.
 
-Kiosk UI already has **Wi‑Fi pair (no StickLink)** → `POST /api/lan-pair/offer` and draws the `#wp1:` QR, plus the short notice that Wi‑Fi pairing is not encrypted and a link to **start your free 30-day trial** (existing StickLink email OTP panel).
+Kiosk UI: **Wi‑Fi pair (no account)** → `POST /api/lan-pair/offer` and draws the `#wp1:` QR (`https://stickllm.com/app/#wp1:C=…&H=…&P=…&S=http&E=…&N=…&V=1`), plus the short notice that Wi‑Fi pairing is not encrypted and a link to **start your free 30-day trial**. Validator must parse `wp1:C=` (colon before `C`), not only `&C=`.
 
 ---
 

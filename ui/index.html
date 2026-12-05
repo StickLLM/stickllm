@@ -569,13 +569,12 @@
 <section class="sec" id="sec-devices" data-title="Devices &amp; Pairing" hidden>
   <div class="pairCard" id="lanWifiPairCard">
     <div class="pairQrBlock" id="lanPairQrBlock">
-      <small>Wi‑Fi only — same network (no registration)</small>
+      <small>Same Wi‑Fi — no account</small>
       <div id="lanPairQr" class="pairQr" role="img" aria-label="Scan with StickApp on the same Wi‑Fi"></div>
-      <p class="muted small" id="lanPairQrHint">Mints the StickApp join QR (<code>stickllm.com/app/#sl1:…</code>) for same-Wi‑Fi pairing. Works after the free trial ends; needs a StickLink identity on this stick (not a separate LAN format).</p>
+      <p class="muted small" id="lanPairQrHint">One tap mints a short-lived StickApp QR (<code>#wp1:</code>) for the same Wi‑Fi. No StickLink identity, email, or trial.</p>
       <p class="mono small" id="lanPairQrUrl" hidden></p>
-      <button type="button" class="btn sm primary" id="lanPairQrBtn">Pair phone (Wi‑Fi only)</button>
-      <button type="button" class="btn sm" id="lanPairWp1Btn" title="Zero-identity LAN pair for StickApp (#wp1:) — no StickLink, email, or trial">Wi‑Fi pair (no StickLink)</button>
-      <p class="muted small" id="lanPairWp1Notice">Wi‑Fi pairing is not encrypted. For a fully encrypted link over the internet, <button type="button" class="link" id="lanPairWp1TrialLink">start your free 30-day trial</button>.</p>
+      <button type="button" class="btn sm primary" id="lanPairWp1Btn" title="Zero-identity LAN pair for StickApp (#wp1:) — no StickLink, email, or trial">Wi‑Fi pair (no account)</button>
+      <p class="muted small" id="lanPairWp1Notice">Wi‑Fi pairing is not encrypted. For a fully encrypted link over the internet, use <b>Internet pair (StickLink)</b> below or <button type="button" class="link" id="lanPairWp1TrialLink">start your free 30-day trial</button>.</p>
     </div>
     <div>
       <small>LAN pair (same Wi‑Fi)</small>
@@ -596,7 +595,7 @@
   </div>
   <div class="pairCard sticklinkPairCard">
     <div class="pairQrBlock" id="pairQrBlock">
-      <small>StickLink — phone (cellular OK)</small>
+      <small>Internet pair (StickLink) — needs trial or enrollment</small>
       <div id="pairQr" class="pairQr" role="img" aria-label="Scan with phone to open Agent Zero over StickLink"></div>
       <p class="muted small" id="pairQrHint">Waiting for StickLink join…</p>
       <p class="pairTrialBanner small" id="pairTrialBanner" role="status" hidden></p>
@@ -638,7 +637,8 @@
     </div>
     <div>
       <small>StickLink join</small>
-      <p>Needs StickLink identity (free trial or owner code). Cellular: turn Wi‑Fi off on the phone and scan here. Same Wi‑Fi: use <b>Pair phone (Wi‑Fi only)</b> above — it mints the same StickApp <code>#sl1:</code> QR; after the trial ends, StickApp still pairs over the LAN (direct WebRTC).</p>
+      <p>Encrypted internet link. Needs a free trial or owner enrollment code. Works on cellular; on the same Wi‑Fi StickApp still uses this <code>#sl1:</code> QR (direct). For pairing <b>without</b> an account, use <b>Wi‑Fi pair (no account)</b> above.</p>
+      <button type="button" class="btn sm" id="lanPairQrBtn" title="Remint StickApp #sl1: join for same-Wi‑Fi after trial / when Generate is hidden">Remint StickLink Wi‑Fi QR</button>
     </div>
   </div>
   <div class="secTools"><h3>Enter a code</h3></div>

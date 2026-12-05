@@ -7307,9 +7307,12 @@ function paintLanPairQr(joinUrl, note) {
   const urlEl = $("#lanPairQrUrl");
   if (!host) return;
   if (!joinUrl) {
-    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No StickApp QR yet</span><span>Tap Pair phone (Wi‑Fi only)</span></div>';
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No Wi‑Fi pair QR yet</span><span>Tap Wi‑Fi pair (no account)</span></div>';
     host.style.padding = "";
-    if (hint) hint.textContent = note || "Mints the StickApp join QR for same-Wi‑Fi pairing.";
+    if (hint) {
+      hint.textContent = note
+        || "One tap mints a short-lived StickApp QR (#wp1:) for the same Wi‑Fi. No StickLink identity, email, or trial.";
+    }
     if (urlEl) { urlEl.hidden = true; urlEl.textContent = ""; }
     return;
   }
@@ -7356,18 +7359,10 @@ function paintLanPairQr(joinUrl, note) {
   }
 }
 async function paintLanPairQrFromStatus() {
+  // Wi‑Fi card is WP1-only (#wp1:). StickLink #sl1: lives in the Internet pair card.
   if (!detectLocalHost() || !$("#lanPairQr")) return;
-  try {
-    const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
-    const j = await r.json().catch(() => ({}));
-    const url = (j && (j.url || j.join)) || "";
-    if (url && isStickAppJoinUrl(url) && !(j && j.connected)) {
-      paintLanPairQr(url, "Current StickApp join QR — same Wi‑Fi works after trial expiry.");
-      return;
-    }
-  } catch (_) {}
   if (!$("#lanPairQr").querySelector("img")) {
-    paintLanPairQr("", "Tap to mint a StickApp QR (same format as StickLink Generate).");
+    paintWifiPairWp1Qr("", "Tap Wi‑Fi pair (no account) for a #wp1: QR.");
   }
 }
 async function mintStickAppWifiJoinUrl() {
@@ -7409,56 +7404,66 @@ async function mintStickAppWifiJoinUrl() {
   throw new Error("Timed out waiting for a StickApp join URL — is the StickLink peer running?");
 }
 async function issueLanWifiPairQr() {
+  // ISS-200 remint: StickLink #sl1: into the Internet pair card (not the WP1 Wi‑Fi card).
   if (!detectLocalHost()) {
-    toast("Make the Wi‑Fi pair QR on the stick's own screen");
+    toast("Make the StickLink QR on the stick's own screen");
     return;
   }
   const btn = $("#lanPairQrBtn");
   if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
-  const host = $("#lanPairQr");
-  if (host) {
-    host.innerHTML = '<div class="pairQrPlaceholder busy" role="status"><span>Creating StickApp join key…</span><span>Do not scan yet</span></div>';
-  }
+  const hint = $("#pairQrHint");
   try {
+    if (hint) hint.textContent = "Creating StickLink join key…";
     const { url } = await mintStickAppWifiJoinUrl();
-    paintLanPairQr(
-      url,
-      "Scan with StickApp on the same Wi‑Fi (direct). Works after the free trial ends; no new registration."
-    );
-    // Keep the main StickLink QR in sync when visible.
     try { paintSticklinkQr(url, { url }); } catch (_) {}
-    pushSystemMsg("StickApp Wi‑Fi pair QR ready — scan in StickApp on the same network.");
-    toast("StickApp Wi‑Fi QR ready");
+    pushSystemMsg("StickLink Wi‑Fi QR ready (#sl1:) — scan in StickApp on the same network.");
+    toast("StickLink Wi‑Fi QR ready");
     await refreshStatus();
   } catch (e) {
     showError(e);
-    if (host) {
-      host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not mint StickApp QR</span><span>' +
-        esc(String(e.message || e)) + "</span></div>";
-    }
-    const hint = $("#lanPairQrHint");
     if (hint) hint.textContent = String(e.message || e);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Pair phone (Wi‑Fi only)"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Remint StickLink Wi‑Fi QR"; }
   }
 }
 
 /** ISS-204 / WP1: zero-identity StickApp Wi-Fi pair via #wp1: fragment (no StickLink). */
-function isWifiPairWp1Url(raw) {
+function parseWifiPairWp1Fields(raw) {
   const s = String(raw || "").trim();
-  if (!s) return false;
-  if (s.startsWith("wp1:") && /(?:^|[?&])C=/.test("?" + s.slice(4))) return true;
-  try {
-    const u = new URL(s);
-    const host = (u.hostname || "").toLowerCase();
-    const appHost = host === "stickllm.com" || host === "www.stickllm.com"
-      || host === "lab.stickllm-com.pages.dev";
-    if (!appHost) return false;
-    const hash = String(u.hash || "");
-    return /#wp1:/.test(hash) && /(?:^|[?#&])C=/.test(hash.replace(/^#/, "?"));
-  } catch (_) {
-    return false;
+  if (!s) return null;
+  let payload = "";
+  if (s.startsWith("wp1:")) {
+    payload = s.slice(4);
+  } else {
+    try {
+      const u = new URL(s);
+      const host = (u.hostname || "").toLowerCase();
+      const appHost = host === "stickllm.com" || host === "www.stickllm.com"
+        || host === "lab.stickllm-com.pages.dev";
+      if (!appHost) return null;
+      // Prefer hash; also accept ?qr=wp1:… if StickApp adds it later.
+      const hash = String(u.hash || "").replace(/^#/, "");
+      const qr = u.searchParams.get("qr") || u.searchParams.get("join") || "";
+      const frag = hash.startsWith("wp1:") ? hash : (String(qr).startsWith("wp1:") ? String(qr) : "");
+      if (!frag.startsWith("wp1:")) return null;
+      payload = frag.slice(4);
+    } catch (_) {
+      return null;
+    }
   }
+  const fields = {};
+  for (const part of payload.split("&")) {
+    if (!part) continue;
+    const i = part.indexOf("=");
+    if (i < 1) continue;
+    fields[part.slice(0, i)] = part.slice(i + 1);
+  }
+  // Spec: C,H,P,S,E,N,V — require the secrets + version at minimum.
+  if (!fields.C || !fields.H || !fields.N || String(fields.V || "") !== "1") return null;
+  return fields;
+}
+function isWifiPairWp1Url(raw) {
+  return !!parseWifiPairWp1Fields(raw);
 }
 function paintWifiPairWp1Qr(joinUrl, note) {
   const host = $("#lanPairQr");
@@ -7466,7 +7471,7 @@ function paintWifiPairWp1Qr(joinUrl, note) {
   const urlEl = $("#lanPairQrUrl");
   if (!host) return;
   if (!joinUrl) {
-    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No Wi‑Fi pair QR yet</span><span>Tap Wi‑Fi pair (no StickLink)</span></div>';
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No Wi‑Fi pair QR yet</span><span>Tap Wi‑Fi pair (no account)</span></div>';
     host.style.padding = "";
     if (hint) {
       hint.textContent = note
@@ -7567,7 +7572,7 @@ async function issueWifiPairNoIdentityQr() {
         (j.ttl_s || 300) + "s (one-time)."
     );
     pushSystemMsg("Zero-identity Wi‑Fi pair QR ready (#wp1:) — scan in StickApp on the same network.");
-    toast("Wi‑Fi pair QR ready (no StickLink)");
+    toast("Wi‑Fi pair QR ready (no account)");
   } catch (e) {
     showError(e);
     if (host) {
@@ -7577,7 +7582,7 @@ async function issueWifiPairNoIdentityQr() {
     const hint = $("#lanPairQrHint");
     if (hint) hint.textContent = String(e.message || e);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Wi‑Fi pair (no StickLink)"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Wi‑Fi pair (no account)"; }
   }
 }
 /** Legacy browser hash — kept for old bookmarks; StickApp never understood #lanpair=. */
@@ -8368,12 +8373,14 @@ function paintSticklinkQrTrialExpired(j) {
   const hint = $("#pairQrHint");
   if (hint) {
     hint.textContent = (j && j.message)
-      || "The free trial ended. On the same Wi‑Fi, tap Pair phone (Wi‑Fi only) to mint a StickApp QR.";
+      || "The free trial ended. On the same Wi‑Fi, tap Remint StickLink Wi‑Fi QR (or use Wi‑Fi pair (no account) above).";
   }
   setPairQrButton("generate");
-  // ISS-200: keep Generate available for StickApp LAN remint after trial expiry.
+  // ISS-200: keep Generate / remint available for StickApp LAN remint after trial expiry.
   const btn = $("#pairQrRefresh");
   if (btn) btn.hidden = false;
+  const lanBtn = $("#lanPairQrBtn");
+  if (lanBtn) lanBtn.hidden = false;
 }
 // Runtime (enrolled) trial limits. Relay cap: banner only, QR and direct connections stay. Key
 // replaced: the QR is useless, so say so and offer "Start over".

@@ -43,7 +43,7 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 | **LV1** | Settings About llama.cpp build shows tag+commit+backend (ISS-203) | In tree + lab stick → bake v0.8.16 | `_experimental_mod()` load; `b12617 (44c20b1) · Vulkan` on lab stick. |
 | **OF1** | A0 Office/Impress canvas opens PPTX; no looping plugin-reload toast (ISS-205) | In tree + lab stick → bake v0.8.16 — **Nink confirmed** | Hotfix bind-mounts: docs `0644`, no Escape on open, skip `_office`/`_desktop` sticky reload toast. |
 | **VD1** | A0 Office/Desktop canvas `/desktop/session` works on host (no 127.0.0.1 refuse) (ISS-206) | In tree + lab stick → bake v0.8.16 — **Nink confirmed** | Gateway proxies `/desktop/*`→`:5099` + skip embed rewrite on Xpra HTML. |
-| **WP1** | Zero-identity StickApp Wi‑Fi pair `#wp1:` (no StickLink/email/trial) (ISS-204) | In tree + lab stick → bake v0.8.16 — StickApp still Nink | Gateway `/api/lan-pair/*` + kiosk QR; Chrome LNA HTTP; kiosk says Wi‑Fi pair is not encrypted + link to free 30-day trial. StickApp parse/claim RO. Spec [WIFI-PAIR-WP1.md](WIFI-PAIR-WP1.md); demo `scripts/demo-lan-pair-wp1.py`. |
+| **WP1** | Zero-identity StickApp Wi‑Fi pair `#wp1:` (no StickLink/email/trial) (ISS-204) | In tree + lab stick → bake v0.8.16 — StickApp still Nink | Gateway `/api/lan-pair/*` + kiosk **Wi‑Fi pair (no account)**; fixed `#wp1:C=` URL validator; UI split from StickLink `#sl1:`; encryption notice + trial link. StickApp parse/claim RO. Spec [WIFI-PAIR-WP1.md](WIFI-PAIR-WP1.md). |
 | **A0W1** | Read-only Agent Zero container (remainder of ISS-167) | **Deferred (not in v0.8.16)**; bake in a later version | v0.8.15 shipped the interim (ISS-170 / ISS-172). |
 
 ## Open follow-up (outside this bake)
