@@ -17,6 +17,28 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-193 — Lab flash of bake 5 verified layout only; OSA/DATA on Drive F were corrupt (FLV1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Maintainer flash (`scripts/flash-image-win.py`) |
+| **Status** | In tree → operate (read-back required; bake-5 image unchanged) |
+| **Found by** | After ISS-191 ESP hotfix, Nink still saw a StickLLM-OSA device error. Read-only inspect of disk 3 Lexar `…6940`: GPT PARTLABELs `STICKLLM-OSA` etc. were present, but OSA/DATA had no valid ext4 magic and no `/live/vmlinuz` in the first 64 MiB; bake-5 image at the same offsets is healthy (`0xef53`, label `STICKLLM-OSA`). First flash had only checked partition layout. |
+| **Fix (in tree)** | Full SHA-256 read-back of the written image byte range is **required**; `--no-verify` refused. Mid-stream short writes and slow-chunk warnings logged. Runbook: `docs/FLASH.md`, `docs/DEV-WORKFLOW.md`. |
+
+### ISS-192 — GRUB must not use `search --label` for the OS slot on real UEFI USB (USB2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image UEFI boot |
+| **Status** | In tree + lab stick (Drive F rewrite + ESP hotfix) → bake next image |
+| **Found by** | Nink retest after ISS-191: `error: no such device StickLLM-OSA` (mixed case as typed; FS/PART labels are all-caps `STICKLLM-OSA`). |
+| **Cause** | `search --label` only sees filesystem volume labels, not GPT PARTLABELs. On the corrupt stick there was no FS label. Even on a healthy stick, label lookup on slow USB is fragile vs v0.8.15's `search --file`. |
+| **Fix (in tree)** | Menuentries find `/live/vmlinuz` by file only (retries/sleeps), `set root`, relative `linux`/`initrd`. `live-media=/dev/disk/by-label/STICKLLM-OSA` stays for the kernel. No `search --label` / `search_label` in `grub-ab.cfg`. Tests updated. |
+| **Lab stick** | 2026-12-04: bake-5 `6323d04c…` rewritten to disk 3 Lexar `…6940` with full SHA-256 read-back match (write ~47 MB/s, verify ~172 MB/s); OSA/OSB/DATA now valid ext4 (`STICKLLM-OSA` etc.). ESP `grub.cfg` ISS-192 hotfix SHA `FE89FE18…3E79` (file-only search). **Ask Nink to retest. No bake 6. R2 HOLD.** |
+
 ### ISS-191 — Real UEFI USB: GRUB "no server is specified" / "you need to load the kernel first" (USB1)
 
 | | |

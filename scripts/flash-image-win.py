@@ -94,11 +94,18 @@ def main() -> int:
     ap.add_argument("--serial-suffix", required=True)
     ap.add_argument("--refuse-disk", type=int, action="append", default=[])
     ap.add_argument("--allow-nonblank", action="store_true")
-    ap.add_argument("--no-verify", action="store_true")
+    ap.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="REFUSED: full SHA-256 read-back is required (ISS-193). Kept only so old flags error clearly.",
+    )
     ap.add_argument("--check-only", action="store_true", help="identity checks only; write nothing")
     ap.add_argument("--i-have-explicit-go", action="store_true")
     ap.add_argument("--log")
     a = ap.parse_args()
+    if a.no_verify:
+        print("REFUSE: --no-verify is not allowed; full SHA-256 read-back is required (ISS-193)", flush=True)
+        return 3
 
     log_path = a.log or os.path.join(os.path.dirname(os.path.abspath(a.image)), "flash-image.log")
 
@@ -175,6 +182,8 @@ def main() -> int:
     log(f"writing {a.image} ({total / 1e9:.2f} GB) to {dev}")
     written = 0
     t0 = time.time()
+    last_log = t0
+    min_rate_mbs = None
     try:
         with open(a.image, "rb") as src:
             while True:
@@ -182,49 +191,83 @@ def main() -> int:
                 if not chunk:
                     break
                 sha_img.update(chunk)
-                if len(chunk) % 512:
-                    chunk += b"\x00" * (512 - len(chunk) % 512)
+                payload = len(chunk)
+                if payload % 512:
+                    chunk += b"\x00" * (512 - payload % 512)
                 buf = ctypes.create_string_buffer(chunk, len(chunk))
                 done = w.DWORD(0)
+                t_chunk = time.time()
                 if not k32.WriteFile(handle, buf, len(chunk), ctypes.byref(done), None):
                     log(f"FAIL WriteFile at {written}: err={ctypes.get_last_error()}")
                     return 4
-                written += done.value
-                if written % (512 * 1024 * 1024) < BS:
-                    rate = written / 1e6 / max(time.time() - t0, 0.001)
-                    log(f"{100.0 * min(written, total) / total:5.1f}%  {rate:.1f} MB/s")
-        k32.FlushFileBuffers(handle)
+                if done.value != len(chunk):
+                    log(f"FAIL short WriteFile at {written}: wrote {done.value} of {len(chunk)}")
+                    return 4
+                written += payload
+                now = time.time()
+                chunk_s = max(now - t_chunk, 0.001)
+                chunk_rate = (payload / 1e6) / chunk_s
+                if min_rate_mbs is None or chunk_rate < min_rate_mbs:
+                    min_rate_mbs = chunk_rate
+                if chunk_rate < 1.0:
+                    log(f"WARN slow write {chunk_rate:.2f} MB/s at offset {written} (possible USB stall)")
+                if now - last_log >= 5.0 or written % (256 * 1024 * 1024) < BS:
+                    rate = written / 1e6 / max(now - t0, 0.001)
+                    log(f"{100.0 * min(written, total) / total:5.1f}%  {rate:.1f} MB/s (chunk {chunk_rate:.1f})")
+                    last_log = now
+        if written != total:
+            log(f"FAIL write size {written} != image {total}")
+            return 4
+        if not k32.FlushFileBuffers(handle):
+            log(f"FAIL FlushFileBuffers err={ctypes.get_last_error()}")
+            return 4
     finally:
         k32.CloseHandle(handle)
-    log(f"write finished in {time.time() - t0:.0f}s; image sha256 {sha_img.hexdigest()}")
+    write_s = max(time.time() - t0, 0.001)
+    log(
+        f"write finished in {write_s:.0f}s; avg {total / 1e6 / write_s:.1f} MB/s; "
+        f"min chunk {min_rate_mbs or 0:.2f} MB/s; image sha256 {sha_img.hexdigest()}"
+    )
 
-    if a.no_verify:
-        log("OK (not verified)")
-        return 0
+    # ISS-193: full SHA-256 read-back of the written range is required. Layout-only checks hide corruption.
     rh = opener(FILE_SHARE_READ | FILE_SHARE_WRITE, GENERIC_READ)
     if rh is None:
         log(f"FAIL: cannot reopen for verify err={ctypes.get_last_error()}")
         return 5
     sha_dev = hashlib.sha256()
     left = total
+    read = 0
     t1 = time.time()
+    last_log = t1
     buf = ctypes.create_string_buffer(BS)
     try:
         while left > 0:
             n = min(BS, left)
             want = n + (-n % 512)
             done = w.DWORD(0)
-            if not k32.ReadFile(rh, buf, want, ctypes.byref(done), None) or done.value < n:
-                log(f"FAIL ReadFile verify err={ctypes.get_last_error()} left={left}")
+            if not k32.ReadFile(rh, buf, want, ctypes.byref(done), None):
+                log(f"FAIL ReadFile verify err={ctypes.get_last_error()} at {read} left={left}")
+                return 5
+            if done.value < n:
+                log(f"FAIL short ReadFile verify at {read}: got {done.value} want {n}")
                 return 5
             sha_dev.update(buf.raw[:n])
             left -= n
+            read += n
+            now = time.time()
+            if now - last_log >= 5.0:
+                rate = read / 1e6 / max(now - t1, 0.001)
+                log(f"verify {100.0 * read / total:5.1f}%  {rate:.1f} MB/s")
+                last_log = now
     finally:
         k32.CloseHandle(rh)
-    ok = sha_dev.hexdigest() == sha_img.hexdigest()
+    ok = sha_dev.hexdigest().lower() == sha_img.hexdigest().lower()
     log(f"readback sha256 {sha_dev.hexdigest()} ({time.time() - t1:.0f}s) match={ok}")
-    log("OK flash verified" if ok else "FAIL readback mismatch")
-    return 0 if ok else 5
+    if not ok:
+        log("FAIL readback mismatch — stick contents differ from image; do not boot/ship")
+        return 5
+    log("OK flash verified (full SHA-256 read-back of written range)")
+    return 0
 
 
 if __name__ == "__main__":

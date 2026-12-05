@@ -23,6 +23,11 @@ half-loaded. Windows: Rufus **DD Image** mode, or the maintainer tool `scripts/f
 UEFI only (no legacy BIOS, no Secure Boot). A v0.8.15 stick is reflashed once (re-pair the phone); after that
 updates are in place from About > Updates.
 
+**Required after every lab flash (ISS-193):** full SHA-256 read-back of the **written image byte range** against
+the source `.img` (not partition layout alone). `scripts/flash-image-win.py` always does this and refuses
+`--no-verify`. Layout-only checks missed a corrupt OSA on Drive F. Watch the log for mid-stream `FAIL WriteFile` /
+short write / `WARN slow write` (USB stall). Linux: `cmp -n "$(stat -c%s IMAGE)" IMAGE /dev/sdX` after `dd`.
+
 ## Verify SHA-256
 
 ```powershell

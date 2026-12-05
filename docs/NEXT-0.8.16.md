@@ -9,7 +9,7 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 | **`StickLLM-v0.8.15.iso`** | SHIPPED (N). Does **not** contain anything below. |
 | **`StickLLM-v0.8.11.iso`** | N-1 restore slot. |
 | **Branch `cursor/v0.8.12-integration`** | Holds the v0.8.15 history plus the v0.8.16 code (phases A to D). Nothing here is in a shipped ISO. The v0.8.15 git tag is local only and obsolete: **do not push it** (Nink). |
-| **Bake 5 on Drive F** | Flashed 2026-12-04 (`6323d04c…` img). Real UEFI failed ISS-191; ESP `grub.cfg` hotfixed on disk 3 Lexar only. **Image/ISO still buggy — do not publish to R2. No rebuild without Nink approval.** |
+| **Bake 5 on Drive F** | Rewritten 2026-12-04 with full SHA-256 read-back match (`6323d04c…`); ESP ISS-192 grub hotfix `FE89FE18…3E79`. Awaiting Nink hardware retest. **No bake 6. Do not publish bake 5 to R2.** |
 | **Plan** | [plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md): A/B layout, check-for-updates, queued fixes, risks, test plan, rollback, decisions D1 to D10. |
 
 ## Must bake
@@ -29,7 +29,9 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 | **GRW2** | First-boot grow no longer trusts the stale GPT `lastlba` on a larger disk before `sgdisk -e` (ISS-189) | In tree → bake v0.8.16 | Rebake 4 still skipped the grow in QEMU because preflight decided `already_full` from the old 35.17 GB image-end GPT header. Fix: use the real disk size from `lsblk` for the decision; unit test simulates the larger-disk stale-header case. |
 | **WIZ1** | Setup wizard re-reads the catalog and no longer shows a false "Not verified in the manifest." (ISS-187) | In tree → bake v0.8.16 | Confirm on the rebake in QEMU. |
 | **KEYG1** | Build gate: release images need the production key; lab-key bake needs `STICKLLM_ALLOW_LAB_KEY=1` (ISS-188) | In tree → bake v0.8.16 | Build-time only. |
-| **USB1** | Real UEFI USB: never `linux`/`initrd` with empty `($osroot)` — re-probe in each menuentry + file fallback; `set root` + relative paths like v0.8.15; embed.cfg retries ESP search (ISS-191) | In tree + lab stick (Drive F ESP hotfix) → bake next image | Bake 5 on F: menu after keypress, all 4 entries looped `no server is specified` (shared empty `$osroot`). Hotfixed `EFI\stickllm\grub.cfg` on disk 3 Lexar only (SHA `801CD137…151B`). **No rebuild without Nink approval. R2 download publish HOLD** (bake-5 artefacts still buggy). |
+| **USB1** | Real UEFI USB: never `linux`/`initrd` with empty `($osroot)` — re-probe in each menuentry + file fallback; `set root` + relative paths like v0.8.15; embed.cfg retries ESP search (ISS-191) | In tree + lab stick → bake next image | Superseded on stick by USB2 rewrite; keep in next bake. |
+| **USB2** | GRUB finds OS by `search --file /live/vmlinuz` only (no `search --label`); retries; relative linux/initrd (ISS-192) | In tree + lab stick → bake next image | Label search fails when only GPT PARTLABEL exists or USB is late. |
+| **FLV1** | Flash must full SHA-256 read-back the written range; layout-only verify is not enough (ISS-193) | In tree → operate | Bake-5 first flash left corrupt OSA/DATA on Drive F; caught on inspect. |
 | **A0W1** | Read-only Agent Zero container (remainder of ISS-167) | **Deferred (not in v0.8.16)**; bake in a later version | v0.8.15 shipped the interim (ISS-170 / ISS-172). |
 
 ## Open follow-up (outside this bake)

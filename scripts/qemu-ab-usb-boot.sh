@@ -1,8 +1,8 @@
 #!/bin/bash
 # Boot an A/B StickLLM image under QEMU/OVMF as a removable USB stick.
 #
-# ISS-191: attach with usb-storage,removable=on (not virtio/-drive if=virtio).
-# A fast virtio root can hide empty-($osroot) races that real UEFI USB hits.
+# ISS-191/192: attach with usb-storage,removable=on (not virtio/-drive if=virtio).
+# A fast virtio root can hide empty-($osroot) and late-label races that real UEFI USB hits.
 # Usage: scripts/qemu-ab-usb-boot.sh <image.img> <virtual-disk-size> [extra qemu args]
 # Example: scripts/qemu-ab-usb-boot.sh out/v0.8.16/StickLLM-v0.8.16.img 64G
 set -euo pipefail
