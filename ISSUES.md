@@ -36,8 +36,9 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Mode** | Files app (kiosk desk) |
 | **Status** | Open — In tree + lab stick → bake v0.8.17 |
 | **Found by** | Nink: double-click in Files opened a naked fullscreen tab. |
-| **Fix (in tree)** | `apps/files/files.js` `openEntry` uses parent `openStickApp` (OnlyOffice) or `stickDesk.openBrowser` (tracked Chromium with taskbar); last resort named `window.open` sized window. `desktop.js` adds `openAppWithUrl` for desk OnlyOffice docs. Short id **FW1**. |
-| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-05 (America/Toronto). |
+| **Fix (in tree)** | `desktop.js` adds `openFileWindow` + `openAppWithUrl` (WinBox/`wm.open` inside the kiosk shell). `files.js` `openEntry` calls only those — never `window.open`/`_blank`, never `openBrowser`/`openStickApp`. Office/PDF -> OnlyOffice WinBox; other files -> preview WinBox; folders navigate in Files. Short id **FW1**. |
+| **Break (first hotfix)** | First attempt called `openStickApp` (falls through to named-tab/`window.open` when desk `handles("onlyoffice")` is false; can return true before opening via async `refreshApps`) and `stickDesk.openBrowser` (native Chromium via `browser_open`, not a WinBox). Wrong for kiosk-in-shell; Nink saw Files broken / fullscreen. Reverted live to v0.8.16 `files.js` (`8711e82e4a17`), then re-fixed. |
+| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-05 (America/Toronto): WinBox-only path; `stickllm-ui` restarted. |
 
 ### ISS-215 — Welcome centre dumps RX 580 / no-looping verified prose (WC1)
 

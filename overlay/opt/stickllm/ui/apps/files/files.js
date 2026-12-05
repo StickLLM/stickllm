@@ -27,7 +27,10 @@
   } catch (e) { /* ignore */ }
   let root = "";
   let rel = "";
-  function say(text) { $("#msg").textContent = text || ""; }
+  function say(text) {
+    const el = $("#msg");
+    if (el) el.textContent = text || "";
+  }
   async function api(url, opt) {
     const r = await fetch(url, Object.assign({ cache: "no-store" }, opt || {}));
     if (r.status === 401) throw new Error("Pair this browser from StickLLM first.");
@@ -38,6 +41,7 @@
   async function loadRoots() {
     const doc = await api("/api/files/roots");
     const box = $("#roots");
+    if (!box) return;
     box.innerHTML = "";
     (doc.roots || []).forEach((item) => {
       const btn = document.createElement("button");
@@ -49,7 +53,6 @@
       box.appendChild(btn);
     });
     if (!root) {
-      // Prefer Agent Zero work (where the agent saves PDFs / files).
       const prefer = (doc.roots || []).find((item) => item.id === "a0work" && item.available)
         || (doc.roots || []).find((item) => item.available);
       if (prefer) root = prefer.id;
@@ -58,10 +61,17 @@
   async function refresh() {
     try {
       await loadRoots();
-      if (!root) { $("#list").innerHTML = ""; say("No folders are available."); return; }
+      if (!root) {
+        const list = $("#list");
+        if (list) list.innerHTML = "";
+        say("No folders are available.");
+        return;
+      }
       const doc = await api("/api/files/list?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(rel));
-      $("#crumb").textContent = root + (doc.path ? " / " + doc.path : "");
+      const crumb = $("#crumb");
+      if (crumb) crumb.textContent = root + (doc.path ? " / " + doc.path : "");
       const list = $("#list");
+      if (!list) return;
       list.innerHTML = "";
       if (!doc.exists) say("That folder is not on the drive yet. Upload or create a folder to make it.");
       else say("");
@@ -86,33 +96,50 @@
   function isOfficeName(name) {
     return /\.(pptx?|docx?|xlsx?|od[tsp]|pdf)$/i.test(String(name || ""));
   }
-  /** Open in a StickLLM desk window (taskbar / title bar), never a naked fullscreen tab. */
+  function parentDesk() {
+    try {
+      const p = window.parent;
+      if (!p || p === window) return null;
+      return p.stickDesk || null;
+    } catch (e) {
+      return null;
+    }
+  }
+  /**
+   * ISS-214 / FW1: open inside the stick kiosk desktop WinBox (title + taskbar).
+   * Never window.open / _blank, and never stickDesk.openBrowser (native Chromium).
+   */
   function openEntry(entry) {
     if (entry.outside || entry.symlink) { say("That link points outside the allowed folders."); return; }
     if (entry.dir) { rel = join(entry.name); refresh(); return; }
     const path = join(entry.name);
-    const url = "/api/files/read?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(path);
+    const desk = parentDesk();
+    if (!desk) {
+      say("Open Files from the stick desktop to view files in a window.");
+      return;
+    }
     try {
-      const p = window.parent;
-      if (p && p !== window) {
-        if (isOfficeName(entry.name) && typeof p.openStickApp === "function") {
-          // OnlyOffice / docs in a desk WinBox (same as Agent Zero open_document).
-          const doc = root === "a0work" ? path : (root + "/" + path);
-          if (p.openStickApp("onlyoffice", doc)) return;
-        }
-        if (p.stickDesk && typeof p.stickDesk.openBrowser === "function") {
-          // Tracked Chromium window with StickLLM taskbar toggle (kiosk).
-          p.stickDesk.openBrowser(url, entry.name, true);
+      if (isOfficeName(entry.name)) {
+        const doc = root === "a0work" ? path : (root + "/" + path);
+        const href = "/apps/docs/?open=" + encodeURIComponent(doc);
+        if (typeof desk.openAppWithUrl === "function") {
+          desk.openAppWithUrl("onlyoffice", href, "Office");
           return;
         }
-        if (typeof p.openStickApp === "function" && p.stickDesk && p.stickDesk.handles && p.stickDesk.handles("files")) {
-          // Desk is up but Browser helper missing — still avoid top-level fullscreen.
-          if (p.stickDesk.openApp) { /* stay in Files; toast via parent */ }
-        }
       }
-    } catch (e) { /* cross-origin / no desk */ }
-    // Last resort (LAN tab without desk helpers): named window, not _blank fullscreen.
-    window.open(url, "stickllm-file-" + encodeURIComponent(entry.name).slice(0, 40), "noopener,width=1100,height=760");
+      const readUrl = "/api/files/read?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(path);
+      if (typeof desk.openFileWindow === "function") {
+        desk.openFileWindow(readUrl, entry.name);
+        return;
+      }
+      if (typeof desk.openAppWithUrl === "function") {
+        desk.openAppWithUrl("fileview", readUrl, entry.name);
+        return;
+      }
+      say("Desktop windows are not available yet — wait for the desk to finish loading.");
+    } catch (e) {
+      say(e.message || "Could not open that file.");
+    }
   }
   async function remove(name) {
     if (!confirm("Delete " + name + "?")) return;
@@ -125,38 +152,48 @@
       refresh();
     } catch (e) { say(e.message || "Could not delete that."); }
   }
-  $("#up").addEventListener("click", () => {
-    if (!rel) return;
-    rel = rel.split("/").slice(0, -1).join("/");
+  function bind() {
+    const up = $("#up");
+    if (up) up.addEventListener("click", () => {
+      if (!rel) return;
+      rel = rel.split("/").slice(0, -1).join("/");
+      refresh();
+    });
+    const mkdir = $("#mkdir");
+    if (mkdir) mkdir.addEventListener("click", async () => {
+      const name = prompt("Folder name");
+      if (!name) return;
+      try {
+        await api("/api/files/mkdir", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ root: root, path: join(name) }),
+        });
+        refresh();
+      } catch (e) { say(e.message); }
+    });
+    const upload = $("#upload");
+    if (upload) upload.addEventListener("change", async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      if (!file || !root) return;
+      try {
+        const r = await fetch("/api/files/upload?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(join(file.name)), {
+          method: "POST",
+          cache: "no-store",
+          body: file,
+        });
+        if (r.status === 401) throw new Error("Pair this browser from StickLLM first.");
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.ok === false) throw new Error(j.message || j.error || "Upload failed");
+        refresh();
+      } catch (e) { say(e.message); }
+    });
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => { bind(); refresh(); });
+  } else {
+    bind();
     refresh();
-  });
-  $("#mkdir").addEventListener("click", async () => {
-    const name = prompt("Folder name");
-    if (!name) return;
-    try {
-      await api("/api/files/mkdir", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ root: root, path: join(name) }),
-      });
-      refresh();
-    } catch (e) { say(e.message); }
-  });
-  $("#upload").addEventListener("change", async (ev) => {
-    const file = ev.target.files && ev.target.files[0];
-    ev.target.value = "";
-    if (!file || !root) return;
-    try {
-      const r = await fetch("/api/files/upload?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(join(file.name)), {
-        method: "POST",
-        cache: "no-store",
-        body: file,
-      });
-      if (r.status === 401) throw new Error("Pair this browser from StickLLM first.");
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || j.ok === false) throw new Error(j.message || j.error || "Upload failed");
-      refresh();
-    } catch (e) { say(e.message); }
-  });
-  refresh();
+  }
 })();

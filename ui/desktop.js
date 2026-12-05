@@ -1108,9 +1108,10 @@
     if (catalogApp(id)) return true;
     return false;
   }
-  function openAppWithUrl(id, url) {
-    // Open (or reuse) a desk window pointed at an absolute same-origin URL
-    // (e.g. OnlyOffice /apps/docs/?open=…). Keeps the taskbar / title bar.
+  function openAppWithUrl(id, url, titleOpt) {
+    // Open (or reuse) a desk WinBox pointed at a same-origin URL
+    // (e.g. OnlyOffice /apps/docs/?open=…). Lives inside the kiosk shell
+    // with the normal title / taskbar toggle — never window.open / Chromium.
     if (!on || !wm) return null;
     if (nativeCovers()) yieldNative();
     const wid = winIdFor(id);
@@ -1124,7 +1125,8 @@
       } catch (_) {}
       return wm.focus(wid);
     }
-    const title = appTitle(id);
+    const title = String(titleOpt || "").trim()
+      || (id === "onlyoffice" || id === "docs" ? "Office" : appTitle(id));
     const size = (has(SYS, id) && SYS[id]) || (has(APPS, id) && APPS[id]) || { w: 1100, h: 760 };
     return wm.open({
       id: wid,
@@ -1133,6 +1135,32 @@
       h: size.h || 760,
       url: href,
       popOut: () => openOutside(id),
+    });
+  }
+  /** Files app: open a preview WinBox inside the kiosk desk (ISS-214 / FW1). */
+  function openFileWindow(url, title) {
+    if (!on || !wm) return null;
+    if (nativeCovers()) yieldNative();
+    const href = String(url || "");
+    if (!href) return null;
+    const label = String(title || "File").slice(0, 80) || "File";
+    const safe = label.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "file";
+    const wid = "file-" + safe;
+    if (wm.has(wid)) {
+      try {
+        const w = wm.get(wid);
+        const frame = w && w.body && w.body.querySelector && w.body.querySelector("iframe");
+        if (frame) frame.src = href;
+        if (w && typeof w.setTitle === "function") w.setTitle(label);
+      } catch (_) {}
+      return wm.focus(wid);
+    }
+    return wm.open({
+      id: wid,
+      title: label,
+      w: 1100,
+      h: 760,
+      url: href,
     });
   }
   function openApp(id) {
@@ -2050,8 +2078,9 @@
     syncWebMode: (j) => { if (on) syncWebMode(j); },
     refreshCatalog: scheduleCatalog,
     openApp: (id) => openApp(id),
-    openAppWithUrl: (id, url) => openAppWithUrl(id, url),
-    openBrowser: (url, title) => openBrowser(url, title),
+    openAppWithUrl: (id, url, title) => openAppWithUrl(id, url, title),
+    openFileWindow: (url, title) => openFileWindow(url, title),
+    openBrowser: (url, title, app) => openBrowser(url, title, app),
     openTerminal: () => openTerminal(),
     onPaired: () => onPaired(),
     closeAll: () => { if (wm) wm.closeAll(false); toggleLauncher(false); },
