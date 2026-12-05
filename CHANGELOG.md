@@ -1,5 +1,7 @@
 ## Unreleased (→ v0.8.16)
 
+- **Settings System GPU driver is vendor-aware (ISS-202 / GL1).** AMD hosts no longer show raw `NVIDIA-SMI has failed…` as the driver string; use amdgpu/sysfs (or rocm-smi) and only accept version-shaped NVIDIA output.
+- **Settings About llama.cpp build shows tag, commit, and backend (ISS-203 / LV1).** Loads the Experimental version source via file import (bare import failed on the stick), includes the baked commit, appends `· Vulkan`/`CUDA`/`CPU` from the running server breadcrumb.
 - **Qwen3.5-4B Q4_K_M catalog SHA-256 pin updated to current Hugging Face LFS (ISS-201 / MH1).** Download hit hash mismatch because unsloth re-pushed the GGUF; pin `25082a7d…` → `00fe7986…`.
 - **Wi‑Fi-only pair QR without StickLink registration (ISS-200 / LP1).** Devices → **Pair phone (Wi‑Fi only)** mints a LAN code and QR (`#lanpair=`); works while the stick is still `needs_enrollment`. StickApp unchanged.
 - **Setup Load default model no longer blocks the wizard (ISS-195 / ML1).** Activate runs in the background so later steps continue while the model loads.

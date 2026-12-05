@@ -3213,6 +3213,205 @@ def net_info() -> dict:
     }
 
 
+_NV_DRIVER_RE = re.compile(r"^\d+(?:\.\d+){1,3}(?:\.\d+)?$")
+
+
+def _looks_like_driver_version(raw: str) -> bool:
+    """True for '560.35.03'; false for nvidia-smi failure text."""
+    s = " ".join(str(raw or "").split()).strip()
+    if not s or len(s) > 40:
+        return False
+    low = s.lower()
+    if "nvidia-smi" in low or "failed" in low or "error" in low or "couldn" in low:
+        return False
+    return bool(_NV_DRIVER_RE.fullmatch(s))
+
+
+def _pci_display_vendors() -> set[str]:
+    """PCI vendor ids for VGA/3D cards from sysfs ('0x1002', '0x10de', …)."""
+    out: set[str] = set()
+    try:
+        for v in Path("/sys/class/drm").glob("card[0-9]*/device/vendor"):
+            if "-" in v.parent.parent.name:
+                continue
+            try:
+                out.add(v.read_text(encoding="utf-8").strip().lower())
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return out
+
+
+def _amd_driver_label() -> str:
+    """amdgpu / ROCm driver string for Settings > System (never nvidia-smi)."""
+    if shutil.which("rocm-smi"):
+        r = sh(["rocm-smi", "--showdriverversion"], timeout=5)
+        if r.get("ok"):
+            for line in (r.get("stdout") or "").splitlines():
+                bits = line.strip()
+                if not bits or bits.lower().startswith("====") or "driver" in bits.lower() and ":" not in bits:
+                    continue
+                if ":" in bits:
+                    bits = bits.split(":", 1)[1].strip()
+                if bits and "failed" not in bits.lower():
+                    return f"amdgpu {bits}" if not bits.lower().startswith("amd") else bits
+    # Kernel module version (often empty on Debian); fall back to vermagic / loaded name.
+    ver = ""
+    try:
+        ver = Path("/sys/module/amdgpu/version").read_text(encoding="utf-8").strip()
+    except OSError:
+        ver = ""
+    if not ver and shutil.which("modinfo"):
+        r = sh(["modinfo", "-F", "version", "amdgpu"], timeout=4)
+        ver = ((r.get("stdout") or "").splitlines() or [""])[0].strip() if r.get("ok") else ""
+    if ver and _looks_like_driver_version(ver):
+        return f"amdgpu {ver}"
+    if Path("/sys/module/amdgpu").is_dir():
+        return "amdgpu"
+    return ""
+
+
+def _nvidia_driver_label() -> str:
+    """NVIDIA driver version only when nvidia-smi actually talks to a GPU."""
+    if not nvidia_gpu_rows():
+        return ""
+    if not shutil.which("nvidia-smi"):
+        return ""
+    r = sh(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], timeout=8)
+    if not r.get("ok"):
+        return ""
+    first = ((r.get("stdout") or "").splitlines() or [""])[0].strip()
+    return first if _looks_like_driver_version(first) else ""
+
+
+def system_driver_label() -> str:
+    """Settings > System GPU driver field. Vendor-aware; never raw nvidia-smi errors (ISS-202)."""
+    vendors = _pci_display_vendors()
+    has_amd = "0x1002" in vendors
+    has_nvidia = "0x10de" in vendors or bool(nvidia_gpu_rows())
+    if has_nvidia and not has_amd:
+        return _nvidia_driver_label() or "NVIDIA driver not available"
+    if has_amd and not has_nvidia:
+        return _amd_driver_label() or "amdgpu"
+    if has_amd and has_nvidia:
+        # Hybrid: prefer the inventory backend.
+        try:
+            backend = str((gpu_inventory() or {}).get("backend") or "")
+        except Exception:
+            backend = ""
+        if backend == "vulkan":
+            return _amd_driver_label() or "amdgpu"
+        nv = _nvidia_driver_label()
+        if nv:
+            return nv
+        return _amd_driver_label() or "amdgpu"
+    if has_nvidia:
+        return _nvidia_driver_label() or "NVIDIA driver not available"
+    return ""
+
+
+def _env_file_vals(path: Path) -> dict[str, str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip("'\"")
+    return out
+
+
+def _llama_runtime_backend() -> str:
+    """CUDA / Vulkan / CPU from the running llama breadcrumb."""
+    vals = _env_file_vals(RUN / "llama-runtime.env")
+    backend = (vals.get("backend") or "").strip().lower()
+    if backend in ("cuda", "vulkan", "cpu", "rocm", "metal"):
+        return backend
+    b = (_env_file_vals(RUN / "cuda.env").get("STICKLLM_BACKEND") or "").strip().lower()
+    if b in ("cuda", "vulkan", "cpu", "rocm", "metal"):
+        return b
+    return ""
+
+
+def _probe_running_llama_version() -> str:
+    """Best-effort tag/commit from the live llama-server binary (ISS-203)."""
+    exe = ""
+    try:
+        pid_txt = sh(
+            ["systemctl", "show", "stickllm-llama.service", "-p", "MainPID", "--value"],
+            timeout=3,
+        ).get("stdout") or ""
+        pid = int((pid_txt.strip().splitlines() or ["0"])[0] or 0)
+        if pid > 0:
+            exe = os.path.realpath(f"/proc/{pid}/exe")
+    except Exception:
+        exe = ""
+    if not exe or not os.path.isfile(exe):
+        backend = _llama_runtime_backend()
+        cand = {
+            "vulkan": "/opt/stickllm/bin/llama-server-vulkan",
+            "cuda": "/opt/stickllm/bin/llama-server",
+            "cpu": "/opt/stickllm/bin/llama-server-cpu",
+        }.get(backend, "")
+        exe = cand if cand and os.path.isfile(cand) else ""
+    if not exe:
+        return ""
+    lib = "/opt/stickllm/lib-vulkan" if "vulkan" in exe else "/opt/stickllm/lib"
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = ":".join(
+        [lib, os.path.dirname(exe)] + ([env["LD_LIBRARY_PATH"]] if env.get("LD_LIBRARY_PATH") else [])
+    )
+    env["GGML_BACKEND_DIR"] = lib
+    env.pop("LD_PRELOAD", None)
+    try:
+        proc = subprocess.run(
+            [exe, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    m = re.search(r"version:\s*(\d+)\s*\(([0-9a-f]{6,40})\)", text, re.I)
+    if m:
+        return f"b{m.group(1)} ({m.group(2)[:7].lower()})"
+    m = re.search(r"build\s+(\d+).*?commit\s+([0-9a-f]{6,40})", text, re.I | re.S)
+    if m:
+        return f"b{m.group(1)} ({m.group(2)[:7].lower()})"
+    m = re.search(r"version:\s*(\d+)", text, re.I)
+    return f"b{m.group(1)}" if m else ""
+
+
+def system_llama_version_label() -> str:
+    """About / System llama.cpp build: tag (+commit) and backend (ISS-176/203)."""
+    label = ""
+    mod = _experimental_mod()
+    if mod is not None and hasattr(mod, "llama_cpp_version_label"):
+        try:
+            label = str(mod.llama_cpp_version_label() or "").strip()
+        except Exception:
+            label = ""
+    if not label:
+        label = _probe_running_llama_version()
+    backend = _llama_runtime_backend()
+    pretty = {"cuda": "CUDA", "vulkan": "Vulkan", "cpu": "CPU", "rocm": "ROCm", "metal": "Metal"}.get(
+        backend, ""
+    )
+    if label and pretty and pretty.lower() not in label.lower():
+        return f"{label} · {pretty}"
+    if label:
+        return label
+    if pretty:
+        return pretty
+    return ""
+
+
 def system_info() -> dict:
     """Settings > System (0.5.9): live values instead of placeholders."""
     total = 0.0
@@ -3222,10 +3421,7 @@ def system_info() -> dict:
                 total = float(line.split()[1]) / (1024.0 * 1024.0)
     except Exception:
         pass
-    driver = ""
-    if shutil.which("nvidia-smi"):
-        r = sh(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], timeout=8)
-        driver = ((r.get("stdout") or "").splitlines() or [""])[0].strip()
+    driver = system_driver_label()
     free_gb = None
     try:
         if MNT.is_dir():
@@ -3233,15 +3429,11 @@ def system_info() -> dict:
             free_gb = round(du.free / (1024 ** 3), 1)
     except OSError:
         pass
-    llama = ""
-    try:
-        llama = __import__("stickllm_experimental").llama_cpp_version_label()
-    except Exception:
-        llama = ""
+    llama = system_llama_version_label()
     active_engine = "llama.cpp"
     try:
-        _emod = __import__("stickllm_experimental")
-        if hasattr(_emod, "read_active_engine"):
+        _emod = _experimental_mod()
+        if _emod is not None and hasattr(_emod, "read_active_engine"):
             active_engine = str(
                 (_emod.read_active_engine() or {}).get("engine") or "llama.cpp"
             )

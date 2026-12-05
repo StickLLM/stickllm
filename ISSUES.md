@@ -17,6 +17,29 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-203 — Settings About/System llama.cpp build shows "—" (no version/backend) (LV1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Settings > System / About (`system_info`) |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on `10.0.0.165` (8 GB AMD): About "llama.cpp build" blank. |
+| **Related** | ISS-176 / AB1 fixed the *source* (marker/baked tag) but `system_info` still did `__import__("stickllm_experimental")`, which fails because `/usr/local/lib` is not on `sys.path` in the control process — exception swallowed → empty string → UI "—". |
+| **Fix** | Load via `_experimental_mod()` (file-based); label includes baked commit; append runtime backend (`· Vulkan` / CUDA / CPU) from `llama-runtime.env`; live `llama-server --version` fallback with proper `LD_LIBRARY_PATH`. Short id **LV1**. |
+| **Inference check** | Lab stick uses **Vulkan** on the AMD RX 570/580 (`backend=vulkan`, `llama-server-vulkan`, device `Vulkan0`, PCI `0000:10:00.0`, 8 GiB VRAM) — not CUDA/ROCm. |
+
+### ISS-202 — Settings System GPU shows AMD + raw nvidia-smi error as "driver" (GL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Settings > System GPU row |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on `10.0.0.165` (8 GB AMD): `AMD GPU · driver NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver…`. |
+| **Diagnosis** | `system_info()` always ran `nvidia-smi --query-gpu=driver_version` when the binary exists. On AMD-only hosts nvidia-smi exits 9 and prints the failure on **stdout**; that text was stored as `system.driver`. UI appended `driver ` + text. Not a wrong GPU detect — inventory correctly says AMD/Vulkan. |
+| **Fix** | Vendor-aware `system_driver_label()`: NVIDIA only when an NVIDIA GPU answers; AMD uses amdgpu/rocm-smi/sysfs; reject non-version strings. UI also filters nvidia-smi failure text. Short id **GL1**. |
+
 ### ISS-201 — Qwen3.5-4B Q4_K_M catalog SHA-256 pin stale vs Hugging Face (MH1)
 
 | | |

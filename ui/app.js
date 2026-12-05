@@ -9638,7 +9638,10 @@ async function refreshSystemInfo() {
   if ($("#sysGpu")) {
     const g = [];
     if (j.gpu) g.push((j.gpu_count > 1 ? j.gpu_count + " × " : "") + j.gpu);
-    if (sy.driver) g.push("driver " + sy.driver);
+    // ISS-202: never paint raw nvidia-smi failure text as a "driver" string.
+    if (sy.driver && !/nvidia-smi|failed|couldn.?t communicate|error/i.test(String(sy.driver))) {
+      g.push("driver " + sy.driver);
+    }
     if (!g.length) g.push(j.gpu_backend === "cpu" ? "No supported GPU (CPU mode)" : (j.gpu_backend || "—"));
     $("#sysGpu").textContent = g.join(" · ");
   }

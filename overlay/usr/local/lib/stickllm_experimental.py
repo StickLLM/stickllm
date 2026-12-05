@@ -2894,11 +2894,17 @@ def llama_cpp_current_tag(marker: str | Path | None = None) -> str:
 
 
 def llama_cpp_version_label(marker: str | Path | None = None) -> str:
-    """ISS-176: the label About shows, from the same source as Experimental."""
+    """ISS-176/203: About llama.cpp build — tag + commit (baked or update marker)."""
     st = read_llama_cpp_state(marker)
     tag = llama_cpp_current_tag(marker)
     commit = str(st.get("commit") or "").strip().lower()
-    if re.fullmatch(r"[0-9a-f]{6,40}", commit):
+    if not re.fullmatch(r"[0-9a-f]{6,40}", commit):
+        # No update marker commit: show the baked commit when still on the baked tag.
+        if tag == LLAMA_CPP_BAKED_TAG and re.fullmatch(r"[0-9a-f]{6,40}", LLAMA_CPP_BAKED_COMMIT):
+            commit = LLAMA_CPP_BAKED_COMMIT.lower()
+        else:
+            commit = ""
+    if commit:
         return f"{tag} ({commit[:7]})"
     return tag
 
