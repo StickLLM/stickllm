@@ -44,6 +44,7 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 | **OF1** | A0 Office/Impress canvas opens PPTX; no looping plugin-reload toast (ISS-205) | In tree + lab stick → bake v0.8.16 — **Nink confirmed** | Hotfix bind-mounts: docs `0644`, no Escape on open, skip `_office`/`_desktop` sticky reload toast. |
 | **VD1** | A0 Office/Desktop canvas `/desktop/session` works on host (no 127.0.0.1 refuse) (ISS-206) | In tree + lab stick → bake v0.8.16 — **Nink confirmed** | Gateway proxies `/desktop/*`→`:5099` + skip embed rewrite on Xpra HTML. |
 | **WP1** | Zero-identity StickApp Wi‑Fi pair `#wp1:` (no StickLink/email/trial) (ISS-204) | In tree + lab stick → bake v0.8.16 — StickApp still Nink | Gateway `/api/lan-pair/*` + kiosk **Wi‑Fi pair (no account)**; fixed `#wp1:C=` URL validator; UI split from StickLink `#sl1:`; encryption notice + trial link. StickApp parse/claim RO. Spec [WIFI-PAIR-WP1.md](WIFI-PAIR-WP1.md). |
+| **DI1** | Public durable LAN device ID + discovery fields on `#wp1:` (ISS-208) | In tree → bake v0.8.16 — **not on stick until Nink OK** | `lan-device-id.json` on DATA; public ping/info; optional `D=` in QR (V=1); claim soft-bind. Branch `cursor/wifi-pair-device-id-2433`. Proposal in coordinator store. StickApp optional fields RO. |
 | **A0W1** | Read-only Agent Zero container (remainder of ISS-167) | **Deferred (not in v0.8.16)**; bake in a later version | v0.8.15 shipped the interim (ISS-170 / ISS-172). |
 
 ## Open follow-up (outside this bake)
@@ -52,6 +53,7 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 |---|------|--------|-------|
 | **UPH1** | Stand up the update host `updates.stickllm.com` (DNS, hosting such as Cloudflare R2/Pages, signed manifest publishing, production key from Nink) (ISS-184) | Open — follow-up, not in the bake | R2 bucket + custom domain exist; `scripts/publish-update.py` and `scripts/make-update-key.py` in tree. Still open: lab-stick end-to-end update test, flip `host_status`. |
 | **DL1** | Customer ISO/image downloads on R2 under `downloads/` with N and N-1 retention (ISS-190) | In tree → operate | `scripts/publish-downloads.py`; token path `C:\Users\peter\.stickllm-secrets\cloudflare-r2-token.txt` (env `STICKLLM_R2_TOKEN_FILE`). Do not change GitHub/website links until Nink confirms the ISO. |
+| **IOS1** | iOS Safari HTTPS page → HTTP private IP fails for WP1 ping (ISS-207) | Open — track only | Stick CORS OK; transport/mixed-content. Not fixed by DI1. Prefer native StickApp cleartext-to-LAN later. |
 
 ## Deferred / out of scope for v0.8.16
 

@@ -17,6 +17,29 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-208 — Public LAN device ID + discovery for `#wp1:` (DI1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Devices & Pairing (kiosk) + StickApp (StickApp RO) |
+| **Status** | In tree → bake v0.8.16 — **not deployed to stick**; waiting Nink go-ahead |
+| **Found by** | Nink: public discovery should show a stable local device ID + LAN address; owner-approved `#wp1:` offer still required for access. |
+| **Fix (in tree, branch `cursor/wifi-pair-device-id-2433`)** | Mint `stk_…` once into `/mnt/stickllm-data/stickllm/lan-device-id.json` (survives A/B OS update + vault reset; wiped on Data re-flash). Public `GET /api/lan-pair/ping` + `/api/lan-pair/info` return only `device_id`, host/port, version, `lan_pair` (no secrets). Offer fragment gains optional `D=` (V=1 compatible); claim soft-binds when client sends `device_id`/`D`. Kiosk shows Device + LAN URL. Independent of StickLink / trial. Spec proposal in coordinator store `docs/wifi-pairing-device-id-proposal.md`. Short id **DI1**. |
+| **StickApp** | **Read-only here.** Optional: parse `D=`, send on claim, show device id from ping/info. |
+
+### ISS-207 — iOS Safari / WKWebView HTTPS page → HTTP private IP blocked (WP1 transport)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | StickApp web / iPhone Safari → LAN stick |
+| **Status** | Open — track only; **do not fix in DI1 / WP1 stick patch** |
+| **Found by** | Nink lab: `https://lab.stickllm-com.pages.dev` → “Pinging kiosk failed. Network request failed.” Same iPhone direct `http://10.0.0.165/api/lan-pair/ping` OK. |
+| **Diagnosis** | Stick CORS/PNA for lab + stickllm.com origins verified OK from LAN host and stick. Root cause is **browser transport**: public HTTPS page → `http://` RFC1918 is mixed content / no Chrome LNA on iOS Safari. Gateway access logs do not record Origin. See store `internal/wp1-iphone-lab-ping-fail.md`. |
+| **Out of scope here** | Native StickApp cleartext-to-LAN, or a trusted stick hostname/cert. Stick-side device-ID work (ISS-208) does not address this. |
+| **Related** | ISS-204 / WP1 |
+
 ### ISS-204 — Zero-identity StickApp Wi‑Fi pair (`#wp1:`) without StickLink (WP1)
 
 | | |

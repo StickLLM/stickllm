@@ -72,6 +72,18 @@ LAN_PAIR_ORIGINS = frozenset(
     }
 )
 LAN_PAIR_VERSION = 1
+# Public LAN device id (ISS-208 / DI1). Survives A/B OS updates on STICKLLM-DATA;
+# not vault/settings (those need unlock / can be reset). Ephemeral fallback in /run
+# only when DATA is not mounted yet.
+DATA_MNT = Path(os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data"))
+LAN_DEVICE_ID_PATH = Path(
+    os.environ.get(
+        "STICKLLM_LAN_DEVICE_ID_FILE",
+        str(DATA_MNT / "stickllm" / "lan-device-id.json"),
+    )
+)
+LAN_DEVICE_ID_RUN_FALLBACK = RUN_DIR / "lan-device-id.ephemeral.json"
+LAN_DEVICE_ID_RE = re.compile(r"^stk_[A-Za-z0-9_-]{8,40}$")
 # Storage session mode (header dropdown) — not boot/kiosk profile in stickllm.json.
 SESSION_MODES = frozenset({"ephemeral", "vault", "public"})
 CSP = (
@@ -4276,6 +4288,92 @@ def _lan_pair_b64url(nbytes: int) -> str:
     return secrets.token_urlsafe(nbytes).rstrip("=")
 
 
+def _lan_device_id_from_doc(doc: object) -> str:
+    if not isinstance(doc, dict):
+        return ""
+    did = str(doc.get("device_id") or "").strip()
+    return did if LAN_DEVICE_ID_RE.fullmatch(did) else ""
+
+
+def load_lan_device_id_doc(path: Path | None = None) -> dict:
+    p = path or LAN_DEVICE_ID_PATH
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
+
+
+def ensure_lan_device_id() -> tuple[str, bool]:
+    """Return (device_id, durable). Creates once on DATA when possible (ISS-208 / DI1).
+
+    Durable path: /mnt/stickllm-data/stickllm/lan-device-id.json (survives A/B OS
+    updates and vault reset). If DATA is not mounted, mint an ephemeral id under
+    /run (lost on reboot) and report durable=False so the kiosk can say so.
+    """
+    durable_doc = load_lan_device_id_doc(LAN_DEVICE_ID_PATH)
+    did = _lan_device_id_from_doc(durable_doc)
+    if did:
+        return did, True
+
+    # Prefer creating on DATA when the mount exists.
+    data_ready = False
+    try:
+        data_ready = DATA_MNT.is_dir() and (
+            os.path.ismount(str(DATA_MNT)) or (DATA_MNT / "stickllm").is_dir()
+        )
+    except Exception:
+        data_ready = False
+
+    if data_ready:
+        did = "stk_" + _lan_pair_b64url(12)
+        out = {"schema": 1, "device_id": did, "created": int(time.time()), "durable": True}
+        try:
+            LAN_DEVICE_ID_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = LAN_DEVICE_ID_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(out) + "\n", encoding="utf-8")
+            os.chmod(tmp, 0o644)  # public discovery id — not a secret
+            tmp.replace(LAN_DEVICE_ID_PATH)
+            return did, True
+        except Exception:
+            pass
+
+    # Ephemeral fallback (pre-DATA / mount race).
+    ephemeral = load_lan_device_id_doc(LAN_DEVICE_ID_RUN_FALLBACK)
+    did = _lan_device_id_from_doc(ephemeral)
+    if did:
+        return did, False
+    did = "stk_" + _lan_pair_b64url(12)
+    out = {"schema": 1, "device_id": did, "created": int(time.time()), "durable": False}
+    try:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        LAN_DEVICE_ID_RUN_FALLBACK.write_text(json.dumps(out) + "\n", encoding="utf-8")
+        os.chmod(LAN_DEVICE_ID_RUN_FALLBACK, 0o644)
+    except Exception:
+        pass
+    return did, False
+
+
+def public_lan_pair_info() -> dict:
+    """Unauthenticated discovery payload — no secrets (ISS-208)."""
+    did, durable = ensure_lan_device_id()
+    host = discover_lan_ip() or ""
+    return {
+        "ok": True,
+        "lan_pair": True,
+        "version": LAN_PAIR_VERSION,
+        "scheme": "http",
+        "host": host,
+        "port": PORT,
+        "device_id": did,
+        "device_id_durable": durable,
+        "stick_version": stickllm_version(),
+        "message": (
+            "Public LAN discovery. Access still needs an owner-minted #wp1: offer."
+        ),
+    }
+
+
 def lan_pair_rate_blocked() -> tuple[bool, str]:
     now = time.time()
     try:
@@ -4367,6 +4465,7 @@ def mint_lan_pair_offer() -> dict:
     ip = discover_lan_ip() or ""
     port = int(os.environ.get("STICKLLM_PORT", "80") or "80")
     scheme = "http"  # LNA path — avoids self-signed cert warnings
+    device_id, durable = ensure_lan_device_id()
     doc = {
         "version": LAN_PAIR_VERSION,
         "created": now,
@@ -4376,12 +4475,15 @@ def mint_lan_pair_offer() -> dict:
         "host": ip,
         "port": port,
         "scheme": scheme,
+        "device_id": device_id,
         "used": False,
     }
     save_lan_pair_offer(doc)
     # Fragment fields stay off StickLink / stickllm.com servers (QR → phone only).
+    # Optional D= is V=1 compatible (StickApp may ignore); claim soft-binds when sent.
     frag = (
-        f"wp1:C={code}&H={ip}&P={port}&S={scheme}&E={exp}&N={nonce}&V={LAN_PAIR_VERSION}"
+        f"wp1:C={code}&H={ip}&P={port}&S={scheme}&E={exp}&N={nonce}"
+        f"&D={device_id}&V={LAN_PAIR_VERSION}"
     )
     url = f"https://stickllm.com/app/#{frag}"
     return {
@@ -4392,6 +4494,8 @@ def mint_lan_pair_offer() -> dict:
         "host": ip,
         "port": port,
         "scheme": scheme,
+        "device_id": device_id,
+        "device_id_durable": durable,
         "exp": exp,
         "ttl_s": LAN_PAIR_TTL_SECS,
         "nonce": nonce,
@@ -4400,7 +4504,9 @@ def mint_lan_pair_offer() -> dict:
     }
 
 
-def claim_lan_pair_offer(code: str, nonce: str) -> tuple[dict | None, str]:
+def claim_lan_pair_offer(
+    code: str, nonce: str, device_id: str | None = None
+) -> tuple[dict | None, str]:
     """Validate one-time offer. Returns (auth_update_or_None, error_code)."""
     code = (code or "").strip()
     nonce = (nonce or "").strip()
@@ -4417,6 +4523,11 @@ def claim_lan_pair_offer(code: str, nonce: str) -> tuple[dict | None, str]:
         return None, "already_used"
     if int(doc.get("exp") or 0) < int(time.time()):
         return None, "expired"
+    # Optional D= soft-bind (V=1): if client sends device_id, it must match the offer.
+    want = str(device_id or "").strip()
+    have = str(doc.get("device_id") or "").strip()
+    if want and have and want != have:
+        return None, "bad_device"
     if not hmac.compare_digest(str(doc.get("nonce") or ""), nonce):
         return None, "bad_nonce"
     got = hashlib.sha256(code.encode()).hexdigest()
@@ -8652,22 +8763,16 @@ class Handler(SimpleHTTPRequestHandler):
         if self._a0_virtual_desktop_requested():
             self._a0_virtual_desktop_proxy("GET")
             return
-        if path == "/api/lan-pair/ping":
-            # Public CORS probe for StickApp (https://stickllm.com) → LAN HTTP.
-            # No secrets. Used to prove Local Network Access + CORS before claim.
+        if path in ("/api/lan-pair/ping", "/api/lan-pair/info"):
+            # Public CORS discovery for StickApp → LAN HTTP (ISS-208).
+            # Exposes device_id + LAN address only — no secrets / tokens.
             self._lan_pair_enable_cors()
-            self._json(
-                200,
-                {
-                    "ok": True,
-                    "lan_pair": True,
-                    "version": LAN_PAIR_VERSION,
-                    "scheme": "http",
-                    "port": PORT,
-                    "stick_version": stickllm_version(),
-                    "message": "StickApp may claim via POST /api/lan-pair/claim after scanning #wp1: QR.",
-                },
-            )
+            info = public_lan_pair_info()
+            if path == "/api/lan-pair/ping":
+                info["message"] = (
+                    "StickApp may claim via POST /api/lan-pair/claim after scanning #wp1: QR."
+                )
+            self._json(200, info)
             return
         if path == "/api/lan-pair/status":
             # Kiosk / paired UI only — whether an unused offer is live.
@@ -8682,6 +8787,7 @@ class Handler(SimpleHTTPRequestHandler):
                 and not doc.get("used")
                 and int(doc.get("exp") or 0) >= now
             )
+            did, durable = ensure_lan_device_id()
             self._json(
                 200,
                 {
@@ -8691,6 +8797,8 @@ class Handler(SimpleHTTPRequestHandler):
                     "host": doc.get("host") if alive else None,
                     "port": doc.get("port") if alive else None,
                     "scheme": doc.get("scheme") if alive else None,
+                    "device_id": did,
+                    "device_id_durable": durable,
                     "version": LAN_PAIR_VERSION,
                     "ttl_s": LAN_PAIR_TTL_SECS,
                 },
@@ -10132,6 +10240,8 @@ class Handler(SimpleHTTPRequestHandler):
                 "host": offer["host"],
                 "port": offer["port"],
                 "scheme": offer["scheme"],
+                "device_id": offer.get("device_id") or "",
+                "device_id_durable": bool(offer.get("device_id_durable")),
                 "exp": offer["exp"],
                 "ttl_s": offer["ttl_s"],
                 "nonce": offer["nonce"],
@@ -10171,13 +10281,15 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             code = str(req.get("code") or req.get("C") or "").strip()
             nonce = str(req.get("nonce") or req.get("N") or "").strip()
-            result, err = claim_lan_pair_offer(code, nonce)
+            device_id = str(req.get("device_id") or req.get("D") or "").strip()
+            result, err = claim_lan_pair_offer(code, nonce, device_id=device_id or None)
             if err:
                 lan_pair_rate_fail()
                 status = {
                     "missing_fields": 400,
                     "bad_code": 403,
                     "bad_nonce": 403,
+                    "bad_device": 403,
                     "no_offer": 404,
                     "already_used": 409,
                     "expired": 410,
@@ -10186,6 +10298,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "missing_fields": "Pair claim needs code and nonce from the QR fragment.",
                     "bad_code": "Wrong or malformed pair code — scan a fresh QR on the stick.",
                     "bad_nonce": "Nonce mismatch — scan the QR currently shown on the stick.",
+                    "bad_device": "Device ID mismatch — scan the QR for this stick.",
                     "no_offer": "No Wi-Fi pair offer is active — tap the button on the stick.",
                     "already_used": "This QR was already used — mint a new one on the stick.",
                     "expired": "This QR expired — mint a new one on the stick.",
@@ -10198,6 +10311,7 @@ class Handler(SimpleHTTPRequestHandler):
             lan_pair_rate_ok()
             token = result["token"]
             auth = result["auth"]
+            did, _durable = ensure_lan_device_id()
             self._json_cookies(
                 200,
                 {
@@ -10208,6 +10322,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "host": discover_lan_ip() or "",
                     "port": PORT,
                     "scheme": "http",
+                    "device_id": did,
                     "message": "Paired over Wi-Fi. Use Authorization: Bearer <token> for chat.",
                 },
                 self._session_cookie_headers(auth, token),

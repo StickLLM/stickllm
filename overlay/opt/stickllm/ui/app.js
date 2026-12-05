@@ -7459,8 +7459,27 @@ function parseWifiPairWp1Fields(raw) {
     fields[part.slice(0, i)] = part.slice(i + 1);
   }
   // Spec: C,H,P,S,E,N,V — require the secrets + version at minimum.
+  // Optional D= (device id) is V=1 compatible.
   if (!fields.C || !fields.H || !fields.N || String(fields.V || "") !== "1") return null;
   return fields;
+}
+async function refreshLanDeviceDiscovery() {
+  if (!detectLocalHost()) return;
+  const line = $("#lanDeviceIdLine");
+  const idEl = $("#lanDeviceId");
+  const addrEl = $("#lanDeviceAddr");
+  try {
+    const r = await fetch("/api/lan-pair/info", { cache: "no-store", headers: authHeaders() });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j || !j.ok) return;
+    const did = String(j.device_id || "").trim();
+    const host = String(j.host || "").trim();
+    const port = Number(j.port) || 80;
+    const addr = host ? ("http://" + host + (port === 80 ? "" : (":" + port)) + "/") : "";
+    if (idEl) idEl.textContent = did || "…";
+    if (addrEl) addrEl.textContent = addr || "http://…/";
+    if (line) line.hidden = !(did || addr);
+  } catch (_) {}
 }
 function isWifiPairWp1Url(raw) {
   return !!parseWifiPairWp1Fields(raw);
@@ -8972,6 +8991,7 @@ if ($("#lanPairWp1Btn")) {
 if ($("#lanPairWp1TrialLink")) {
   $("#lanPairWp1TrialLink").onclick = () => { focusFreeTrialSignup(); };
 }
+refreshLanDeviceDiscovery().catch(() => {});
 ensureSticklinkQrPoll();
 refreshSticklinkQr(false).catch(() => {});
 maybeConsumeLanPairHash().catch(() => {});

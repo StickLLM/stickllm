@@ -47,8 +47,10 @@
 ## 2. QR URL format (exact)
 
 ```text
-https://stickllm.com/app/#wp1:C=<code>&H=<ipv4>&P=<port>&S=<scheme>&E=<exp>&N=<nonce>&V=1
+https://stickllm.com/app/#wp1:C=<code>&H=<ipv4>&P=<port>&S=<scheme>&E=<exp>&N=<nonce>&D=<device_id>&V=1
 ```
+
+`D=` is **optional for StickApp parsers** (V=1 compatible). Stick always mints it (ISS-208 / DI1).
 
 ### Fragment fields
 
@@ -61,11 +63,12 @@ https://stickllm.com/app/#wp1:C=<code>&H=<ipv4>&P=<port>&S=<scheme>&E=<exp>&N=<n
 | `S` | Scheme | `http` (v1) | v1 **must** be `http` for LNA / no-cert path. |
 | `E` | Expiry | unix seconds (UTC) | Stick clock; TTL **300 s** from mint. |
 | `N` | Nonce | 16 lowercase hex | Binds claim to this offer; prevents confused-deputy reuse of `C` alone. |
-| `V` | Protocol version | `1` | Bump when fields/semantics change. |
+| `D` | Public device id | `stk_[A-Za-z0-9_-]{8,40}` | Optional on claim. Soft-bind: if StickApp sends `device_id`/`D`, it must match the offer. **Not a secret.** |
+| `V` | Protocol version | `1` | Bump when fields/semantics change. Optional `D=` does **not** bump V. |
 
 **Not in v1 QR:** TLS fingerprint/pin, stick public key, StickLink device id, email, trial token. Auth after claim is the normal StickLLM **Bearer pair token**.
 
-**Parsing tips:** Read `location.hash` only (fragment). Strip `#`. Require prefix `wp1:`. Parse `C,H,P,S,E,N,V` as `key=value` joined by `&`. Reject if `V` missing/unsupported, `E` ≤ now, or `S !== "http"` for v1.
+**Parsing tips:** Read `location.hash` only (fragment). Strip `#`. Require prefix `wp1:`. Parse `C,H,P,S,E,N,D?,V` as `key=value` joined by `&`. Reject if `V` missing/unsupported, `E` ≤ now, or `S !== "http"` for v1. Ignore unknown keys.
 
 ---
 
@@ -84,13 +87,26 @@ Preflight: `OPTIONS` → 204 + `Allow-Methods: GET, POST, OPTIONS`, `Allow-Heade
 
 ### Endpoints
 
-#### `GET /api/lan-pair/ping` (public)
+#### `GET /api/lan-pair/ping` and `GET /api/lan-pair/info` (public)
 
-Probe / LNA permission warm-up. No secrets.
+Probe / LNA warm-up / public discovery. **No secrets** (no keys, trial tokens, session tokens).
 
 ```json
-{ "ok": true, "lan_pair": true, "version": 1, "scheme": "http", "port": 80, "stick_version": "0.8.16" }
+{
+  "ok": true,
+  "lan_pair": true,
+  "version": 1,
+  "scheme": "http",
+  "host": "10.0.0.165",
+  "port": 80,
+  "device_id": "stk_…",
+  "device_id_durable": true,
+  "stick_version": "0.8.16",
+  "message": "…"
+}
 ```
+
+Durable id file: `/mnt/stickllm-data/stickllm/lan-device-id.json` (survives A/B OS update + vault reset; wiped on full re-flash of Data).
 
 #### `OPTIONS /api/lan-pair/*`
 
@@ -98,7 +114,7 @@ CORS (+ legacy PNA) preflight.
 
 #### `POST /api/lan-pair/offer` (kiosk / loopback + `X-StickLLM-Client: ui` only)
 
-Mints offer + QR URL. **403** `kiosk_only` from LAN browsers. Remint rate-limited.
+Mints offer + QR URL. **403** `kiosk_only` from LAN browsers. Remint rate-limited. Independent of StickLink enrollment/trial.
 
 Response (kiosk may include plaintext `code`):
 
@@ -106,10 +122,12 @@ Response (kiosk may include plaintext `code`):
 {
   "ok": true,
   "url": "https://stickllm.com/app/#wp1:…",
-  "fragment": "wp1:C=…&H=…&P=80&S=http&E=…&N=…&V=1",
+  "fragment": "wp1:C=…&H=…&P=80&S=http&E=…&N=…&D=stk_…&V=1",
   "host": "10.0.0.165",
   "port": 80,
   "scheme": "http",
+  "device_id": "stk_…",
+  "device_id_durable": true,
   "exp": 1796442623,
   "ttl_s": 300,
   "nonce": "334915cd89585205",
@@ -121,15 +139,17 @@ Response (kiosk may include plaintext `code`):
 
 #### `GET /api/lan-pair/status` (UI only)
 
-`{ ok, active, exp, host, port, scheme, version, ttl_s }` — whether an unused offer is live.
+`{ ok, active, exp, host, port, scheme, device_id, device_id_durable, version, ttl_s }` — whether an unused offer is live + public device id for kiosk hints.
 
 #### `POST /api/lan-pair/claim` (StickApp)
 
 Body:
 
 ```json
-{ "code": "<C>", "nonce": "<N>" }
+{ "code": "<C>", "nonce": "<N>", "device_id": "<D optional>" }
 ```
+
+`device_id` / `D` is optional (V=1). If sent and the offer has a device id, they must match (`bad_device` otherwise).
 
 Success **200**:
 
@@ -142,6 +162,7 @@ Success **200**:
   "host": "10.0.0.165",
   "port": 80,
   "scheme": "http",
+  "device_id": "stk_…",
   "message": "Paired over Wi-Fi. Use Authorization: Bearer <token> for chat."
 }
 ```
