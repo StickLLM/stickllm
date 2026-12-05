@@ -17,6 +17,29 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-212 — Settings control to set default model; persist across update (DM3)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Settings / Models |
+| **Status** | Open — **Agreed → design only** (next version; branch `cursor/default-model-plan-2433`). **Do not implement yet** (Nink). |
+| **Found by** | Nink: wants to change the default model in Settings; baked `is_default` is display-only today. |
+| **Gap** | No `set_default_model` control/API. Catalog `is_default` / `BAKED_BASE_ID` is bake-time only. A user-chosen default must persist on **Data or settings partition** (survive A/B OS update + reboot); design must say which store, migration from `last-model.json`, and how setup “Load default” / About rows read it. |
+| **Related** | ISS-210 (autoload last/default at unlock). Short id **DM3**. |
+| **Design (TBD before code)** | (1) Settings picker vs Models “Set as default”. (2) Persist path: prefer settings partition (with Data mirror?) so vault-lock still remembers. (3) Survive update: outside OS squashfs. (4) Interaction with baked Spark verified default. |
+
+### ISS-210 — Autoload default / last model at vault unlock (DM2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Settings / Models / vault unlock |
+| **Status** | Open — **Agreed → design only** (next version; with ISS-212). **Do not implement yet** (Nink). |
+| **Found by** | Nink after reboot: expected a default model; asked if Settings can change it. |
+| **Diagnosis (lab)** | (1) Settings/About **Default model** is display-only (`is_default` / baked Spark). (2) Activate writes `last-model.json` on **settings** (`/mnt/stickllm-settings/last-model.json`), not a Settings “default”. (3) Unlock **intentionally** skips `--restore-last-model` (historical OOM). After reboot llama stays down until Models → Load. |
+| **Scope with ISS-212** | Design autoload policy (baked default vs last Activate vs user default), VRAM-safe restore, and UI copy. Short id **DM2**. |
+
 ### ISS-208 — Public LAN device ID + discovery for `#wp1:` (DI1)
 
 | | |
@@ -34,10 +57,10 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | StickApp web / iPhone Safari → LAN stick |
-| **Status** | Open — track only; **do not fix in DI1 / WP1 stick patch** |
+| **Status** | Open — options written; **await Nink pick** (no stick/StickApp code in this turn) |
 | **Found by** | Nink lab: `https://lab.stickllm-com.pages.dev` → “Pinging kiosk failed. Network request failed.” Same iPhone direct `http://10.0.0.165/api/lan-pair/ping` OK. |
-| **Diagnosis** | Stick CORS/PNA for lab + stickllm.com origins verified OK from LAN host and stick. Root cause is **browser transport**: public HTTPS page → `http://` RFC1918 is mixed content / no Chrome LNA on iOS Safari. Gateway access logs do not record Origin. See store `internal/wp1-iphone-lab-ping-fail.md`. |
-| **Out of scope here** | Native StickApp cleartext-to-LAN, or a trusted stick hostname/cert. Stick-side device-ID work (ISS-208) does not address this. |
+| **Diagnosis** | Stick CORS/PNA OK; root cause is **browser transport** (HTTPS page → `http://` RFC1918). See store `internal/wp1-iphone-lab-ping-fail.md`. |
+| **Options** | Coordinator store `docs/wifi-pairing-iphone-transport-options.md`: (A) stick-origin HTTP pair page, (B) native StickApp cleartext/ATS, (C) per-stick public HTTPS DNS-01, (D) mDNS/PNA/etc. **Recommend B + A; defer C.** |
 | **Related** | ISS-204 / WP1 |
 
 ### ISS-204 — Zero-identity StickApp Wi‑Fi pair (`#wp1:`) without StickLink (WP1)
