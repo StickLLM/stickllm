@@ -4,13 +4,13 @@ Localhost-only helper for Nink’s offline sign + publish flow (`docs/UPDATE-SHI
 
 ## Desktop launch (Nink’s PC)
 
-Folder on the Desktop:
+Windows “Desktop” is OneDrive-redirected on this machine. Use:
 
-`C:\Users\peter\Desktop\StickLLM-Update-Admin\`
+`C:\Users\peter\OneDrive\Desktop\StickLLM-Update-Admin\Update-Admin.bat`
 
-Double-click **`Update-Admin.bat`**. It starts a Python stdlib server on **127.0.0.1:8765** and opens the browser.
+Or the Desktop shortcut **StickLLM Update Admin**.
 
-Source of truth in the repo: `tools/update-admin/` (this folder). The Desktop copy is a thin launcher that points at the worktree.
+It starts a Python stdlib server on **127.0.0.1:8765** and opens the browser. The Desktop folder is a thin launcher only; source of truth is this repo folder on local disk (`C:\Users\peter\stickllm-v0812-int-wt\tools\update-admin\`). Nothing secret is stored on the Desktop / OneDrive copy.
 
 ## Safety
 
