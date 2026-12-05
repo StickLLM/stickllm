@@ -144,12 +144,15 @@ def test_grub_refuses_empty_osroot_and_reprobes_in_menuentries():
     cfg = (ROOT / "boot" / "grub-ab.cfg").read_text().replace("\r", "")
     script = (ROOT / "scripts" / "lib" / "build-ab-image.sh").read_text().replace("\r", "")
     qemu = (ROOT / "scripts" / "qemu-ab-usb-boot.sh").read_text().replace("\r", "")
-    head, _, _ = cfg.partition("menuentry")
-    assert "linux ($osroot)" not in head, "osroot must not be used before menuentries"
-    assert "search --no-floppy --label $os_label --set=osroot" not in head
-    assert cfg.count("search --no-floppy --file /live/vmlinuz --set=osroot") >= 4
-    assert "if [ -z \"$osroot\" ]" in cfg
-    assert "linux ($osroot)/live/vmlinuz" in cfg
+    code = "\n".join(line for line in cfg.splitlines() if not line.lstrip().startswith("#"))
+    head, _, _ = code.partition("menuentry")
+    assert "linux ($osroot)" not in code, "never expand an empty ($osroot) into linux"
+    assert "--set=osroot" not in head
+    assert code.count("search --no-floppy --file /live/vmlinuz --set=osroot") >= 4
+    assert "if [ -z \"$osroot\" ]" in code
+    assert "set root=$osroot" in code
+    assert "linux /live/vmlinuz" in code
+    assert "initrd /live/initrd.img" in code
     assert "insmod sleep" in cfg
     assert re.search(r"if \[ -z \"\$esp\" \]; then\s*\n\s*configfile", script) is None
     assert "else\n  configfile ($esp)/EFI/stickllm/grub.cfg" in script
