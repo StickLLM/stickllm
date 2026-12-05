@@ -16,10 +16,10 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 |---|------|--------|-------|
 | **WPX1** | Remove zero-identity `#wp1:` Wi‑Fi pair UI + offer/claim (keep StickLink `#sl1:` + F9 LAN code; keep device ID discovery) (ISS-213) | In tree + lab stick → bake v0.8.17 | Offer/claim return 410 `wp1_removed`. Devices copy points at F9 + StickLink. |
 | **FW1** | Files double-click opens in a desk window (taskbar / title bar), not a naked fullscreen tab (ISS-214) | In tree + lab stick → bake v0.8.17 | `files.js` → `openStickApp` / `stickDesk.openBrowser`; `stickDesk.openAppWithUrl` for OnlyOffice desk docs. |
-| **WC1** | Welcome / setup default-model centre block no longer dumps RX 580 / “no tool looping” verified prose (ISS-215) | In tree → bake v0.8.17 | Verified pill only on setup default-model card. |
-| **VP1** | Vault create progress includes keygen; 100% only when fully done (ISS-216) | In tree → bake v0.8.17 | `keygen` stage + rebalanced percents; 100 only on `done`. |
-| **PH1** | BIP39-style vault recovery phrases (~≥100 bits) + SSH word-phrase proposal/impl (ISS-217) | In tree → bake v0.8.17 | BIP39 12-word vault; 10-word SSH phrase (~110 bits); OCR fallback. |
-| **UPK1** | Bake production update public key + About Updates idle says “Current Version” when no server / already latest (ISS-218) | In tree → bake v0.8.17 | Overlay carries `prod-2026-12`; updater idle/current → “Current Version”. |
+| **WC1** | Welcome / setup default-model centre block no longer dumps RX 580 / “no tool looping” verified prose (ISS-215) | In tree + lab stick → bake v0.8.17 | Verified pill only on setup default-model card. |
+| **VP1** | Vault create progress includes keygen; 100% only when fully done (ISS-216) | In tree + lab stick → bake v0.8.17 | `keygen` stage + rebalanced percents; 100 only on `done`. |
+| **PH1** | BIP39-style vault recovery phrases (~≥100 bits) + SSH word-phrase proposal/impl (ISS-217) | In tree + lab stick → bake v0.8.17 | BIP39 12-word vault; 10-word SSH phrase (~110 bits); OCR fallback. |
+| **UPK1** | Bake production update public key + About Updates idle says “Current Version” when no server / already latest (ISS-218) | In tree + lab stick → bake v0.8.17 | Overlay carries `prod-2026-12`; updater idle/current → “Current Version”. |
 | **CG1** | Refresh stale catalog pins + release-gate check (ISS-219) | In tree → bake v0.8.17 | HF LFS audit 13/13 OK; `scripts/check-catalog-pins.py` added; release-gate green on prod key. |
 
 ## Rules
