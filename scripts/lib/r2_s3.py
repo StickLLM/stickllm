@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import http.client
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -22,11 +23,25 @@ from pathlib import Path
 DEFAULT_TOKEN_FILE = Path(r"C:\Users\peter\OneDrive\Documents\NINK Corporation\Accounts\cloudflare tokens Token.txt")
 PART_SIZE = 64 * 1024 * 1024
 MULTIPART_THRESHOLD = 96 * 1024 * 1024
+# Large OS tars (~2.3 GB) use multipart. 120s was too short for a 64 MiB part on a
+# flaky uplink (Update Admin saw ConnectionResetError with no retry).
+DEFAULT_TIMEOUT = 120
+MULTIPART_TIMEOUT = 600
+PART_ATTEMPTS = 5
+PART_BACKOFF_SEC = (1.0, 2.0, 4.0, 8.0)  # after attempts 1..4; 5th is final
 UNSIGNED = "UNSIGNED-PAYLOAD"
 
 
 class R2Error(RuntimeError):
     pass
+
+
+def is_network_r2_error(exc: BaseException) -> bool:
+    """True for retriable transport failures (not HTTP 4xx/5xx from R2)."""
+    if not isinstance(exc, R2Error):
+        return isinstance(exc, (OSError, http.client.HTTPException, TimeoutError))
+    msg = str(exc)
+    return msg.startswith("network error talking to R2")
 
 
 @dataclass
@@ -114,11 +129,12 @@ def sign_headers(creds: Credentials, method: str, path: str, query: dict[str, st
 
 
 class R2Client:
-    def __init__(self, creds: Credentials, bucket: str, timeout: int = 120):
+    def __init__(self, creds: Credentials, bucket: str, timeout: int = DEFAULT_TIMEOUT):
         self.creds, self.bucket, self.timeout = creds, bucket, timeout
 
     def _request(self, method: str, key: str, query: dict[str, str] | None = None, body: bytes | None = None,
-                 headers: dict[str, str] | None = None, stream=None, length: int | None = None) -> tuple[int, dict, bytes]:
+                 headers: dict[str, str] | None = None, stream=None, length: int | None = None,
+                 timeout: int | None = None) -> tuple[int, dict, bytes]:
         path = f"/{self.bucket}/{key}" if key else f"/{self.bucket}"
         query = query or {}
         h = dict(headers or {})
@@ -128,7 +144,7 @@ class R2Client:
             h["content-length"] = str(length)
         signed = sign_headers(self.creds, method, path, query, h, UNSIGNED if (stream or body) else hashlib.sha256(b"").hexdigest())
         url = path + (("?" + urllib.parse.urlencode(sorted(query.items()), quote_via=urllib.parse.quote)) if query else "")
-        conn = http.client.HTTPSConnection(self.creds.endpoint_host, timeout=self.timeout)
+        conn = http.client.HTTPSConnection(self.creds.endpoint_host, timeout=self.timeout if timeout is None else timeout)
         try:
             conn.putrequest(method, url, skip_host=True, skip_accept_encoding=True)
             for k, v in signed.items():
@@ -147,10 +163,49 @@ class R2Client:
             resp = conn.getresponse()
             data = resp.read()
             return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
-        except (OSError, http.client.HTTPException) as exc:
+        except (OSError, http.client.HTTPException, TimeoutError) as exc:
             raise R2Error(f"network error talking to R2 ({type(exc).__name__})") from None
         finally:
             conn.close()
+
+    def _put_part(self, key: str, upload_id: str, part_number: int, chunk: bytes,
+                  timeout: int = MULTIPART_TIMEOUT) -> str:
+        """PUT one multipart part; retry network resets/timeouts and 5xx/429 with backoff."""
+        last_exc: BaseException | None = None
+        for attempt in range(PART_ATTEMPTS):
+            try:
+                status, hdrs, body = self._request(
+                    "PUT",
+                    key,
+                    query={"partNumber": str(part_number), "uploadId": upload_id},
+                    body=chunk,
+                    timeout=timeout,
+                )
+                if status == 200:
+                    etag = hdrs.get("etag", "")
+                    if etag:
+                        return etag
+                    last_exc = R2Error("multipart part response missing ETag")
+                else:
+                    err = self._err(status, body)
+                    # 4xx except 429 are permanent for this part.
+                    if 400 <= status < 500 and status != 429:
+                        raise err
+                    last_exc = err
+            except R2Error as exc:
+                if not is_network_r2_error(exc):
+                    # Permanent HTTP error already raised above; re-raise others that aren't network.
+                    msg = str(exc)
+                    if msg.startswith("R2 answered HTTP 4") and "HTTP 429" not in msg:
+                        raise
+                    if not (msg.startswith("R2 answered HTTP 5") or "HTTP 429" in msg or "missing ETag" in msg):
+                        raise
+                last_exc = exc
+            if attempt + 1 < PART_ATTEMPTS:
+                delay = PART_BACKOFF_SEC[min(attempt, len(PART_BACKOFF_SEC) - 1)]
+                time.sleep(delay)
+        assert last_exc is not None
+        raise last_exc
 
     @staticmethod
     def _err(status: int, data: bytes) -> R2Error:
@@ -192,7 +247,9 @@ class R2Client:
         h = {"content-type": content_type}
         if cache_control:
             h["cache-control"] = cache_control
-        status, _, body = self._request("POST", key, query={"uploads": ""}, headers=h)
+        # Multipart create / complete / abort use the longer timeout too.
+        mp_timeout = max(self.timeout, MULTIPART_TIMEOUT)
+        status, _, body = self._request("POST", key, query={"uploads": ""}, headers=h, timeout=mp_timeout)
         if status != 200:
             raise self._err(status, body)
         upload_id = ET.fromstring(body).findtext("{*}UploadId") or ""
@@ -207,28 +264,27 @@ class R2Client:
                     if not chunk:
                         break
                     n += 1
-                    etag = ""
-                    for attempt in range(3):
-                        status, hdrs, body = self._request(
-                            "PUT", key, query={"partNumber": str(n), "uploadId": upload_id}, body=chunk)
-                        if status == 200:
-                            etag = hdrs.get("etag", "")
-                            break
-                    if not etag:
-                        raise self._err(status, body)
+                    etag = self._put_part(key, upload_id, n, chunk, timeout=mp_timeout)
                     parts.append((n, etag))
                     if progress:
                         progress(min(n * PART_SIZE, size), size)
             xml = "<CompleteMultipartUpload>" + "".join(
                 f"<Part><PartNumber>{i}</PartNumber><ETag>{e}</ETag></Part>" for i, e in parts
             ) + "</CompleteMultipartUpload>"
-            status, _, body = self._request("POST", key, query={"uploadId": upload_id}, body=xml.encode(),
-                                            headers={"content-type": "application/xml"})
+            status, _, body = self._request(
+                "POST",
+                key,
+                query={"uploadId": upload_id},
+                body=xml.encode(),
+                headers={"content-type": "application/xml"},
+                timeout=mp_timeout,
+            )
             if status != 200 or b"<Error>" in body:
                 raise self._err(status, body)
         except BaseException:
+            # Never leave a hanging multipart upload after final failure.
             try:
-                self._request("DELETE", key, query={"uploadId": upload_id})
+                self._request("DELETE", key, query={"uploadId": upload_id}, timeout=mp_timeout)
             except R2Error:
                 pass
             raise
