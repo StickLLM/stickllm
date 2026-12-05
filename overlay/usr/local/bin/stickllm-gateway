@@ -7317,7 +7317,11 @@ class Handler(SimpleHTTPRequestHandler):
                         data = json.dumps(parsed_json, ensure_ascii=False).encode("utf-8")
             except Exception:
                 pass
-        rewritten = rewrite_agent_embed_payload(data, ctype)
+        # ISS-206: A0 virtual-desktop / Xpra HTML must stay byte-identical.
+        # Prefixing paths and injecting the A0 embed shim broke the Office
+        # canvas (path=/desktop/... websockets + layout CSS).
+        is_virtual_desktop = upstream == "/desktop" or upstream.startswith("/desktop/")
+        rewritten = data if is_virtual_desktop else rewrite_agent_embed_payload(data, ctype)
         changed = rewritten != data
         self._skip_stick_headers = True
         self.send_response(resp.status)
@@ -7349,6 +7353,83 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         if method != "HEAD" and rewritten:
             self.wfile.write(rewritten)
+
+    def _a0_virtual_desktop_requested(self) -> bool:
+        """A0 Office/Desktop iframe uses same-origin /desktop/session/<token>/."""
+        path = urllib.parse.urlparse(self.path).path
+        return path == "/desktop" or path.startswith("/desktop/")
+
+    def _a0_virtual_desktop_proxy(self, method: str) -> None:
+        """ISS-206: proxy /desktop/* → container A0 :5099 (HTTP + WebSocket).
+
+        The Office canvas iframe resolves `/desktop/session/...` against the
+        StickLLM origin (kiosk :80 / paired :443), not the container. Without
+        this relay Chromium hits host loopback and shows connection refused /
+        404 while xpra is only listening inside the Agent Zero container.
+        No HTML rewrite — Xpra's own client must keep its `path=/desktop/...`.
+        """
+        if self._agent_refused():
+            return
+        if not _agent_http_ready(5099):
+            self._json(
+                503,
+                {
+                    "ok": False,
+                    "error": "agent_not_running",
+                    "message": "Agent Zero is not running yet.",
+                },
+            )
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        upstream = parsed.path or "/desktop"
+        if not upstream.startswith("/"):
+            upstream = "/" + upstream
+        target = upstream + (("?" + parsed.query) if parsed.query else "")
+        upgrade = (self.headers.get("Upgrade") or "").lower() == "websocket"
+        incoming = {
+            key: value
+            for key, value in dict(self.headers).items()
+            if key.lower() not in ("if-none-match", "if-modified-since", "accept-encoding")
+        }
+        incoming["Origin"] = "http://127.0.0.1:5099"
+        incoming["Referer"] = "http://127.0.0.1:5099" + upstream
+        headers = agent_lib().agent_proxy_headers(incoming, websocket=upgrade)
+        headers["X-Forwarded-Proto"] = self._docs_proto()
+        host = (self.headers.get("Host") or "").strip()
+        if host:
+            headers["X-Forwarded-Host"] = host
+        if upgrade and method == "GET":
+            self._relay_websocket(upstream, parsed.query, headers)
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else None
+        conn = http.client.HTTPConnection("127.0.0.1", 5099, timeout=300)
+        try:
+            conn.request(method, target, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+        except Exception:
+            self._json(502, {"ok": False, "error": "Agent is not running"})
+            return
+        finally:
+            conn.close()
+        self._skip_stick_headers = True
+        self.send_response(resp.status)
+        framers = addon_framers(self.headers.get("Host") or "")
+        sent_csp = False
+        for key, value in addon_frame_headers(resp.getheaders(), framers):
+            low = key.lower()
+            if low in ("transfer-encoding", "connection", "content-length") + TAB_REUSE_DROP:
+                continue
+            if low == "content-security-policy":
+                sent_csp = True
+            self.send_header(key, value)
+        if not sent_csp:
+            self.send_header("Content-Security-Policy", "frame-ancestors " + framers)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if method != "HEAD" and data:
+            self.wfile.write(data)
 
     def _serve_agent_gateway(self, method: str) -> None:
         """1:1 proxy to the loopback UI. No path or body rewriting."""
@@ -7936,6 +8017,9 @@ class Handler(SimpleHTTPRequestHandler):
         if self._agent_embed_requested():
             self._agent_embed_proxy("HEAD")
             return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("HEAD")
+            return
         if path.startswith("/api/files"):
             self._proxy_files("HEAD")
             return
@@ -7959,6 +8043,9 @@ class Handler(SimpleHTTPRequestHandler):
         if self._agent_embed_requested():
             self._agent_embed_proxy("PUT")
             return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("PUT")
+            return
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/update" or path.startswith("/api/update/"):
             self._reject_update_write()
@@ -7976,6 +8063,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._agent_embed_requested():
             self._agent_embed_proxy("DELETE")
+            return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("DELETE")
             return
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/update" or path.startswith("/api/update/"):
@@ -7995,6 +8085,9 @@ class Handler(SimpleHTTPRequestHandler):
         if self._agent_embed_requested():
             self._agent_embed_proxy("PATCH")
             return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("PATCH")
+            return
         self._json(405, {"error": "method not allowed"})
 
     def do_OPTIONS(self) -> None:  # noqa: N802
@@ -8008,6 +8101,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._agent_embed_requested():
             self._agent_embed_proxy("OPTIONS")
+            return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("OPTIONS")
             return
         self._json(405, {"error": "method not allowed"})
 
@@ -8318,6 +8414,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._agent_embed_requested():
             self._agent_embed_proxy("GET")
+            return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("GET")
             return
         if path in ("/health", "/api/health"):
             auth = load_auth()
@@ -8872,6 +8971,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._agent_embed_requested():
             self._agent_embed_proxy("POST")
+            return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("POST")
             return
         if path.startswith("/api/files"):
             self._proxy_files("POST")

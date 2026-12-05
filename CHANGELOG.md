@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.16)
 
+- **A0 Office/Desktop canvas reaches container Xpra via host `/desktop/` (ISS-206 / VD1).** Gateway proxies `/desktop/*` (HTTP+WebSocket) to A0 `:5099` and skips embed HTML rewrite on virtual-desktop pages so the kiosk iframe no longer hits host `127.0.0.1` refuse/404.
 - **A0 Office PPTX canvas + plugin-reload toast (ISS-205 / OF1).** Workdir Office docs default `0644`; desktop open skips Escape-after-fit; plugin reload toast no longer sticky-loops on `_office`/`_desktop` watchdog noise. Lab stick hotfixed (bind-mounts).
 - **Settings System GPU driver is vendor-aware (ISS-202 / GL1).** AMD hosts no longer show raw `NVIDIA-SMI has failed…` as the driver string; use amdgpu/sysfs (or rocm-smi) and only accept version-shaped NVIDIA output.
 - **Settings About llama.cpp build shows tag, commit, and backend (ISS-203 / LV1).** Loads the Experimental version source via file import (bare import failed on the stick), includes the baked commit, appends `· Vulkan`/`CUDA`/`CPU` from the running server breadcrumb.

@@ -17,6 +17,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-206 — A0 Office/Desktop canvas `127.0.0.1` refused (container xpra not on host) (VD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Agent Zero Office / Desktop canvas (kiosk) |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on lab stick: Agent Zero opened a page at `127.0.0.1` → “refused to connect”. |
+| **Diagnosis** | A0 virtual-desktop / Xpra listens on **container** `127.0.0.1:14500` and publishes session URLs as same-origin `/desktop/session/<token>/`. The Office iframe resolves that against the **StickLLM host** (`:80`/`:443`), which did not proxy `/desktop/` to A0 `:5099` (only `:5099` itself did) → host 404 / connection failure. Separately, `/agent-zero/desktop/...` ran the A0 embed HTML rewriter on Xpra pages (layout CSS + path prefix), which also broke the canvas. Not Collabora; not a missing docker `-p 14500`. Related to ISS-205 canvas symptoms. |
+| **Fix** | Gateway proxies `/desktop/*` (HTTP + WebSocket) to `127.0.0.1:5099` with no HTML rewrite; `/agent-zero/desktop/*` also skips embed rewrite. Short id **VD1**. |
+| **Lab stick** | Hotfixed gateway 2026-12-04 ~23:10 America/Toronto; `/desktop/session/…` returns Xpra HTML on host `:80`. |
+
 ### ISS-205 — A0 Office/Impress canvas broken icon + looping plugin-reload toast (OF1)
 
 | | |
