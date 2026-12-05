@@ -233,6 +233,24 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/config":
             cfg = load_config()
+            # Preferred local lab test bundle (Path L e2e) — tar file for "Existing tar".
+            lab_tar = ROOT / "out" / "update-0.8.17-lab" / "StickLLM-os-0.8.17.tar"
+            lab_bundle = ROOT / "out" / "update-0.8.17-lab"
+            fixture_tar = ROOT / "out" / "update-admin-fixture" / "StickLLM-os-0.0.0-test.tar"
+            defaults = {
+                "existing_tar": str(lab_tar) if lab_tar.is_file() else "",
+                "bundle_dir": str(lab_bundle) if lab_bundle.is_dir() else "",
+                "fixture_tar": str(fixture_tar) if fixture_tar.is_file() else "",
+                "out_dir": str(ROOT / "out" / "update-0.8.17-lab-resign"),
+                "version": "0.8.17",
+                "min_from": "0.8.16",
+                "notes": "LAB TEST — resign via Update Admin",
+                "note": (
+                    "Use Existing tar (the .tar file), not a slot/squashfs path. "
+                    "No separate next-version slot tree is present on this PC; "
+                    "the Path L lab bundle tar is the file to sign."
+                ),
+            }
             json_response(
                 self,
                 200,
@@ -244,6 +262,7 @@ class Handler(BaseHTTPRequestHandler):
                     "default_token_exists": DEFAULT_TOKEN.is_file(),
                     "lab_pubkey": str(ROOT / "docs" / "update-pubkey.lab-2026-12.json"),
                     "prod_pubkey": str(ROOT / "docs" / "update-pubkey.prod-2026-12.json"),
+                    "defaults": defaults,
                 },
             )
             return

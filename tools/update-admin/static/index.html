@@ -50,11 +50,15 @@
         <option value="stable">stable</option>
       </select>
     </label>
+    <p class="hint" id="path-hint">Prefer <strong>Existing tar</strong> (the <code>.tar</code> file). Slot/squashfs only if you have a full slot tree.</p>
     <label class="block">Existing tar (optional — skip slot build)
       <input type="text" id="existing-tar" placeholder="C:\…\StickLLM-os-0.8.17.tar" spellcheck="false" />
     </label>
+    <div class="row">
+      <button type="button" id="btn-fill-defaults">Fill lab 0.8.17 default paths</button>
+    </div>
     <label class="block">Or slot directory (live/vmlinuz + initrd + squashfs)
-      <input type="text" id="slot-dir" placeholder="C:\…\slot" spellcheck="false" />
+      <input type="text" id="slot-dir" placeholder="(none on this PC — use Existing tar)" spellcheck="false" />
     </label>
     <label class="block">Output folder
       <input type="text" id="out-dir" placeholder="(default out/update-&lt;ver&gt;-&lt;channel&gt;)" spellcheck="false" />

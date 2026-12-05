@@ -197,6 +197,25 @@ async function doPublish(dry) {
   }
 }
 
+async function fillDefaults() {
+  const cfg = await api("/api/config");
+  const d = (cfg && cfg.defaults) || {};
+  if (d.existing_tar) el("existing-tar").value = d.existing_tar;
+  if (d.out_dir) el("out-dir").value = d.out_dir;
+  if (d.version) el("version").value = d.version;
+  if (d.min_from) el("min-from").value = d.min_from;
+  if (d.notes) el("notes").value = d.notes;
+  el("sign-channel").value = "lab";
+  el("slot-dir").value = "";
+  const hint = el("path-hint");
+  if (hint && d.note) hint.textContent = d.note + (d.existing_tar ? " Default tar: " + d.existing_tar : "");
+  if (!d.existing_tar && d.fixture_tar) {
+    el("existing-tar").value = d.fixture_tar;
+    el("version").value = "0.0.0";
+    show("sign-result", "No lab 0.8.17 tar; filled tiny fixture tar for UI smoke only.", false);
+  }
+}
+
 el("btn-refresh-status").onclick = refreshStatus;
 el("btn-scan").onclick = scanDrives;
 el("btn-remember").onclick = rememberSeed;
@@ -204,5 +223,7 @@ el("btn-seed-status").onclick = seedStatus;
 el("btn-sign").onclick = doSign;
 el("btn-dry").onclick = () => doPublish(true);
 el("btn-publish").onclick = () => doPublish(false);
+el("btn-fill-defaults").onclick = fillDefaults;
 
 refreshStatus();
+fillDefaults();
