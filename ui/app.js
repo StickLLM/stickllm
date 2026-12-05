@@ -7278,37 +7278,45 @@ function formatPairCode(code) {
   return c.length === 6 ? c.slice(0, 3) + " " + c.slice(3) : c;
 }
 
-/** ISS-200: LAN / Wi‑Fi-only pair QR (no StickLink registration). */
-function currentLanPairBase() {
-  const raw = String(($("#lanUrl2") && $("#lanUrl2").textContent)
-    || ($("#netUrl") && $("#netUrl").textContent)
-    || "").trim();
-  if (/^https?:\/\//i.test(raw) && !/…|\.\.\./.test(raw)) {
-    return raw.replace(/\/?$/, "/");
+/**
+ * ISS-200 (corrected): StickApp LAN/Wi‑Fi pair uses the same StickLink join URL
+ * StickApp already parses (`https://stickllm.com/app/#sl1:…`), not a homemade
+ * `#lanpair=` LAN-browser hash. After trial expiry, WebRTC still goes direct on
+ * the same Wi‑Fi; StickApp never accepted `#lanpair=` (join-parse → not-join).
+ */
+function isStickAppJoinUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  if (s.startsWith("sl1:") && /[?&]M=/.test("?" + s.slice(4))) return true;
+  try {
+    const u = new URL(s);
+    const host = (u.hostname || "").toLowerCase();
+    const appHost = host === "stickllm.com" || host === "www.stickllm.com"
+      || host === "lab.stickllm-com.pages.dev";
+    if (!appHost) return false;
+    const qr = u.searchParams.get("qr") || u.searchParams.get("join") || "";
+    const hash = String(u.hash || "");
+    return hash.includes("sl1:") || qr.includes("sl1:") || /^#p=[A-Za-z0-9_-]{16,}/.test(hash);
+  } catch (_) {
+    return false;
   }
-  const h = String(location.hostname || "").toLowerCase();
-  if (h && h !== "127.0.0.1" && h !== "localhost" && h !== "::1") {
-    return location.origin.replace(/\/?$/, "/") ;
-  }
-  return "";
 }
-function lanPairJoinUrl(code) {
-  const base = currentLanPairBase();
-  const digits = String(code || "").replace(/\D/g, "");
-  if (!base || !/^\d{4,8}$/.test(digits)) return "";
-  return base.replace(/#.*$/, "") + "#lanpair=" + digits;
-}
-function paintLanPairQr(joinUrl, code) {
+function paintLanPairQr(joinUrl, note) {
   const host = $("#lanPairQr");
   const hint = $("#lanPairQrHint");
   const urlEl = $("#lanPairQrUrl");
   if (!host) return;
-  const digits = String(code || "").replace(/\D/g, "");
   if (!joinUrl) {
-    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No LAN address yet</span><span>Connect Wi‑Fi or Ethernet, then try again</span></div>';
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No StickApp QR yet</span><span>Tap Pair phone (Wi‑Fi only)</span></div>';
     host.style.padding = "";
-    if (hint) hint.textContent = "Waiting for a LAN IP…";
+    if (hint) hint.textContent = note || "Mints the StickApp join QR for same-Wi‑Fi pairing.";
     if (urlEl) { urlEl.hidden = true; urlEl.textContent = ""; }
+    return;
+  }
+  if (!isStickAppJoinUrl(joinUrl)) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Not a StickApp join URL</span><span>Expected stickllm.com/app/#sl1:…</span></div>';
+    if (hint) hint.textContent = "Refusing to show a QR StickApp cannot parse.";
+    if (urlEl) { urlEl.hidden = false; urlEl.textContent = joinUrl; }
     return;
   }
   if (typeof QRCode === "undefined") {
@@ -7331,45 +7339,74 @@ function paintLanPairQr(joinUrl, code) {
     host.querySelectorAll("canvas").forEach((el) => el.remove());
     const img = host.querySelector("img");
     if (img) {
-      img.alt = "Wi‑Fi pair QR";
+      img.alt = "StickApp Wi‑Fi pair QR";
       img.style.width = lay.size + "px";
       img.style.height = lay.size + "px";
     }
   } catch (_) {
-    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not draw QR</span><span>Use the pair code below</span></div>';
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not draw QR</span><span>Copy the link below into StickApp</span></div>';
   }
   if (hint) {
-    hint.textContent = digits
-      ? ("Scan on the same Wi‑Fi. Code " + formatPairCode(digits) + " — no StickLink registration needed.")
-      : "Scan on the same Wi‑Fi. No StickLink registration needed.";
+    hint.textContent = note
+      || "Scan with StickApp on the same Wi‑Fi. Opens stickllm.com/app with the StickLink join payload.";
   }
   if (urlEl) {
     urlEl.hidden = false;
     urlEl.textContent = joinUrl;
   }
-  if (digits && $("#pairCodeShow") && detectLocalHost()) {
-    $("#pairCodeShow").textContent = formatPairCode(digits);
-  }
 }
 async function paintLanPairQrFromStatus() {
   if (!detectLocalHost() || !$("#lanPairQr")) return;
-  try { await refreshNetwork(); } catch (_) {}
-  let code = "";
   try {
-    const st = await fetch("/api/pair/status", { cache: "no-store", headers: authHeaders() }).then((r) => r.json());
-    code = pairDigits(st && (st.remint_code || st.pair_code)) || "";
+    const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
+    const j = await r.json().catch(() => ({}));
+    const url = (j && (j.url || j.join)) || "";
+    if (url && isStickAppJoinUrl(url) && !(j && j.connected)) {
+      paintLanPairQr(url, "Current StickApp join QR — same Wi‑Fi works after trial expiry.");
+      return;
+    }
   } catch (_) {}
-  if (!code) {
-    const shown = String(($("#pairCodeShow") && $("#pairCodeShow").textContent) || "").replace(/\D/g, "");
-    if (/^\d{4,8}$/.test(shown)) code = shown;
+  if (!$("#lanPairQr").querySelector("img")) {
+    paintLanPairQr("", "Tap to mint a StickApp QR (same format as StickLink Generate).");
   }
-  const join = lanPairJoinUrl(code);
-  if (join) paintLanPairQr(join, code);
-  else if (!$("#lanPairQr").querySelector("img")) {
-    $("#lanPairQr").innerHTML = '<div class="pairQrPlaceholder" role="status"><span>Wi‑Fi pair QR</span><span>Tap Pair phone (Wi‑Fi only)</span></div>';
-    const hint = $("#lanPairQrHint");
-    if (hint) hint.textContent = "Works without StickLink registration. Same Wi‑Fi as this stick.";
+}
+async function mintStickAppWifiJoinUrl() {
+  const prev = pairQrLastUrl || "";
+  const req = await fetch("/api/pair/sticklink-join-refresh", {
+    method: "POST",
+    cache: "no-store",
+    headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+    body: "{}",
+  });
+  const reqJ = await req.json().catch(() => ({}));
+  if (sticklinkNoIdentity(reqJ) || reqJ.no_identity) {
+    const err = new Error(
+      (reqJ && (reqJ.message || reqJ.error))
+      || "StickApp needs a StickLink identity on this stick (free trial or owner code). StickApp has no separate LAN-only QR format."
+    );
+    err.code = "no_identity";
+    throw err;
   }
+  if (sticklinkPeerDead(reqJ) || req.status === 503) {
+    throw new Error((reqJ && (reqJ.message || reqJ.error)) || "StickLink peer is not running");
+  }
+  if (!req.ok && !reqJ.ok && !reqJ.remint) {
+    throw new Error((reqJ && (reqJ.message || reqJ.error)) || ("Remint failed (" + req.status + ")"));
+  }
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 400));
+    const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
+    const j = await r.json().catch(() => ({}));
+    if (sticklinkPeerDead(j)) {
+      throw new Error((j && j.message) || "StickLink peer stopped while minting");
+    }
+    const url = (j && (j.url || j.join)) || "";
+    if (r.ok && url && url !== prev && isStickAppJoinUrl(url)) {
+      return { url, doc: j };
+    }
+  }
+  throw new Error("Timed out waiting for a StickApp join URL — is the StickLink peer running?");
 }
 async function issueLanWifiPairQr() {
   if (!detectLocalHost()) {
@@ -7378,35 +7415,34 @@ async function issueLanWifiPairQr() {
   }
   const btn = $("#lanPairQrBtn");
   if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
+  const host = $("#lanPairQr");
+  if (host) {
+    host.innerHTML = '<div class="pairQrPlaceholder busy" role="status"><span>Creating StickApp join key…</span><span>Do not scan yet</span></div>';
+  }
   try {
-    try { await refreshNetwork(); } catch (_) {}
-    const j = await remintPairCode();
-    clearPairSession();
-    const rid = String(j.remint_id || "").trim();
-    if (rid) lastRemintId = rid;
-    const code = String(j.pair_code || "").trim();
-    if (!code) throw new Error("No pair code returned — check the stick screen");
-    const join = lanPairJoinUrl(code);
-    if (!join) throw new Error("No LAN address yet — connect Wi‑Fi or Ethernet first");
-    showPairCodeOnStick(code);
-    paintLanPairQr(join, code);
-    pushSystemMsg(
-      `Wi‑Fi pair QR ready. Code ${formatPairCode(code)} — scan on the same network (no StickLink registration).`
+    const { url } = await mintStickAppWifiJoinUrl();
+    paintLanPairQr(
+      url,
+      "Scan with StickApp on the same Wi‑Fi (direct). Works after the free trial ends; no new registration."
     );
-    toast("Wi‑Fi pair QR ready — " + formatPairCode(code));
+    // Keep the main StickLink QR in sync when visible.
+    try { paintSticklinkQr(url, { url }); } catch (_) {}
+    pushSystemMsg("StickApp Wi‑Fi pair QR ready — scan in StickApp on the same network.");
+    toast("StickApp Wi‑Fi QR ready");
     await refreshStatus();
   } catch (e) {
     showError(e);
-    const host = $("#lanPairQr");
     if (host) {
-      host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not mint pair code</span><span>' +
+      host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not mint StickApp QR</span><span>' +
         esc(String(e.message || e)) + "</span></div>";
     }
+    const hint = $("#lanPairQrHint");
+    if (hint) hint.textContent = String(e.message || e);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Pair phone (Wi‑Fi only)"; }
   }
 }
-/** Phone opened http://stick/#lanpair=NNNNNN — auto-enter the LAN pair code. */
+/** Legacy browser hash — kept for old bookmarks; StickApp never understood #lanpair=. */
 async function maybeConsumeLanPairHash() {
   const m = String(location.hash || "").match(/^#lanpair=(\d{4,8})$/i);
   if (!m) return false;
@@ -8190,12 +8226,16 @@ function sticklinkTrialExpired(j) {
 function paintSticklinkQrTrialExpired(j) {
   pairQrAwaitingPhone = false;
   setPairEnrollForm(false);
-  showPairQrPlaceholder("expired", "Free trial ended", "Remote access is off for this stick");
+  showPairQrPlaceholder("expired", "Free trial ended", "Cellular relay is off — use Wi‑Fi pair");
   const hint = $("#pairQrHint");
-  if (hint) hint.textContent = (j && j.message) || "The free trial for this stick has ended.";
+  if (hint) {
+    hint.textContent = (j && j.message)
+      || "The free trial ended. On the same Wi‑Fi, tap Pair phone (Wi‑Fi only) to mint a StickApp QR.";
+  }
   setPairQrButton("generate");
+  // ISS-200: keep Generate available for StickApp LAN remint after trial expiry.
   const btn = $("#pairQrRefresh");
-  if (btn) btn.hidden = true;
+  if (btn) btn.hidden = false;
 }
 // Runtime (enrolled) trial limits. Relay cap: banner only, QR and direct connections stay. Key
 // replaced: the QR is useless, so say so and offer "Start over".
@@ -8308,10 +8348,7 @@ async function refreshSticklinkQr(force) {
           paintSticklinkQrRateLimited(preJ);
           return;
         }
-        if (sticklinkTrialExpired(preJ)) {
-          paintSticklinkQrTrialExpired(preJ);
-          return;
-        }
+        // ISS-200: trial_expired must not block Generate — StickApp LAN remint still works.
         if (sticklinkNoIdentity(preJ)) {
           paintSticklinkQrNoIdentity(preJ);
           return;
@@ -8333,10 +8370,6 @@ async function refreshSticklinkQr(force) {
           body: "{}",
         });
         const reqJ = await req.json().catch(() => ({}));
-        if (sticklinkTrialExpired(reqJ)) {
-          paintSticklinkQrTrialExpired(reqJ);
-          return;
-        }
         if (sticklinkNoIdentity(reqJ)) {
           paintSticklinkQrNoIdentity(reqJ);
           return;
@@ -8363,10 +8396,6 @@ async function refreshSticklinkQr(force) {
           await new Promise((r) => setTimeout(r, 400));
           const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
           const j = await r.json().catch(() => ({}));
-          if (sticklinkTrialExpired(j)) {
-            paintSticklinkQrTrialExpired(j);
-            return;
-          }
           if (sticklinkPeerDead(j)) {
             paintSticklinkQrPeerDead(j);
             return;

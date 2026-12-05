@@ -37,7 +37,7 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 | **VS2** | Stick DATA vault default 8 GiB (PDF/CLI); size picker 8/16/32 (ISS-196) | In tree + lab stick → bake v0.8.16 | Lab stick already has 19 GiB vault from prior 32→shrink; left alone. |
 | **VR1** | Recovery phrase always reaches the setup screen after create (ISS-197) | In tree + lab stick → bake v0.8.16 | Await full vault_setup + one-shot phrase file. |
 | **MON1** | Monitor USB free = DATA free, not boot+Data+settings sum (ISS-198) | In tree + lab stick → bake v0.8.16 | Was ~27 GB aggregated; Data alone ~20 GB free. |
-| **LP1** | Wi‑Fi-only pair QR without StickLink registration (ISS-200) | In tree + lab stick → bake v0.8.16 | Button + QR `#lanpair=`; StickApp unchanged. |
+| **LP1** | StickApp Wi‑Fi/LAN pair QR (same `#sl1:` join) after trial / without re-registration UI (ISS-200) | In tree + lab stick → bake v0.8.16 | Corrected: not `#lanpair=`; StickApp parse verified; remint allowed when trial expired. |
 | **MH1** | Qwen3.5-4B Q4_K_M catalog SHA pin matches current HF LFS (ISS-201) | In tree + lab stick → bake v0.8.16 | Stale pin `25082a7d…` → `00fe7986…`; size ~2.74 GB. |
 | **GL1** | Settings System GPU driver never shows raw nvidia-smi errors on AMD (ISS-202) | In tree + lab stick → bake v0.8.16 | amdgpu/sysfs/rocm-smi; version-shaped NVIDIA only. |
 | **LV1** | Settings About llama.cpp build shows tag+commit+backend (ISS-203) | In tree + lab stick → bake v0.8.16 | `_experimental_mod()` load; `b12617 (44c20b1) · Vulkan` on lab stick. |

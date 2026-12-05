@@ -2814,7 +2814,10 @@ async def main() -> None:
         except Exception as e:
             if is_trial_expired(e):
                 enter_trial_expired()
-                await sleep_interruptible(TRIAL_EXPIRED_RECHECK_SEC, check_remint=False)
+                # ISS-200: honour kiosk "Pair phone (Wi‑Fi only)" / Generate remint so
+                # StickApp can still mint a #sl1: QR for same-network (direct) pairing
+                # after the free trial ends. Do not ignore remint.req for an hour.
+                await sleep_interruptible(TRIAL_EXPIRED_RECHECK_SEC, check_remint=True)
                 resume_fail_streak = 0
                 continue
             if is_key_replaced(e):

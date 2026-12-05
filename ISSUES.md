@@ -52,18 +52,20 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Fix (in tree)** | Update `config/models/catalog.toml` + regenerate `verified.json` (`scripts/pins.py manifest`). Short id **MH1**. |
 | **Lab stick** | Hotfixed `/etc/stickllm/models/catalog.toml` + `/usr/local/share/stickllm/verified.json`. Clean re-download verified 2026-12-04 ~22:21 America/Toronto: file size **2 740 937 888**, SHA-256 **`00fe7986…`** matches pin + HF LFS; no HASH MISMATCH. |
 
-### ISS-200 — No Wi‑Fi-only pair QR without StickLink registration (LP1)
+### ISS-200 — StickApp Wi‑Fi/LAN pair QR without active trial (LP1)
 
 | | |
 |---|---|
 | **Date** | 2026-12-04 |
-| **Mode** | Devices & Pairing (kiosk), unregistered stick |
+| **Mode** | Devices & Pairing (kiosk) + StickApp |
 | **Status** | In tree + lab stick → bake v0.8.16 |
-| **Found by** | Nink on Drive F / `10.0.0.165`: cannot pair a phone over Wi‑Fi/LAN without registering the stick; unregistered UI has **no button** to generate a pair QR. |
-| **Design** | StickLink cellular QR needs cloud identity (trial/enroll). LAN pair is a separate 6-digit code (`/api/pair/remint`, F9) that never needed registration — but the Devices page only showed digits + "New code", and StickLink's Generate is **hidden** while `needs_enrollment`. |
-| **Cause** | `paintSticklinkQrNeedsEnrollment` sets `#pairQrRefresh.hidden = true`. No alternate Wi‑Fi QR path existed. StickApp is not required for LAN browser pair. |
-| **Fix (in tree)** | Devices card **Pair phone (Wi‑Fi only)**: remints a LAN code, draws a QR for `http://<lan>/#lanpair=<code>`, phone browser auto-pairs from the hash. Independent of StickLink enrollment. Short id **LP1**. |
-| **StickApp** | No StickApp change. Cellular StickLink QR still needs registration by design; report only. |
+| **Found by** | Nink on Drive F / `10.0.0.165`: cannot get a phone-pair QR for StickApp over Wi‑Fi without going through registration UI; StickLink Generate hidden while `needs_enrollment` / after trial end. |
+| **Correction (Nink)** | He did **not** want a homemade LAN-browser QR. StickApp already pairs over Wi‑Fi/LAN after the free trial expires (he tested). The button must mint the **StickApp-accepted** join payload. |
+| **StickApp parse (read-only)** | `stickapp/app/js/join-parse.js` accepts only `https://stickllm.com/app/#sl1:…`, `?ws=&qr=sl1:…`, or bare `sl1:`. Verified: `http://stick/#lanpair=123456` → `ok:false, code:not-join`. StickDroid `Qr.kt` / `JoinLink.kt` likewise only `sl1:`. **No StickApp change** — it already has the LAN (direct WebRTC) path after trial. |
+| **Wrong first fix** | `#lanpair=<6-digit>` QR for the phone **browser** — StickApp cannot parse it. |
+| **Cause** | (1) Generate hidden on enrollment / trial_expired screens. (2) Gateway refused `sticklink-join-refresh` when `trial_expired`. (3) Peer slept 1 h with `check_remint=False` after trial end. |
+| **Fix (in tree)** | **Pair phone (Wi‑Fi only)** remints StickLink join and draws the StickApp URL (`#sl1:`). Gateway allows remint after trial expiry; peer honours remint while parked. Without a StickLink identity, button explains StickApp cannot connect (identity required) — a true zero-identity StickApp LAN protocol would need StickApp+worker work (not done). Short id **LP1**. |
+| **StickApp** | **No change.** If zero-identity StickApp LAN were required, StickApp would need a new join URL scheme (not `#lanpair=`) plus stick-side pair without Method C — out of scope; report only. |
 
 ### ISS-199 — Agent Zero status file stuck at "starting" while container already answers (A0S2)
 

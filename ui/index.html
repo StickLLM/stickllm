@@ -570,8 +570,8 @@
   <div class="pairCard" id="lanWifiPairCard">
     <div class="pairQrBlock" id="lanPairQrBlock">
       <small>Wi‑Fi only — same network (no registration)</small>
-      <div id="lanPairQr" class="pairQr" role="img" aria-label="Scan with phone on the same Wi‑Fi to open StickLLM and pair"></div>
-      <p class="muted small" id="lanPairQrHint">Tap the button to mint a LAN pair code and show a QR. Works without StickLink enrollment.</p>
+      <div id="lanPairQr" class="pairQr" role="img" aria-label="Scan with StickApp on the same Wi‑Fi"></div>
+      <p class="muted small" id="lanPairQrHint">Mints the StickApp join QR (<code>stickllm.com/app/#sl1:…</code>) for same-Wi‑Fi pairing. Works after the free trial ends; needs a StickLink identity on this stick (not a separate LAN format).</p>
       <p class="mono small" id="lanPairQrUrl" hidden></p>
       <button type="button" class="btn sm primary" id="lanPairQrBtn">Pair phone (Wi‑Fi only)</button>
     </div>
@@ -636,7 +636,7 @@
     </div>
     <div>
       <small>StickLink join</small>
-      <p>Needs StickLink registration (free trial or owner code). Turn Wi‑Fi off on your phone. Scan the QR — it opens Agent Zero through StickLink (not your LAN address). For same-Wi‑Fi pairing without registration, use <b>Pair phone (Wi‑Fi only)</b> above.</p>
+      <p>Needs StickLink identity (free trial or owner code). Cellular: turn Wi‑Fi off on the phone and scan here. Same Wi‑Fi: use <b>Pair phone (Wi‑Fi only)</b> above — it mints the same StickApp <code>#sl1:</code> QR; after the trial ends, StickApp still pairs over the LAN (direct WebRTC).</p>
     </div>
   </div>
   <div class="secTools"><h3>Enter a code</h3></div>

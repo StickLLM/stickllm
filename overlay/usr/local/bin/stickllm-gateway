@@ -8430,7 +8430,14 @@ class Handler(SimpleHTTPRequestHandler):
                                 break
                     except Exception:
                         pass
-            if _sticklink_identity_present() and sticklink_trial_info().get("expired"):
+            # ISS-200 correction: after free-trial expiry, StickApp can still pair over
+            # Wi‑Fi/LAN (WebRTC direct). Keep serving a minted join URL when present;
+            # do not blank the QR just because trial_expired is set.
+            if (
+                _sticklink_identity_present()
+                and sticklink_trial_info().get("expired")
+                and not ((doc or {}).get("url") or (doc or {}).get("join"))
+            ):
                 self._json(
                     200,
                     {
@@ -8440,7 +8447,9 @@ class Handler(SimpleHTTPRequestHandler):
                         "connected": False,
                         "url": "",
                         "via": "sticklink",
-                        "message": STICKLINK_ENROLL_MESSAGES["trial_expired"],
+                        "message": STICKLINK_ENROLL_MESSAGES["trial_expired"]
+                        + " Pair phone (Wi‑Fi only) still mints a StickApp QR for same-network use.",
+                        "lan_pair_ok": True,
                     },
                 )
                 return
@@ -9568,16 +9577,8 @@ class Handler(SimpleHTTPRequestHandler):
             if not (self._is_loopback() or stickllm_ui_client(self.headers)):
                 self._json(403, {"ok": False, "error": "ui_only"})
                 return
-            if _sticklink_identity_present() and sticklink_trial_info().get("expired"):
-                self._json(
-                    200,
-                    {
-                        "ok": False,
-                        "trial_expired": True,
-                        "message": STICKLINK_ENROLL_MESSAGES["trial_expired"],
-                    },
-                )
-                return
+            # ISS-200: allow remint after trial expiry so StickApp can pair over Wi‑Fi/LAN.
+            # Cellular/remote relay may still be refused by the server; direct ICE still works.
             try:
                 status = request_sticklink_join_remint()
             except Exception as e:
