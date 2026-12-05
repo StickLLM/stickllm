@@ -116,8 +116,28 @@ function validateVersionLocal() {
 async function refreshReady() {
   setBanner("key-banner", "Looking for your USB key…", "muted");
   setBanner("file-banner", "Looking for an OS update file…", "muted");
-  const data = await api("/api/ready");
+  let data;
+  try {
+    data = await api("/api/ready");
+  } catch (err) {
+    setBanner(
+      "key-banner",
+      "Could not reach Update Admin. Close every Update Admin window, then double-click Update-Admin.bat again.",
+      "bad"
+    );
+    return;
+  }
   if (!data.ok) {
+    const raw = String(data.error || "");
+    if (/404|Not Found/i.test(raw) || raw.includes("Error response")) {
+      setBanner(
+        "key-banner",
+        "This is an OLD Update Admin still running. Close every Update Admin window, then double-click Update-Admin.bat again. Open http://127.0.0.1:8765/",
+        "bad"
+      );
+      setBanner("file-banner", "Waiting for a fresh server…", "bad");
+      return;
+    }
     setBanner("key-banner", data.error || "Could not load status", "bad");
     return;
   }

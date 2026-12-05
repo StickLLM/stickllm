@@ -12,6 +12,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-223 — Update Admin stale process on :8765 shows plain 404 (UA2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Maintainer Update Admin (localhost) |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: opened new one-page UI, got Python `http.server` “Error response 404 Not Found”. |
+| **Cause** | Desktop bat correctly launches worktree `server.py` (port still **8765**). Static files are read from disk each request, so new HTML appeared, but **3 old `server.py` processes** were still listening — in-memory code had no `/api/ready` / `/api/ship` → bare 404. Not a missing Desktop sync of `index.html`, not a port change. |
+| **Fix (in tree)** | `Update-Admin.bat` kills prior :8765 / `server.py` listeners before start; server sets `allow_reuse_address=False` and refuses a second bind with a plain-English message; UI shows “OLD Update Admin” if `/api/ready` 404s. Short id **UA2**. |
+
 ### ISS-222 — Update Admin one-page ship UI (UA1)
 
 | | |

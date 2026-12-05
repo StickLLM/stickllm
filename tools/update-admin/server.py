@@ -21,6 +21,8 @@ from urllib.parse import urlparse
 
 HOST = "127.0.0.1"
 PORT = 8765
+# Bump when routes/UI contract changes so a stale process is obvious.
+UI_BUILD = "2026-12-05-ua1"
 ROOT = Path(__file__).resolve().parents[2]  # repo root (…/stickllm-v0812-int-wt)
 STATIC = Path(__file__).resolve().parent / "static"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "StickLLM"
@@ -286,6 +288,7 @@ def ready_payload() -> dict:
         suggested = _bump_patch(str(lab["version"]))
     return {
         "ok": True,
+        "ui_build": UI_BUILD,
         "key": key,
         "file": file,
         "published": {"lab": lab, "stable": stable},
@@ -895,10 +898,30 @@ def main() -> int:
     if not STATIC.is_dir():
         print(f"missing static dir: {STATIC}", file=sys.stderr)
         return 2
-    httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    for name in ("index.html", "app.js", "style.css"):
+        if not (STATIC / name).is_file():
+            print(f"missing static file: {STATIC / name}", file=sys.stderr)
+            return 2
+    # Never stack multiple Admins on the same port (Windows can allow it with
+    # SO_REUSEADDR; clients then hit a random stale process → plain 404 pages).
+    ThreadingHTTPServer.allow_reuse_address = False
+    try:
+        httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as exc:
+        print(
+            f"ERROR: port {PORT} is already in use ({exc}).\n"
+            "Another Update Admin is still running.\n"
+            "Close every Update Admin window (or run Update-Admin.bat again — "
+            "it stops the old one), then retry.\n"
+            f"URL should be http://{HOST}:{PORT}/",
+            file=sys.stderr,
+        )
+        return 3
     url = f"http://{HOST}:{PORT}/"
     print(f"StickLLM Update Admin on {url} (localhost only)")
+    print(f"UI build: {UI_BUILD}")
     print(f"Repo: {ROOT}")
+    print(f"Static: {STATIC}")
     threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever()
