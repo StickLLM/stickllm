@@ -4592,6 +4592,9 @@ async function refreshModelsNow(opts) {
     if (hit?.running || (loaded.running && (loaded.id === loadingModelId || pathOk))) {
       finishLoadSuccess(hit?.name || loaded.name || requestedLoadName());
     }
+  } else if (loadMismatchText && (st.llama_ok || st.loaded?.running)) {
+    // ISS-211: clear sticky fail once control status shows the model running.
+    finishLoadSuccess(st.loaded?.name || run?.name || "ready");
   }
   let name = st.loaded?.name || run?.name || "none";
   if (loadingModelId) name = requestedLoadName();
@@ -5302,9 +5305,22 @@ function phaseForRequestedLoad(view, j) {
   if (!view.alive) return "Starting llama…";
   return "Loading weights…";
 }
+/** Activate RPC transport blips (gateway/control BrokenPipe, aborted JSON) while llama is still coming up. */
+function isTransientActivateError(err) {
+  const msg = String((err && err.message) || err || "");
+  return /failed to fetch|networkerror|load failed|err_network|err_connection|control error|HTTP 502|HTTP 504|abort|timed out|timeout|Unexpected end|JSON|Incomplete|Broken pipe|ECONNRESET|connection reset|connection closed/i.test(msg);
+}
+/** Keep Loading UI + poll instead of stamping a sticky "Load failed" over a healthy (or still-starting) llama. */
+function continueActivateViaPoll(label) {
+  loadActivateSettled = true;
+  if (!loadPollTimer) startLoadPoll();
+  if (label) {
+    setChipLoad(true, Math.max(1, shownLoadPct()), label, "Loading weights…", false);
+  }
+}
 function finishLoadSuccess(name) {
-  if (!loadingModelId) return;
-  const ready = name && name !== "none" ? name : requestedLoadName();
+  if (!loadingModelId && !loadMismatchText) return;
+  const ready = name && name !== "none" ? name : (requestedLoadName() || "ready");
   stopLoadPoll();
   loadingModelId = null;
   loadingModelName = "";
@@ -5312,6 +5328,7 @@ function finishLoadSuccess(name) {
   loadMismatchText = "";
   loadActivateSettled = false;
   loadSawNotOk = false;
+  loadFailed = false;
   if ($("#chipModel")) $("#chipModel").textContent = ready;
   setChipLoad(false, 100, ready);
   if ($("#runName")) $("#runName").textContent = ready;
@@ -5639,6 +5656,13 @@ $("#activate").onclick = async () => {
     }
     await refreshModels(); await refreshStatus();
   } catch (e) {
+    // ISS-211: Activate response can drop (control BrokenPipe) while llama still
+    // finishes mapping. Do not stamp sticky "Load failed" over a live/starting load.
+    if (!loadingModelId && !loadMismatchText) return;
+    if (isTransientActivateError(e) && (loadingModelId || loadPollTimer)) {
+      continueActivateViaPoll(loadingModelId ? requestedLoadName() : (m.name || m.id));
+      return;
+    }
     stopLoadPoll();
     const wanted = loadingModelId ? requestedLoadName() : (m.name || m.id);
     loadingModelId = null;
@@ -11334,7 +11358,13 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
                 toast("Model load failed: " + res.error + " — use Models later", { warn: true, force: true });
               }
             }).catch((e) => {
+              // ISS-211 / ISS-195: transport abort while background load continues —
+              // keep poll; do not toast a hard fail that outlives a healthy llama.
               loadActivateSettled = true;
+              if (isTransientActivateError(e) && loadingModelId) {
+                if (!loadPollTimer) startLoadPoll();
+                return;
+              }
               toast("Model load failed: " + (e && e.message ? e.message : e) + " — use Models later", { warn: true, force: true });
             });
           } else {
@@ -11805,9 +11835,14 @@ async function refreshStatus() {
         if (!loadPollTimer) startLoadPoll();
       }
     } else if (loadMismatchText) {
-      if ($("#chipModel")) $("#chipModel").textContent = "Load failed";
-      if ($("#runName")) $("#runName").textContent = "Load failed";
-      setChipLoad(true, 0, "", loadMismatchText, true);
+      // Heal false sticky fail once llama is healthy (Activate JSON was lost mid-response).
+      if (j.llama_ok) {
+        finishLoadSuccess(named || "ready");
+      } else {
+        if ($("#chipModel")) $("#chipModel").textContent = "Load failed";
+        if ($("#runName")) $("#runName").textContent = "Load failed";
+        setChipLoad(true, 0, "", loadMismatchText, true);
+      }
     } else if (j.llama_ok) {
       stopLoadPoll();
       const readyName = named || "ready";

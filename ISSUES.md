@@ -17,6 +17,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-211 — Kiosk says “load failed” while GPU/model indicators show Spark loaded (LF1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Models Load / setup Load default (kiosk) |
+| **Status** | Open — In tree → bake v0.8.16 (branch `cursor/model-load-false-fail-2433`; **not on stick until Nink OK**) |
+| **Found by** | Nink after soft reboot: GPU + Model show loaded; kiosk still says load failed. |
+| **Diagnosis (lab `10.0.0.165`, read-only)** | Not a missing GGUF / Vulkan OOM / vault issue. Boot 00:27 ET; no llama until Activate ~00:30:56; Spark staged to `/dev/shm/…` (4,375,021,824 B, SHA-256 `145c2aa6…8b81`); Vulkan0 full fit ctx 65536; `model loaded` 00:31:01; warmup ready; now `llama_ok=true`, fail_count 0, VRAM ~6.2/8.0 GiB. **Exact error:** `stickllm-control` `BrokenPipeError` at 00:30:58 writing Activate JSON after handle returned (client already gone) — 3s before llama finished mapping. UI Models catch (and setup ISS-195 catch) treated that transport abort as load failure and set sticky `loadMismatchText` / toast **"Model load failed…"**, which `refreshStatus` preferred over later `llama_ok`. **Not DI1:** `52972bd` only touches lan-pair/UI discovery; no llama/gateway startup path. Reboot only surfaces it because unlock does not autoload (ISS-210) so a manual Activate is required. Related but insufficient: ISS-115 (stale prior-model GPU error), ISS-195 (background Activate; toast on reject). Short id **LF1**. |
+| **Fix (in tree)** | `ui/app.js` (+ overlay twin): treat Activate transport errors as transient — keep load poll; heal sticky `loadMismatchText` when `llama_ok` / control shows running. `stickllm-control` `_send` ignores BrokenPipe after the action already ran. |
+
 ### ISS-208 — Public LAN device ID + discovery for `#wp1:` (DI1)
 
 | | |

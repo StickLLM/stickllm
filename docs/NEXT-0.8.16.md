@@ -45,6 +45,7 @@ Follows **v0.8.15 (SHIPPED 2026-12-04)**: `StickLLM-v0.8.15.iso`, tag `v0.8.15` 
 | **VD1** | A0 Office/Desktop canvas `/desktop/session` works on host (no 127.0.0.1 refuse) (ISS-206) | In tree + lab stick → bake v0.8.16 — **Nink confirmed** | Gateway proxies `/desktop/*`→`:5099` + skip embed rewrite on Xpra HTML. |
 | **WP1** | Zero-identity StickApp Wi‑Fi pair `#wp1:` (no StickLink/email/trial) (ISS-204) | In tree + lab stick → bake v0.8.16 — StickApp still Nink | Gateway `/api/lan-pair/*` + kiosk **Wi‑Fi pair (no account)**; fixed `#wp1:C=` URL validator; UI split from StickLink `#sl1:`; encryption notice + trial link. StickApp parse/claim RO. Spec [WIFI-PAIR-WP1.md](WIFI-PAIR-WP1.md). |
 | **DI1** | Public durable LAN device ID + discovery fields on `#wp1:` (ISS-208) | In tree → bake v0.8.16 — **not on stick until Nink OK** | `lan-device-id.json` on DATA; public ping/info; optional `D=` in QR (V=1); claim soft-bind. Branch `cursor/wifi-pair-device-id-2433`. Proposal in coordinator store. StickApp optional fields RO. |
+| **LF1** | Kiosk “load failed” while GPU/model show Spark running (ISS-211) | In tree → bake v0.8.16 — **not on stick until Nink OK** | Activate BrokenPipe → sticky UI fail; llama healthy. Branch `cursor/model-load-false-fail-2433`. |
 | **A0W1** | Read-only Agent Zero container (remainder of ISS-167) | **Deferred (not in v0.8.16)**; bake in a later version | v0.8.15 shipped the interim (ISS-170 / ISS-172). |
 
 ## Open follow-up (outside this bake)
