@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.17)
 
+- **Settings → System Online check for updates works (ISS-224 / SU1).** Removed permanent Coming-soon stub on `#checkUpd`; same check path as About Updates. Unrelated to lab `update-url` or an in-progress install.
 - **Update Admin refuses stacked stale servers (ISS-223 / UA2).** Bat kills prior `:8765` listeners; server disables port reuse; UI explains a 404 as “old Update Admin still running.” Fixes Nink’s plain Python `http.server` 404 after the one-page UI landed.
 - **Update Admin one-page ship UI (ISS-222 / UA1).** Default: auto-find USB key + newest OS tar, version must be higher than published, one **Sign and publish** with Yes/Cancel (stable). Lab channel hidden under Advanced. R2 multipart part retries (ConnectionReset/timeouts, 5 tries, 600s) in `scripts/lib/r2_s3.py`.
 - **Existing-tar version bump rewrites SLOT-MANIFEST (ISS-221 / SM1).** Resign/copy no longer leaves SLOT-MANIFEST on the old version (stick install “different version” failure).

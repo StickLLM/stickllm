@@ -3249,6 +3249,8 @@ function openSettings(sec = "general") {
   if (sec === "storage") refreshStorage().catch((e) => showError(e, "Storage"));
   if (sec === "devices" || sec === "network" || sec === "system" || sec === "about")
     refreshStatus().catch(() => {});
+  if (sec === "system" || sec === "about")
+    refreshUpdateStatus().catch(() => {});
   if (sec === "devices") {
     refreshSticklinkQr(false).catch(() => {});
     // ISS-200: StickLink Generate is hidden until enrollment — show Wi‑Fi QR
@@ -3931,6 +3933,17 @@ function updPaint(st) {
   $("#updCheck").disabled = busy;
   $("#updInstall").hidden = !["available", "staged"].includes(state);
   $("#updInstall").disabled = busy;
+  // Settings → System: same updater (was a permanent "Coming soon" stub).
+  const sysBtn = $("#checkUpd");
+  const sysMsg = $("#sysUpdMsg");
+  if (sysBtn) sysBtn.disabled = busy || !st.updater_implemented;
+  if (sysMsg) {
+    if (!st.updater_implemented) sysMsg.textContent = "Online updates are not available on this image.";
+    else if (busy) sysMsg.textContent = msg || "Update in progress…";
+    else if (state === "available") sysMsg.textContent = msg;
+    else if (state === "idle" && msg === "Current Version") sysMsg.textContent = "Current Version";
+    else sysMsg.textContent = "Checks the update server for a newer StickLLM OS.";
+  }
   const ss = st.storage_setup;
   const bad = ss && ["failed", "space_low"].includes(String(ss.state));
   $("#updStorageRow").hidden = !bad;
@@ -3954,7 +3967,7 @@ async function updStart(cmd) {
 document.addEventListener("click", (ev) => {
   const t = ev.target;
   if (!t || !t.id) return;
-  if (t.id === "updCheck") updStart("check");
+  if (t.id === "updCheck" || t.id === "checkUpd") updStart("check");
   else if (t.id === "updInstall") updStart("install");
 });
 
@@ -12026,7 +12039,8 @@ window.addEventListener("keydown", (e) => {
 });
 
 // Coming-soon stubs (MAP: Tor / offline / revoke / export / attach / mic / HF live search)
-["#offline", "#exportAll", "#deleteAll", "#revokeAll", "#checkUpd"].forEach((sel) => {
+// Note: #checkUpd is the real Settings → System updater (ISS-224); do not stub it.
+["#offline", "#exportAll", "#deleteAll", "#revokeAll"].forEach((sel) => {
   const el = $(sel); if (!el) return;
   el.onclick = (e) => { e.preventDefault(); toast("Coming soon"); };
   if ("onchange" in el) el.onchange = (e) => { e.preventDefault(); el.checked = false; toast("Coming soon"); };

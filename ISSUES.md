@@ -12,6 +12,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-224 — Settings → System “Online check for updates” permanently disabled (SU1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Kiosk Settings → System |
+| **Status** | Open — In tree → bake v0.8.17 (lab hotfix after 0.8.19 Path L commit) |
+| **Found by** | Nink: Settings → System “Online check for updates” unavailable / disabled. |
+| **Cause** | Not lab `update-url`, not 0.8.19 busy state. HTML `#checkUpd` was hardcoded `disabled title="Coming soon"` with copy “Online updates are not available yet.”, and `app.js` coming-soon stubs forced a toast. The real updater lives under About (`#updCheck`) when `updater_implemented` is true. |
+| **Fix (in tree)** | Wire Settings `#checkUpd` to the same `/api/update/check` path as About; remove from coming-soon stubs; paint/disable only while download/install busy. Short id **SU1**. |
+
 ### ISS-223 — Update Admin stale process on :8765 shows plain 404 (UA2)
 
 | | |
