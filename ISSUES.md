@@ -17,6 +17,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-201 — Qwen3.5-4B Q4_K_M catalog SHA-256 pin stale vs Hugging Face (MH1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Models download (catalog pin) |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on `10.0.0.165`: download of `qwen35-4b-q4km` failed with **hash mismatch**. |
+| **Diagnosis** | Not truncation/corrupt: curl reached 100%; DATA had ~20 GiB free; no `.part` left (file deleted after verify). Stick got `00fe7986ff5f6b46…`; catalog/verified expected `25082a7dd3776cc3…`. HF API LFS oid for `unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf` is **`00fe7986…`**, size **2 740 937 888** (catalog still said ~2.79 GB). Upstream re-pushed; our pin was stale. No prior ISS for this pin. |
+| **Fix (in tree)** | Update `config/models/catalog.toml` + regenerate `verified.json` (`scripts/pins.py manifest`). Short id **MH1**. |
+| **Lab stick** | Hotfixed `/etc/stickllm/models/catalog.toml` + `/usr/local/share/stickllm/verified.json`; cleared failed queue row so Download can retry. |
+
 ### ISS-200 — No Wi‑Fi-only pair QR without StickLink registration (LP1)
 
 | | |

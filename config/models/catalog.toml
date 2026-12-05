@@ -240,11 +240,12 @@ name = "Qwen3.5-4B Q4_K_M"
 tier = "ram_only"
 # 0.6.7: no longer baked. Optional catalog download for weak GPU / RAM-only.
 quality_rank = 16
-approx_size_gb = 2.6
+approx_size_gb = 2.7
 min_vram_gb = 0
 hf_repo = "unsloth/Qwen3.5-4B-GGUF"
 hf_files = ["Qwen3.5-4B-Q4_K_M.gguf"]
-sha256 = ["25082a7dd3776cc3c741c6347d3bd04523f05796607b3fbc32fa3a25dfa1418c"]
+# ISS-201: unsloth re-pushed this GGUF; old pin 25082a7d… no longer matches HF LFS.
+sha256 = ["00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"]
 vision = false
 probe_recommend = false
 notes = "Optional download only (not baked, not Open default). For weak GPU / RAM-only hosts below the 8 GB minimum."

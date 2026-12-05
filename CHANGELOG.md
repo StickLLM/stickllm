@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.16)
 
+- **Qwen3.5-4B Q4_K_M catalog SHA-256 pin updated to current Hugging Face LFS (ISS-201 / MH1).** Download hit hash mismatch because unsloth re-pushed the GGUF; pin `25082a7d…` → `00fe7986…`.
 - **Wi‑Fi-only pair QR without StickLink registration (ISS-200 / LP1).** Devices → **Pair phone (Wi‑Fi only)** mints a LAN code and QR (`#lanpair=`); works while the stick is still `needs_enrollment`. StickApp unchanged.
 - **Setup Load default model no longer blocks the wizard (ISS-195 / ML1).** Activate runs in the background so later steps continue while the model loads.
 - **Stick DATA vault default is 8 GiB with an 8/16/32 picker (ISS-196 / VS2).** Matches CLI/PDF; host SSD stays 32 GiB sparse default.
