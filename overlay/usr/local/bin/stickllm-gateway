@@ -56,6 +56,22 @@ PAIR_WINDOW_SECS = 300
 PAIR_CODE_TTL_SECS = 900
 REMINT_MAX = 10
 REMINT_WINDOW_SECS = 300
+# Zero-identity StickApp Wi-Fi pair (ISS-204 / WP1). Fragment scheme #wp1:… —
+# not StickLink #sl1:. HTTP :80 + Chrome Local Network Access (no stick cert).
+LAN_PAIR_OFFER_PATH = RUN_DIR / "lan-pair-offer.json"
+LAN_PAIR_RATE_PATH = RUN_DIR / "lan-pair-rate.json"
+LAN_PAIR_TTL_SECS = 300
+LAN_PAIR_CODE_BYTES = 16  # token_urlsafe → 22 chars ≈ 128 bits
+LAN_PAIR_MAX_ATTEMPTS = 8
+LAN_PAIR_WINDOW_SECS = 300
+LAN_PAIR_ORIGINS = frozenset(
+    {
+        "https://stickllm.com",
+        "https://www.stickllm.com",
+        "https://lab.stickllm-com.pages.dev",
+    }
+)
+LAN_PAIR_VERSION = 1
 # Storage session mode (header dropdown) — not boot/kiosk profile in stickllm.json.
 SESSION_MODES = frozenset({"ephemeral", "vault", "public"})
 CSP = (
@@ -4256,6 +4272,180 @@ def pair_request_note(ip: str, paired: bool) -> tuple[bool, str, dict]:
     return True, "", doc
 
 
+def _lan_pair_b64url(nbytes: int) -> str:
+    return secrets.token_urlsafe(nbytes).rstrip("=")
+
+
+def lan_pair_rate_blocked() -> tuple[bool, str]:
+    now = time.time()
+    try:
+        doc = json.loads(LAN_PAIR_RATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        doc = {"fails": [], "locked_until": 0}
+    locked = float(doc.get("locked_until") or 0)
+    if locked > now:
+        return True, f"Too many Wi-Fi pair attempts — wait {int(locked - now)}s"
+    fails = [t for t in doc.get("fails") or [] if now - float(t) < LAN_PAIR_WINDOW_SECS]
+    doc["fails"] = fails
+    try:
+        LAN_PAIR_RATE_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    if len(fails) >= LAN_PAIR_MAX_ATTEMPTS:
+        doc["locked_until"] = now + LAN_PAIR_WINDOW_SECS
+        try:
+            LAN_PAIR_RATE_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+        return True, f"Too many Wi-Fi pair attempts — wait {LAN_PAIR_WINDOW_SECS}s"
+    return False, ""
+
+
+def lan_pair_rate_fail() -> None:
+    now = time.time()
+    try:
+        doc = json.loads(LAN_PAIR_RATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        doc = {"fails": [], "locked_until": 0}
+    fails = [t for t in doc.get("fails") or [] if now - float(t) < LAN_PAIR_WINDOW_SECS]
+    fails.append(now)
+    doc["fails"] = fails
+    if len(fails) >= LAN_PAIR_MAX_ATTEMPTS:
+        doc["locked_until"] = now + LAN_PAIR_WINDOW_SECS
+    try:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        LAN_PAIR_RATE_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        os.chmod(LAN_PAIR_RATE_PATH, 0o600)
+    except Exception:
+        pass
+
+
+def lan_pair_rate_ok() -> None:
+    try:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        LAN_PAIR_RATE_PATH.write_text(
+            json.dumps({"fails": [], "locked_until": 0}) + "\n", encoding="utf-8"
+        )
+        os.chmod(LAN_PAIR_RATE_PATH, 0o600)
+    except Exception:
+        pass
+
+
+def load_lan_pair_offer() -> dict:
+    try:
+        doc = json.loads(LAN_PAIR_OFFER_PATH.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_lan_pair_offer(doc: dict) -> None:
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    LAN_PAIR_OFFER_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+    try:
+        os.chmod(LAN_PAIR_OFFER_PATH, 0o600)
+    except Exception:
+        pass
+
+
+def clear_lan_pair_offer() -> None:
+    try:
+        LAN_PAIR_OFFER_PATH.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def mint_lan_pair_offer() -> dict:
+    """Mint a short-lived one-time Wi-Fi pair offer for StickApp #wp1: QR.
+
+    Returns public fields for the QR (never logs the raw code).
+    """
+    code = _lan_pair_b64url(LAN_PAIR_CODE_BYTES)
+    nonce = secrets.token_hex(8)
+    now = int(time.time())
+    exp = now + LAN_PAIR_TTL_SECS
+    ip = discover_lan_ip() or ""
+    port = int(os.environ.get("STICKLLM_PORT", "80") or "80")
+    scheme = "http"  # LNA path — avoids self-signed cert warnings
+    doc = {
+        "version": LAN_PAIR_VERSION,
+        "created": now,
+        "exp": exp,
+        "code_hash": hashlib.sha256(code.encode()).hexdigest(),
+        "nonce": nonce,
+        "host": ip,
+        "port": port,
+        "scheme": scheme,
+        "used": False,
+    }
+    save_lan_pair_offer(doc)
+    # Fragment fields stay off StickLink / stickllm.com servers (QR → phone only).
+    frag = (
+        f"wp1:C={code}&H={ip}&P={port}&S={scheme}&E={exp}&N={nonce}&V={LAN_PAIR_VERSION}"
+    )
+    url = f"https://stickllm.com/app/#{frag}"
+    return {
+        "ok": True,
+        "url": url,
+        "fragment": frag,
+        "code": code,  # kiosk-only; never returned over LAN
+        "host": ip,
+        "port": port,
+        "scheme": scheme,
+        "exp": exp,
+        "ttl_s": LAN_PAIR_TTL_SECS,
+        "nonce": nonce,
+        "version": LAN_PAIR_VERSION,
+        "via": "lan-pair-wp1",
+    }
+
+
+def claim_lan_pair_offer(code: str, nonce: str) -> tuple[dict | None, str]:
+    """Validate one-time offer. Returns (auth_update_or_None, error_code)."""
+    code = (code or "").strip()
+    nonce = (nonce or "").strip()
+    if not code or not nonce:
+        return None, "missing_fields"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", code):
+        return None, "bad_code"
+    if not re.fullmatch(r"[0-9a-f]{16}", nonce):
+        return None, "bad_nonce"
+    doc = load_lan_pair_offer()
+    if not doc or not doc.get("code_hash"):
+        return None, "no_offer"
+    if doc.get("used"):
+        return None, "already_used"
+    if int(doc.get("exp") or 0) < int(time.time()):
+        return None, "expired"
+    if not hmac.compare_digest(str(doc.get("nonce") or ""), nonce):
+        return None, "bad_nonce"
+    got = hashlib.sha256(code.encode()).hexdigest()
+    if not hmac.compare_digest(str(doc.get("code_hash") or ""), got):
+        return None, "bad_code"
+    # Consume offer before minting token (one-time).
+    doc["used"] = True
+    doc["used_at"] = int(time.time())
+    save_lan_pair_offer(doc)
+    token = secrets.token_urlsafe(32)
+    auth = load_auth()
+    auth["token_hash"] = hashlib.sha256(token.encode()).hexdigest()
+    auth["paired"] = True
+    auth.pop("pending_token", None)
+    auth["code_hash"] = hashlib.sha256(secrets.token_bytes(16).hex().encode()).hexdigest()
+    auth["paired_at"] = int(time.time())
+    auth["paired_via"] = "lan-pair-wp1"
+    try:
+        (RUN_DIR / "pair-code.txt").unlink(missing_ok=True)
+    except Exception:
+        pass
+    try:
+        (RUN_DIR / "api-key.txt").unlink(missing_ok=True)
+    except Exception:
+        pass
+    save_auth(auth)
+    return {"token": token, "auth": auth}, ""
+
+
 def remint_pair_code() -> tuple[str, str]:
     """Invalidate any paired LAN session and mint a fresh pair code.
 
@@ -5623,7 +5813,47 @@ class Handler(SimpleHTTPRequestHandler):
             if path.endswith((".js", ".css", ".html")) or path in ("/", ""):
                 self.send_header("Cache-Control", "no-store, max-age=0")
                 self.send_header("Pragma", "no-cache")
+        cors_origin = getattr(self, "_lan_pair_cors_origin", None)
+        if cors_origin:
+            self.send_header("Access-Control-Allow-Origin", cors_origin)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Vary", "Origin")
+            # Harmless legacy Private Network Access header (Chrome LNA uses
+            # a client permission prompt instead; still useful for older builds).
+            self.send_header("Access-Control-Allow-Private-Network", "true")
         super().end_headers()
+
+    def _lan_pair_request_origin(self) -> str:
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin in LAN_PAIR_ORIGINS:
+            return origin
+        return ""
+
+    def _lan_pair_enable_cors(self) -> str:
+        """Allow StickApp origins to read lan-pair responses. Returns origin or ''."""
+        origin = self._lan_pair_request_origin()
+        if origin:
+            self._lan_pair_cors_origin = origin
+        return origin
+
+    def _lan_pair_options(self) -> None:
+        origin = self._lan_pair_enable_cors()
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        if origin:
+            self.send_header(
+                "Access-Control-Allow-Methods", "GET, POST, OPTIONS"
+            )
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization",
+            )
+            self.send_header("Access-Control-Max-Age", "600")
+            req_pna = (self.headers.get("Access-Control-Request-Private-Network") or "").lower()
+            if req_pna == "true":
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.end_headers()
 
     def _send(self, code: int, body: bytes, ctype: str = "application/json") -> None:
         self.send_response(code)
@@ -7362,11 +7592,11 @@ class Handler(SimpleHTTPRequestHandler):
     def _a0_virtual_desktop_proxy(self, method: str) -> None:
         """ISS-206: proxy /desktop/* → container A0 :5099 (HTTP + WebSocket).
 
-        The Office canvas iframe resolves `/desktop/session/...` against the
+        The Office canvas iframe resolves ``/desktop/session/...`` against the
         StickLLM origin (kiosk :80 / paired :443), not the container. Without
         this relay Chromium hits host loopback and shows connection refused /
         404 while xpra is only listening inside the Agent Zero container.
-        No HTML rewrite — Xpra's own client must keep its `path=/desktop/...`.
+        No HTML rewrite — Xpra's own client must keep its ``path=/desktop/...``.
         """
         if self._agent_refused():
             return
@@ -8105,6 +8335,10 @@ class Handler(SimpleHTTPRequestHandler):
         if self._a0_virtual_desktop_requested():
             self._a0_virtual_desktop_proxy("OPTIONS")
             return
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/lan-pair/"):
+            self._lan_pair_options()
+            return
         self._json(405, {"error": "method not allowed"})
 
     def do_PROPFIND(self) -> None:  # noqa: N802
@@ -8417,6 +8651,50 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._a0_virtual_desktop_requested():
             self._a0_virtual_desktop_proxy("GET")
+            return
+        if path == "/api/lan-pair/ping":
+            # Public CORS probe for StickApp (https://stickllm.com) → LAN HTTP.
+            # No secrets. Used to prove Local Network Access + CORS before claim.
+            self._lan_pair_enable_cors()
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "lan_pair": True,
+                    "version": LAN_PAIR_VERSION,
+                    "scheme": "http",
+                    "port": PORT,
+                    "stick_version": stickllm_version(),
+                    "message": "StickApp may claim via POST /api/lan-pair/claim after scanning #wp1: QR.",
+                },
+            )
+            return
+        if path == "/api/lan-pair/status":
+            # Kiosk / paired UI only — whether an unused offer is live.
+            if not (self._is_loopback() or stickllm_ui_client(self.headers)):
+                self._json(403, {"ok": False, "error": "ui_only"})
+                return
+            doc = load_lan_pair_offer()
+            now = int(time.time())
+            alive = bool(
+                doc
+                and doc.get("code_hash")
+                and not doc.get("used")
+                and int(doc.get("exp") or 0) >= now
+            )
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "active": alive,
+                    "exp": int(doc.get("exp") or 0) if alive else None,
+                    "host": doc.get("host") if alive else None,
+                    "port": doc.get("port") if alive else None,
+                    "scheme": doc.get("scheme") if alive else None,
+                    "version": LAN_PAIR_VERSION,
+                    "ttl_s": LAN_PAIR_TTL_SECS,
+                },
+            )
             return
         if path in ("/health", "/api/health"):
             auth = load_auth()
@@ -9815,6 +10093,122 @@ class Handler(SimpleHTTPRequestHandler):
                     "token": token,
                     "via": "sticklink",
                     "message": "Paired via StickLink (no LAN pair code).",
+                },
+                self._session_cookie_headers(auth, token),
+            )
+            return
+
+        if path == "/api/lan-pair/offer":
+            # Kiosk only — mint #wp1: QR. Plaintext code never leaves loopback.
+            if not stickllm_ui_client(self.headers):
+                self._json(403, {"ok": False, "error": "ui_only"})
+                return
+            if not self._is_loopback():
+                self._json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": "kiosk_only",
+                        "message": "Mint the Wi-Fi pair QR on the stick's own screen.",
+                    },
+                )
+                return
+            blocked, reason = remint_rate_blocked()
+            if blocked:
+                self._json(429, {"ok": False, "error": "rate_limited", "message": reason})
+                return
+            try:
+                offer = mint_lan_pair_offer()
+            except Exception as e:
+                self._json(500, {"ok": False, "error": "offer_failed", "message": str(e)})
+                return
+            remint_rate_mark()
+            # Never include plaintext code in the JSON for non-secret screens;
+            # _may_show_secrets is true on loopback kiosk.
+            body = {
+                "ok": True,
+                "url": offer["url"],
+                "fragment": offer["fragment"],
+                "host": offer["host"],
+                "port": offer["port"],
+                "scheme": offer["scheme"],
+                "exp": offer["exp"],
+                "ttl_s": offer["ttl_s"],
+                "nonce": offer["nonce"],
+                "version": offer["version"],
+                "via": offer["via"],
+                "message": (
+                    "Scan with StickApp on the same Wi-Fi. No StickLink identity, "
+                    "email, or trial required. Code expires in "
+                    f"{offer['ttl_s']}s and is one-time."
+                ),
+            }
+            if self._may_show_secrets():
+                body["code"] = offer["code"]
+            self._json(200, body)
+            return
+
+        if path == "/api/lan-pair/claim":
+            # StickApp origin (CORS) claims the #wp1: fragment over LAN HTTP.
+            self._lan_pair_enable_cors()
+            if not self._lan_pair_request_origin():
+                # Also allow same-origin tools / curl without Origin for lab demos
+                # when Authorization is absent — but require Origin for browsers.
+                origin = (self.headers.get("Origin") or "").strip()
+                if origin:
+                    self._json(
+                        403,
+                        {
+                            "ok": False,
+                            "error": "origin_forbidden",
+                            "message": "Wi-Fi pair claim is only for StickApp origins.",
+                        },
+                    )
+                    return
+            blocked, reason = lan_pair_rate_blocked()
+            if blocked:
+                self._json(429, {"ok": False, "error": "rate_limited", "message": reason})
+                return
+            code = str(req.get("code") or req.get("C") or "").strip()
+            nonce = str(req.get("nonce") or req.get("N") or "").strip()
+            result, err = claim_lan_pair_offer(code, nonce)
+            if err:
+                lan_pair_rate_fail()
+                status = {
+                    "missing_fields": 400,
+                    "bad_code": 403,
+                    "bad_nonce": 403,
+                    "no_offer": 404,
+                    "already_used": 409,
+                    "expired": 410,
+                }.get(err, 403)
+                messages = {
+                    "missing_fields": "Pair claim needs code and nonce from the QR fragment.",
+                    "bad_code": "Wrong or malformed pair code — scan a fresh QR on the stick.",
+                    "bad_nonce": "Nonce mismatch — scan the QR currently shown on the stick.",
+                    "no_offer": "No Wi-Fi pair offer is active — tap the button on the stick.",
+                    "already_used": "This QR was already used — mint a new one on the stick.",
+                    "expired": "This QR expired — mint a new one on the stick.",
+                }
+                self._json(
+                    status,
+                    {"ok": False, "error": err, "message": messages.get(err, err)},
+                )
+                return
+            lan_pair_rate_ok()
+            token = result["token"]
+            auth = result["auth"]
+            self._json_cookies(
+                200,
+                {
+                    "ok": True,
+                    "token": token,
+                    "via": "lan-pair-wp1",
+                    "stick_version": stickllm_version(),
+                    "host": discover_lan_ip() or "",
+                    "port": PORT,
+                    "scheme": "http",
+                    "message": "Paired over Wi-Fi. Use Authorization: Bearer <token> for chat.",
                 },
                 self._session_cookie_headers(auth, token),
             )

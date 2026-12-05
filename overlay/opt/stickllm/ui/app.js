@@ -7442,6 +7442,119 @@ async function issueLanWifiPairQr() {
     if (btn) { btn.disabled = false; btn.textContent = "Pair phone (Wi‑Fi only)"; }
   }
 }
+
+/** ISS-204 / WP1: zero-identity StickApp Wi-Fi pair via #wp1: fragment (no StickLink). */
+function isWifiPairWp1Url(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  if (s.startsWith("wp1:") && /(?:^|[?&])C=/.test("?" + s.slice(4))) return true;
+  try {
+    const u = new URL(s);
+    const host = (u.hostname || "").toLowerCase();
+    const appHost = host === "stickllm.com" || host === "www.stickllm.com"
+      || host === "lab.stickllm-com.pages.dev";
+    if (!appHost) return false;
+    const hash = String(u.hash || "");
+    return /#wp1:/.test(hash) && /(?:^|[?#&])C=/.test(hash.replace(/^#/, "?"));
+  } catch (_) {
+    return false;
+  }
+}
+function paintWifiPairWp1Qr(joinUrl, note) {
+  const host = $("#lanPairQr");
+  const hint = $("#lanPairQrHint");
+  const urlEl = $("#lanPairQrUrl");
+  if (!host) return;
+  if (!joinUrl) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No Wi‑Fi pair QR yet</span><span>Tap Wi‑Fi pair (no StickLink)</span></div>';
+    host.style.padding = "";
+    if (hint) hint.textContent = note || "Short-lived #wp1: QR — no StickLink identity, email, or trial.";
+    if (urlEl) { urlEl.hidden = true; urlEl.textContent = ""; }
+    return;
+  }
+  if (!isWifiPairWp1Url(joinUrl)) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Not a #wp1: pair URL</span><span>Expected stickllm.com/app/#wp1:…</span></div>';
+    if (hint) hint.textContent = "Refusing to show a QR StickApp cannot parse for zero-identity LAN.";
+    if (urlEl) { urlEl.hidden = false; urlEl.textContent = joinUrl; }
+    return;
+  }
+  if (typeof QRCode === "undefined") {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>QR library missing</span><span>Refresh the page</span></div>';
+    return;
+  }
+  try {
+    const modules = pairQrModuleCount(joinUrl);
+    const lay = modules ? pairQrLayout(modules) : { size: 200, quiet: 10 };
+    host.innerHTML = "";
+    host.style.padding = lay.quiet + "px";
+    new QRCode(host, {
+      text: joinUrl,
+      width: lay.size,
+      height: lay.size,
+      colorDark: "#000000",
+      colorLight: "#ffffff",
+      correctLevel: QRCode.CorrectLevel.L,
+    });
+    host.querySelectorAll("canvas").forEach((el) => el.remove());
+    const img = host.querySelector("img");
+    if (img) {
+      img.alt = "StickApp zero-identity Wi‑Fi pair QR";
+      img.style.width = lay.size + "px";
+      img.style.height = lay.size + "px";
+    }
+  } catch (_) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not draw QR</span><span>Copy the link below into StickApp</span></div>';
+  }
+  if (hint) {
+    hint.textContent = note
+      || "Scan with StickApp on the same Wi‑Fi. Uses #wp1: (no StickLink). StickApp must implement this scheme.";
+  }
+  if (urlEl) {
+    urlEl.hidden = false;
+    urlEl.textContent = joinUrl;
+  }
+}
+async function issueWifiPairNoIdentityQr() {
+  if (!detectLocalHost()) {
+    toast("Make the Wi‑Fi pair QR on the stick's own screen");
+    return;
+  }
+  const btn = $("#lanPairWp1Btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
+  const host = $("#lanPairQr");
+  if (host) {
+    host.innerHTML = '<div class="pairQrPlaceholder busy" role="status"><span>Creating #wp1: Wi‑Fi pair…</span><span>Do not scan yet</span></div>';
+  }
+  try {
+    const r = await fetch("/api/lan-pair/offer", {
+      method: "POST",
+      cache: "no-store",
+      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+      body: "{}",
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok || !j.url) {
+      throw new Error((j && (j.message || j.error)) || ("Offer failed (" + r.status + ")"));
+    }
+    paintWifiPairWp1Qr(
+      j.url,
+      "Scan with StickApp on the same Wi‑Fi. No StickLink / email / trial. Expires in " +
+        (j.ttl_s || 300) + "s (one-time)."
+    );
+    pushSystemMsg("Zero-identity Wi‑Fi pair QR ready (#wp1:) — scan in StickApp on the same network.");
+    toast("Wi‑Fi pair QR ready (no StickLink)");
+  } catch (e) {
+    showError(e);
+    if (host) {
+      host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not mint #wp1: QR</span><span>' +
+        esc(String(e.message || e)) + "</span></div>";
+    }
+    const hint = $("#lanPairQrHint");
+    if (hint) hint.textContent = String(e.message || e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Wi‑Fi pair (no StickLink)"; }
+  }
+}
 /** Legacy browser hash — kept for old bookmarks; StickApp never understood #lanpair=. */
 async function maybeConsumeLanPairHash() {
   const m = String(location.hash || "").match(/^#lanpair=(\d{4,8})$/i);
@@ -8821,6 +8934,9 @@ if ($("#pairQrRefresh")) {
 if ($("#lanPairQrBtn")) {
   $("#lanPairQrBtn").onclick = () => { issueLanWifiPairQr().catch((e) => showError(e)); };
 }
+if ($("#lanPairWp1Btn")) {
+  $("#lanPairWp1Btn").onclick = () => { issueWifiPairNoIdentityQr().catch((e) => showError(e)); };
+}
 ensureSticklinkQrPoll();
 refreshSticklinkQr(false).catch(() => {});
 maybeConsumeLanPairHash().catch(() => {});
@@ -8831,6 +8947,8 @@ function applyPairKioskUi() {
   if (btn) { btn.hidden = true; btn.disabled = true; }
   const lanBtn = $("#lanPairQrBtn");
   if (lanBtn) { lanBtn.hidden = true; lanBtn.disabled = true; }
+  const wp1Btn = $("#lanPairWp1Btn");
+  if (wp1Btn) { wp1Btn.hidden = true; wp1Btn.disabled = true; }
   const label = $("#sec-devices .code small");
   if (label) label.textContent = "Pair code (shown only on the stick's screen; press F9 there)";
   const show = $("#pairCodeShow");

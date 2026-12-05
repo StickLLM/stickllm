@@ -37,6 +37,7 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 | [APPS.md](APPS.md) | Apps page catalog + Agent Zero install path |
 | [ARCHITECTURE-AGENTZERO.md](ARCHITECTURE-AGENTZERO.md) | Ports, Docker data-root, open_app |
 | [sticklink/README.md](sticklink/README.md) | StickLink is closed-source / commercial |
+| [WIFI-PAIR-WP1.md](WIFI-PAIR-WP1.md) | Zero-identity StickApp Wi‑Fi pair (`#wp1:`) — ISS-204 / WP1 |
 | [WEB-MODE.md](WEB-MODE.md) | Internet / Tor / No internet |
 | [CHATS.md](CHATS.md) | Chat persistence |
 | [UI-PHONE.md](UI-PHONE.md) | Phone UI notes |

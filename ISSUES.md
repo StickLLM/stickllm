@@ -17,6 +17,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-204 — Zero-identity StickApp Wi‑Fi pair (`#wp1:`) without StickLink (WP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Devices & Pairing (kiosk) + StickApp (StickApp RO) |
+| **Status** | In tree + lab stick → bake v0.8.16 — StickApp `#wp1:` parse/claim still Nink |
+| **Found by** | Nink: wants phone pair on a fresh stick with **no** StickLink identity, email, or trial (ISS-200 `#sl1:` still needs identity). |
+| **Diagnosis** | StickApp only accepts `#sl1:` / `sl1:` today. Homemade `#lanpair=` is rejected. True zero-identity needs a new fragment scheme plus stick-side mint/claim over LAN HTTP (Chrome LNA; no self-signed HTTPS for StickApp-from-web). |
+| **Fix (in tree + lab)** | Gateway `/api/lan-pair/{ping,status,offer,claim}`; kiosk button **Wi‑Fi pair (no StickLink)** mints `#wp1:C&H&P&S&E&N&V=1` QR; claim returns normal Bearer pair token (`paired_via=lan-pair-wp1`). CORS for stickllm.com + Private Network. Spec: [docs/WIFI-PAIR-WP1.md](docs/WIFI-PAIR-WP1.md). Demo: `scripts/demo-lan-pair-wp1.py`. Short id **WP1**. |
+| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-04 (America/Toronto): ping/CORS, offer on kiosk, claim+chat while WAN blocked (`OFFLINE_LAN_OK`). |
+| **StickApp** | **Read-only here.** Nink implements `#wp1:` parse + LNA/claim in StickApp. |
+
 ### ISS-206 — A0 Office/Desktop canvas `127.0.0.1` refused (container xpra not on host) (VD1)
 
 | | |
@@ -88,8 +101,8 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **StickApp parse (read-only)** | `stickapp/app/js/join-parse.js` accepts only `https://stickllm.com/app/#sl1:…`, `?ws=&qr=sl1:…`, or bare `sl1:`. Verified: `http://stick/#lanpair=123456` → `ok:false, code:not-join`. StickDroid `Qr.kt` / `JoinLink.kt` likewise only `sl1:`. **No StickApp change** — it already has the LAN (direct WebRTC) path after trial. |
 | **Wrong first fix** | `#lanpair=<6-digit>` QR for the phone **browser** — StickApp cannot parse it. |
 | **Cause** | (1) Generate hidden on enrollment / trial_expired screens. (2) Gateway refused `sticklink-join-refresh` when `trial_expired`. (3) Peer slept 1 h with `check_remint=False` after trial end. |
-| **Fix (in tree)** | **Pair phone (Wi‑Fi only)** remints StickLink join and draws the StickApp URL (`#sl1:`). Gateway allows remint after trial expiry; peer honours remint while parked. Without a StickLink identity, button explains StickApp cannot connect (identity required) — a true zero-identity StickApp LAN protocol would need StickApp+worker work (not done). Short id **LP1**. |
-| **StickApp** | **No change.** If zero-identity StickApp LAN were required, StickApp would need a new join URL scheme (not `#lanpair=`) plus stick-side pair without Method C — out of scope; report only. |
+| **Fix (in tree)** | **Pair phone (Wi‑Fi only)** remints StickLink join and draws the StickApp URL (`#sl1:`). Gateway allows remint after trial expiry; peer honours remint while parked. Without a StickLink identity, button explains StickApp cannot connect (identity required) — zero-identity StickApp LAN is **ISS-204 / WP1** (#wp1:). Short id **LP1**. |
+| **StickApp** | **No change for LP1** (`#sl1:`). Zero-identity path is ISS-204 / WP1 (`#wp1:`). |
 
 ### ISS-199 — Agent Zero status file stuck at "starting" while container already answers (A0S2)
 
