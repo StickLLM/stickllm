@@ -7383,11 +7383,9 @@ function paintLanPairQr(joinUrl, note) {
   }
 }
 async function paintLanPairQrFromStatus() {
-  // Wi‑Fi card is WP1-only (#wp1:). StickLink #sl1: lives in the Internet pair card.
-  if (!detectLocalHost() || !$("#lanPairQr")) return;
-  if (!$("#lanPairQr").querySelector("img")) {
-    paintWifiPairWp1Qr("", "Tap Wi‑Fi pair (no account) for a #wp1: QR.");
-  }
+  // WP1 (#wp1:) removed for this line — StickLink #sl1: is the StickApp path.
+  // Same-Wi‑Fi browser pairing uses the F9 pair code (right column).
+  return;
 }
 async function mintStickAppWifiJoinUrl() {
   const prev = pairQrLastUrl || "";
@@ -7588,45 +7586,8 @@ function focusFreeTrialSignup() {
   }
 }
 async function issueWifiPairNoIdentityQr() {
-  if (!detectLocalHost()) {
-    toast("Make the Wi‑Fi pair QR on the stick's own screen");
-    return;
-  }
-  const btn = $("#lanPairWp1Btn");
-  if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
-  const host = $("#lanPairQr");
-  if (host) {
-    host.innerHTML = '<div class="pairQrPlaceholder busy" role="status"><span>Creating #wp1: Wi‑Fi pair…</span><span>Do not scan yet</span></div>';
-  }
-  try {
-    const r = await fetch("/api/lan-pair/offer", {
-      method: "POST",
-      cache: "no-store",
-      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
-      body: "{}",
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.ok || !j.url) {
-      throw new Error((j && (j.message || j.error)) || ("Offer failed (" + r.status + ")"));
-    }
-    paintWifiPairWp1Qr(
-      j.url,
-      "Scan with StickApp on the same Wi‑Fi. No StickLink / email / trial. Wi‑Fi pairing is not encrypted. Expires in " +
-        (j.ttl_s || 300) + "s (one-time)."
-    );
-    pushSystemMsg("Zero-identity Wi‑Fi pair QR ready (#wp1:) — scan in StickApp on the same network.");
-    toast("Wi‑Fi pair QR ready (no account)");
-  } catch (e) {
-    showError(e);
-    if (host) {
-      host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not mint #wp1: QR</span><span>' +
-        esc(String(e.message || e)) + "</span></div>";
-    }
-    const hint = $("#lanPairQrHint");
-    if (hint) hint.textContent = String(e.message || e);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Wi‑Fi pair (no account)"; }
-  }
+  // ISS-204 / WP1 UI removed from this version — keep StickLink #sl1: and F9 LAN code.
+  toast("Wi‑Fi pair (no account) is off. Use Internet pair (StickLink) or the F9 LAN code.");
 }
 /** Legacy browser hash — kept for old bookmarks; StickApp never understood #lanpair=. */
 async function maybeConsumeLanPairHash() {
@@ -9023,12 +8984,6 @@ if ($("#pairQrRefresh")) {
 if ($("#lanPairQrBtn")) {
   $("#lanPairQrBtn").onclick = () => { issueLanWifiPairQr().catch((e) => showError(e)); };
 }
-if ($("#lanPairWp1Btn")) {
-  $("#lanPairWp1Btn").onclick = () => { issueWifiPairNoIdentityQr().catch((e) => showError(e)); };
-}
-if ($("#lanPairWp1TrialLink")) {
-  $("#lanPairWp1TrialLink").onclick = () => { focusFreeTrialSignup(); };
-}
 refreshLanDeviceDiscovery().catch(() => {});
 ensureSticklinkQrPoll();
 refreshSticklinkQr(false).catch(() => {});
@@ -9040,14 +8995,14 @@ function applyPairKioskUi() {
   if (btn) { btn.hidden = true; btn.disabled = true; }
   const lanBtn = $("#lanPairQrBtn");
   if (lanBtn) { lanBtn.hidden = true; lanBtn.disabled = true; }
-  const wp1Btn = $("#lanPairWp1Btn");
-  if (wp1Btn) { wp1Btn.hidden = true; wp1Btn.disabled = true; }
   const label = $("#sec-devices .code small");
   if (label) label.textContent = "Pair code (shown only on the stick's screen; press F9 there)";
   const show = $("#pairCodeShow");
   if (show) show.textContent = "(see stick screen)";
   const hint = $("#lanPairQrHint");
-  if (hint) hint.textContent = "Wi‑Fi pair QR is only shown on the stick screen.";
+  if (hint) {
+    hint.textContent = "Pair code is only shown on the stick screen. StickApp uses Internet pair (StickLink).";
+  }
 }
 applyPairKioskUi();
 /** Open Agent Zero for kiosk + paired LAN / StickLink clients.
@@ -10874,8 +10829,9 @@ async function openSetupWizard(opts) {
       const where = m ? modelWhere(m) : "stick";
       const gb = m && Number(m.approx_size_gb) > 0 ? Number(m.approx_size_gb).toFixed(1) + " GB" : "about 4 GB";
       const v = modelVerified(m);
+      // ISS-215 / WC1: Verified pill only — no RX 580 / “no tool looping” centre prose.
       const verifiedHtml = v
-        ? `<div style="margin-top:6px"><span class="pill ok">Verified</span> <span class="muted small">${esc(verifiedWhat(v))}</span></div>`
+        ? `<div style="margin-top:6px">${verifiedPill(m)}</div>`
         : `<div class="muted small" style="margin-top:6px">${m ? "Not verified in the manifest." : "Reading the model manifest…"}</div>`;
       body.innerHTML = `
 <p>StickLLM's default model is <strong>${esc(label)}</strong>${v ? ", Verified" : ""}. Load it now, or skip and pick another later.</p>
@@ -13838,13 +13794,20 @@ function openAppTab(id, doc) {
     }
     return false;
   }
+  const cid0 = APP_ID_ALIASES[id] || id;
+  const deskDoc = !!(doc && cid0 === "onlyoffice");
   // Desktop layout: starter apps (and Agent Zero's open_app for them) open in
   // a window on this page, so no pop-up permission is needed.
-  if (window.stickDesk && window.stickDesk.handles(id)) return window.stickDesk.openApp(id);
+  if (window.stickDesk && window.stickDesk.handles(id)) {
+    if (deskDoc && window.stickDesk.openAppWithUrl) {
+      return window.stickDesk.openAppWithUrl(id, docsOpenHref(doc));
+    }
+    return window.stickDesk.openApp(id);
+  }
   const link = appTabLink(id);
   if (!link) return null;
-  const cid = APP_ID_ALIASES[id] || id;
-  const force = !!(doc && cid === "onlyoffice");
+  const cid = cid0;
+  const force = deskDoc;
   if (force) link.href = docsOpenHref(doc);
   // Add-ons on a paired LAN browser: same signed handoff as the desktop icon.
   const icon = document.querySelector('#deskIcons a.deskIcon[data-catalog-app="' + CSS.escape(cid) + '"]');

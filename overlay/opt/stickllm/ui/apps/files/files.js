@@ -83,11 +83,36 @@
     }
   }
   function join(name) { return rel ? rel + "/" + name : name; }
+  function isOfficeName(name) {
+    return /\.(pptx?|docx?|xlsx?|od[tsp]|pdf)$/i.test(String(name || ""));
+  }
+  /** Open in a StickLLM desk window (taskbar / title bar), never a naked fullscreen tab. */
   function openEntry(entry) {
     if (entry.outside || entry.symlink) { say("That link points outside the allowed folders."); return; }
     if (entry.dir) { rel = join(entry.name); refresh(); return; }
-    const url = "/api/files/read?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(join(entry.name));
-    window.open(url, "_blank", "noopener");
+    const path = join(entry.name);
+    const url = "/api/files/read?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(path);
+    try {
+      const p = window.parent;
+      if (p && p !== window) {
+        if (isOfficeName(entry.name) && typeof p.openStickApp === "function") {
+          // OnlyOffice / docs in a desk WinBox (same as Agent Zero open_document).
+          const doc = root === "a0work" ? path : (root + "/" + path);
+          if (p.openStickApp("onlyoffice", doc)) return;
+        }
+        if (p.stickDesk && typeof p.stickDesk.openBrowser === "function") {
+          // Tracked Chromium window with StickLLM taskbar toggle (kiosk).
+          p.stickDesk.openBrowser(url, entry.name, true);
+          return;
+        }
+        if (typeof p.openStickApp === "function" && p.stickDesk && p.stickDesk.handles && p.stickDesk.handles("files")) {
+          // Desk is up but Browser helper missing — still avoid top-level fullscreen.
+          if (p.stickDesk.openApp) { /* stay in Files; toast via parent */ }
+        }
+      }
+    } catch (e) { /* cross-origin / no desk */ }
+    // Last resort (LAN tab without desk helpers): named window, not _blank fullscreen.
+    window.open(url, "stickllm-file-" + encodeURIComponent(entry.name).slice(0, 40), "noopener,width=1100,height=760");
   }
   async function remove(name) {
     if (!confirm("Delete " + name + "?")) return;

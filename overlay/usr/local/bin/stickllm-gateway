@@ -4369,7 +4369,7 @@ def public_lan_pair_info() -> dict:
         "device_id_durable": durable,
         "stick_version": stickllm_version(),
         "message": (
-            "Public LAN discovery. Access still needs an owner-minted #wp1: offer."
+            "Public LAN discovery (device id). Pair via StickLink #sl1: or the F9 LAN code."
         ),
     }
 
@@ -8770,7 +8770,7 @@ class Handler(SimpleHTTPRequestHandler):
             info = public_lan_pair_info()
             if path == "/api/lan-pair/ping":
                 info["message"] = (
-                    "StickApp may claim via POST /api/lan-pair/claim after scanning #wp1: QR."
+                    "StickApp pairs via StickLink #sl1: or the F9 LAN code (WP1 claim removed)."
                 )
             self._json(200, info)
             return
@@ -10207,125 +10207,33 @@ class Handler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/lan-pair/offer":
-            # Kiosk only — mint #wp1: QR. Plaintext code never leaves loopback.
-            if not stickllm_ui_client(self.headers):
-                self._json(403, {"ok": False, "error": "ui_only"})
-                return
-            if not self._is_loopback():
-                self._json(
-                    403,
-                    {
-                        "ok": False,
-                        "error": "kiosk_only",
-                        "message": "Mint the Wi-Fi pair QR on the stick's own screen.",
-                    },
-                )
-                return
-            blocked, reason = remint_rate_blocked()
-            if blocked:
-                self._json(429, {"ok": False, "error": "rate_limited", "message": reason})
-                return
-            try:
-                offer = mint_lan_pair_offer()
-            except Exception as e:
-                self._json(500, {"ok": False, "error": "offer_failed", "message": str(e)})
-                return
-            remint_rate_mark()
-            # Never include plaintext code in the JSON for non-secret screens;
-            # _may_show_secrets is true on loopback kiosk.
-            body = {
-                "ok": True,
-                "url": offer["url"],
-                "fragment": offer["fragment"],
-                "host": offer["host"],
-                "port": offer["port"],
-                "scheme": offer["scheme"],
-                "device_id": offer.get("device_id") or "",
-                "device_id_durable": bool(offer.get("device_id_durable")),
-                "exp": offer["exp"],
-                "ttl_s": offer["ttl_s"],
-                "nonce": offer["nonce"],
-                "version": offer["version"],
-                "via": offer["via"],
-                "message": (
-                    "Scan with StickApp on the same Wi-Fi. No StickLink identity, "
-                    "email, or trial required. Code expires in "
-                    f"{offer['ttl_s']}s and is one-time."
-                ),
-            }
-            if self._may_show_secrets():
-                body["code"] = offer["code"]
-            self._json(200, body)
+            # WP1 (#wp1:) mint removed from this product line — StickLink #sl1: + F9 LAN code remain.
+            self._json(
+                410,
+                {
+                    "ok": False,
+                    "error": "wp1_removed",
+                    "message": (
+                        "Zero-identity Wi-Fi pair (#wp1:) is not available. "
+                        "Use Internet pair (StickLink #sl1:) or the F9 LAN pair code."
+                    ),
+                },
+            )
             return
 
         if path == "/api/lan-pair/claim":
-            # StickApp origin (CORS) claims the #wp1: fragment over LAN HTTP.
+            # WP1 claim disabled; keep ping/info for device_id discovery only.
             self._lan_pair_enable_cors()
-            if not self._lan_pair_request_origin():
-                # Also allow same-origin tools / curl without Origin for lab demos
-                # when Authorization is absent — but require Origin for browsers.
-                origin = (self.headers.get("Origin") or "").strip()
-                if origin:
-                    self._json(
-                        403,
-                        {
-                            "ok": False,
-                            "error": "origin_forbidden",
-                            "message": "Wi-Fi pair claim is only for StickApp origins.",
-                        },
-                    )
-                    return
-            blocked, reason = lan_pair_rate_blocked()
-            if blocked:
-                self._json(429, {"ok": False, "error": "rate_limited", "message": reason})
-                return
-            code = str(req.get("code") or req.get("C") or "").strip()
-            nonce = str(req.get("nonce") or req.get("N") or "").strip()
-            device_id = str(req.get("device_id") or req.get("D") or "").strip()
-            result, err = claim_lan_pair_offer(code, nonce, device_id=device_id or None)
-            if err:
-                lan_pair_rate_fail()
-                status = {
-                    "missing_fields": 400,
-                    "bad_code": 403,
-                    "bad_nonce": 403,
-                    "bad_device": 403,
-                    "no_offer": 404,
-                    "already_used": 409,
-                    "expired": 410,
-                }.get(err, 403)
-                messages = {
-                    "missing_fields": "Pair claim needs code and nonce from the QR fragment.",
-                    "bad_code": "Wrong or malformed pair code — scan a fresh QR on the stick.",
-                    "bad_nonce": "Nonce mismatch — scan the QR currently shown on the stick.",
-                    "bad_device": "Device ID mismatch — scan the QR for this stick.",
-                    "no_offer": "No Wi-Fi pair offer is active — tap the button on the stick.",
-                    "already_used": "This QR was already used — mint a new one on the stick.",
-                    "expired": "This QR expired — mint a new one on the stick.",
-                }
-                self._json(
-                    status,
-                    {"ok": False, "error": err, "message": messages.get(err, err)},
-                )
-                return
-            lan_pair_rate_ok()
-            token = result["token"]
-            auth = result["auth"]
-            did, _durable = ensure_lan_device_id()
-            self._json_cookies(
-                200,
+            self._json(
+                410,
                 {
-                    "ok": True,
-                    "token": token,
-                    "via": "lan-pair-wp1",
-                    "stick_version": stickllm_version(),
-                    "host": discover_lan_ip() or "",
-                    "port": PORT,
-                    "scheme": "http",
-                    "device_id": did,
-                    "message": "Paired over Wi-Fi. Use Authorization: Bearer <token> for chat.",
+                    "ok": False,
+                    "error": "wp1_removed",
+                    "message": (
+                        "Zero-identity Wi-Fi pair (#wp1:) is not available. "
+                        "Use StickLink (#sl1:) or the F9 LAN pair code."
+                    ),
                 },
-                self._session_cookie_headers(auth, token),
             )
             return
 

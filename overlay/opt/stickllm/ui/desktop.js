@@ -1108,6 +1108,33 @@
     if (catalogApp(id)) return true;
     return false;
   }
+  function openAppWithUrl(id, url) {
+    // Open (or reuse) a desk window pointed at an absolute same-origin URL
+    // (e.g. OnlyOffice /apps/docs/?open=…). Keeps the taskbar / title bar.
+    if (!on || !wm) return null;
+    if (nativeCovers()) yieldNative();
+    const wid = winIdFor(id);
+    const href = String(url || "");
+    if (!href) return openApp(id);
+    if (wm.has(wid)) {
+      try {
+        const w = wm.get(wid);
+        const frame = w && w.body && w.body.querySelector && w.body.querySelector("iframe");
+        if (frame) frame.src = href;
+      } catch (_) {}
+      return wm.focus(wid);
+    }
+    const title = appTitle(id);
+    const size = (has(SYS, id) && SYS[id]) || (has(APPS, id) && APPS[id]) || { w: 1100, h: 760 };
+    return wm.open({
+      id: wid,
+      title: title,
+      w: size.w || 1100,
+      h: size.h || 760,
+      url: href,
+      popOut: () => openOutside(id),
+    });
+  }
   function openApp(id) {
     if (!on || !wm) return null;
     // Opening/raising a WinBox app must bring it above Browser / Terminal.
@@ -2023,6 +2050,7 @@
     syncWebMode: (j) => { if (on) syncWebMode(j); },
     refreshCatalog: scheduleCatalog,
     openApp: (id) => openApp(id),
+    openAppWithUrl: (id, url) => openAppWithUrl(id, url),
     openBrowser: (url, title) => openBrowser(url, title),
     openTerminal: () => openTerminal(),
     onPaired: () => onPaired(),

@@ -569,17 +569,15 @@
 <section class="sec" id="sec-devices" data-title="Devices &amp; Pairing" hidden>
   <div class="pairCard" id="lanWifiPairCard">
     <div class="pairQrBlock" id="lanPairQrBlock">
-      <small>Same Wi‑Fi — no account</small>
+      <small>Same Wi‑Fi — browser / remote desktop</small>
       <p class="mono small" id="lanDeviceIdLine" hidden>Device <b id="lanDeviceId">…</b> · <span id="lanDeviceAddr">http://…/</span></p>
-      <div id="lanPairQr" class="pairQr" role="img" aria-label="Scan with StickApp on the same Wi‑Fi"></div>
-      <p class="muted small" id="lanPairQrHint">One tap mints a short-lived StickApp QR (<code>#wp1:</code>) for the same Wi‑Fi. Anyone on the Wi‑Fi can see this stick’s public ID; access still needs your tap. No StickLink identity, email, or trial.</p>
+      <div id="lanPairQr" class="pairQr" hidden aria-hidden="true"></div>
+      <p class="muted small" id="lanPairQrHint">Pair a browser or remote desktop on this Wi‑Fi with the F9 code on the right. StickApp over the internet uses <b>Internet pair (StickLink)</b> below (<code>#sl1:</code>).</p>
       <p class="mono small" id="lanPairQrUrl" hidden></p>
-      <button type="button" class="btn sm primary" id="lanPairWp1Btn" title="Zero-identity LAN pair for StickApp (#wp1:) — no StickLink, email, or trial">Wi‑Fi pair (no account)</button>
-      <p class="muted small" id="lanPairWp1Notice">Wi‑Fi pairing is not encrypted. For a fully encrypted link over the internet, use <b>Internet pair (StickLink)</b> below or <button type="button" class="link" id="lanPairWp1TrialLink">start your free 30-day trial</button>.</p>
     </div>
     <div>
       <small>LAN pair (same Wi‑Fi)</small>
-      <p>Scan the QR on your phone while it is on this Wi‑Fi. Or open the address below and enter the code shown <b>on the stick's screen</b>.</p>
+      <p>Open the address below on a phone or laptop on this Wi‑Fi and enter the code shown <b>on the stick's screen</b> (or press F9).</p>
       <div class="mono big" id="lanUrl2">http://…/</div>
       <div class="code"><small>Pair code (press F9 on the kiosk)</small><b class="mono" id="pairCodeShow">······</b><button class="btn sm" id="remint">New code</button></div>
       <div class="sshDetails" id="sshDetails" hidden>
@@ -638,7 +636,7 @@
     </div>
     <div>
       <small>StickLink join</small>
-      <p>Encrypted internet link. Needs a free trial or owner enrollment code. Works on cellular; on the same Wi‑Fi StickApp still uses this <code>#sl1:</code> QR (direct). For pairing <b>without</b> an account, use <b>Wi‑Fi pair (no account)</b> above.</p>
+      <p>Encrypted internet link. Needs a free trial or owner enrollment code. Works on cellular; on the same Wi‑Fi StickApp still uses this <code>#sl1:</code> QR (direct). Same-Wi‑Fi browser / remote desktop pairing uses the F9 LAN code above.</p>
       <button type="button" class="btn sm" id="lanPairQrBtn" title="Remint StickApp #sl1: join for same-Wi‑Fi after trial / when Generate is hidden">Remint StickLink Wi‑Fi QR</button>
     </div>
   </div>

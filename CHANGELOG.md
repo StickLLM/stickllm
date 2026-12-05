@@ -1,4 +1,14 @@
-## Unreleased (→ v0.8.16)
+## Unreleased (→ v0.8.17)
+
+- **Remove `#wp1:` zero-identity Wi‑Fi pair (ISS-213 / WPX1).** Kiosk no longer mints WP1; `/api/lan-pair/offer` and `/claim` return 410 `wp1_removed`. StickLink `#sl1:` and F9 LAN code kept; device ID discovery kept. Lab stick hotfixed 2026-12-05.
+- **Files open in a desk window with taskbar, not fullscreen (ISS-214 / FW1).** Files uses `openStickApp` / `stickDesk.openBrowser`; desk gains `openAppWithUrl`. Lab stick hotfixed 2026-12-05.
+- **Welcome centre no longer dumps RX 580 / no-looping verified prose (ISS-215 / WC1).** Agreed → implement.
+- **Vault create progress includes keygen; 100% only when done (ISS-216 / VP1).** Agreed → implement.
+- **BIP39-style vault phrases (~≥100 bits) + SSH word phrase (ISS-217 / PH1).** Agreed → implement.
+- **Bake production update public key + “Current Version” idle copy (ISS-218 / UPK1).** Agreed → implement.
+- **Refresh stale catalog pins + release-gate check (ISS-219 / CG1).** Agreed → implement.
+
+## Unreleased notes carried from v0.8.16 (lab bake; not a public ship)
 
 - **Lab bake 6 + Disk 3 flash (2026-12-05).** Lab-key `StickLLM-v0.8.16.img` SHA-256 `5aad02bc…9075` (commit `8cb9c69`); full write + SHA-256 read-back match on Lexar Disk 3 (…6940). Disk 2 (128 GB) untouched. Not a public ship (lab key; no R2/tag).
 - **Test-mode SSH passwords are OCR-friendly (ISS-209 / PW1).** Lowercase alphabet without look-alikes; grouped `aaaa-bbbb-cccc-dddd`; READY/F10/kiosk show wide spaces for phone photos; copy keeps exact stored form.

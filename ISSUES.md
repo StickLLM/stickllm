@@ -12,10 +12,82 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-**Source of truth for next bake:** [docs/NEXT-0.8.16.md](docs/NEXT-0.8.16.md) (v0.8.16; design in [plans/v0.8.16-ab-layout-and-updates.md](plans/v0.8.16-ab-layout-and-updates.md)).  
+**Source of truth for next bake:** [docs/NEXT-0.8.17.md](docs/NEXT-0.8.17.md) (v0.8.17). Lab v0.8.16 bake 6 inventory remains in [docs/NEXT-0.8.16.md](docs/NEXT-0.8.16.md).  
 **v0.8.15 SHIPPED** 2026-12-04 (tag `v0.8.15` on `f4f7b0e`, `StickLLM-v0.8.15.iso`, SHA-256 `2b355350…ab326b`, [checksum](checksums/v0.8.15.sha256)); inventory in [docs/NEXT-0.8.15.md](docs/NEXT-0.8.15.md). ISS-127…138 and ISS-146…172 (except ISS-159 TR1, superseded; ISS-160 TR2 backend rebind; ISS-161 PX1; ISS-165 lab StickApp; ISS-166 WF3 checklist; ISS-167 A0W1 remainder) are marked **Closed — shipped in v0.8.15 ISO** in their Status rows; the entries are not yet moved into a Closed section.  
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
+
+### ISS-213 — Remove `#wp1:` zero-identity Wi‑Fi pair (keep `#sl1:` + F9) (WPX1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Devices & Pairing (kiosk) + gateway |
+| **Status** | Open — In tree + lab stick → bake v0.8.17 |
+| **Found by** | Nink after v0.8.16 lab boot: drop WP1 from product; StickLink `#sl1:` and F9 LAN code remain. StickApp RO. |
+| **Fix (in tree)** | Kiosk: remove Wi‑Fi pair (no account) button/QR mint; Devices copy points at F9 + StickLink. Gateway `/api/lan-pair/offer` + `/claim` return 410 `wp1_removed`. Keep `/api/lan-pair/ping` + `/info` device ID (ISS-208). Short id **WPX1**. |
+| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-05 (America/Toronto): offer/claim 410; UI button gone; `stickllm-ui` restarted. |
+
+### ISS-214 — Files open as desk window, not fullscreen (FW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Files app (kiosk desk) |
+| **Status** | Open — In tree + lab stick → bake v0.8.17 |
+| **Found by** | Nink: double-click in Files opened a naked fullscreen tab. |
+| **Fix (in tree)** | `apps/files/files.js` `openEntry` uses parent `openStickApp` (OnlyOffice) or `stickDesk.openBrowser` (tracked Chromium with taskbar); last resort named `window.open` sized window. `desktop.js` adds `openAppWithUrl` for desk OnlyOffice docs. Short id **FW1**. |
+| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-05 (America/Toronto). |
+
+### ISS-215 — Welcome centre dumps RX 580 / no-looping verified prose (WC1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Setup / welcome default-model step |
+| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Found by** | Nink: centre block shows RX 580 + “no tool looping” verified detail. |
+| **Fix** | Keep Verified pill; remove long `verifiedWhat` hardware/checks centre copy from the welcome/setup default-model card. Short id **WC1**. |
+
+### ISS-216 — Vault create progress skips keygen / hits 100% early (VP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Vault create |
+| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Found by** | Nink: progress does not include keygen; can read 100% before done. |
+| **Fix** | Rebalance `_vault_setup_progress` `stage_pct` so keys/keygen is visible; `100` only on `done`. Short id **VP1**. |
+
+### ISS-217 — BIP39-style vault phrases + SSH word phrase (PH1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Vault / Terminal (Test boot) |
+| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Found by** | Nink: want BIP39-style vault recovery (~≥100 bits) and a word-phrase SSH proposal/impl. |
+| **Fix** | Replace/extend vault phrase generator with BIP39 (~≥100 bits); propose + implement SSH word phrase alongside OCR charset (ISS-209). Short id **PH1**. |
+
+### ISS-218 — Prod update key + “Current Version” idle copy (UPK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | About > Updates / bake gate |
+| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Found by** | Nink: bake production update public key; when no server / already latest show “Current Version”. |
+| **Fix** | Bake `docs/update-pubkey.prod-2026-12.json` into overlay; About Updates idle wording. Release gate remains. Short id **UPK1**. |
+
+### ISS-219 — Refresh stale catalog + release-gate check (CG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Models catalog / build |
+| **Status** | Open — Agreed → implement (bake v0.8.17) |
+| **Found by** | Nink: catalog pins stale; confirm release-gate. |
+| **Fix** | Refresh stale `catalog.toml` hashes/sizes; keep `scripts/check-release-key.py` + tests green. Short id **CG1**. |
 
 ### ISS-209 — Test-mode SSH password hard to OCR from phone photo (PW1)
 
@@ -85,7 +157,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 |---|---|
 | **Date** | 2026-12-04 |
 | **Mode** | Devices & Pairing (kiosk) + StickApp (StickApp RO) |
-| **Status** | In tree + lab stick → bake v0.8.16 — StickApp `#wp1:` parse/claim still Nink |
+| **Status** | Superseded for product UI by ISS-213 / WPX1 (removed in v0.8.17). Lab v0.8.16 bake still had WP1; StickApp `#wp1:` parse unused. |
 | **Found by** | Nink: wants phone pair on a fresh stick with **no** StickLink identity, email, or trial (ISS-200 `#sl1:` still needs identity). |
 | **Diagnosis** | StickApp only accepts `#sl1:` / `sl1:` today. Homemade `#lanpair=` is rejected. True zero-identity needs a new fragment scheme plus stick-side mint/claim over LAN HTTP (Chrome LNA; no self-signed HTTPS for StickApp-from-web). |
 | **Fix (in tree + lab)** | Gateway `/api/lan-pair/{ping,status,offer,claim}`; kiosk **Wi‑Fi pair (no account)** mints `#wp1:C&H&P&S&E&N&V=1` QR; claim returns normal Bearer pair token (`paired_via=lan-pair-wp1`). CORS for stickllm.com + Private Network. Kiosk discloses unencrypted Wi‑Fi pair and links to the free 30-day trial. Fixed UI validator that rejected valid `stickllm.com/app/#wp1:C=…` (looked for `&C=` after `wp1:`). Devices UI consolidated: WP1 on Wi‑Fi card; ISS-200 `#sl1:` remint under StickLink. Spec: [docs/WIFI-PAIR-WP1.md](docs/WIFI-PAIR-WP1.md). Demo: `scripts/demo-lan-pair-wp1.py`. Short id **WP1**. |
