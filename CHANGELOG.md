@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.17)
 
+- **Lab stick prod trust restore (ISS-220 note / UPK1).** After lab 0.8.19 Path L trial: stick `10.0.0.165` hotfixed back to **`prod-2026-12`** + stable `update-url`. Stable channel still empty (404) — no prod install, no R2 write.
 - **No hardcoded/default passwords in shipped artefacts (ISS-225 / CRED1).** `scripts/check-release-creds.py` runs in `build.sh` (pre-bake overlay/GRUB + post-bake ISO). Per-boot Test/Terminal passwords OK; shipping menu 1 must not enable SSH.
 - **Update image version stamp + trial model/health (ISS-226 / VER1 / TRIAL1).** Bake stamps `stickllm.json` **0.8.17**; trial `os_commit` kicks default Spark load so `/health` can reach 200.
 - **v0.8.17 bake (Nink-approved):** UPK1 prod key, SU1 Settings check (`2e9eb03`), STI-46 polish (WC1/VP1/CG1), PH1 BIP39 already in tree.
