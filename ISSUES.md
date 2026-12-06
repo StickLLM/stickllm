@@ -12,6 +12,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-232 — Shrink OS slots OSA/OSB from 10 GiB to 6 GiB (SLOT1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Layout / bake / flash image |
+| **Status** | Open — In tree → bake v0.8.18 |
+| **Found by** | Nink: 0.8.17 slot uses ~2.17 GiB of 10 GiB; smaller flash image helps downloads upload (~35 GiB → ~25 GiB class). |
+| **Fix (in tree)** | `stickllm_layout.OS_MIB = 6 * 1024`; plan/sfdisk/`image_bytes`/tests follow. GRUB and updater unchanged (by label; need only inactive-slot capacity ≥ new image). |
+| **Mixed fleet** | Sticks already flashed with **10 GiB** slots keep that GPT layout forever under OTA — updater does **not** repartition. Only new flashes of the next image get 6 GiB slots. Same update tar works on both while the squash+kernel fit. |
+| **Short id** | **SLOT1** |
+
 ### ISS-231 — Update Admin / ship-update should refuse label≠OS-content (unless explicit lab relabel) (VER2)
 
 | | |

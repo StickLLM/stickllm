@@ -27,7 +27,8 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | **UA1** | Update Admin one-page Sign and publish (ISS-222) | In tree → bake v0.8.17 | Stable default; lab under Advanced; R2 part retries included. |
 | **UA2** | Update Admin kill stale :8765 before start (ISS-223) | In tree → bake v0.8.17 | Stale in-memory server + new static → plain 404; bat + no SO_REUSEADDR. |
 | **UA3** | Override update path updates step 2 banner + confirm source/slot (ISS-228) | In tree → bake v0.8.17 | `/api/inspect-tar`; Advanced input refreshes name/size/slot; confirm shows source path. |
-| **ESP1** | Install remounts ESP rw when already mounted RO (ISS-229) | In tree → bake **next** (not in published 0.8.17) | Clean-boot proof: stock 0.8.17 Install → Errno 30. One-time remount or ship in 0.8.18; see [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md). |
+| **ESP1** | Install remounts ESP rw when already mounted RO (ISS-229) | In tree → bake **v0.8.18** (not in published 0.8.17) | Clean-boot proof: stock 0.8.17 Install → Errno 30. One-time remount or ship in 0.8.18; see [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md). Tracked in [NEXT-0.8.18.md](NEXT-0.8.18.md). |
+| **SLOT1** | OS slots 6 GiB (was 10 GiB) (ISS-232) | In tree → bake **v0.8.18** | See [NEXT-0.8.18.md](NEXT-0.8.18.md). Mixed fleet: existing 10 GiB sticks stay; OTA cannot repartition. |
 | **SU2** | Settings Check vs About Install clarity (ISS-230) | Agreed → implement next | One obvious Install where Check is / clear labels + state. |
 | **SU1** | Settings → System Online check for updates (ISS-224) | In tree + lab stick → bake v0.8.17 | Commit `2e9eb03`; hotfixed on `10.0.0.165` (0.8.16) 2026-12-06. |
 | **VER1** | Ship labels should match real OS content (ISS-226) | In tree → bake v0.8.17 | Updater trusts signed manifest + tar/slot hashes; it does **not** require squash `stickllm.json` == manifest version. Bake real **0.8.17** bits when that is the label. |

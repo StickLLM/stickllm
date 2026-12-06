@@ -1,5 +1,6 @@
-## Unreleased (→ v0.8.17)
+## Unreleased (→ v0.8.18)
 
+- **OS slots 6 GiB each (ISS-232 / SLOT1).** `OS_MIB = 6 * 1024` in `stickllm_layout.py` (was 10 GiB). Flash image ~24.75 GiB. Existing 10 GiB sticks stay as-is; OTA cannot repartition. Bake in next image only.
 - **ESP1 handoff for stock 0.8.17 (ISS-229).** Clean-boot proof: published 0.8.17 cannot finish Install (Errno 30 on ESP grubenv). Doc [docs/ESP1-HOTFIX-0.8.17.md](docs/ESP1-HOTFIX-0.8.17.md): one-time remount, 0.8.18 forward path, ISO/`downloads/` caveats, morning checklist. Fix in tree; **not** in published 0.8.17 tar.
 - **Update Admin should refuse label≠OS content (ISS-231 / VER2).** Tooling next: before sign/publish, compare squash `stickllm.json` to the signed version (explicit lab relabel opt-in only). Read-only: lab 0.8.19 mismatch was SM1 retarget of 0.8.16-era bits, not UA3; stable 0.8.17 matches real bake (`932f541e…`).
 - **ESP RO blocks trial grubenv after slot write (ISS-229 / ESP1).** `install()` remounts ESP `rw` when already mounted (in tree). Published stock 0.8.17 still broken until next update + one-time remount on the hop.

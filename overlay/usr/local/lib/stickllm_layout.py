@@ -6,10 +6,14 @@ the updater all share this one definition, and the tests run it without root.
 Layout (GPT, UEFI only), as flashed:
 
     1  STICKLLM-BT     512 MiB  FAT32  EFI/BOOT/BOOTX64.EFI, grub.cfg, grubenv
-    2  STICKLLM-OSA     10 GiB  ext4   live/{vmlinuz,initrd.img,filesystem.squashfs}
-    3  STICKLLM-OSB     10 GiB  ext4   same, the other slot
+    2  STICKLLM-OSA      6 GiB  ext4   live/{vmlinuz,initrd.img,filesystem.squashfs}
+    3  STICKLLM-OSB      6 GiB  ext4   same, the other slot
     4  (settings)      256 MiB  raw    claimed by stickllm-usb-settings (LUKS)
     5  STICKLLM-DATA    12 GiB  ext4   models, Agent Zero bundle, user data; grown once
+
+Slot size is flash-time only (ISS-232 / SLOT1). Sticks flashed with 10 GiB OSA/OSB
+keep that layout; OTA cannot repartition. New images use 6 GiB (fits ~2.17 GiB
+0.8.17 payload with headroom).
 """
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ ESP_GUID = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 LINUX_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 
 ESP_MIB = 512
-OS_MIB = 10 * 1024
+OS_MIB = 6 * 1024  # Nink 2026-12-06: was 10 GiB; OTA cannot shrink existing sticks
 SETTINGS_MIB = 256
 DATA_FLASH_MIB = 12 * 1024
 FIRST_START_MIB = 1

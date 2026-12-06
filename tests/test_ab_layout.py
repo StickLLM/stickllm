@@ -18,19 +18,21 @@ GIB = 1 << 30
 def test_plan_matches_the_agreed_layout():
     p = L.plan()
     assert [x["name"] for x in p] == ["boot", "os-a", "os-b", "settings", "data"]
-    assert [x["size_mib"] for x in p] == [512, 10240, 10240, 256, 12288]
+    assert [x["size_mib"] for x in p] == [512, 6144, 6144, 256, 12288]
+    assert L.OS_MIB == 6 * 1024
     assert p[0]["start_mib"] == 1
     for a, b in zip(p, p[1:]):
         assert a["end_mib"] == b["start_mib"], "no gaps or overlaps"
-    assert L.image_bytes() == int(32.75 * GIB) + 2 * L.MIB
+    # 24.75 GiB partition sum + FIRST_START + TAIL
+    assert L.image_bytes() == int(24.75 * GIB) + 2 * L.MIB
 
 
 def test_expanded_data_for_common_stick_sizes():
     data_start_gib = L.data_start_bytes() / GIB
-    assert round(data_start_gib, 2) == 20.75
+    assert round(data_start_gib, 2) == 12.75
     lab = 61_865_984_000
-    assert 36.5 < L.expanded_data_bytes(lab) / GIB < 37.0
-    for dev_gb, want in ((64, 38.9), (128, 98.5), (256, 217.7), (512, 456.1)):
+    assert 44.5 < L.expanded_data_bytes(lab) / GIB < 45.0
+    for dev_gb, want in ((64, 46.9), (128, 106.5), (256, 225.7), (512, 464.1)):
         # the review figures are quoted on the nominal decimal size
         got = L.expanded_data_bytes(int(dev_gb * 1e9)) / GIB
         assert abs(got - want) < 1.5, (dev_gb, got)

@@ -89,7 +89,7 @@ STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 STICKLLM_OUT_DIR=/e/stickllm-v0
 `scripts/lib/ab_image_tool.py`). Flash with `scripts/flash-image-win.py` (Windows; explicit disk number, exact
 size, serial suffix; refuses on any mismatch; writes the whole image; **required** full SHA-256 read-back of the
 written range — ISS-193; `--no-verify` is refused) or `dd` + `cmp -n` on Linux. Partition-layout checks alone
-are not enough. The `.img` is about 32.75 GiB (sparse in the build output; the flash writes all of it). UEFI only; no
+are not enough. The `.img` is about 24.75 GiB with 6 GiB OS slots (was ~32.75 GiB at 10 GiB slots; sparse in the build output; the flash writes all of it). UEFI only; no
 Secure Boot (unsigned GRUB). Signed update bundles: `scripts/make-update-bundle.py` (signing seed stays
 outside the repo). Plan: [../plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md).
 
