@@ -183,16 +183,22 @@ def scan_iso(path: Path, label: str) -> list[str]:
     exe = seven if Path(seven).is_file() else "7z"
     with tempfile.TemporaryDirectory(prefix="cred1-iso-") as tmp:
         tdir = Path(tmp)
-        subprocess.run(
-            [exe, "e", "-y", f"-o{tdir}", str(path), "live/filesystem.squashfs"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        hits = list(tdir.glob("filesystem.squashfs"))
-        if not hits:
+        # Windows 7-Zip often wants backslash member paths; try both.
+        extracted = False
+        for member in ("live/filesystem.squashfs", r"live\filesystem.squashfs"):
+            subprocess.run(
+                [exe, "e", "-y", f"-o{tdir}", str(path), member],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            hits = list(tdir.glob("filesystem.squashfs"))
+            if hits:
+                extracted = True
+                return scan_squashfs(hits[0], label)
+        if not extracted:
             raise CredFail(f"{label}: could not extract live/filesystem.squashfs")
-        return scan_squashfs(hits[0], label)
+        raise CredFail(f"{label}: could not extract live/filesystem.squashfs")
 
 
 def main() -> int:

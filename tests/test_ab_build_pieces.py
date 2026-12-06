@@ -81,7 +81,11 @@ def test_signed_bundle_is_accepted_by_the_updater(tmp_path):
         (slot / rel).write_bytes(body)
     seed = bytes(range(32))
     mod = _load_bundle_script()
-    doc = mod.build(slot, "0.8.17", "https://updates.example/os.tar", seed, tmp_path / "out", "0.8.16")
+    # Fake squash has no stickllm.json — lab allow_relabel skips VER2 for this unit test.
+    doc = mod.build(
+        slot, "0.8.17", "https://updates.example/os.tar", seed, tmp_path / "out", "0.8.16",
+        allow_relabel=True,
+    )
     pub = U.ed25519.public_key(seed)
     payload = U.verify_manifest(json.loads((tmp_path / "out" / "manifest.json").read_text()), pub)
     assert payload["version"] == "0.8.17" and payload["os_image_url"].startswith("https://")
@@ -175,7 +179,7 @@ def test_updater_finds_the_boot_partition_with_the_short_label():
 
 def test_build_scripts_pass_layout_through():
     build = (ROOT / "scripts" / "build.sh").read_text()
-    assert 'VERSION="${STICKLLM_VERSION:-0.8.16}"' in build
+    assert 'VERSION="${STICKLLM_VERSION:-0.8.18}"' in build
     assert '-e "STICKLLM_LAYOUT=${LAYOUT}"' in build
     live = (ROOT / "scripts" / "lib" / "docker-build-live.sh").read_text()
     assert 'STICKLLM_A0_SEED=0' in live.split("# 0.8.16: ISO bakes", 1)[0]
