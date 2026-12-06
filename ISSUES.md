@@ -87,11 +87,12 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Updates / A/B / ESP |
-| **Status** | Open — In tree + lab stick → bake next (after v0.8.17) |
+| **Status** | Open — In tree → bake **next** (after published stock 0.8.17). Handoff: [docs/ESP1-HOTFIX-0.8.17.md](docs/ESP1-HOTFIX-0.8.17.md) |
 | **Found by** | Stable 0.8.17 install on `10.0.0.165`: slot A write OK, then `OSError: [Errno 30] Read-only file system` on `/run/stickllm/esp/EFI/stickllm/grubenv.tmp`. UI stuck on “Installing…”. Same class as Path L ESP RO (umount then rw). |
-| **Cause** | Boot leaves ESP mounted **ro** at `/run/stickllm/esp`. `install()` did `mount -o rw` without remounting an already-mounted path → still RO for grubenv. |
-| **Fix (in tree)** | `stickllm_updater.install`: if ESP already mounted, `mount -o remount,rw`; else fresh `mount -o rw`. Tests updated. |
-| **Lab stick** | 2026-12-06: remounted ESP rw; OSA hashes match stable SLOT-MANIFEST; set `trial_slot=a` `tries_left=3` `slot=b`; status `trial` + `reboot_required`. Updater hotfixed on stick. **Do not reboot until Nink told.** Short id **ESP1**. |
+| **Cause** | Boot leaves ESP mounted **ro** at `/run/stickllm/esp`. Stock `install()` did `mount -o rw` without remounting an already-mounted path → still RO for grubenv. |
+| **Fix (in tree)** | `stickllm_updater.install`: if ESP already mounted, `mount -o remount,rw`; else fresh `mount -o rw`. Tests updated. **Not** in published stable 0.8.17 tar. |
+| **Clean-boot proof (2026-12-06)** | After commit + reboot into **stock** 0.8.17 (no ESP1 on stick): lab Install of labelled 0.8.19 → **Errno 30** again. Staging reused local `os-0.8.19.tar` (skipped Download UI). Stick left on slot A / 0.8.17; lab URL removed. Short id **ESP1**. |
+| **Forward** | Ship ESP1 in **0.8.18** (or next) update image; 0.8.17→next still needs one-time `mount -o remount,rw /run/stickllm/esp` on the stick before Install, because the **running** updater is still stock. |
 
 ### ISS-228 — Update Admin override path does not update step 2 banner (UA3)
 

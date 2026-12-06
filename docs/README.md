@@ -25,6 +25,8 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 | [RELEASE.md](RELEASE.md) | Cut checklist: bake → checksum → Drive → docs |
 | [DEV-WORKFLOW.md](DEV-WORKFLOW.md) | Hotfix loop, product vs A0 fork |
 | [MAINTAINER.md](MAINTAINER.md) | Lab flash / integrity / not for end users |
+| [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md) | Stock 0.8.17 Errno 30 / ESP remount; 0.8.18 forward; morning checklist |
+| [UPDATE-SHIP.md](UPDATE-SHIP.md) | Lab/stable OS update ship (tars, not ISO downloads) |
 | [MODELS.md](MODELS.md) | Baked vs catalog models |
 | [CHANGE-DEFAULT-MODEL.md](CHANGE-DEFAULT-MODEL.md) | Runbook: everything to change (and verify) when the default model changes; verified-default gate |
 | [DEBIAN13-EXPERIMENTAL.md](DEBIAN13-EXPERIMENTAL.md) | Experimental tab / NInfer / unlocks |

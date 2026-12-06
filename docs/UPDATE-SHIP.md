@@ -81,6 +81,8 @@ Public keys in tree: `docs/update-pubkey.lab-2026-12.json`, `docs/update-pubkey.
 
 **Commit health note:** `stickllm-updater` treats `/health` HTTP 200 as UI/gateway OK. On this product `/health` stays **503 until a model is loaded**, so trial commit waits (or needs `model_activate` then `stickllm-updater commit`). Services can be “active” while `/health` is still 503.
 
+**ESP1 (stock 0.8.17):** published stable Install can fail with Errno 30 on ESP `grubenv.tmp` (ESP mounted ro). Fix in tree for the **next** update; handoff + one-time remount + morning checklist: [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md).
+
 ## Verify without publishing
 
 ```text

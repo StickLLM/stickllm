@@ -8,7 +8,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 |-------|-------|
 | **v0.8.16 lab bake 6** | Flashed Disk 3 …6940; Nink boot-tested 2026-12-05. Lab-key only. |
 | **Branch `cursor/r2-multipart-retry-310e`** | Bake branch for v0.8.17 (includes followups + UPK1/VER1/TRIAL1/CRED1/PW1). |
-| **Lab stick `10.0.0.165`** | Was **0.8.16** (four-group SSH) after labelled-0.8.19 Path L. Stable **0.8.17** published (sha `932f541e…`, prod-2026-12). Lab `update-url` **removed** → UI Check hits stable. Nink runs UI Check/Install; agent monitors trial/commit. |
+| **Lab stick `10.0.0.165`** | Committed **slot A / stock 0.8.17** (sha `932f541e…`). Clean-boot lab Install → **ESP1 Errno 30** (stock cannot self-update). Lab URL cleared. Handoff: [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md). Nink morning-tests 0.8.17; **no** overnight bake/publish. |
 
 ## Must bake
 
@@ -27,7 +27,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | **UA1** | Update Admin one-page Sign and publish (ISS-222) | In tree → bake v0.8.17 | Stable default; lab under Advanced; R2 part retries included. |
 | **UA2** | Update Admin kill stale :8765 before start (ISS-223) | In tree → bake v0.8.17 | Stale in-memory server + new static → plain 404; bat + no SO_REUSEADDR. |
 | **UA3** | Override update path updates step 2 banner + confirm source/slot (ISS-228) | In tree → bake v0.8.17 | `/api/inspect-tar`; Advanced input refreshes name/size/slot; confirm shows source path. |
-| **ESP1** | Install remounts ESP rw when already mounted RO (ISS-229) | In tree + lab stick → bake next | Fixes Errno 30 on grubenv.tmp; lab trial flag set for 0.8.17→OSA. |
+| **ESP1** | Install remounts ESP rw when already mounted RO (ISS-229) | In tree → bake **next** (not in published 0.8.17) | Clean-boot proof: stock 0.8.17 Install → Errno 30. One-time remount or ship in 0.8.18; see [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md). |
 | **SU2** | Settings Check vs About Install clarity (ISS-230) | Agreed → implement next | One obvious Install where Check is / clear labels + state. |
 | **SU1** | Settings → System Online check for updates (ISS-224) | In tree + lab stick → bake v0.8.17 | Commit `2e9eb03`; hotfixed on `10.0.0.165` (0.8.16) 2026-12-06. |
 | **VER1** | Ship labels should match real OS content (ISS-226) | In tree → bake v0.8.17 | Updater trusts signed manifest + tar/slot hashes; it does **not** require squash `stickllm.json` == manifest version. Bake real **0.8.17** bits when that is the label. |

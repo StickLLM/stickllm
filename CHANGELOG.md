@@ -1,7 +1,8 @@
 ## Unreleased (→ v0.8.17)
 
+- **ESP1 handoff for stock 0.8.17 (ISS-229).** Clean-boot proof: published 0.8.17 cannot finish Install (Errno 30 on ESP grubenv). Doc [docs/ESP1-HOTFIX-0.8.17.md](docs/ESP1-HOTFIX-0.8.17.md): one-time remount, 0.8.18 forward path, ISO/`downloads/` caveats, morning checklist. Fix in tree; **not** in published 0.8.17 tar.
 - **Update Admin should refuse label≠OS content (ISS-231 / VER2).** Tooling next: before sign/publish, compare squash `stickllm.json` to the signed version (explicit lab relabel opt-in only). Read-only: lab 0.8.19 mismatch was SM1 retarget of 0.8.16-era bits, not UA3; stable 0.8.17 matches real bake (`932f541e…`).
-- **ESP RO blocks trial grubenv after slot write (ISS-229 / ESP1).** `install()` remounts ESP `rw` when already mounted; lab stick: remounted, OSA 0.8.17 hashes verified, `trial_slot=a` `tries_left=3`, ready to reboot into trial.
+- **ESP RO blocks trial grubenv after slot write (ISS-229 / ESP1).** `install()` remounts ESP `rw` when already mounted (in tree). Published stock 0.8.17 still broken until next update + one-time remount on the hop.
 - **Roadmap: Settings Check vs About Install clarity (ISS-230 / SU2).** Docs only — one obvious Install where Check is / clear labels for next image.
 - **SU1 hotfixed on lab stick 0.8.16 (ISS-224).** Enabled Settings → System Check for updates on `10.0.0.165` (overlay UI from `2e9eb03`); cleared stale lab update status so Check shows stable **0.8.17**.
 - **Stick pointed at stable for UI update (ISS-220 / UPH1L).** Removed lab `update-url` on `10.0.0.165` (was running **0.8.16**); Check resolves stable **0.8.17** (sha `932f541e…`, prod-2026-12). Nink uses kiosk Check → Download and install; commit on healthy trial boot.
