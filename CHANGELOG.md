@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.19)
 
+- **Trial commit must not require a loaded model (ISS-240 / HC1).** Agreed: `os_commit` today treats `/health` 200 as required, but gateway returns 503 until `llama_ok`; cold trial can burn tries without ever confirming a healthy OS. Fix: probe OS/services only (not chat model).
 - **OS update progress bar stays live through Install (ISS-239 / UPB1).** Download hits 100% before verify; install reports prepare/write/verify %; UI keeps the bar visible (indeterminate if % missing). Not in the already-flashed 0.8.18 image.
 
 ## Unreleased (→ v0.8.18)

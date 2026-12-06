@@ -12,6 +12,21 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-240 — Trial commit requires a loaded model via `/health` 503 (HC1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Updater `os_commit` / gateway `/health` |
+| **Status** | Open — Agreed → implement → bake **v0.8.19** |
+| **Found by** | Nink: Lexar trial slot B booted (lab allow-relabel 0.8.19); screen 0.8.18; `/health` 503 “no model” while `/api/health` 200; `os-commit` stayed activating / cannot confirm. |
+| **What the code does today** | `health_ok` requires `data_mounted`, `ui`, `gateway`, `control`. **`ui` and `gateway` both GET `http://127.0.0.1:80/health` and demand HTTP 200.** Gateway: `/health` → **503 unless `llama_ok`**; `/api/health` → always **200**. `ensure_trial_default_model` (ISS-226 / TRIAL1) one-shot activates Spark so `/health` can go 200. Wait **`wait_s=480`** (~8 min), poll every **5 s**. Timeout writes `state=trial` + `unhealthy` — does **not** clear `trial_slot` or burn tries. |
+| **tries_left** | Burned by **GRUB** (`boot/grub-ab.cfg` / `stickllm_layout.boot_choice`) **once per boot into the trial**, before the kernel: 3→2→1→0 across three trial boots; when `tries_left` is already 0 at GRUB, sets `failed_slot`, clears trial, boots committed `slot`. `os_commit` never decrements tries. |
+| **If health never greens** | Commit never runs; each reboot still enters trial until tries are exhausted, then **fallback to committed A** (automatic). Not an immediate rollback on one 503. |
+| **Design bug** | OS update commit must not depend on a chat model being Running. Cold boot / skipped load / failed activate must not block confirming a healthy OS trial. |
+| **Fix (Agreed)** | Probe OS/services only (e.g. `/api/health` 200 + `stickllm-control` active + DATA mounted — or a dedicated OS-ready signal that ignores `llama_ok`). Keep optional best-effort model kick for UX if desired, but **commit must not require it**. Short id **HC1**. |
+| **Related** | ISS-226 / TRIAL1 was a workaround for this coupling, not the right long-term gate. |
+
 ### ISS-239 — OS update progress bar stalls mid-download then vanishes during Install (UPB1)
 
 | | |
