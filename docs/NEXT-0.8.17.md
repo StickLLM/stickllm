@@ -36,7 +36,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | # | Item | Status | Notes |
 |---|------|--------|-------|
 | **VS1** | User-chosen update version (incl. downgrade) (ISS-227) | Agreed → design only (future) | Channel needs a **versions list**, not only one “latest” manifest. Stick installs **one** chosen version into the inactive A/B slot; the other slot stays the fallback. Each version keeps its own **signed** manifest; **min-from** rules still apply (block unsafe jumps). Motivation: a release can break; users must be able to roll back without a re-flash. |
-| **VS1 / GRUB** | GRUB/bootloader updates are outside A/B fallback | Design constraint (same ISS-227) | GRUB on **STICKLLM-BT** runs **before** slot logic. A bad GRUB/EFI update can **brick** the stick with no A/B rescue. If ever done: keep a fallback copy, write the new bootloader **beside** the old, verify, switch only after verification; ideally gated behind a tested one-time post-update script. Prefer not to ship GRUB changes in normal OS slot updates. |
+| **VS1 / GRUB** | GRUB/bootloader updates are outside A/B fallback | Design constraint (same ISS-227) | GRUB on **STICKLLM-BT** runs **before** slot logic. A bad GRUB/EFI update can **brick** the stick with no A/B rescue. If ever done: keep a fallback copy, write the new bootloader **beside** the old, verify, switch only after verification; ideally gated behind a tested one-time post-update script. Prefer not to ship GRUB changes in normal OS slot updates. **Reflash is last-resort recovery** for a bricked stick (loses data unless backed up) — so GRUB changes should be rare and heavily tested. |
 
 ## Rules
 
