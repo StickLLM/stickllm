@@ -6678,7 +6678,7 @@ $("#unlockForm").onsubmit = async (e) => {
 
 /** ISS-097 / VS1 + ISS-112 / VT2: 32 GiB on sparse FS; 4-8 GiB on exFAT (3 GiB max on FAT32); shrink to free − 1 GiB reserve. 0 = too small. */
 const VAULT_DEFAULT_GIB = 32;
-/** On-stick DATA default matches CLI/PDF (8 GiB); host SSD keeps 32 GiB. ISS-196 */
+/** On-stick DATA default 8 GiB (CLI); host SSD keeps 32 GiB. ISS-196. Wording: VS3 — no hard “8 GiB recommended” copy. */
 const VAULT_STICK_DEFAULT_GIB = 8;
 const VAULT_NONSPARSE_DEFAULT_GIB = 4;
 const VAULT_NONSPARSE_MAX_GIB = 8;
@@ -11096,7 +11096,7 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
             sparse: !drvNonSparse,
             explicit: onStickData,
           }) || (drvFat32 ? VAULT_FAT32_MAX_GIB : (drvNonSparse ? VAULT_NONSPARSE_DEFAULT_GIB : wantDefault));
-          // Stick DATA: treat 8 GiB as an explicit pick (PDF/CLI). Host sparse: auto 32.
+          // Stick DATA: explicit size pick (default still 8 GiB). Host sparse: auto 32.
           wiz.vaultSizeExplicit = drvNonSparse || onStickData;
         }
       }
@@ -11108,14 +11108,14 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
         const validOpts = rawOpts.filter((g) => g <= maxAvail);
         const opts = validOpts.length ? validOpts : (maxAvail >= 1 ? [Math.min(maxAvail, rawOpts[rawOpts.length - 1])] : [rawOpts[0]]);
         if (!opts.includes(wiz.vaultSizeGb)) wiz.vaultSizeGb = opts[0];
-        const btns = opts.map((g, idx) =>
-          `<button type="button" class="vault-size-opt${wiz.vaultSizeGb === g ? " selected" : ""}" data-wiz-size="${g}">${g} GiB${g === opts[0] ? " (recommended)" : ""}</button>`
+        const btns = opts.map((g) =>
+          `<button type="button" class="vault-size-opt${wiz.vaultSizeGb === g ? " selected" : ""}" data-wiz-size="${g}">${g} GiB</button>`
         ).join("");
         sizeBoxHtml = `<div class="vault-size-box" id="wizSizeWrap">
   <div class="small"><b>Target filesystem:</b> ${esc(fsLabel || (onStickData ? "ext4" : "non-sparse"))}${drvNonSparse ? " (allocates full size during creation)" : " (sparse; grows as you use it)"}</div>
   <div class="vault-size-opts">${btns}</div>
   <div class="muted small">${onStickData
-    ? "Recommended 8 GiB matches the product PDF / CLI default and leaves room for models and Agent Zero on Data. Models stay outside the vault."
+    ? "Recommended Vault size to leave space for Models and Data. Models stay outside the vault."
     : `Choosing ${esc(String(opts[0]))}–${esc(String(opts[opts.length - 1]))} GiB creates much faster than 32 GiB on ${esc(fsLabel || "this drive")}. Models are stored outside the vault.`}</div>
 </div>`;
       } else if (wiz.vaultMode !== "unlock" && fsLabel) {

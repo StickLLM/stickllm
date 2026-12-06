@@ -26,7 +26,8 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 | [DEV-WORKFLOW.md](DEV-WORKFLOW.md) | Hotfix loop, product vs A0 fork |
 | [MAINTAINER.md](MAINTAINER.md) | Lab flash / integrity / not for end users |
 | [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md) | Stock 0.8.17 Errno 30 / ESP remount; 0.8.18 forward; morning checklist |
-| [NEXT-0.8.18.md](NEXT-0.8.18.md) | Next bake: SLOT1 6 GiB OS slots, ESP1, follow-ups |
+| [NEXT-0.8.18.md](NEXT-0.8.18.md) | Next bake: SLOT1 6 GiB OS slots, ESP1, VS3, follow-ups |
+| [StickLLM-USB-Upgrade-Review-v3.pdf](StickLLM-USB-Upgrade-Review-v3.pdf) | Engineering review deck (v3: vault wording; regenerate via `scripts/gen-usb-upgrade-review-pdf.py`) |
 | [UPDATE-SHIP.md](UPDATE-SHIP.md) | Lab/stable OS update ship (tars, not ISO downloads) |
 | [MODELS.md](MODELS.md) | Baked vs catalog models |
 | [CHANGE-DEFAULT-MODEL.md](CHANGE-DEFAULT-MODEL.md) | Runbook: everything to change (and verify) when the default model changes; verified-default gate |

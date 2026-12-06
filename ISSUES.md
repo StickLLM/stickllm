@@ -12,6 +12,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-233 — Drop hard “8 GiB / Suggested Vault” recommendation wording (VS3)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Setup wizard / product PDF |
+| **Status** | Open — In tree → bake v0.8.18 (wording); default size behavior noted for later |
+| **Found by** | Nink: on a **128 GB** key, setup pre-selected **8 GB** vault (PDF table had Suggested Vault **32 GiB** for 128 GB). Other sizes were offered. |
+| **Fix (in tree, wording)** | Wizard copy: “Recommended Vault size to leave space for Models and Data” (no “(recommended)” on the 8 GiB button; no “matches PDF … 8 GiB”). Review PDF **v3** drops Suggested Vault / Remaining number columns; keeps Expanded Data. Generator: `scripts/gen-usb-upgrade-review-pdf.py`. |
+| **Behavior (unchanged)** | On StickLLM DATA, `VAULT_STICK_DEFAULT_GIB = 8` always — **not** scaled by stick capacity. So a 128 GB key still **pre-selects 8 GiB** (picker 8/16/32). Capacity-aware default is a follow-up if Nink wants it. Short id **VS3**. |
+
 ### ISS-232 — Shrink OS slots OSA/OSB from 10 GiB to 6 GiB (SLOT1)
 
 | | |

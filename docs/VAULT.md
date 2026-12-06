@@ -69,7 +69,7 @@ Encoded from product docs and shipping rules:
 5. **Never** rewrite partition tables for any reason in v0.3.6.
 6. Disk listing is a **read-only** probe. Raw devices are never vault targets.
 7. Existing files in a selected `models/` folder are **kept**; move into vault only via explicit `MOVE-MODEL`.
-8. Blob create: wizard default **8 GiB on StickLLM DATA** (matches CLI `stickllm-vault setup` / product PDF), **32 GiB on a host SSD**; shrinks to free − reserve when the target has less room; hard refuse only when free is too small for a usable vault (ISS-097 / VS1, ISS-196). Blob growth also checks free space and keeps a reserve. Wipe-after-N destroys **only** the blob’s LUKS header when user enabled it (default off).
+8. Blob create: wizard default **8 GiB on StickLLM DATA** (CLI `stickllm-vault setup`; size picker 8/16/32 — copy says “Recommended Vault size to leave space for Models and Data,” not a hard 8 GiB recommendation; ISS-233 / VS3), **32 GiB on a host SSD**; shrinks to free − reserve when the target has less room; hard refuse only when free is too small for a usable vault (ISS-097 / VS1, ISS-196). Blob growth also checks free space and keeps a reserve. Wipe-after-N destroys **only** the blob’s LUKS header when user enabled it (default off).
 
 ## Wi-Fi credentials
 
