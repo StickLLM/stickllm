@@ -1,5 +1,7 @@
 ## Unreleased (→ v0.8.18)
 
+- **Experimental llama.cpp Update did nothing (ISS-235 / LC2).** Nink: Update button did not install a newer build. Lab: manual b13026 Vulkan+CPU into experimental engines + `llama-engine.env` works — install path OK; fix the Update check/toast no-op. Baked ISO bump to b13026+ is **LLAMA1** (needs bake approval).
+- **Partial GPU offload + PLE/ngram + retry ladder (ISS-234 / PO1).** Probe ``-h`` for ``--fit`` → ``--fit on`` else planner ``-ngl``. Auto ``--ple`` + draft-MTP when ``ngram/*.gguf`` sits beside the model (Spark unchanged). Load-failure ladder + **full GPU** / **partial GPU** / **CPU** status.
 - **Vault recommend wording + capacity-aware default (ISS-233 / VS3).** Setup copy + USB Upgrade Review **v3** PDF: “Recommended Vault size to leave space for Models and Data.” **Nink:** 0.8.18 default must scale with USB capacity (not fixed 8 GiB); source deferred pending scale/picker design. Wording in tree.
 - **OS slots 6 GiB each (ISS-232 / SLOT1).** `OS_MIB = 6 * 1024` in `stickllm_layout.py` (was 10 GiB). Flash image ~24.75 GiB. Existing 10 GiB sticks stay as-is; OTA cannot repartition. Bake in next image only.
 - **ESP1 handoff for stock 0.8.17 (ISS-229).** Clean-boot proof: published 0.8.17 cannot finish Install (Errno 30 on ESP grubenv). Doc [docs/ESP1-HOTFIX-0.8.17.md](docs/ESP1-HOTFIX-0.8.17.md): one-time remount, 0.8.18 forward path, ISO/`downloads/` caveats, morning checklist. Fix in tree; **not** in published 0.8.17 tar.

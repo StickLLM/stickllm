@@ -12,6 +12,29 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-235 — Experimental llama.cpp Update button did nothing (LC2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Settings → Experimental → llama.cpp **Update** |
+| **Status** | Open — Agreed → diagnose + fix (bake in v0.8.18); install path **proven** via lab hotfix |
+| **Found by** | Nink: earlier today pressed the llama.cpp / engine **Update** button in the kiosk; it did not update. |
+| **Related (not a duplicate)** | **ISS-114 / LC1** (Closed): added the Update/Set default row. **ISS-105 / EU1**: engine Update for Strata/NInfer. **ISS-176 / AB1**, **ISS-203 / LV1**: About version display. No existing Open issue for Update no-op; no CHANGELOG fix for this symptom. |
+| **Findings (2026-12-06)** | UI Update → `experimental_llama_cpp_update` (GitHub latest → download → extract → probe → `llama-engine.env` + `llama-cpp-version.json`). **Lab hotfix proved the install side works:** PC downloaded `llama-b13026-bin-ubuntu-vulkan-x64.tar.gz` + CPU `…-ubuntu-x64.tar.gz` (sha256 `D7DA4B02…` / `8E86A570…`), copied over SSH into `/var/lib/stickllm/experimental/engines/llama.cpp/b13026/{vulkan,cpu}/`, wrote `llama-engine.env` + version marker — stick now runs **b13026** Vulkan (`--fit`, `--ple`, draft-MTP present). So LC2 is **not** “no Vulkan Linux asset”; remaining bug is the **kiosk Update path** (GitHub check / false `up_to_date` toast / missed error). **Revert lab:** `rm /var/lib/stickllm/experimental/llama-engine.env /var/lib/stickllm/experimental/llama-cpp-version.json` (baked `/opt/stickllm/bin` returns). Short id **LC2**. |
+| **Fix** | Make Update either install a newer build or show a clear failure; no silent no-op. Bake bump to b13026+ is separate (**LLAMA1**, needs Nink approval). |
+
+### ISS-234 — Partial GPU offload when the model exceeds VRAM (PO1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Kiosk / llama-server launch (CUDA + Vulkan) |
+| **Status** | Open — In tree → bake v0.8.18 |
+| **Found by** | Nink: RX 570 (Vulkan) failed to load Qwen4-35B-A3B IQ3_S (~15.5 GB); large cards (e.g. RTX 3090) that already full-offload must stay as fast. |
+| **Finding** | Stock ISO b12617 Vulkan rejects the Qwen4 single ``…-00001-of-00002.gguf`` shard (split check / needs ``--ple``). **Nink:** there is **no** part2; desktop b13026 CUDA loads that file with ``--ple ngram/…``. Lab stick hotfixed to **b13026** Vulkan via experimental engine env (not ISO). Kiosk now auto-adds ``--ple`` + draft-MTP when ``ngram/*.gguf`` is beside the model. |
+| **Fix (in tree)** | Probe ``-h`` for ``--fit`` → ``--fit on`` else planner ``-ngl``. Retry ladder. Auto ``--ple`` / ``--spec-type draft-mtp --spec-draft-n-max 3`` when ngram GGUF present (Spark unchanged). Status modes. **Lab (RX 570 Vulkan b13026):** Qwen4 **partial GPU ~11.05 tok/s**; Spark **full GPU ~33.3 tok/s**. Short id **PO1**. |
+
 ### ISS-233 — Vault recommend wording + capacity-aware default on stick DATA (VS3)
 
 | | |

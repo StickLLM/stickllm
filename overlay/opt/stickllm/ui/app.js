@@ -11911,7 +11911,19 @@ async function refreshStatus() {
         setChipLoad(false, 0, null);
       }
     }
-    $("#chipMeta").textContent = modelVision && j.llama_ok ? backend + " · vision" : backend;
+    // ISS-234 / PO1: plain-words offload mode (full GPU / partial GPU / CPU).
+    const offloadMode = String(
+      j.llama_service?.offload_mode
+      || j.llama_service?.mode
+      || j.offload?.mode
+      || j.offload?.offload_mode
+      || ""
+    ).trim();
+    let meta = backend;
+    if (j.llama_ok && offloadMode) meta = backend + " · " + offloadMode;
+    else if (modelVision && j.llama_ok) meta = backend + " · vision";
+    if (modelVision && j.llama_ok && offloadMode) meta = backend + " · " + offloadMode + " · vision";
+    $("#chipMeta").textContent = meta;
     $("#statusChip .dot")?.classList.toggle("ok", !loadingModelId && !loadMismatchText && !!j.llama_ok);
     $("#statusChip .dot")?.classList.toggle("busy", !!loadingModelId);
     if ($("#popModel")) {
@@ -11948,6 +11960,7 @@ async function refreshStatus() {
       }
     }
     if ($("#popBackend")) $("#popBackend").textContent = backend;
+    if ($("#popOffload")) $("#popOffload").textContent = (j.llama_ok && offloadMode) ? offloadMode : "—";
     if ($("#popUplink")) $("#popUplink").textContent = (j.online || j.web) ? "Online" : "No uplink";
     if ($("#popCtx")) {
       const ctx = Number(j.connect?.ctx_size || j.ctx_size || j.loaded?.ctx_size || 0);
