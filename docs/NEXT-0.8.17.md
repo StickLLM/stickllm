@@ -8,7 +8,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 |-------|-------|
 | **v0.8.16 lab bake 6** | Flashed Disk 3 …6940; Nink boot-tested 2026-12-05. Lab-key only. |
 | **Branch `cursor/r2-multipart-retry-310e`** | Bake branch for v0.8.17 (includes followups + UPK1/VER1/TRIAL1/CRED1/PW1). |
-| **Lab stick `10.0.0.165`** | Path L **0.8.19** committed on **slot a** (2026-12-05). Trust restored to **prod-2026-12** (Nink). UI/health still show **0.8.16** until this bake is flashed. `update-url` → lab. |
+| **Lab stick `10.0.0.165`** | Lexar flash **v0.8.17** on **OSA**; Path L lab **0.8.19** install wrote **OSB**; trial reboot **succeeded** (running slot **b**, grubenv `trial_slot=b`, not rolled back). Boot/UI/health show **0.8.16** because published lab 0.8.19 tar squash still stamps `stickllm.json` 0.8.16 (ISS-226 / VER1). Trust currently **lab-2026-12**; `update-url` → lab. Commit + prod restore still pending this Path L. |
 
 ## Must bake
 

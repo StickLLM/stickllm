@@ -33,6 +33,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Status** | Open — In tree → bake v0.8.17 |
 | **Found by** | Path L 0.8.19: `SLOT-MANIFEST` 0.8.19 but `/api/health` + `stickllm.json` still **0.8.16**; trial boot had llama down → `/health` 503 until manual model load blocked auto-commit. |
 | **Fix (in tree)** | (VER1) `stickllm.json` + About default bumped to **0.8.17** for this bake. (TRIAL1) `os_commit` kicks `model_activate` for baked Spark default and waits up to 480s for `/health` 200. Short ids **VER1**, **TRIAL1**. |
+| **Confirm (2026-12-05 ~23:15 America/Toronto, stick `10.0.0.165`)** | After v0.8.17 Lexar flash + lab-signed **0.8.19** Path L install: **not a fallback**, not a different stick. Running **slot b** (`stickllm.slot=b`, label OSB). grubenv `slot=a` `trial_slot=b` `tries_left=2` `failed_slot=` (trial active). **OSA** `SLOT-MANIFEST` **0.8.17** (fresh bake squash). **OSB** `SLOT-MANIFEST` **0.8.19** but live `/opt/stickllm/ui/stickllm.json` = **0.8.16** commit `8cb9c69` (lab bake 6 bits); SSH password format still **four_group** (pre-PH1). Boot screen “v0.8.16” is the retargeted lab update tar UI stamp, not rollback. |
 
 ### ISS-224 — Settings → System “Online check for updates” permanently disabled (SU1)
 
