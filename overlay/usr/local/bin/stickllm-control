@@ -2332,6 +2332,21 @@ def write_offload_plan(plan: dict) -> dict:
     except OSError:
         pass
     ngl = int(plan.get("n_gpu_layers") or 0)
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import offload_mode_label as _mode_label
+        mode = _mode_label(
+            fit=str(plan.get("fit") or ""),
+            n_gpu_layers=ngl,
+            n_layer=int(plan.get("n_layer") or 0),
+            n_cpu_moe=int(plan.get("n_cpu_moe") or 0),
+        )
+    except Exception:
+        mode = ""
+    if mode:
+        plan["mode"] = mode
+        plan["offload_mode"] = mode
     lines = [
         f"STICKLLM_PLAN_NGL={ngl}",
         f"STICKLLM_PLAN_N_LAYER={int(plan.get('n_layer') or 0)}",
@@ -2344,6 +2359,7 @@ def write_offload_plan(plan: dict) -> dict:
         f"STICKLLM_PLAN_TOK_S={int(plan.get('tok_s') or 0)}",
         f"STICKLLM_PLAN_EXPECTED_GPU_MIB={int(plan.get('expected_gpu_mib') or 0)}",
         f"STICKLLM_PLAN_CTX_MAX={int(plan.get('ctx_max') or 0)}",
+        "STICKLLM_PLAN_MODE=" + _shell_quote(str(mode or "")),
     ]
     text = "\n".join(lines) + "\n"
     for dest in (RUN / "llama-plan.env",):
@@ -2575,6 +2591,50 @@ def llama_service_snapshot(*, stop_loop: bool = True) -> dict:
         snap["gpu_count"] = fit.get("gpu_count")
         snap["tok_s"] = fit.get("tok_s")
         snap["devices"] = fit.get("devices") or ""
+    # Plain-words offload mode for the kiosk status chip (ISS-234 / PO1).
+    mode = ""
+    try:
+        mode = _read_run_text("llama-mode.txt")
+    except Exception:
+        mode = ""
+    if not mode:
+        try:
+            ok_doc = read_json(RUN / "llama-load-ok.json") or {}
+            mode = str(ok_doc.get("mode") or "")
+        except Exception:
+            mode = ""
+    if not mode:
+        try:
+            if "/usr/local/lib" not in sys.path:
+                sys.path.insert(0, "/usr/local/lib")
+            from stickllm_llama_launch import offload_mode_label as _mode_label
+            runtime = {}
+            try:
+                for line in _read_run_text("llama-runtime.env").splitlines():
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        runtime[k.strip()] = v.strip()
+            except Exception:
+                runtime = {}
+            mode = _mode_label(
+                fit=str((fit or {}).get("fit") or runtime.get("backend") or ""),
+                n_gpu_layers=int(
+                    (fit or {}).get("n_gpu_layers")
+                    if fit and fit.get("n_gpu_layers") is not None
+                    else runtime.get("n_gpu_layers") or 0
+                ),
+                n_layer=int((fit or {}).get("n_layer") or 0),
+                n_cpu_moe=int((fit or {}).get("n_cpu_moe") or 0),
+                force_cpu=str(runtime.get("backend") or "").lower() == "cpu",
+            )
+        except Exception:
+            mode = ""
+    if mode:
+        snap["mode"] = mode
+        snap["offload_mode"] = mode
+        if snap.get("caption") and mode not in str(snap.get("caption") or ""):
+            # Keep planner caption; UI prefers the short mode words.
+            pass
     expected = int(fit.get("expected_gpu_mib") or 0) if fit else 0
     if alive and expected > 0:
         devices = set()

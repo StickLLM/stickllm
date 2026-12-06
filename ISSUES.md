@@ -23,6 +23,38 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Fix (in tree)** | Reorder: StickLink `#sl1:` QR card at top; LAN/Wi‑Fi pair card at bottom. SSH password masked until **View** (toggle **Hide**); F10 / Show SSH still reveals. Restore Settings password font to **13px** mono (pre-PW1; keep exact hyphenated BIP39 form). Files: `ui/{index.html,app.js,style.css}` = `overlay/opt/stickllm/ui/*`. Units: `tests/test_devices_pairing_layout.py`, `tests/test_ssh_bootstrap_testmode.py`. Short id **DP1**. |
 | **Notes** | Do not touch llama-server launch or model status UI. No ISO/bake/version bump for this hotfix alone. |
 
+### ISS-235 — Experimental llama.cpp Update button did nothing (LC2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Settings → Experimental → llama.cpp **Update** |
+| **Status** | Open — Agreed → diagnose + fix (not blocking LLAMA1 bake) |
+| **Found by** | Nink: Update button did not install a newer build. |
+| **Findings** | Lab hotfix proved install path works (b13026 Vulkan+CPU via experimental engines). Remaining bug is kiosk Update check/toast no-op. Short id **LC2**. |
+| **Fix** | Make Update install a newer build or show a clear failure; no silent no-op. Baked bump is **ISS-237 / LLAMA1**. |
+
+### ISS-236 — Partial GPU offload when the model exceeds VRAM (PO1) + PLE/ngram (PLE1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Kiosk / llama-server launch (CUDA + Vulkan) |
+| **Status** | Open — In tree → bake v0.8.18 |
+| **Found by** | Nink: RX 570 (Vulkan) failed to load Qwen4-35B-A3B IQ3_S (~15.5 GB); large cards that already full-offload must stay as fast. |
+| **Finding** | Stock ISO b12617 lacks ``--fit on`` / Qwen4 ``--ple``. Lab stick hotfixed to **b13026**. |
+| **Fix (in tree)** | Probe ``-h`` for ``--fit`` → ``--fit on`` else planner ``-ngl``. Retry ladder. Auto ``--ple`` / draft-MTP when ngram GGUF present (Spark unchanged). Status modes. Lab: Qwen4 partial ~11.05 tok/s; Spark full ~33.3 tok/s. Short ids **PO1**, **PLE1**. |
+
+### ISS-237 — Bake llama.cpp b13026+ into the ISO (LLAMA1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Bake / overlay llama-server (Vulkan + CPU; CUDA if present) |
+| **Status** | Open — Agreed → bake v0.8.18 (Nink approved build) |
+| **Found by** | PO1/PLE1 need b13026+; lab only had experimental hotfix. |
+| **Fix** | Force rebuild to tag **b13026**; update `LLAMA_CPP_BAKED_TAG` / commit in `stickllm_experimental.py`. Short id **LLAMA1**. |
+
 ### ISS-233 — Vault recommend wording + capacity-aware default on stick DATA (VS3)
 
 | | |
