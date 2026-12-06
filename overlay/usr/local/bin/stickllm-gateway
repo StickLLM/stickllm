@@ -3534,6 +3534,22 @@ def update_status_snapshot() -> dict:
         ustate = str(up.get("state") or "idle")
         total = up.get("bytes") or 0
         done = up.get("done") or 0
+        # ISS-239 / UPB1: prefer explicit progress_percent; else bytes; verifying stays at 100.
+        pp = up.get("progress_percent")
+        if pp is None and total:
+            try:
+                pp = int(100 * int(done) / int(total))
+            except (TypeError, ValueError, ZeroDivisionError):
+                pp = None
+        if pp is None and ustate == "verifying":
+            pp = 100
+        if pp is None:
+            pp = raw.get("progress_percent")
+        if pp is not None:
+            try:
+                pp = max(0, min(100, int(pp)))
+            except (TypeError, ValueError):
+                pp = None
         doc.update(
             {
                 "updater_implemented": True,
@@ -3541,7 +3557,7 @@ def update_status_snapshot() -> dict:
                 "state": ustate,
                 "phase": ustate,
                 "update_in_progress": ustate in ("downloading", "verifying", "installing"),
-                "progress_percent": int(100 * done / total) if total and done else raw.get("progress_percent"),
+                "progress_percent": pp,
                 "available_version": up.get("version") if ustate in ("available", "staged", "trial") else None,
                 "message": str(up.get("message") or ""),
                 "reboot_required": bool(up.get("reboot_required")),

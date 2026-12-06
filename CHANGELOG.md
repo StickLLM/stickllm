@@ -1,3 +1,7 @@
+## Unreleased (→ v0.8.19)
+
+- **OS update progress bar stays live through Install (ISS-239 / UPB1).** Download hits 100% before verify; install reports prepare/write/verify %; UI keeps the bar visible (indeterminate if % missing). Not in the already-flashed 0.8.18 image.
+
 ## Unreleased (→ v0.8.18)
 
 - **v0.8.18 bake line.** Consolidation branch `cursor/v0.8.18-release-310e`; Nink approved build+flash 2026-12-06. No R2 publish/tag until further OK.

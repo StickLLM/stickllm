@@ -3928,8 +3928,14 @@ function updPaint(st) {
   else if (state === "idle" && (st.server_available === false || /current version/i.test(msg) || /up to date/i.test(msg))) msg = "Current Version";
   else if (!msg && state === "idle") msg = "Not checked yet.";
   $("#updMsg").textContent = msg;
-  $("#updBarRow").hidden = !(busy && st.progress_percent != null);
-  if (st.progress_percent != null) $("#updBar").value = Number(st.progress_percent) || 0;
+  // ISS-239 / UPB1: keep the bar visible for all busy states (incl. install with no % yet).
+  const bar = $("#updBar");
+  $("#updBarRow").hidden = !busy;
+  if (busy && st.progress_percent != null && Number.isFinite(Number(st.progress_percent))) {
+    bar.value = Math.max(0, Math.min(100, Number(st.progress_percent)));
+  } else if (busy && bar) {
+    bar.removeAttribute("value"); // indeterminate while installing/verifying without a %
+  }
   $("#updCheck").disabled = busy;
   $("#updInstall").hidden = !["available", "staged"].includes(state);
   $("#updInstall").disabled = busy;

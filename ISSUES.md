@@ -12,6 +12,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-239 — OS update progress bar stalls mid-download then vanishes during Install (UPB1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Kiosk About / Settings Updates UI + updater |
+| **Status** | Open — In tree → bake **v0.8.19** (not in flashed 0.8.18) |
+| **Found by** | Nink (Lexar 0.8.18 → lab 0.8.19 Install): bar ~75% then paused; then “Installing update” with **no** bar; then Restart. Same class of report earlier when Download UI was skipped / Install had no % — see ISS-229 clean-boot note + coordinator `internal/v0817-stock-selfupdate-errno30.md` (“Why no Download progress”). |
+| **Cause** | Download progress throttled and never forced to 100% before `verifying`; `installing` wrote no `progress_percent`; gateway only derived % from `done/bytes` (absent in install); UI hid `#updBarRow` unless `progress_percent != null`. |
+| **Fix (in tree)** | Updater writes `progress_percent` through download (ends at 100), verify (100), and install extract/prepare/verify (0→100). Gateway prefers that field. UI keeps the bar visible for all busy states (indeterminate if % missing). Short id **UPB1**. |
+| **Tests** | `tests/test_updater.py` (`test_progress_percent_helper_and_stage_reaches_100`, `test_install_reports_progress_during_write`). |
+
 ### ISS-238 — Staging cleanup after successful Install (STG1)
 
 | | |

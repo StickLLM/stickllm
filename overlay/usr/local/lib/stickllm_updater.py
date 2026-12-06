@@ -320,6 +320,14 @@ def sha256_file(path: Path, limit: int | None = None) -> str:
     return h.hexdigest()
 
 
+def progress_percent(done: int | float, total: int | float) -> int:
+    """ISS-239 / UPB1: 0–100 inclusive; 100 only when done >= total > 0."""
+    t = float(total)
+    if t <= 0:
+        return 0
+    return max(0, min(100, int(100 * float(done) / t)))
+
+
 def cleanup_staging(payload: dict | None = None, base: Path | None = None) -> None:
     """ISS-238 / STG1: remove staged OS tars after a successful install (free DATA)."""
     root = Path(base or UPDATES_DIR) / "staging"
@@ -388,15 +396,21 @@ def stage(
                     if now - last >= progress_every:
                         last = now
                         write_status({"state": "downloading", "version": payload["version"], "bytes": need,
-                                      "done": have, "message": "Downloading the update..."}, status_path)
+                                      "done": have, "progress_percent": progress_percent(have, need),
+                                      "message": "Downloading the update..."}, status_path)
                 out.flush()
                 os.fsync(out.fileno())
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         write_status({"state": "failed", "stage": "download", "version": payload["version"],
                       "message": "The download was interrupted. Your installed version is unchanged; try again to resume.",
-                      "detail": str(exc)[:160], "done": have, "bytes": need}, status_path)
+                      "detail": str(exc)[:160], "done": have, "bytes": need,
+                      "progress_percent": progress_percent(have, need)}, status_path)
         raise UpdateError("download interrupted") from exc
-    write_status({"state": "verifying", "version": payload["version"], "message": "Checking the download..."}, status_path)
+    # Hit 100% before verify so the bar does not freeze mid-download then vanish (ISS-239 / UPB1).
+    write_status({"state": "downloading", "version": payload["version"], "bytes": need, "done": need,
+                  "progress_percent": 100, "message": "Download complete."}, status_path)
+    write_status({"state": "verifying", "version": payload["version"], "bytes": need, "done": need,
+                  "progress_percent": 100, "message": "Checking the download..."}, status_path)
     size = part.stat().st_size
     if size != need or sha256_file(part) != payload["os_image_sha256"]:
         part.unlink(missing_ok=True)
@@ -495,13 +509,19 @@ def install(
             raise UpdateError("the running slot is not the committed slot; finish or roll back the pending update first")
         target = layout.other_slot(booted)
         target_dev = blk(layout.SLOT_LABELS[target])
-        write_status({"state": "installing", "version": payload["version"],
-                      "message": "Installing the update..."}, status_path)
+        # ISS-239 / UPB1: keep a visible bar during install (not only during download).
+        write_status({"state": "installing", "version": payload["version"], "progress_percent": 0,
+                      "message": "Preparing the unused slot..."}, status_path)
         sh(["mkfs.ext4", "-q", "-F", "-L", layout.SLOT_LABELS[target], target_dev])
+        write_status({"state": "installing", "version": payload["version"], "progress_percent": 5,
+                      "message": "Installing the update..."}, status_path)
         sh(["mount", "-o", "rw", target_dev, str(mnt)])
         try:
             with tarfile.open(staged) as tar:
                 members = safe_members(tar)
+                total = sum(int(m.size) for m in members) or 1
+                written = 0
+                last = 0.0
                 for m in members:
                     dest = mnt / m.name.lstrip("./")
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -512,8 +532,19 @@ def install(
                             if not block:
                                 break
                             out.write(block)
+                            written += len(block)
+                            now = time.time()
+                            if now - last >= 0.5:
+                                last = now
+                                # Map extract into 5–90% so prepare/verify still move the bar.
+                                pct = 5 + progress_percent(written, total) * 85 // 100
+                                write_status({"state": "installing", "version": payload["version"],
+                                              "bytes": total, "done": written, "progress_percent": pct,
+                                              "message": "Installing the update..."}, status_path)
                         out.flush()
                         os.fsync(out.fileno())
+            write_status({"state": "installing", "version": payload["version"], "progress_percent": 90,
+                          "message": "Checking the installed files..."}, status_path)
             sync()
             verify_tree(mnt, payload["version"])
         finally:
@@ -525,11 +556,15 @@ def install(
                 Path("/proc/sys/vm/drop_caches").write_text("3\n")
             except OSError:
                 pass
+        write_status({"state": "installing", "version": payload["version"], "progress_percent": 95,
+                      "message": "Verifying the unused slot..."}, status_path)
         sh(["mount", "-o", "ro", target_dev, str(mnt)])
         try:
             verify_tree(mnt, payload["version"])  # read-back from the device
         finally:
             run(["umount", str(mnt)])
+        write_status({"state": "installing", "version": payload["version"], "progress_percent": 100,
+                      "message": "Finishing install..."}, status_path)
         layout.write_env_file(env_path, layout.begin_trial(env, target))
         sync()
     except UpdateError as exc:

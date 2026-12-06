@@ -152,6 +152,58 @@ def test_stage_downloads_verifies_and_is_idempotent(tmp_path):
     assert calls == [], "a verified staged file is reused"
 
 
+def test_progress_percent_helper_and_stage_reaches_100(tmp_path):
+    # ISS-239 / UPB1
+    assert U.progress_percent(0, 100) == 0
+    assert U.progress_percent(50, 100) == 50
+    assert U.progress_percent(100, 100) == 100
+    assert U.progress_percent(150, 100) == 100
+    assert U.progress_percent(1, 0) == 0
+    blob = bytes(range(256)) * 40
+    p = payload(blob=blob)
+    status = tmp_path / "s.json"
+    seen = []
+    orig = U.write_status
+
+    def capture(doc, path=None):
+        seen.append(dict(doc))
+        return orig(doc, path or status)
+
+    U.write_status = capture  # type: ignore[assignment]
+    try:
+        U.stage(p, 10 << 30, opener_for({p["os_image_url"]: blob}), tmp_path, status, progress_every=0)
+    finally:
+        U.write_status = orig  # type: ignore[assignment]
+    downs = [s for s in seen if s.get("state") == "downloading"]
+    assert downs, "expected downloading statuses"
+    assert downs[-1].get("progress_percent") == 100
+    assert any(s.get("state") == "verifying" and s.get("progress_percent") == 100 for s in seen)
+
+
+def test_install_reports_progress_during_write(tmp_path):
+    # ISS-239 / UPB1: installing must emit progress_percent (bar used to vanish).
+    m = Machine(tmp_path)
+    tar, p = tar_payload(tmp_path)
+    status = m.esp.parent / "st.json"
+    seen = []
+    orig = U.write_status
+
+    def capture(doc, path=None):
+        seen.append(dict(doc))
+        return orig(doc, path or status)
+
+    U.write_status = capture  # type: ignore[assignment]
+    try:
+        st = do_install(m, tar, p)
+    finally:
+        U.write_status = orig  # type: ignore[assignment]
+    assert st["state"] == "trial"
+    installs = [s for s in seen if s.get("state") == "installing"]
+    assert installs, "expected installing statuses"
+    assert any(s.get("progress_percent") is not None for s in installs)
+    assert installs[-1].get("progress_percent") == 100
+
+
 def test_stage_resumes_after_interruption(tmp_path):
     blob = bytes(range(256)) * 40
     p = payload(blob=blob)
