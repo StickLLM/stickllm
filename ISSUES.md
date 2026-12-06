@@ -59,6 +59,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Cause** | Not lab `update-url`, not 0.8.19 busy state. HTML `#checkUpd` was hardcoded `disabled title="Coming soon"` with copy “Online updates are not available yet.”, and `app.js` coming-soon stubs forced a toast. The real updater lives under About (`#updCheck`) when `updater_implemented` is true. |
 | **Fix (in tree)** | Wire Settings `#checkUpd` to the same `/api/update/check` path as About; remove from coming-soon stubs; paint/disable only while download/install busy. Short id **SU1**. |
 
+### ISS-228 — Update Admin override path does not update step 2 banner (UA3)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Maintainer Update Admin (localhost) |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: Advanced “Override update file path” set to real `0.8.17` tar, but step 2 still showed auto-detected `StickLLM-os-0.8.19.tar` slot 0.8.19. |
+| **Cause** | Step 2 banner only painted `/api/ready` auto-detect; override was used for sign if filled, but UI did not re-inspect. Confirm dialog showed published-as name only. |
+| **Fix (in tree)** | `inspect_os_tar` + `/api/inspect-tar`; Advanced path input refreshes step 2 (name/size/slot) or shows error; confirm shows source path + slot. Short id **UA3**. |
+
 ### ISS-223 — Update Admin stale process on :8765 shows plain 404 (UA2)
 
 | | |

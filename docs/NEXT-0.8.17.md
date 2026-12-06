@@ -26,6 +26,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | **SM1** | Existing-tar version bump rewrites SLOT-MANIFEST (ISS-221) | In tree → bake v0.8.17 | Fixes stick “slot manifest is for a different version” on resign bumps. |
 | **UA1** | Update Admin one-page Sign and publish (ISS-222) | In tree → bake v0.8.17 | Stable default; lab under Advanced; R2 part retries included. |
 | **UA2** | Update Admin kill stale :8765 before start (ISS-223) | In tree → bake v0.8.17 | Stale in-memory server + new static → plain 404; bat + no SO_REUSEADDR. |
+| **UA3** | Override update path updates step 2 banner + confirm source/slot (ISS-228) | In tree → bake v0.8.17 | `/api/inspect-tar`; Advanced input refreshes name/size/slot; confirm shows source path. |
 | **SU1** | Settings → System Online check for updates (ISS-224) | In tree → bake v0.8.17 | Commit `2e9eb03`; lab hotfix still pending. |
 | **VER1** | Ship labels should match real OS content (ISS-226) | In tree → bake v0.8.17 | Updater trusts signed manifest + tar/slot hashes; it does **not** require squash `stickllm.json` == manifest version. Bake real **0.8.17** bits when that is the label. |
 | **TRIAL1** | Trial boot model/health so commit is not stuck on llama-down (ISS-226) | In tree → bake v0.8.17 | `os_commit` auto-kicks default Spark load; wait 480s. |

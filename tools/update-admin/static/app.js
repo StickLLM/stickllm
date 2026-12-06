@@ -3,6 +3,7 @@
 const state = {
   ready: null,
   pending: null, // prepare result awaiting Yes
+  inspectTimer: null,
 };
 
 async function api(path, opts) {
@@ -43,6 +44,40 @@ function channel() {
   return (el("channel").value || "stable").trim();
 }
 
+function paintFileBanner(file) {
+  if (file && file.ok) {
+    setBanner(
+      "file-banner",
+      file.name + "  ·  " + bytesLabel(file.bytes) + (file.slot_version ? "  ·  slot " + file.slot_version : ""),
+      "ok"
+    );
+  } else {
+    setBanner("file-banner", (file && (file.message || file.error)) || "No OS update file found", "bad");
+  }
+}
+
+async function inspectOverridePath() {
+  const path = el("existing-tar").value.trim();
+  if (!path) {
+    // Fall back to auto-detect from last /api/ready.
+    if (state.ready && state.ready.file) paintFileBanner(state.ready.file);
+    else setBanner("file-banner", "No OS update file path set (auto or Advanced override).", "bad");
+    return;
+  }
+  setBanner("file-banner", "Checking override path…", "muted");
+  const data = await api("/api/inspect-tar?path=" + encodeURIComponent(path));
+  paintFileBanner(data);
+}
+
+function scheduleInspectOverride() {
+  if (state.inspectTimer) clearTimeout(state.inspectTimer);
+  state.inspectTimer = setTimeout(() => {
+    inspectOverridePath().catch(() => {
+      setBanner("file-banner", "Could not check that update file path.", "bad");
+    });
+  }, 250);
+}
+
 function applyReady(data) {
   state.ready = data;
   const key = data.key || {};
@@ -53,15 +88,14 @@ function applyReady(data) {
   }
 
   const file = data.file || {};
-  if (file.ok) {
-    setBanner(
-      "file-banner",
-      file.name + "  ·  " + bytesLabel(file.bytes) + (file.slot_version ? "  ·  slot " + file.slot_version : ""),
-      "ok"
-    );
-    if (!el("existing-tar").value) el("existing-tar").value = file.path || "";
+  // Only auto-fill Advanced override when empty — never clobber a path Nink typed.
+  if (!el("existing-tar").value && file.ok && file.path) {
+    el("existing-tar").value = file.path;
+  }
+  if (el("existing-tar").value.trim()) {
+    inspectOverridePath();
   } else {
-    setBanner("file-banner", file.message || "No OS update file found under out/", "bad");
+    paintFileBanner(file);
   }
 
   const pub = (data.published && data.published[channel()]) || {};
@@ -173,11 +207,16 @@ async function shipPrepare() {
       ch === "stable"
         ? "This goes to STABLE — the channel every shipped stick checks.\n"
         : "This goes to LAB only (test channel).\n";
+    const src =
+      (data.source_name || data.tar_name || "(unknown)") +
+      (data.source_slot_version ? "  ·  slot " + data.source_slot_version : "") +
+      (data.source_path ? "\n" + data.source_path : "");
     el("confirm-text").textContent =
       warn +
       "Publishing version " + data.plan.version + " to " + ch + ", " + gb + ".\n" +
       "Key: " + data.key_id + "\n" +
-      "File: " + data.tar_name + "\n\n" +
+      "Source file: " + src + "\n" +
+      "Published as: " + data.tar_name + "\n\n" +
       "Continue?";
     el("confirm-dialog").showModal();
   } finally {
@@ -235,6 +274,8 @@ el("channel").addEventListener("change", () => {
   if (state.ready) applyReady(state.ready);
   else refreshReady();
 });
+el("existing-tar").addEventListener("input", scheduleInspectOverride);
+el("existing-tar").addEventListener("change", scheduleInspectOverride);
 
 el("confirm-form").addEventListener("submit", (ev) => {
   const val = ev.submitter && ev.submitter.value;

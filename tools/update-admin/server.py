@@ -17,12 +17,12 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 HOST = "127.0.0.1"
 PORT = 8765
 # Bump when routes/UI contract changes so a stale process is obvious.
-UI_BUILD = "2026-12-05-ua1"
+UI_BUILD = "2026-12-05-ua3"
 ROOT = Path(__file__).resolve().parents[2]  # repo root (…/stickllm-v0812-int-wt)
 STATIC = Path(__file__).resolve().parent / "static"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "StickLLM"
@@ -187,6 +187,48 @@ def _bump_patch(version: str) -> str:
         return ""
 
 
+def inspect_os_tar(path: Path | str) -> dict:
+    """Read name/size/SLOT-MANIFEST version from one StickLLM-os-*.tar (or error)."""
+    import tarfile
+
+    p = Path(str(path or "").strip().strip('"'))
+    if not str(path or "").strip():
+        return {"ok": False, "message": "No update file path set."}
+    if not p.is_file():
+        return {"ok": False, "message": f"Update file not found: {p}"}
+    try:
+        with tarfile.open(p, "r") as tar:
+            members = updater.safe_members(tar)
+            names = {m.name.lstrip("./") for m in members}
+            if "SLOT-MANIFEST" not in names:
+                return {
+                    "ok": False,
+                    "message": f"{p.name} is not a StickLLM OS update (missing SLOT-MANIFEST).",
+                    "path": str(p.resolve()),
+                    "name": p.name,
+                    "bytes": p.stat().st_size,
+                }
+            raw = tar.extractfile("SLOT-MANIFEST")
+            slot_ver = ""
+            if raw is not None:
+                doc = json.loads(raw.read().decode("utf-8"))
+                slot_ver = str(doc.get("version") or "")
+        return {
+            "ok": True,
+            "path": str(p.resolve()),
+            "name": p.name,
+            "bytes": p.stat().st_size,
+            "slot_version": slot_ver,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "message": f"Could not read {p.name}: {type(exc).__name__}: {exc}"[:240],
+            "path": str(p),
+            "name": p.name,
+        }
+
+
 def find_newest_os_tar() -> dict:
     """Pick newest StickLLM-os-*.tar under out/ that has a SLOT-MANIFEST (no path typing)."""
     out_root = ROOT / "out"
@@ -206,29 +248,10 @@ def find_newest_os_tar() -> dict:
     if not cands:
         return {"ok": False, "message": "No StickLLM-os-*.tar found under out/. Copy one there first."}
     cands.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    import tarfile
-
     for p in cands[:12]:
-        try:
-            with tarfile.open(p, "r") as tar:
-                members = updater.safe_members(tar)
-                names = {m.name.lstrip("./") for m in members}
-                if "SLOT-MANIFEST" not in names:
-                    continue
-                raw = tar.extractfile("SLOT-MANIFEST")
-                slot_ver = ""
-                if raw is not None:
-                    doc = json.loads(raw.read().decode("utf-8"))
-                    slot_ver = str(doc.get("version") or "")
-            return {
-                "ok": True,
-                "path": str(p.resolve()),
-                "name": p.name,
-                "bytes": p.stat().st_size,
-                "slot_version": slot_ver,
-            }
-        except Exception:
-            continue
+        info = inspect_os_tar(p)
+        if info.get("ok"):
+            return info
     return {
         "ok": False,
         "message": "Found .tar files but none looked like a valid StickLLM OS update (missing SLOT-MANIFEST).",
@@ -452,6 +475,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/ready":
             json_response(self, 200, ready_payload())
+            return
+        if path == "/api/inspect-tar":
+            qs = parse_qs(urlparse(self.path).query)
+            raw_path = (qs.get("path") or [""])[0]
+            json_response(self, 200, inspect_os_tar(raw_path))
             return
         self.send_error(404)
 
@@ -819,6 +847,7 @@ class Handler(BaseHTTPRequestHandler):
             assert spec.loader
             spec.loader.exec_module(mod)
             out_dir.mkdir(parents=True, exist_ok=True)
+            source_info = inspect_os_tar(existing)
             doc = mod.build_from_existing_tar(existing, version, url, seed, out_dir, min_from, notes)
             got = updater.verify_manifest(doc, pub)
             pub_doc = {
@@ -876,6 +905,10 @@ class Handler(BaseHTTPRequestHandler):
                 "bundle_dir": str(out_dir),
                 "pubkey_file": str(pub_path),
                 "tar_name": f"StickLLM-os-{version}.tar",
+                "source_path": str(existing.resolve()),
+                "source_name": existing.name,
+                "source_slot_version": str((source_info or {}).get("slot_version") or ""),
+                "source_ok": bool((source_info or {}).get("ok")),
                 "payload": {
                     "version": got["version"],
                     "os_image_bytes": got["os_image_bytes"],
