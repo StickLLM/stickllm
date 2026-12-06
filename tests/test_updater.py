@@ -221,6 +221,9 @@ class Machine:
         n = argv[0]
         if n == "blkid":
             return 0, "/dev/" + argv[2] + "\n"
+        if n == "findmnt":
+            # ESP path already exists in the fake tree → treat as mounted (ISS-229).
+            return 0, "ro,relatime\n"
         if n == "mkfs.ext4":
             for p in self.dev_dir.glob("*"):
                 p.unlink()
@@ -253,6 +256,25 @@ def test_install_writes_only_the_inactive_slot_then_marks_trial(tmp_path):
     env = L.read_env_file(m.env_path)
     assert env["slot"] == "a" and env["trial_slot"] == "b" and env["tries_left"] == "3"
     assert (m.slot / "live" / "vmlinuz").exists()
+    # ISS-229: when ESP is already mounted, install remounts rw (not a fresh mount).
+    assert ["mount", "-o", "remount,rw", str(m.esp)] in m.calls
+
+
+def test_install_mounts_esp_rw_when_not_already_mounted(tmp_path):
+    m = Machine(tmp_path)
+
+    def run_unmounted(argv, input=None, timeout=0):
+        if argv and argv[0] == "findmnt":
+            m.calls.append(list(argv))
+            return 1, ""
+        return Machine.run(m, argv, input=input, timeout=timeout)
+
+    m.run = run_unmounted
+    tar, p = tar_payload(tmp_path)
+    st = do_install(m, tar, p)
+    assert st["state"] == "trial"
+    assert ["mount", "-o", "rw", "/dev/STICKLLM-BT", str(m.esp)] in m.calls
+    assert not any(c[:3] == ["mount", "-o", "remount,rw"] for c in m.calls)
 
 
 def test_install_refuses_when_the_running_slot_is_an_uncommitted_trial(tmp_path):

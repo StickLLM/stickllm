@@ -465,7 +465,15 @@ def install(
         return sh(["blkid", "-L", label]).strip()
 
     esp_dev = blk(layout.LABEL_ESP)
-    sh(["mount", "-o", "rw", esp_dev, str(esp)])
+    # Boot often leaves ESP mounted RO at /run/stickllm/esp. A plain
+    # `mount -o rw` on an already-mounted path does not make it writable
+    # (Errno 30 on grubenv.tmp). Remount rw if mounted; else fresh mount.
+    # (ISS-229 / ESP1; Path L lab: umount-then-rw also works.)
+    rc_mnt, _opts = run(["findmnt", "-n", str(esp)])
+    if rc_mnt == 0:
+        sh(["mount", "-o", "remount,rw", str(esp)])
+    else:
+        sh(["mount", "-o", "rw", esp_dev, str(esp)])
     try:
         env_path = esp / "EFI" / "stickllm" / "grubenv"
         env = layout.read_env_file(env_path)

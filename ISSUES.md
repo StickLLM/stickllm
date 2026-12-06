@@ -60,6 +60,28 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Fix (in tree)** | Wire Settings `#checkUpd` to the same `/api/update/check` path as About; remove from coming-soon stubs; paint/disable only while download/install busy. Short id **SU1**. |
 | **Lab stick hotfix** | 2026-12-06 ~00:12 America/Toronto on `10.0.0.165` (running **0.8.16**): applied SU1 to `/opt/stickllm/ui/{index.html,app.js}` from commit `2e9eb03`; backups `*.bak-su1-*`. Cleared stale lab `update.json`; `stickllm-updater check` → stable **0.8.17** available. |
 
+### ISS-230 — Settings Check vs About Download/Install unclear (SU2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Kiosk Settings → System / About → Updates |
+| **Status** | Open — Agreed → design/implement next (docs; bake with next image) |
+| **Found by** | Nink: Settings Check showed 0.8.17 available but no Install there; Download and install only under About → Updates, so the UI felt broken. |
+| **Fix (next)** | One obvious Update/Install control where Check is (or clear labels + state); Settings and About must not diverge. Short id **SU2**. |
+
+### ISS-229 — Install fails writing grubenv when ESP is mounted RO (ESP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Updates / A/B / ESP |
+| **Status** | Open — In tree + lab stick → bake next (after v0.8.17) |
+| **Found by** | Stable 0.8.17 install on `10.0.0.165`: slot A write OK, then `OSError: [Errno 30] Read-only file system` on `/run/stickllm/esp/EFI/stickllm/grubenv.tmp`. UI stuck on “Installing…”. Same class as Path L ESP RO (umount then rw). |
+| **Cause** | Boot leaves ESP mounted **ro** at `/run/stickllm/esp`. `install()` did `mount -o rw` without remounting an already-mounted path → still RO for grubenv. |
+| **Fix (in tree)** | `stickllm_updater.install`: if ESP already mounted, `mount -o remount,rw`; else fresh `mount -o rw`. Tests updated. |
+| **Lab stick** | 2026-12-06: remounted ESP rw; OSA hashes match stable SLOT-MANIFEST; set `trial_slot=a` `tries_left=3` `slot=b`; status `trial` + `reboot_required`. Updater hotfixed on stick. **Do not reboot until Nink told.** Short id **ESP1**. |
+
 ### ISS-228 — Update Admin override path does not update step 2 banner (UA3)
 
 | | |

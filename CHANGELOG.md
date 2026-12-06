@@ -1,5 +1,7 @@
 ## Unreleased (→ v0.8.17)
 
+- **ESP RO blocks trial grubenv after slot write (ISS-229 / ESP1).** `install()` remounts ESP `rw` when already mounted; lab stick: remounted, OSA 0.8.17 hashes verified, `trial_slot=a` `tries_left=3`, ready to reboot into trial.
+- **Roadmap: Settings Check vs About Install clarity (ISS-230 / SU2).** Docs only — one obvious Install where Check is / clear labels for next image.
 - **SU1 hotfixed on lab stick 0.8.16 (ISS-224).** Enabled Settings → System Check for updates on `10.0.0.165` (overlay UI from `2e9eb03`); cleared stale lab update status so Check shows stable **0.8.17**.
 - **Stick pointed at stable for UI update (ISS-220 / UPH1L).** Removed lab `update-url` on `10.0.0.165` (was running **0.8.16**); Check resolves stable **0.8.17** (sha `932f541e…`, prod-2026-12). Nink uses kiosk Check → Download and install; commit on healthy trial boot.
 - **Update Admin override path updates step 2 banner (ISS-228 / UA3).** Advanced “Override update file path” re-inspects the tar (name/size/slot) or shows an error; Sign confirm shows source path + slot. Desktop relaunch picks up worktree fix.
