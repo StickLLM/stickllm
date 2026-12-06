@@ -5,7 +5,7 @@
 - **SU2 Settings Install beside Check (ISS-230).** Settings → System shows **Download and install** when available/staged (same path as About).
 - **VER2 refuse label≠squash at sign (ISS-231).** `make-update-bundle` / Update Admin / ship-update compare squash `stickllm.json` to signed version; lab `--allow-relabel` only.
 - **Partial GPU offload + PLE/ngram + retry ladder (ISS-236 / PO1).** Probe ``-h`` for ``--fit`` → ``--fit on`` else planner ``-ngl``. Auto ``--ple`` + draft-MTP when ``ngram/*.gguf`` sits beside the model (Spark unchanged). Load-failure ladder + **full GPU** / **partial GPU** / **CPU** status.
-- **Bake llama.cpp b13026+ (ISS-237 / LLAMA1).** Vulkan + CPU (+ CUDA if present) so ``--fit on`` / ``--ple`` work without Experimental hotfix.
+- **Bake llama.cpp b13026+ (ISS-237 / LLAMA1).** Vulkan + CPU + CUDA overlay binaries from tag **b13026**; SONAME install copies newest three-part `.so` (avoids NTFS empty symlinks / stale `.1.0.0` GLIBC mismatch). Enables ``--fit on`` / ``--ple`` without Experimental hotfix.
 - **Experimental llama.cpp Update did nothing (ISS-235 / LC2).** Lab: manual b13026 install path works; Update check/toast no-op still open (not blocking bake of LLAMA1).
 - **Devices & Pairing cleanup (ISS-234 / DP1).** StickLink QR card at the top; LAN/Wi‑Fi pair card at the bottom. SSH password hidden until **View**; Settings font **13px**. Lab-hotfixed on `10.0.0.165`.
 - **Vault recommend wording + capacity-aware default (ISS-233 / VS3).** Setup copy + USB Upgrade Review **v3** PDF: “Recommended Vault size to leave space for Models and Data.” **Nink:** 0.8.18 default must scale with USB capacity (not fixed 8 GiB); source deferred pending scale/picker design. Wording in tree.

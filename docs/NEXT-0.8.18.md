@@ -26,7 +26,7 @@ Follows published stable **0.8.17** (sha `932f541e…`).
 | **DP1** | Devices pairing cleanup (ISS-234) | In tree → bake | |
 | **LC2** | Experimental Update no-op (ISS-235) | Open (non-blocking) | |
 | **PO1** / **PLE1** | Partial offload + `--ple` (ISS-236) | In tree → bake | |
-| **LLAMA1** | Bake llama.cpp **b13026** (ISS-237) | In tree → bake | Tag `b13026` / `4f96610ea` |
+| **LLAMA1** | Bake llama.cpp **b13026** (ISS-237) | Overlay baked → ISO bake | CUDA+Vulkan+CPU binaries in overlay; SONAME NTFS fix |
 
 ## Rules
 

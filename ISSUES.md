@@ -61,9 +61,10 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Bake / overlay llama-server (Vulkan + CPU; CUDA if present) |
-| **Status** | Open — Agreed → bake v0.8.18 (Nink approved build) |
+| **Status** | Open — In tree + overlay baked → bake ISO v0.8.18 |
 | **Found by** | PO1/PLE1 need b13026+; lab only had experimental hotfix. |
 | **Fix** | Force rebuild to tag **b13026**; update `LLAMA_CPP_BAKED_TAG` / commit in `stickllm_experimental.py`. Short id **LLAMA1**. |
+| **Bake note (2026-12-06)** | Overlay has CUDA + Vulkan + CPU `llama-server` from **b13026** (`libggml*.so.1.2.0` / `libllama*.so.1.1.1`). SONAME helper now copies newest three-part `.so` (NTFS-safe; no stale `.1.0.0` → GLIBC_2.38 probe fail). |
 
 ### ISS-233 — Vault recommend wording + capacity-aware default on stick DATA (VS3)
 
@@ -71,7 +72,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Setup wizard / product PDF |
-| **Status** | Open — wording **In tree → bake v0.8.18**; capacity-aware default **Agreed → implement** (bake with 0.8.18) |
+| **Status** | Open — wording **In tree → bake v0.8.18**; capacity-aware default **deferred** (Nink 0.8.18 bake: not trivial) |
 | **Found by** | Nink: on a **128 GB** key, setup pre-selected **8 GB** vault (old PDF Suggested Vault was **32 GiB** for 128 GB). Other sizes were offered. |
 | **Fix (in tree, wording)** | Wizard copy: “Recommended Vault size to leave space for Models and Data” (no “(recommended)” on the 8 GiB button; no “matches PDF … 8 GiB”). Review PDF **v3** drops Suggested Vault / Remaining number columns; keeps Expanded Data. Generator: `scripts/gen-usb-upgrade-review-pdf.py`. |
 | **Fix (Agreed 2026-12-06, Nink)** | Default vault size on stick DATA must **scale with USB capacity** (not fixed `VAULT_STICK_DEFAULT_GIB = 8`). **Source not landed yet** — picker is only 8/16/32 today; need a defined scale (and likely larger picker options) + unit tests before bake. Short id **VS3**. |
