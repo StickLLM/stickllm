@@ -21,7 +21,7 @@ Follows published stable **0.8.17** (sha `932f541e…`).
 | **VER2** | Refuse label≠squash (ISS-231) | In tree → bake | `--allow-relabel` lab only |
 | **STG1** | Staging cleanup (ISS-238) | In tree → bake | |
 | **SU2** | Settings Install beside Check (ISS-230) | In tree → bake | |
-| **VS3** | Vault wording + capacity default (ISS-233) | Wording in tree; capacity **deferred** | |
+| **VS3** | Vault wording + capacity default (ISS-233) | In tree → bake **next** (not in flashed 0.8.18) | Scale 8/16/32 by USB ≤32/≤64/>64; lab hotfix after update test |
 | **DL1r** | Large img upload resume | Partial; no publish this bake | SLOT1 shrink helps |
 | **DP1** | Devices pairing cleanup (ISS-234) | In tree → bake | |
 | **LC2** | Experimental Update no-op (ISS-235) | Open (non-blocking) | |

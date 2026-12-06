@@ -6684,7 +6684,7 @@ $("#unlockForm").onsubmit = async (e) => {
 
 /** ISS-097 / VS1 + ISS-112 / VT2: 32 GiB on sparse FS; 4-8 GiB on exFAT (3 GiB max on FAT32); shrink to free − 1 GiB reserve. 0 = too small. */
 const VAULT_DEFAULT_GIB = 32;
-/** On-stick DATA default 8 GiB (CLI); host SSD keeps 32 GiB. ISS-196. Wording: VS3 — no hard “8 GiB recommended” copy. */
+/** Fallback when stick capacity is unknown. ISS-196 / VS3 — real default scales via stickVaultDefaultGiB. */
 const VAULT_STICK_DEFAULT_GIB = 8;
 const VAULT_NONSPARSE_DEFAULT_GIB = 4;
 const VAULT_NONSPARSE_MAX_GIB = 8;
@@ -6704,6 +6704,23 @@ function formatFsLabel(fstype) {
   if (f === "exfat" || f === "fuse.exfat") return "exFAT";
   if (FAT32_FSTYPES.has(f)) return "FAT32";
   return f ? f.toUpperCase() : "";
+}
+/** ISS-233 / VS3: recommended vault on stick DATA scales with USB capacity (picker stays 8/16/32). */
+function stickVaultDefaultGiB(capacityGiB) {
+  const c = Number(capacityGiB);
+  if (!(c > 0)) return VAULT_STICK_DEFAULT_GIB;
+  if (c <= 32) return 8;
+  if (c <= 64) return 16;
+  return 32;
+}
+function stickCapacityGiBFromDrive(drv) {
+  if (!drv || typeof drv !== "object") return NaN;
+  const keys = ["stick_capacity_gb", "total_gb", "size_gb"];
+  for (const k of keys) {
+    const n = Number(drv[k]);
+    if (n > 0) return n;
+  }
+  return NaN;
 }
 function suggestVaultSizeGiB(freeGb, want = VAULT_DEFAULT_GIB, opts = null) {
   const free = Number(freeGb);
@@ -11141,7 +11158,8 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
       const drvFat32 = isFat32Fstype(drvFs);
       const drvFree = wiz.drive && wiz.drive.free_gb != null ? Number(wiz.drive.free_gb) : NaN;
       const onStickData = /\/mnt\/stickllm-data(\/|$)/.test(String(wiz.vaultPath || ""));
-      const wantDefault = onStickData ? VAULT_STICK_DEFAULT_GIB : VAULT_DEFAULT_GIB;
+      const stickCap = stickCapacityGiBFromDrive(wiz.drive);
+      const wantDefault = onStickData ? stickVaultDefaultGiB(stickCap) : VAULT_DEFAULT_GIB;
       if (wiz.vaultMode !== "unlock") {
         if (wiz.vaultSizeDrivePath !== wiz.vaultPath) {
           wiz.vaultSizeDrivePath = wiz.vaultPath;
@@ -11150,7 +11168,7 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
             sparse: !drvNonSparse,
             explicit: onStickData,
           }) || (drvFat32 ? VAULT_FAT32_MAX_GIB : (drvNonSparse ? VAULT_NONSPARSE_DEFAULT_GIB : wantDefault));
-          // Stick DATA: explicit size pick (default still 8 GiB). Host sparse: auto 32.
+          // Stick DATA: capacity-aware default (VS3); host sparse: auto 32.
           wiz.vaultSizeExplicit = drvNonSparse || onStickData;
         }
       }
@@ -11547,7 +11565,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
               const onStickData = /\/mnt\/stickllm-data(\/|$)/.test(String(path || ""));
               const wantGb = (nonSparse || onStickData) && wiz.vaultSizeGb
                 ? Number(wiz.vaultSizeGb)
-                : (onStickData ? VAULT_STICK_DEFAULT_GIB : VAULT_DEFAULT_GIB);
+                : (onStickData ? stickVaultDefaultGiB(stickCapacityGiBFromDrive(wiz.drive)) : VAULT_DEFAULT_GIB);
               const sizeN = suggestVaultSizeGiB(freeGb, wantGb, {
                 fstype: fsType,
                 sparse: !nonSparse,

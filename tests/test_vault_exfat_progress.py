@@ -159,6 +159,11 @@ def test_ui_suggest_vault_size_and_overlay_mirror():
     assert "vault_setup_progress" in src
     assert "for (let i = 0; i < 900 && !createSettled; i++)" in src
 
+    assert "function stickVaultDefaultGiB" in src
+    assert "stick_capacity_gb" in (ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-control").read_text(
+        encoding="utf-8", errors="replace"
+    )
+
     # Execute the exact JS helper via node to verify all sizing rules.
     block = src.split("const VAULT_DEFAULT_GIB = 32;", 1)[1].split("function applySuggestedVaultSize", 1)[0]
     js = (
@@ -173,6 +178,17 @@ assert.strictEqual(suggestVaultSizeGiB(100, 32, { fstype: 'vfat', sparse: false 
 assert.strictEqual(suggestVaultSizeGiB(100, 32, { fstype: 'ext4', sparse: true }), 32);
 assert.strictEqual(suggestVaultSizeGiB(10, 32, { fstype: 'ext4', sparse: true }), 9);
 assert.strictEqual(suggestVaultSizeGiB(1.5, 32, { fstype: 'exfat', sparse: false }), 0);
+// VS3 capacity-aware stick DATA defaults (picker stays 8/16/32)
+assert.strictEqual(stickVaultDefaultGiB(16), 8);
+assert.strictEqual(stickVaultDefaultGiB(32), 8);
+assert.strictEqual(stickVaultDefaultGiB(58), 16);
+assert.strictEqual(stickVaultDefaultGiB(64), 16);
+assert.strictEqual(stickVaultDefaultGiB(116), 32);
+assert.strictEqual(stickVaultDefaultGiB(128), 32);
+assert.strictEqual(stickVaultDefaultGiB(NaN), 8);
+assert.strictEqual(stickCapacityGiBFromDrive({ stick_capacity_gb: 116.1, total_gb: 90 }), 116.1);
+assert.strictEqual(stickCapacityGiBFromDrive({ total_gb: 90 }), 90);
+assert.strictEqual(suggestVaultSizeGiB(100, stickVaultDefaultGiB(116), { fstype: 'ext4', sparse: true, explicit: true }), 32);
 console.log('JS_SIZE_OK');
 """
     )

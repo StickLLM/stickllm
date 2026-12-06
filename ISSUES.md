@@ -72,10 +72,10 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Setup wizard / product PDF |
-| **Status** | Open — wording **In tree → bake v0.8.18**; capacity-aware default **deferred** (Nink 0.8.18 bake: not trivial) |
+| **Status** | Open — wording + capacity default **In tree → bake next** (not in flashed v0.8.18 ISO; lab hotfix only until next bake) |
 | **Found by** | Nink: on a **128 GB** key, setup pre-selected **8 GB** vault (old PDF Suggested Vault was **32 GiB** for 128 GB). Other sizes were offered. |
 | **Fix (in tree, wording)** | Wizard copy: “Recommended Vault size to leave space for Models and Data” (no “(recommended)” on the 8 GiB button; no “matches PDF … 8 GiB”). Review PDF **v3** drops Suggested Vault / Remaining number columns; keeps Expanded Data. Generator: `scripts/gen-usb-upgrade-review-pdf.py`. |
-| **Fix (Agreed 2026-12-06, Nink)** | Default vault size on stick DATA must **scale with USB capacity** (not fixed `VAULT_STICK_DEFAULT_GIB = 8`). **Source not landed yet** — picker is only 8/16/32 today; need a defined scale (and likely larger picker options) + unit tests before bake. Short id **VS3**. |
+| **Fix (Agreed 2026-12-06, landed 2026-12-06)** | `stickVaultDefaultGiB(capacity)`: **8** if ≤32 GiB USB, **16** if ≤64 GiB, **32** if larger (picker stays 8/16/32). Control `storage_targets` adds `total_gb` + `stick_capacity_gb` (whole live USB). Short id **VS3**. |
 
 ### ISS-232 — Shrink OS slots OSA/OSB from 10 GiB to 6 GiB (SLOT1)
 

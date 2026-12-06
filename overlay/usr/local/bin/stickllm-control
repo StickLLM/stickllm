@@ -11080,6 +11080,35 @@ def _boot_live_disk_name() -> str:
     return ""
 
 
+def _boot_stick_capacity_gb() -> float | None:
+    """Whole-disk capacity of the live StickLLM USB (GiB), for VS3 vault default."""
+    name = _boot_live_disk_name()
+    if not name:
+        return None
+    raw = _lsblk_field(f"/dev/{name}", "SIZE")
+    try:
+        # Prefer bytes: lsblk -b via dedicated call when SIZE is human.
+        p = subprocess.run(
+            ["lsblk", "-nb", "-o", "SIZE", f"/dev/{name}"],
+            capture_output=True, text=True, timeout=4, check=False,
+        )
+        b = int((p.stdout or "").strip().splitlines()[0].strip())
+        if b > 0:
+            return round(b / (1024**3), 1)
+    except Exception:
+        pass
+    # Fallback parse human SIZE (e.g. "116.1G")
+    try:
+        s = str(raw or "").strip().upper().replace(",", "")
+        if s.endswith("G"):
+            return float(s[:-1])
+        if s.endswith("T"):
+            return float(s[:-1]) * 1024.0
+    except Exception:
+        pass
+    return None
+
+
 def _mount_source_kind(mount_path: str) -> str:
     """Classify a mounted host path as ssd or usb (never the boot stick)."""
     try:
@@ -11113,6 +11142,14 @@ def list_storage_targets() -> dict:
     # Stick DATA first-class
     if _path_is_dir(MNT):
         ft_data = _mount_fstype(MNT)
+        try:
+            du = shutil.disk_usage(str(MNT))
+            data_total_gb = round(du.total / (1024**3), 1)
+            data_free_gb = round(du.free / (1024**3), 1)
+        except OSError:
+            data_total_gb = None
+            data_free_gb = round(_free_bytes(MNT) / (1024**3), 1)
+        stick_cap = _boot_stick_capacity_gb()
         drives.append({
             "id": "stick-data",
             "label": "StickLLM stick",
@@ -11121,7 +11158,10 @@ def list_storage_targets() -> dict:
             "mounted": True,
             "fstype": ft_data,
             "sparse": _fstype_is_sparse(ft_data),
-            "free_gb": round(_free_bytes(MNT) / (1024**3), 1),
+            "free_gb": data_free_gb,
+            "total_gb": data_total_gb,
+            # Whole USB size when known (VS3); else DATA filesystem total.
+            "stick_capacity_gb": stick_cap if stick_cap is not None else data_total_gb,
             "writable": os.access(str(MNT), os.W_OK),
             "suggested_vault": str(MNT / "vault"),
             "suggested_models": str(MNT / "models"),
