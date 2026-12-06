@@ -12,6 +12,29 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-235 — Experimental llama.cpp Update button did nothing (LC2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Settings → Experimental → llama.cpp **Update** |
+| **Status** | Open — Agreed → diagnose + fix (bake in v0.8.18); **not diagnosed** |
+| **Found by** | Nink: earlier today pressed the llama.cpp / engine **Update** button in the kiosk; it did not update. |
+| **Related (not a duplicate)** | **ISS-114 / LC1** (Closed): added the Update/Set default row. **ISS-105 / EU1**: engine Update for Strata/NInfer. **ISS-176 / AB1**, **ISS-203 / LV1**: About version display. No existing Open issue for Update no-op; no CHANGELOG fix for this symptom. |
+| **Read-only findings (2026-12-06, no behaviour change)** | UI `data-exp-llama-update` → confirm → `control("experimental_engine_update", {engine:"llama.cpp"})` → `experimental_llama_cpp_update`. That path: (1) `fetch_github_latest` on `ggml-org/llama.cpp` releases/latest; (2) if `latest <= current` returns **`ok: true, up_to_date: true`** and the UI toasts “already the latest” (looks like a no-op); (3) else starts `experimental_engine_download` (SHA verify, probe, write `llama-engine.env` + `llama-cpp-version.json`, restart `stickllm-llama`). Snapshot `update_available` is offline until `experimental_llama_cpp_check` fills the latest cache. Lab stick `10.0.0.165` (0.8.17): **no** `llama-cpp-version.json` under experimental (still baked **b12617**), so a completed Update did not land. Plausible causes still to prove: GitHub check failed (egress/`api.github.com`), false **up_to_date**, download blocked (e.g. no Linux x64 asset for the stick’s primary backend — this host is **Vulkan/AMD**, assets prefer CUDA+CPU), or UI error/toast missed. Short id **LC2**. |
+| **Fix** | Diagnose on stick (journal + Update with network), then make Update either install a newer build or show a clear failure; no silent no-op. |
+
+### ISS-234 — Partial GPU offload when the model exceeds VRAM (PO1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Kiosk / llama-server launch (CUDA + Vulkan) |
+| **Status** | Open — In tree → bake v0.8.18 |
+| **Found by** | Nink: RX 570 (Vulkan) failed to load Qwen4-35B-A3B IQ3_S (~15.5 GB); large cards (e.g. RTX 3090) that already full-offload must stay as fast. |
+| **Finding** | Baked llama.cpp is **b12617**. Lab stick binaries (CUDA/Vulkan/CPU) **do** list ``--fit`` in ``--help`` (build 12617 / commit 44c20b1). Old launch path passed planner ``-ngl`` (and MoE ``-ngl 99``), which disables fit. |
+| **Fix (in tree)** | Default launch: omit fixed ``-ngl`` / ``--n-cpu-moe``, pass ``--fit on`` + ``--fit-ctx 8192``. Load-failure **retry ladder** (halve ``-c`` ≥8192 → force q8_0 KV → ``-ngl 0``). Plain-words mode (**full GPU** / **partial GPU** / **CPU**) on the status chip + popover. Module ``stickllm_llama_launch``; tests `tests/test_partial_offload_launch.py`. Short id **PO1**. |
+
 ### ISS-233 — Vault recommend wording + capacity-aware default on stick DATA (VS3)
 
 | | |
