@@ -198,7 +198,7 @@ if [[ ! "$CTX" =~ ^[0-9]+$ ]] || (( CTX < 256 )); then
 fi
 CTX_MAX="${STICKLLM_PLAN_CTX_MAX:-0}"
 if [[ "$CTX_MAX" =~ ^[0-9]+$ ]] && (( CTX_MAX >= 256 && CTX > CTX_MAX )); then
-  echo "stickllm-llama-start: capping ctx-size ${CTX} to model limit ${CTX_MAX}" >&2
+  echo "stickllm-llama-start: capping ctx-size ${CTX} to ${CTX_MAX} (GPU memory fit or model limit)" >&2
   CTX="$CTX_MAX"
 fi
 

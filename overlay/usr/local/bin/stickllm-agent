@@ -28,6 +28,8 @@ NETWORK="stickllm-agent"
 ENTRY="/usr/local/bin/stickllm-agent-entrypoint"
 # 0.6.6: defer A0 auto chat-rename to monologue_end (bind-mounted over image).
 CHAT_NAMING_DIR="${STICKLLM_A0_CHAT_NAMING:-/usr/local/share/stickllm/a0-chat-naming}"
+# ISS-205: Office canvas / plugin-reload toast hotfixes (bind-mounted over image).
+OFFICE_HOTFIX_DIR="${STICKLLM_A0_OFFICE_HOTFIX:-/usr/local/share/stickllm/a0-office-hotfix}"
 DOCKER_DIR=""
 
 # Attach /opt/stickllm/docker layer diffs (RO) at the writable data-root.
@@ -521,6 +523,11 @@ ensure_nft() {
   }
 }
 
+FIRSTBOOT_LIB="${STICKLLM_FIRSTBOOT_LIB:-/usr/local/lib/stickllm_firstboot.py}"
+ab_layout() {
+  grep -q 'stickllm.layout=ab' "${STICKLLM_CMDLINE:-/proc/cmdline}" 2>/dev/null
+}
+
 cmd_install() {
   if ! "$PYBIN" "$LIB" docker-may-start; then
     refuse_no_drive
@@ -567,10 +574,20 @@ cmd_install() {
     cmd_run_container
     exit 0
   fi
-  echo "stickllm-agent: Agent Zero missing from OS install (/opt/stickllm/docker)" >&2
-  "$PYBIN" "$LIB" write-status --state needs_install --image_present false \
-    --message "Agent Zero is not installed in this image." >/dev/null || true
-  exit 1
+  if ! ab_layout; then
+    echo "stickllm-agent: Agent Zero missing from OS install (/opt/stickllm/docker)" >&2
+    "$PYBIN" "$LIB" write-status --state needs_install --image_present false \
+      --message "Agent Zero is not installed in this image." >/dev/null || true
+    exit 1
+  fi
+  # A/B image: Agent Zero ships as a bundle in Data and is loaded once, only after the
+  # verified Data grow and the free-space gate (stickllm-firstboot).
+  if ! why="$("$PYBIN" "$FIRSTBOOT_LIB" require-ready 2>&1)"; then
+    echo "stickllm-agent: refusing docker load: ${why}" >&2
+    "$PYBIN" "$LIB" write-status --state needs_install --image_present false \
+      --message "Agent Zero is waiting for storage setup (${why})." >/dev/null || true
+    exit 0
+  fi
   ensure_dockerd agent-install
   # Success or failure, the installer's own hold on dockerd ends with it.
   trap 'release_dockerd agent-install' EXIT
@@ -684,6 +701,8 @@ cmd_run_container() {
   ADDON="$("$PYBIN" "$LIB" addon-root)" || ADDON="${VAULT}/addons/agent-zero"
   PORTABLE="$("$PYBIN" "$LIB" portable-root)" || PORTABLE="${STICKLLM_SETTINGS_MNT:-/mnt/stickllm-settings}/agent-zero"
   export ADDON PORTABLE
+  mkdir -p "$RUN_DIR" 2>/dev/null || true
+  desired_profile >"$AGENT_PROFILE_FILE" 2>/dev/null || true
   if ! resolve_docker_dir; then
     exit 0
   fi
@@ -715,6 +734,8 @@ cmd_run_container() {
     fi
   fi
   "$PYBIN" "$LIB" prepare-portable
+  # ISS-172: A0 keys live only on settings/vault/tmpfs; drop any stray copy on plain DATA.
+  "$PYBIN" "$LIB" scrub-secrets >/dev/null 2>&1 || true
   # llama may still be loading: finish the preset once it reports its id.
   ( "$PYBIN" "$LIB" sync-model 600 >/dev/null 2>&1 & ) || true
   # 0.6.0 (A2) / 0.6.12: one chat list. a0-chats-dir picks the path from
@@ -800,14 +821,28 @@ cmd_run_container() {
     SECCOMP_OPT=(--security-opt "seccomp=/usr/local/share/stickllm/agent-zero-seccomp.json")
   fi
   # 0.6.6: replace monologue_start rename with no-op; run naming at monologue_end.
+  # Mount onto BOTH /a0 (live tree) and /git/agent-zero (legacy path some images use).
   local CHAT_NAMING_ARGS=()
   if [[ -f "${CHAT_NAMING_DIR}/monologue_start/_60_rename_chat.py" && -d "${CHAT_NAMING_DIR}/monologue_end" ]]; then
     CHAT_NAMING_ARGS=(
+      -v "${CHAT_NAMING_DIR}/monologue_start/_60_rename_chat.py:/a0/plugins/_chat_naming/extensions/python/monologue_start/_60_rename_chat.py:ro"
+      -v "${CHAT_NAMING_DIR}/monologue_end:/a0/plugins/_chat_naming/extensions/python/monologue_end:ro"
       -v "${CHAT_NAMING_DIR}/monologue_start/_60_rename_chat.py:/git/agent-zero/plugins/_chat_naming/extensions/python/monologue_start/_60_rename_chat.py:ro"
       -v "${CHAT_NAMING_DIR}/monologue_end:/git/agent-zero/plugins/_chat_naming/extensions/python/monologue_end:ro"
     )
   else
     echo "stickllm-agent: chat-naming deferral files missing under ${CHAT_NAMING_DIR}" >&2
+  fi
+  # ISS-205: Office PPTX open + sticky plugin-reload toast fixes.
+  local OFFICE_HOTFIX_ARGS=()
+  if [[ -f "${OFFICE_HOTFIX_DIR}/helpers/plugins.py" && -f "${OFFICE_HOTFIX_DIR}/office/document_store.py" && -f "${OFFICE_HOTFIX_DIR}/desktop/desktop_session.py" ]]; then
+    OFFICE_HOTFIX_ARGS=(
+      -v "${OFFICE_HOTFIX_DIR}/helpers/plugins.py:/a0/helpers/plugins.py:ro"
+      -v "${OFFICE_HOTFIX_DIR}/office/document_store.py:/a0/plugins/_office/helpers/document_store.py:ro"
+      -v "${OFFICE_HOTFIX_DIR}/desktop/desktop_session.py:/a0/plugins/_desktop/helpers/desktop_session.py:ro"
+    )
+  else
+    echo "stickllm-agent: office hotfix files missing under ${OFFICE_HOTFIX_DIR}" >&2
   fi
   : >>/run/stickllm/a0-init.log
 
@@ -815,9 +850,7 @@ cmd_run_container() {
   # writer used to overwrite a real error with endless "waiting…".
   a0_docker_run() {
     docker_cli run -d --name "$CONTAINER" \
-      --log-driver local \
-      --log-opt max-size=2m \
-      --log-opt max-file=2 \
+      --log-driver none \
       --network "$NETWORK" \
       --add-host llama:host-gateway \
       --add-host host.docker.internal:host-gateway \
@@ -875,6 +908,7 @@ cmd_run_container() {
       -v "${ADDON}/empty-ro:/a0/usr/api:ro" \
       -v "${ADDON}/empty-ro:/a0/usr/extensions:ro" \
       "${CHAT_NAMING_ARGS[@]}" \
+      "${OFFICE_HOTFIX_ARGS[@]}" \
       -v "${PORTABLE}/open-app.token:/stickllm-open-app.token:ro" \
       -v /run/stickllm/a0-init.log:/tmp/a0-init.log \
       -v "${ENTRY}:/stickllm-entrypoint.sh:ro" \
@@ -1016,6 +1050,46 @@ cmd_stop() {
   fi
 }
 
+# Vault unlock must start A0 regardless of earlier unit state: a boot that ran
+# while the vault was locked can leave the unit failed / start-limit-hit, and
+# `systemctl start` is refused until reset-failed. Bounded retry, never a loop.
+#
+# A0 that came up ephemeral (vault locked) is already "active", so a plain
+# start is a no-op and unlock would never move it onto the vault profile. The
+# running profile is recorded in AGENT_PROFILE_FILE; when it differs from what
+# the vault state wants now, restart instead of start.
+AGENT_PROFILE_FILE="${RUN_DIR}/agent-profile"
+
+desired_profile() {
+  if "$PYBIN" "$LIB" vault-mounted >/dev/null 2>&1; then
+    echo vault
+  else
+    echo ephemeral
+  fi
+}
+
+start_agent_unit() {
+  local attempt verb=start state want have
+  state="$(systemctl show -p ActiveState --value stickllm-agent.service 2>/dev/null || true)"
+  if [[ "$state" == active || "$state" == activating ]]; then
+    want="$(desired_profile)"
+    have="$(cat "$AGENT_PROFILE_FILE" 2>/dev/null || true)"
+    if [[ -n "$have" && "$have" != "$want" ]]; then
+      verb=restart
+      echo "stickllm-agent: running as ${have}, vault state wants ${want}: restarting" >&2
+    fi
+  fi
+  for attempt in 1 2 3; do
+    systemctl reset-failed stickllm-agent.service 2>/dev/null || true
+    if systemctl "$verb" stickllm-agent.service; then
+      return 0
+    fi
+    echo "stickllm-agent: systemctl start failed (attempt ${attempt}/3)" >&2
+    sleep 2
+  done
+  return 1
+}
+
 cmd_start() {
   if ! "$PYBIN" "$LIB" docker-may-start; then
     refuse_no_drive
@@ -1029,8 +1103,8 @@ cmd_start() {
     exit 0
   fi
   if use_systemd; then
-    systemctl start stickllm-agent.service
-    exit 0
+    start_agent_unit
+    exit $?
   fi
   cmd_run
 }

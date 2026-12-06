@@ -48,6 +48,8 @@ node_modules/
 .wrangler/
 
 # StickLink lab runtime (never commit)
+sticklink-factory.env
+sticklink-secrets/
 sticklink-server/lab-browser-e2e/state/
 sticklink-server/lab-browser-e2e/*.log
 sticklink-server/worker/.dev.vars

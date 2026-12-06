@@ -1,0 +1,15 @@
+{
+  "note": "Short join link v1 (ISS-151/QR2). token=16 bytes; id=HKDF-SHA256(token,info='sl1/short/id',len=24) b64u; key=HKDF-SHA256(token,info='sl1/short/key',len=32), no salt; AEAD=ChaCha20-Poly1305, ad='sl1/short/v1'||id_bytes; plaintext=0x01||M(8)||K(32)||P(32)||E(u32 BE); sealed=b64u(nonce(12)||ct).",
+  "token": "AQIDBAUGBwgJCgsMDQ4PEA",
+  "id": "4jaH8dSyclJ6aPpuai06UN42JthIG4Eh",
+  "key_hex": "89a558749a1a6e3f08aec13a650c3c07d4c0a65ed4c3028665c2e26547399cf2",
+  "nonce_hex": "c8c9cacbcccdcecfd0d1d2d3",
+  "M_hex": "0123456789abcdef",
+  "K_b64u": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "P_b64u": "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM",
+  "E": 4102444800,
+  "sealed": "yMnKy8zNzs_Q0dLTNGeF2IRrZOrEN1DyEd2wNzhhCns-fsoMu9RoB99tu0BVaYRV2sOm4XPaVazMk2G9aevd9FggpqTP4iKRg_sLPyZJiP7BDWe4adarT_U4cRGtRj47gF1_Xulls-sH",
+  "sl1": "sl1:M=0123456789abcdef&K=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&P=ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM&E=4102444800",
+  "qr_url": "https://stickllm.com/app/#p=AQIDBAUGBwgJCgsMDQ4PEA",
+  "resume_join": "https://stickllm.com/app/#sq1.yMnKy8zNzs_Q0dLTNGeF2IRrZOrEN1DyEd2wNzhhCns-fsoMu9RoB99tu0BVaYRV2sOm4XPaVazMk2G9aevd9FggpqTP4iKRg_sLPyZJiP7BDWe4adarT_U4cRGtRj47gF1_Xulls-sH"
+}

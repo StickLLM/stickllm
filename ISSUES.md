@@ -12,21 +12,1257 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-**Source of truth for next bake:** [docs/NEXT-0.8.10.md](docs/NEXT-0.8.10.md) (post–v0.8.9 lab flash).  
+### ISS-234 — Devices & Pairing: QR first, Wi‑Fi last; SSH password behind View (DP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Local (kiosk Settings → Devices & Pairing) |
+| **Status** | Open — in tree → bake v0.8.18; lab-hotfixed on `10.0.0.165` |
+| **Found by** | Nink: page order put Wi‑Fi/LAN pair above StickLink QR; SSH password always visible at oversized font. |
+| **Fix (in tree)** | Reorder: StickLink `#sl1:` QR card at top; LAN/Wi‑Fi pair card at bottom. SSH password masked until **View** (toggle **Hide**); F10 / Show SSH still reveals. Restore Settings password font to **13px** mono (pre-PW1; keep exact hyphenated BIP39 form). Files: `ui/{index.html,app.js,style.css}` = `overlay/opt/stickllm/ui/*`. Units: `tests/test_devices_pairing_layout.py`, `tests/test_ssh_bootstrap_testmode.py`. Short id **DP1**. |
+| **Notes** | Do not touch llama-server launch or model status UI. No ISO/bake/version bump for this hotfix alone. |
+
+### ISS-233 — Vault recommend wording + capacity-aware default on stick DATA (VS3)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Setup wizard / product PDF |
+| **Status** | Open — wording **In tree → bake v0.8.18**; capacity-aware default **Agreed → implement** (bake with 0.8.18) |
+| **Found by** | Nink: on a **128 GB** key, setup pre-selected **8 GB** vault (old PDF Suggested Vault was **32 GiB** for 128 GB). Other sizes were offered. |
+| **Fix (in tree, wording)** | Wizard copy: “Recommended Vault size to leave space for Models and Data” (no “(recommended)” on the 8 GiB button; no “matches PDF … 8 GiB”). Review PDF **v3** drops Suggested Vault / Remaining number columns; keeps Expanded Data. Generator: `scripts/gen-usb-upgrade-review-pdf.py`. |
+| **Fix (Agreed 2026-12-06, Nink)** | Default vault size on stick DATA must **scale with USB capacity** (not fixed `VAULT_STICK_DEFAULT_GIB = 8`). **Source not landed yet** — picker is only 8/16/32 today; need a defined scale (and likely larger picker options) + unit tests before bake. Short id **VS3**. |
+
+### ISS-232 — Shrink OS slots OSA/OSB from 10 GiB to 6 GiB (SLOT1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Layout / bake / flash image |
+| **Status** | Open — In tree → bake v0.8.18 |
+| **Found by** | Nink: 0.8.17 slot uses ~2.17 GiB of 10 GiB; smaller flash image helps downloads upload (~35 GiB → ~25 GiB class). |
+| **Fix (in tree)** | `stickllm_layout.OS_MIB = 6 * 1024`; plan/sfdisk/`image_bytes`/tests follow. GRUB and updater unchanged (by label; need only inactive-slot capacity ≥ new image). |
+| **Mixed fleet** | Sticks already flashed with **10 GiB** slots keep that GPT layout forever under OTA — updater does **not** repartition. Only new flashes of the next image get 6 GiB slots. Same update tar works on both while the squash+kernel fit. |
+| **Short id** | **SLOT1** |
+
+### ISS-231 — Update Admin / ship-update should refuse label≠OS-content (unless explicit lab relabel) (VER2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Maintainer Update Admin / ship-update |
+| **Status** | Open — Agreed → implement (next tooling; not required to ship the already-published stable 0.8.17) |
+| **Found by** | Nink: suspected old panel UA3 banner/override mismatch caused lab **0.8.19** to contain **0.8.16** payload. |
+| **Read-only verdict (2026-12-06)** | **UA3 is not the cause.** ISS-228: override path was already used for sign when filled; UA3 only fixed the step-2 **display**. Lab **0.8.17 / 0.8.18 / 0.8.19** all share squash `9c5d38ca…` (0.8.16-era). That is **SM1 `retarget_existing_tar`** rewriting SLOT-MANIFEST only (ISS-221 / ISS-226) — by design for Path L after 0.8.18. R2: lab 0.8.17+0.8.18 identical etag/size; lab 0.8.19 same size, new etag; stable 0.8.17 only other channel object, sha `932f541e…`, squash `06f3d931…` (real bake). |
+| **Fix (tooling)** | Before sign/publish: read `stickllm.json` (or equivalent) from the tar’s squash and **refuse** when it ≠ the version being signed, unless an explicit lab-only `--allow-relabel` / confirm. SLOT-MANIFEST alone is insufficient (SM1 rewrites it). Short id **VER2**. |
+
+### ISS-227 — Choose published version to install (incl. downgrade); GRUB updates unsafe without extra care (VS1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Updates / A/B / roadmap |
+| **Status** | Open — **Agreed → design only** (future; not v0.8.17 bake) |
+| **Found by** | Nink: releases can break; users should pick which published version to install, including downgrade. |
+| **Design** | Channel exposes a **versions list** (not only one latest manifest). Install still writes **one** chosen OS into the inactive A/B slot; the other slot remains fallback. Per-version **signed** manifests; keep **min-from** gates. |
+| **GRUB / bootloader** | Lives on **STICKLLM-BT** (ESP), runs **before** A/B slot selection — **outside** A/B fallback. A bad GRUB update can brick. If ever updated: fallback copy, write new beside old, verify, flip only after verify; ideally one-time gated script. Normal OS updates today only rewrite OSA/OSB `live/*` + `grubenv` trial bits, not GRUB binaries. **Reflash is last-resort recovery** (data loss unless backed up) — GRUB changes should be rare and heavily tested. |
+| **Short id** | **VS1** |
+
+### ISS-225 — No hardcoded/default passwords in any shipped artefact (CRED1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Release / ISO / update tar / squashfs |
+| **Status** | Open — In tree → bake v0.8.17 (`scripts/check-release-creds.py` + build.sh) |
+| **Found by** | Nink: per-boot Test/Terminal passwords OK; **no** backdoor/hardcoded/default passwords or credentials in any shipped file. |
+| **Rule** | Fail release if ISO/update tar/squashfs/rootfs contains hardcoded passwords, password hashes for `stickllm`/`root`/`user` that are not locked, empty-password sshd, or default creds. Test-mode generator may ship **only** if gated so it cannot run on shipping boot (menu 1 / no `stickllm.ssh`). |
+| **Scan (read-only 2026-12-05)** | `StickLLM-os-0.8.19.tar` + latest ISO `StickLLM-v0.8.15.iso`: `/etc/shadow` **root** and **stickllm** locked (`*`/`!`); bootstrap uses `$PASS` (no literal chpasswd); `stickllm-ssh.service` has `ConditionKernelCommandLine=stickllm.ssh`; GRUB menu 1 is `stickllm.chat` only (no SSH). 0.8.19 tar bakes **lab-2026-12** pubkey (not a password; still violates UPK1 for customer ship). |
+| **Proposed gate** | Extend release checklist / `scripts/check-release-creds.py` (name TBD): unpack squashfs; refuse non-locked shadow for interactive users; refuse `PermitEmptyPasswords yes`; refuse hardcoded `chpasswd` literals; require SSH unit condition; require GRUB menu 1 without `stickllm.ssh`; keep existing `check-release-key.py` for prod pubkey. Short id **CRED1**. |
+
+### ISS-226 — Real update images must carry matching OS content + trial health/model (VER1 / TRIAL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Updates / A/B trial |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Path L “0.8.19”: Nink **prod-signed** a tar whose OS bits are **0.8.16-era** (live `stickllm.json` **0.8.16** commit `8cb9c69`, four-group SSH) while `SLOT-MANIFEST` / outer manifest say **0.8.19**. Not a bad signature or a stamp-only glitch on new bits — that is the image he signed. Trial boot also had llama down → `/health` 503 until manual model load. |
+| **Clarification (Nink)** | Do **not** call the signed image “wrong” or a “stamp bug.” Path L proved install/trial/commit **mechanics** + hash/sig path; it did **not** prove shipping **newer** OS content under that label. Updater does **not** compare squash/`stickllm.json` version to outer manifest version. |
+| **Fix (in tree)** | (VER1) When baking a real next ship, content + `stickllm.json` must match the labelled version (**0.8.17** this bake). (TRIAL1) `os_commit` kicks Spark load and waits for `/health` 200. Short ids **VER1**, **TRIAL1**. |
+| **Confirm (2026-12-05, stick `10.0.0.165`)** | Path L to Nink’s signed labelled-0.8.19: slot **b** committed; OS content still **0.8.16-era**; OSA still real **0.8.17**. Sig/hash checks passed (prod key, tar `e1e9505f…`). |
+
+### ISS-224 — Settings → System “Online check for updates” permanently disabled (SU1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Kiosk Settings → System |
+| **Status** | Open — In tree → bake v0.8.17 (lab hotfix after 0.8.19 Path L commit) |
+| **Found by** | Nink: Settings → System “Online check for updates” unavailable / disabled. |
+| **Cause** | Not lab `update-url`, not 0.8.19 busy state. HTML `#checkUpd` was hardcoded `disabled title="Coming soon"` with copy “Online updates are not available yet.”, and `app.js` coming-soon stubs forced a toast. The real updater lives under About (`#updCheck`) when `updater_implemented` is true. |
+| **Fix (in tree)** | Wire Settings `#checkUpd` to the same `/api/update/check` path as About; remove from coming-soon stubs; paint/disable only while download/install busy. Short id **SU1**. |
+| **Lab stick hotfix** | 2026-12-06 ~00:12 America/Toronto on `10.0.0.165` (running **0.8.16**): applied SU1 to `/opt/stickllm/ui/{index.html,app.js}` from commit `2e9eb03`; backups `*.bak-su1-*`. Cleared stale lab `update.json`; `stickllm-updater check` → stable **0.8.17** available. |
+
+### ISS-230 — Settings Check vs About Download/Install unclear (SU2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Kiosk Settings → System / About → Updates |
+| **Status** | Open — Agreed → design/implement next (docs; bake with next image) |
+| **Found by** | Nink: Settings Check showed 0.8.17 available but no Install there; Download and install only under About → Updates, so the UI felt broken. |
+| **Fix (next)** | One obvious Update/Install control where Check is (or clear labels + state); Settings and About must not diverge. Short id **SU2**. |
+
+### ISS-229 — Install fails writing grubenv when ESP is mounted RO (ESP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Updates / A/B / ESP |
+| **Status** | Open — In tree → bake **next** (after published stock 0.8.17). Handoff: [docs/ESP1-HOTFIX-0.8.17.md](docs/ESP1-HOTFIX-0.8.17.md) |
+| **Found by** | Stable 0.8.17 install on `10.0.0.165`: slot A write OK, then `OSError: [Errno 30] Read-only file system` on `/run/stickllm/esp/EFI/stickllm/grubenv.tmp`. UI stuck on “Installing…”. Same class as Path L ESP RO (umount then rw). |
+| **Cause** | Boot leaves ESP mounted **ro** at `/run/stickllm/esp`. Stock `install()` did `mount -o rw` without remounting an already-mounted path → still RO for grubenv. |
+| **Fix (in tree)** | `stickllm_updater.install`: if ESP already mounted, `mount -o remount,rw`; else fresh `mount -o rw`. Tests updated. **Not** in published stable 0.8.17 tar. |
+| **Clean-boot proof (2026-12-06)** | After commit + reboot into **stock** 0.8.17 (no ESP1 on stick): lab Install of labelled 0.8.19 → **Errno 30** again. Staging reused local `os-0.8.19.tar` (skipped Download UI). Stick left on slot A / 0.8.17; lab URL removed. Short id **ESP1**. |
+| **Forward** | Ship ESP1 in **0.8.18** (or next) update image; 0.8.17→next still needs one-time `mount -o remount,rw /run/stickllm/esp` on the stick before Install, because the **running** updater is still stock. |
+
+### ISS-228 — Update Admin override path does not update step 2 banner (UA3)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Maintainer Update Admin (localhost) |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: Advanced “Override update file path” set to real `0.8.17` tar, but step 2 still showed auto-detected `StickLLM-os-0.8.19.tar` slot 0.8.19. |
+| **Cause** | Step 2 banner only painted `/api/ready` auto-detect; override was used for sign if filled, but UI did not re-inspect. Confirm dialog showed published-as name only. |
+| **Fix (in tree)** | `inspect_os_tar` + `/api/inspect-tar`; Advanced path input refreshes step 2 (name/size/slot) or shows error; confirm shows source path + slot. Short id **UA3**. |
+
+### ISS-223 — Update Admin stale process on :8765 shows plain 404 (UA2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Maintainer Update Admin (localhost) |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: opened new one-page UI, got Python `http.server` “Error response 404 Not Found”. |
+| **Cause** | Desktop bat correctly launches worktree `server.py` (port still **8765**). Static files are read from disk each request, so new HTML appeared, but **3 old `server.py` processes** were still listening — in-memory code had no `/api/ready` / `/api/ship` → bare 404. Not a missing Desktop sync of `index.html`, not a port change. |
+| **Fix (in tree)** | `Update-Admin.bat` kills prior :8765 / `server.py` listeners before start; server sets `allow_reuse_address=False` and refuses a second bind with a plain-English message; UI shows “OLD Update Admin” if `/api/ready` 404s. Short id **UA2**. |
+
+### ISS-222 — Update Admin one-page ship UI (UA1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Maintainer Update Admin (localhost) |
+| **Status** | Open — In tree → bake v0.8.17 (Desktop launcher points at worktree) |
+| **Found by** | Nink: panel too many lab/path fields; wants key → file → version → Sign and publish. |
+| **Fix (in tree)** | Default view: auto USB key detect, auto newest `StickLLM-os-*.tar`, version gate vs currently published, one **Sign and publish** (prepare dry-run + Yes/Cancel, then upload with R2 retries). Channel defaults to **stable**; lab only under Advanced. Stable confirm is a single **Yes** (backend still sends `PUBLISH-STABLE`). Short id **UA1**. |
+| **Lab stick note** | Stick `update-url` → lab is unchanged. To test on lab stick without removing the override: Advanced → channel **lab**. Do not clear the stick override without Nink’s OK. |
+
+### ISS-221 — Existing-tar version bump must rewrite SLOT-MANIFEST (SM1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Updates (A/B) + Update Admin |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Prod-signed lab `0.8.18` Check passed on stick; Install failed: `slot manifest is for a different version` (outer 0.8.18, tar SLOT-MANIFEST still 0.8.17). |
+| **Fix (in tree)** | `make-update-bundle.retarget_existing_tar` / `build_from_existing_tar`; Update Admin + `ship-update.py --existing-tar` rewrite SLOT-MANIFEST and re-tar. Short id **SM1**. |
+| **Publish note** | Bad `v1/lab/StickLLM-os-0.8.18.tar` cannot be overwritten — prefer publish **0.8.19** (no unpublish) or CLI `--unpublish-lab 0.8.18` then republish. Agent does not R2-write. |
+
+### ISS-220 — Lab update host e2e + ship-update runbook (UPH1 / Path L)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Updates (A/B) + R2 host |
+| **Status** | Open — In tree + lab stick → bake v0.8.17 (lab channel live; stable still empty) |
+| **Found by** | Nink: Check for Updates unavailable; approved Path L to make shipping an update work. |
+| **Fix (in tree)** | Lab-signed `0.8.17` published to `v1/lab/` only; `scripts/ship-update.py` + `docs/UPDATE-SHIP.md`; `publish-update.py --pubkey-file`. Stick `10.0.0.165`: restored `lab-2026-12` pubkey (prod kept at `update-pubkey.prod-2026-12.keep.json` + Data copy), `update-url` → lab manifest; Check → Install → trial reboot slot B → commit after model load. Short id **UPH1L**. |
+| **Lab stick** | Hotfixed 2026-12-05 (America/Toronto): lab pubkey restored; update-url set; committed on slot `b`. Test bundle reused **0.8.16-era** live bits under a newer SLOT-MANIFEST label (not a stamp-only mismatch). |
+| **Lab stick (later same day)** | After v0.8.17 flash: restored Nink’s **prod-signed** `out/update-0.8.19-lab` on lab channel (replaced mistaken lab-resign). Stick: prod key + lab `update-url`; check/install/trial B/Spark/**commit b**. Prod key hotfixed after OS left lab. Stable untouched. **Mechanics + hash/sig PASS**; payload is the **0.8.16-era image Nink signed** (labelled 0.8.19), not a content upgrade (ISS-226). |
+| **Next (real 0.8.17 → stable)** | **Stable published** (Nink Update Admin): version **0.8.17**, prod-2026-12, tar sha `932f541e…` (Admin re-tar). Lab 0.8.19 left alone. Stick `10.0.0.165` was on **0.8.16** (four-group SSH) with lab `update-url`; **removed** override 2026-12-06 ~00:08 America/Toronto → Check resolves stable; evaluate **available**. Nink presses UI Check → Download and install; agent monitors trial/health/commit (ask post-reboot password; never print). |
+| **Needs Nink** | Update Admin Sign and publish (prod USB, stable). Agent does not hold prod seed. |
+
+**Source of truth for next bake:** [docs/NEXT-0.8.17.md](docs/NEXT-0.8.17.md) (v0.8.17). Lab v0.8.16 bake 6 inventory remains in [docs/NEXT-0.8.16.md](docs/NEXT-0.8.16.md).  
+**v0.8.15 SHIPPED** 2026-12-04 (tag `v0.8.15` on `f4f7b0e`, `StickLLM-v0.8.15.iso`, SHA-256 `2b355350…ab326b`, [checksum](checksums/v0.8.15.sha256)); inventory in [docs/NEXT-0.8.15.md](docs/NEXT-0.8.15.md). ISS-127…138 and ISS-146…172 (except ISS-159 TR1, superseded; ISS-160 TR2 backend rebind; ISS-161 PX1; ISS-165 lab StickApp; ISS-166 WF3 checklist; ISS-167 A0W1 remainder) are marked **Closed — shipped in v0.8.15 ISO** in their Status rows; the entries are not yet moved into a Closed section.  
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
-### ISS-127 — Move the vault to the SSD or to the USB
+### ISS-213 — Remove `#wp1:` zero-identity Wi‑Fi pair (keep `#sl1:` + F9) (WPX1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Devices & Pairing (kiosk) + gateway |
+| **Status** | Open — In tree + lab stick → bake v0.8.17 |
+| **Found by** | Nink after v0.8.16 lab boot: drop WP1 from product; StickLink `#sl1:` and F9 LAN code remain. StickApp RO. |
+| **Fix (in tree)** | Kiosk: remove Wi‑Fi pair (no account) button/QR mint; Devices copy points at F9 + StickLink. Gateway `/api/lan-pair/offer` + `/claim` return 410 `wp1_removed`. Keep `/api/lan-pair/ping` + `/info` device ID (ISS-208). Short id **WPX1**. |
+| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-05 (America/Toronto): offer/claim 410; UI button gone; `stickllm-ui` restarted. |
+
+### ISS-214 — Files open as Browser window with URL bar (FW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Files app (kiosk desk) |
+| **Status** | Open — In tree + lab stick → bake v0.8.17 |
+| **Found by** | Nink: double-click in Files opened a naked fullscreen tab; later WinBox preview showed “127.0.0.1 refused to connect” on `.png` and lacked a URL bar. |
+| **Root cause** | WinBox iframes `/api/files/read`, but gateway CSP used `frame-ancestors 'none'` on that route — Chromium blocks framing and surfaces it as connection refused on `127.0.0.1`. URL bar missing because WinBox ≠ Browser (`browser_open` with `app=false` / `--new-window`). |
+| **Fix (in tree)** | `files.js` opens via `stickDesk.openBrowser(absUrl, name)` (same origin as the UI; no hard-coded host/port; omit `app` so Chromium keeps the address bar + taskbar toggle). Office/PDF → `/apps/docs/?open=…`; image/text/other → `/api/files/read?…`. Gateway `csp_for_path` sets `frame-ancestors 'self'` for `/api/files/read` (+ attachment content) so same-origin iframes (Media, any desk preview) also work. Short id **FW1**. |
+| **Break (first hotfixes)** | (1) `openStickApp` / `openBrowser(app=true)` → fullscreen / broken; reverted to v0.8.16 `files.js` (`8711e82e4a17`). (2) WinBox `openFileWindow` → no URL bar + CSP frame block on png. |
+| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-05 (America/Toronto): Browser-path `files.js` + gateway CSP; `stickllm-ui` restarted. |
+
+### ISS-215 — Welcome centre dumps RX 580 / no-looping verified prose (WC1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Setup / welcome default-model step |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: centre block shows RX 580 + “no tool looping” verified detail. |
+| **Fix** | Keep Verified pill; remove long `verifiedWhat` hardware/checks centre copy from the welcome/setup default-model card. Short id **WC1**. |
+
+### ISS-216 — Vault create progress skips keygen / hits 100% early (VP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Vault create |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: progress does not include keygen; can read 100% before done. |
+| **Fix** | Rebalance `_vault_setup_progress` `stage_pct` so keys/keygen is visible; `100` only on `done`. Short id **VP1**. |
+
+### ISS-217 — BIP39-style vault phrases + SSH word phrase (PH1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Vault / Terminal (Test boot) |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: want BIP39-style vault recovery (~≥100 bits) and a word-phrase SSH proposal/impl. |
+| **Fix** | Replace/extend vault phrase generator with BIP39 (~≥100 bits); propose + implement SSH word phrase alongside OCR charset (ISS-209). Short id **PH1**. |
+
+### ISS-218 — Prod update key + “Current Version” idle copy (UPK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | About > Updates / bake gate |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: bake production update public key; when no server / already latest show “Current Version”. |
+| **Fix** | Bake `docs/update-pubkey.prod-2026-12.json` into overlay; About Updates idle wording. Release gate remains. Short id **UPK1**. |
+
+### ISS-219 — Refresh stale catalog + release-gate check (CG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Models catalog / build |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: catalog pins stale; confirm release-gate. |
+| **Fix** | Refresh stale `catalog.toml` hashes/sizes; keep `scripts/check-release-key.py` + tests green. Short id **CG1**. |
+
+### ISS-209 — Test-mode SSH password hard to OCR from phone photo (PW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Terminal / Test boot (console + F10 + kiosk SSH row) |
+| **Status** | Open — In tree → bake v0.8.17 |
+| **Found by** | Nink: boot-screen password mixed-case / look-alikes hard to read from a phone photo. Agents later struggled with spaced dashes in photos; Nink reads fine — keep format, fix display only. |
+| **Fix (in tree)** | Primary: PH1 **10 lowercase BIP39 words** hyphen-joined (`word1-…-word10`, ≈110 bits). Display = **exact stored form** (dashes, **no spaces** around them). Settings font later restored to **13px** + View/Hide (ISS-234 / DP1); READY/F10 console still show the hyphenated phrase. Fallback OCR alphabet `acdefhkmnpqrtxy3479` as `aaaa-bbbb-cccc-dddd` (no `0/O 1/l/I 5/S 8/B…`). Per-boot, `stickllm.ssh` only. Unit: `tests/test_ssh_bootstrap_testmode.py`. Short id **PW1**. |
+
+### ISS-212 — Settings control to set default model; persist across update (DM3)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Settings / Models |
+| **Status** | Open — **Agreed → design only** (next version after v0.8.16). **Not in this bake** (Nink). |
+| **Gap** | No `set_default_model` API; catalog `is_default` is bake-time only. Persist on Data/settings across A/B update. Short id **DM3**. |
+
+### ISS-210 — Autoload default / last model at vault unlock (DM2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Settings / Models / vault unlock |
+| **Status** | Open — **Agreed → design only** (next version after v0.8.16). **Not in this bake** (Nink). |
+| **Diagnosis** | Settings default is display-only; `last-model.json` on settings partition; unlock skips `--restore-last-model` by design. Short id **DM2**. |
+
+### ISS-211 — Kiosk says “load failed” while GPU/model indicators show Spark loaded (LF1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Models Load / setup Load default (kiosk) |
+| **Status** | Open — In tree + lab stick → bake v0.8.16 (`b2eba67`; bake 6 `5aad02bc…` on Disk 3 …6940; lab-key, not public ship). |
+| **Found by** | Nink after soft reboot: GPU + Model show loaded; kiosk still says load failed. |
+| **Diagnosis (lab `10.0.0.165`, read-only)** | Not a missing GGUF / Vulkan OOM / vault issue. Boot 00:27 ET; no llama until Activate ~00:30:56; Spark staged to `/dev/shm/…` (4,375,021,824 B, SHA-256 `145c2aa6…8b81`); Vulkan0 full fit ctx 65536; `model loaded` 00:31:01; warmup ready; now `llama_ok=true`, fail_count 0, VRAM ~6.2/8.0 GiB. **Exact error:** `stickllm-control` `BrokenPipeError` at 00:30:58 writing Activate JSON after handle returned (client already gone) — 3s before llama finished mapping. UI Models catch (and setup ISS-195 catch) treated that transport abort as load failure and set sticky `loadMismatchText` / toast **"Model load failed…"**, which `refreshStatus` preferred over later `llama_ok`. **Not DI1:** `52972bd` only touches lan-pair/UI discovery; no llama/gateway startup path. Reboot only surfaces it because unlock does not autoload (ISS-210) so a manual Activate is required. Related but insufficient: ISS-115 (stale prior-model GPU error), ISS-195 (background Activate; toast on reject). Short id **LF1**. |
+| **Fix (in tree)** | `ui/app.js` (+ overlay twin): treat Activate transport errors as transient — keep load poll; heal sticky `loadMismatchText` when `llama_ok` / control shows running. `stickllm-control` `_send` ignores BrokenPipe after the action already ran. |
+
+### ISS-208 — Public LAN device ID + discovery for `#wp1:` (DI1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Devices & Pairing (kiosk) + StickApp (StickApp RO) |
+| **Status** | Open — In tree + lab stick → bake v0.8.16 — Phase1/2 + reboot accepted; bake 6 `5aad02bc…` on Disk 3 …6940 (lab-key, not public ship) |
+| **Found by** | Nink: public discovery should show a stable local device ID + LAN address; owner-approved `#wp1:` offer still required for access. |
+| **Fix (in tree, branch `cursor/wifi-pair-device-id-2433`)** | Mint `stk_…` once into `/mnt/stickllm-data/stickllm/lan-device-id.json` (survives A/B OS update + vault reset; wiped on Data re-flash). Public `GET /api/lan-pair/ping` + `/api/lan-pair/info` return only `device_id`, host/port, version, `lan_pair` (no secrets). Offer fragment gains optional `D=` (V=1 compatible); claim soft-binds when client sends `device_id`/`D`. Kiosk shows Device + LAN URL. Independent of StickLink / trial. Spec proposal in coordinator store `docs/wifi-pairing-device-id-proposal.md`. Short id **DI1**. |
+| **StickApp** | **Read-only here.** Optional: parse `D=`, send on claim, show device id from ping/info. |
+
+### ISS-207 — iOS Safari / WKWebView HTTPS page → HTTP private IP blocked (WP1 transport)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | StickApp web / iPhone Safari → LAN stick |
+| **Status** | Open — track only; **do not fix in DI1 / WP1 stick patch** |
+| **Found by** | Nink lab: `https://lab.stickllm-com.pages.dev` → “Pinging kiosk failed. Network request failed.” Same iPhone direct `http://10.0.0.165/api/lan-pair/ping` OK. |
+| **Diagnosis** | Stick CORS/PNA for lab + stickllm.com origins verified OK from LAN host and stick. Root cause is **browser transport**: public HTTPS page → `http://` RFC1918 is mixed content / no Chrome LNA on iOS Safari. Gateway access logs do not record Origin. See store `internal/wp1-iphone-lab-ping-fail.md`. |
+| **Out of scope here** | Native StickApp cleartext-to-LAN, or a trusted stick hostname/cert. Stick-side device-ID work (ISS-208) does not address this. |
+| **Related** | ISS-204 / WP1 |
+
+### ISS-204 — Zero-identity StickApp Wi‑Fi pair (`#wp1:`) without StickLink (WP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Devices & Pairing (kiosk) + StickApp (StickApp RO) |
+| **Status** | Superseded for product UI by ISS-213 / WPX1 (removed in v0.8.17). Lab v0.8.16 bake still had WP1; StickApp `#wp1:` parse unused. |
+| **Found by** | Nink: wants phone pair on a fresh stick with **no** StickLink identity, email, or trial (ISS-200 `#sl1:` still needs identity). |
+| **Diagnosis** | StickApp only accepts `#sl1:` / `sl1:` today. Homemade `#lanpair=` is rejected. True zero-identity needs a new fragment scheme plus stick-side mint/claim over LAN HTTP (Chrome LNA; no self-signed HTTPS for StickApp-from-web). |
+| **Fix (in tree + lab)** | Gateway `/api/lan-pair/{ping,status,offer,claim}`; kiosk **Wi‑Fi pair (no account)** mints `#wp1:C&H&P&S&E&N&V=1` QR; claim returns normal Bearer pair token (`paired_via=lan-pair-wp1`). CORS for stickllm.com + Private Network. Kiosk discloses unencrypted Wi‑Fi pair and links to the free 30-day trial. Fixed UI validator that rejected valid `stickllm.com/app/#wp1:C=…` (looked for `&C=` after `wp1:`). Devices UI consolidated: WP1 on Wi‑Fi card; ISS-200 `#sl1:` remint under StickLink. Spec: [docs/WIFI-PAIR-WP1.md](docs/WIFI-PAIR-WP1.md). Demo: `scripts/demo-lan-pair-wp1.py`. Short id **WP1**. |
+| **Lab stick** | Hotfixed on `10.0.0.165` 2026-12-04 (America/Toronto): ping/CORS, offer/claim+chat offline; encryption notice; QR mint validator + UI consolidate. |
+| **StickApp** | **Read-only here.** Nink implements `#wp1:` parse + LNA/claim in StickApp. |
+
+### ISS-206 — A0 Office/Desktop canvas `127.0.0.1` refused (container xpra not on host) (VD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Agent Zero Office / Desktop canvas (kiosk) |
+| **Status** | In tree + lab stick → bake v0.8.16 — **Nink confirmed on hardware** 2026-12-04 (America/Toronto): PowerPoint displays in the Office canvas. |
+| **Found by** | Nink on lab stick: Agent Zero opened a page at `127.0.0.1` → “refused to connect”. |
+| **Diagnosis** | A0 virtual-desktop / Xpra listens on **container** `127.0.0.1:14500` and publishes session URLs as same-origin `/desktop/session/<token>/`. The Office iframe resolves that against the **StickLLM host** (`:80`/`:443`), which did not proxy `/desktop/` to A0 `:5099` (only `:5099` itself did) → host 404 / connection failure. Separately, `/agent-zero/desktop/...` ran the A0 embed HTML rewriter on Xpra pages (layout CSS + path prefix), which also broke the canvas. Not Collabora; not a missing docker `-p 14500`. Related to ISS-205 canvas symptoms. |
+| **Fix** | Gateway proxies `/desktop/*` (HTTP + WebSocket) to `127.0.0.1:5099` with no HTML rewrite; `/agent-zero/desktop/*` also skips embed rewrite. Short id **VD1**. |
+| **Lab stick** | Hotfixed gateway 2026-12-04 ~23:10 America/Toronto; `/desktop/session/…` returns Xpra HTML on host `:80`. **Confirmed** by Nink (PPTX displays). |
+
+### ISS-205 — A0 Office/Impress canvas broken icon + looping plugin-reload toast (OF1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Agent Zero Office / Desktop canvas |
+| **Status** | In tree + lab stick → bake v0.8.16 — **Nink confirmed on hardware** 2026-12-04 (America/Toronto): plugin-reload toast no longer loops; PowerPoint displays. |
+| **Found by** | Nink on lab stick `10.0.0.165`: Agent Zero created `Benefits of AI.pptx` under `/a0/usr/workdir/documents/`, opened it in the Office/Impress canvas, panel showed a broken-file icon; toast “Plugins with frontend extensions updated, page reload recommended” with Reload looped. |
+| **Diagnosis** | (1) Agent-created Office docs were `0600`; LibreOffice open could fail / show a dialog, then a post-open **Escape** dismissed the dialog and left an empty frame that looked like a broken file. (2) Plugin watchdog treated `_office`/`_desktop` hooks/state churn as frontend-extension updates and fired a sticky (`display_time=0`) reload toast; Reload re-armed the same toast. Not Collabora; path-with-spaces was fine (argv element). No prior ISS for this toast loop. |
+| **Fix** | Bind-mount hotfix `overlay/usr/local/share/stickllm/a0-office-hotfix/`: `document_store` defaults new workdir docs to `0644`; `desktop_session` chmod-readable before open, uses proper `UserInstallation` URI, **no Escape on first fit**; `helpers/plugins.py` skips empty/`_office`/`_desktop` reload toasts and uses `display_time=8`. `stickllm-agent` mounts the three files over `/a0`. Short id **OF1**. |
+| **Lab stick** | Hotfixed 2026-12-04 ~22:57 America/Toronto; agent restarted; mounts present; PPTX `0644`. **Confirmed** by Nink (toast stopped looping; PPTX displays with ISS-206). |
+
+### ISS-203 — Settings About/System llama.cpp build shows "—" (no version/backend) (LV1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Settings > System / About (`system_info`) |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on `10.0.0.165` (8 GB AMD): About "llama.cpp build" blank. |
+| **Related** | ISS-176 / AB1 fixed the *source* (marker/baked tag) but `system_info` still did `__import__("stickllm_experimental")`, which fails because `/usr/local/lib` is not on `sys.path` in the control process — exception swallowed → empty string → UI "—". |
+| **Fix** | Load via `_experimental_mod()` (file-based); label includes baked commit; append runtime backend (`· Vulkan` / CUDA / CPU) from `llama-runtime.env`; live `llama-server --version` fallback with proper `LD_LIBRARY_PATH`. Short id **LV1**. |
+| **Inference check** | Lab stick uses **Vulkan** on the AMD RX 570/580 (`backend=vulkan`, `llama-server-vulkan`, device `Vulkan0`, PCI `0000:10:00.0`, 8 GiB VRAM) — not CUDA/ROCm. |
+
+### ISS-202 — Settings System GPU shows AMD + raw nvidia-smi error as "driver" (GL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Settings > System GPU row |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on `10.0.0.165` (8 GB AMD): `AMD GPU · driver NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver…`. |
+| **Diagnosis** | `system_info()` always ran `nvidia-smi --query-gpu=driver_version` when the binary exists. On AMD-only hosts nvidia-smi exits 9 and prints the failure on **stdout**; that text was stored as `system.driver`. UI appended `driver ` + text. Not a wrong GPU detect — inventory correctly says AMD/Vulkan. |
+| **Fix** | Vendor-aware `system_driver_label()`: NVIDIA only when an NVIDIA GPU answers; AMD uses amdgpu/rocm-smi/sysfs; reject non-version strings. UI also filters nvidia-smi failure text. Short id **GL1**. |
+
+### ISS-201 — Qwen3.5-4B Q4_K_M catalog SHA-256 pin stale vs Hugging Face (MH1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Models download (catalog pin) |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on `10.0.0.165`: download of `qwen35-4b-q4km` failed with **hash mismatch**. |
+| **Diagnosis** | Not truncation/corrupt: curl reached 100%; DATA had ~20 GiB free; no `.part` left (file deleted after verify). Stick got `00fe7986ff5f6b46…`; catalog/verified expected `25082a7dd3776cc3…`. HF API LFS oid for `unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf` is **`00fe7986…`**, size **2 740 937 888** (catalog still said ~2.79 GB). Upstream re-pushed; our pin was stale. No prior ISS for this pin. |
+| **Fix (in tree)** | Update `config/models/catalog.toml` + regenerate `verified.json` (`scripts/pins.py manifest`). Short id **MH1**. |
+| **Lab stick** | Hotfixed `/etc/stickllm/models/catalog.toml` + `/usr/local/share/stickllm/verified.json`. Clean re-download verified 2026-12-04 ~22:21 America/Toronto: file size **2 740 937 888**, SHA-256 **`00fe7986…`** matches pin + HF LFS; no HASH MISMATCH. |
+
+### ISS-200 — StickApp Wi‑Fi/LAN pair QR without active trial (LP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Devices & Pairing (kiosk) + StickApp |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on Drive F / `10.0.0.165`: cannot get a phone-pair QR for StickApp over Wi‑Fi without going through registration UI; StickLink Generate hidden while `needs_enrollment` / after trial end. |
+| **Correction (Nink)** | He did **not** want a homemade LAN-browser QR. StickApp already pairs over Wi‑Fi/LAN after the free trial expires (he tested). The button must mint the **StickApp-accepted** join payload. |
+| **StickApp parse (read-only)** | `stickapp/app/js/join-parse.js` accepts only `https://stickllm.com/app/#sl1:…`, `?ws=&qr=sl1:…`, or bare `sl1:`. Verified: `http://stick/#lanpair=123456` → `ok:false, code:not-join`. StickDroid `Qr.kt` / `JoinLink.kt` likewise only `sl1:`. **No StickApp change** — it already has the LAN (direct WebRTC) path after trial. |
+| **Wrong first fix** | `#lanpair=<6-digit>` QR for the phone **browser** — StickApp cannot parse it. |
+| **Cause** | (1) Generate hidden on enrollment / trial_expired screens. (2) Gateway refused `sticklink-join-refresh` when `trial_expired`. (3) Peer slept 1 h with `check_remint=False` after trial end. |
+| **Fix (in tree)** | **Pair phone (Wi‑Fi only)** remints StickLink join and draws the StickApp URL (`#sl1:`). Gateway allows remint after trial expiry; peer honours remint while parked. Without a StickLink identity, button explains StickApp cannot connect (identity required) — zero-identity StickApp LAN is **ISS-204 / WP1** (#wp1:). Short id **LP1**. |
+| **StickApp** | **No change for LP1** (`#sl1:`). Zero-identity path is ISS-204 / WP1 (`#wp1:`). |
+
+### ISS-199 — Agent Zero status file stuck at "starting" while container already answers (A0S2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | First-boot / vault unlock (A/B bake 5, Drive F @ 10.0.0.165) |
+| **Status** | Open — observe; bake if still stale after next A0 start path change |
+| **Found by** | Nink hardware test; SSH check after Test entry |
+| **Summary** | `/run/stickllm/agent-status.json` stayed at `state=starting` / step 6 health wait while `stickllm-agent` was active, A0 websockets accepted, and StickLLM chat returned PONG. Desktop usable; status chip can look stuck. |
+| **Notes** | Not blocking tonight's setup hotfix. Confirm whether status writer only flips on a specific health URL. |
+
+### ISS-198 — System monitor "USB ~27 GB free" sums boot + Data + settings (MON1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Desktop System monitor |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink on Drive F after grow: monitor showed "USB 27GB free" with a ~37G Data partition (~20G Data free alone). |
+| **Cause** | `stickllm_system` summed `fs_free` across every mount on the USB disk (`/run/live/medium` ~7.5G free + DATA ~20G + settings ~0.2G ≈ 27.6G). |
+| **Fix (in tree)** | Prefer `/mnt/stickllm-data` for USB free/used/total; else sum non-boot mounts. Short id **MON1**. |
+
+### ISS-197 — Vault recovery phrase screen empty after create ("no phrase in response") (VR1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | First-boot setup wizard |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink: recovery step showed "(no phrase in response — check stick logs)"; `recovery.sha256` was written (phrase generated). |
+| **Cause** | UI races `vault_setup` vs unlock poll. When unlock wins, it waited only **8s** for the RPC phrase; this create took ~89s so the phrase was dropped. Same class as older ISS-096 timeout races. |
+| **Fix (in tree)** | Await the full `vault_setup` RPC after unlock; control writes a 0600 one-shot `/run/stickllm/vault-recovery-once` that `setup_status` returns once. Short id **VR1**. |
+
+### ISS-196 — Wizard vault on stick DATA used 32→shrink (~19 GiB) instead of PDF/CLI 8 GiB (VS2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | First-boot setup (no SSD; stick DATA) |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink: no SSD; expected ~8 GB vault from product PDF; got **19 GiB** vault on grown Data. |
+| **Spec** | CLI `stickllm-vault setup` defaults to **8 GiB**. `docs/VAULT.md` previously said wizard default **32 GiB** (shrink). No PDF checked into this repo; CLI + printed PDF both say 8. A/B Data itself is not user-sized (grows to fill the stick; here 12→~36.9 GiB). |
+| **Cause** | Sparse DATA path had no size picker and always requested 32 GiB, then ISS-097 shrink left 19 GiB (free − reserve after models/A0 seed). |
+| **Fix (in tree)** | Stick DATA default **8 GiB** with 8/16/32 picker; host SSD stays 32. Docs updated. Short id **VS2**. Existing 19 GiB vault on the lab stick is left as-is (no destroy). |
+
+### ISS-195 — Setup "Load default model" blocked the wizard until activate finished (ML1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | First-boot setup wizard |
+| **Status** | In tree + lab stick → bake v0.8.16 |
+| **Found by** | Nink: chose Load early so setup could continue in parallel; wizard stayed on the model step until he pressed Skip. |
+| **Cause** | `STEP_MODEL` `await`ed `model_activate` before `step += 1`. |
+| **Fix (in tree)** | Fire `model_activate` in the background, keep load UI/poll running, advance setup immediately. Short id **ML1**. |
+
+### ISS-194 — GRUB startup: `insmod sleep` not in bake-5 BOOTX64 → error + "Press any key"; menu timeout eaten (USB3)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B UEFI GRUB (`boot/grub-ab.cfg` on ESP) |
+| **Status** | In tree + lab stick (Drive F ESP hotfix) → bake next image |
+| **Found by** | Nink retest after ISS-192 rewrite: no menu delay; had to smash keys through "Press any key to continue" to reach the menu / test entry. |
+| **Cause** | Hotfixed `grub.cfg` ran `insmod sleep`, but bake-5 `BOOTX64.EFI` was built without the `sleep` module (`grub-mkstandalone --modules=…` had echo/configfile but not sleep). Failed `insmod` prints an error and pauses; that eats `timeout=5` so the menu never idles visibly. v0.8.15 used `timeout=20` and never needed `sleep`. |
+| **Fix (in tree)** | Drop `insmod sleep` and all `sleep` calls from `grub-ab.cfg`; retry with repeated `search --file` only. `timeout=10`, `timeout_style=menu`, `pager=0`. Nested `load_env`/`loadfont` so a miss does not pause. Next bake still embeds `sleep` in BOOTX64 for embed.cfg retries. |
+| **Lab stick** | Source ready (no `insmod sleep`, `timeout=10`, `timeout_style=menu`, SHA `490C57B5…D7F8`). **ESP write still pending** — Drive F remains in the test PC after Nink's Test entry (Debian/SSH up). Apply when stick returns to desktop disk 3 Lexar `…6940`. No build. |
+
+### ISS-193 — Lab flash of bake 5 verified layout only; OSA/DATA on Drive F were corrupt (FLV1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Maintainer flash (`scripts/flash-image-win.py`) |
+| **Status** | In tree → operate (read-back required; bake-5 image unchanged) |
+| **Found by** | After ISS-191 ESP hotfix, Nink still saw a StickLLM-OSA device error. Read-only inspect of disk 3 Lexar `…6940`: GPT PARTLABELs `STICKLLM-OSA` etc. were present, but OSA/DATA had no valid ext4 magic and no `/live/vmlinuz` in the first 64 MiB; bake-5 image at the same offsets is healthy (`0xef53`, label `STICKLLM-OSA`). First flash had only checked partition layout. |
+| **Fix (in tree)** | Full SHA-256 read-back of the written image byte range is **required**; `--no-verify` refused. Mid-stream short writes and slow-chunk warnings logged. Runbook: `docs/FLASH.md`, `docs/DEV-WORKFLOW.md`. |
+
+### ISS-192 — GRUB must not use `search --label` for the OS slot on real UEFI USB (USB2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image UEFI boot |
+| **Status** | In tree + lab stick (Drive F rewrite + ESP hotfix) → bake next image |
+| **Found by** | Nink retest after ISS-191: `error: no such device StickLLM-OSA` (mixed case as typed; FS/PART labels are all-caps `STICKLLM-OSA`). |
+| **Cause** | `search --label` only sees filesystem volume labels, not GPT PARTLABELs. On the corrupt stick there was no FS label. Even on a healthy stick, label lookup on slow USB is fragile vs v0.8.15's `search --file`. |
+| **Fix (in tree)** | Menuentries find `/live/vmlinuz` by file only (retries/sleeps), `set root`, relative `linux`/`initrd`. `live-media=/dev/disk/by-label/STICKLLM-OSA` stays for the kernel. No `search --label` / `search_label` in `grub-ab.cfg`. Tests updated. |
+| **Lab stick** | 2026-12-04: bake-5 rewrite + ESP file-only grub. **Confirmed on hardware (Nink):** Test entry loads Debian (kernel/initrd). Menu still paused by ISS-194 until ESP updated. **R2 HOLD.** |
+
+### ISS-191 — Real UEFI USB: GRUB "no server is specified" / "you need to load the kernel first" (USB1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image UEFI boot (all modes) |
+| **Status** | In tree + lab stick (Drive F / disk 3 Lexar ESP hotfix) → bake next image (no rebuild without Nink approval) |
+| **Found by** | Nink, real hardware: USB boot of Drive F (v0.8.16 bake 5, `6323d04c…`, no internal SSD, 8 GB GPU). QEMU/OVMF with the same image had passed. Screen: `error: no server is specified.` / `error: you need to load the kernel first.` / `Press any key to continue...` |
+| **Cause** | After ISS-185, `boot/grub-ab.cfg` still did a one-shot `search --label $os_label --set=osroot` at config parse time, then every menuentry ran `linux ($osroot)/live/vmlinuz`. On real firmware the OS partitions can still be invisible at that moment, so `$osroot` stays empty; `($osroot)/…` expands to `()/…`, which GRUB treats as a net/tftp path ("no server is specified") and never loads the kernel. v0.8.15 avoided this by `search --file /.disk/info` then relative `/live/vmlinuz`. Fast OVMF hid the race. |
+| **Fix (in tree)** | Re-probe label then `/live/vmlinuz` by file inside each menuentry; refuse `linux`/`initrd` when `$osroot` is empty; embedded `embed.cfg` retries the ESP file search with sleeps and never `configfile` with an empty `($esp)`. Tests: `test_grub_refuses_empty_osroot_and_reprobes_in_menuentries`. QEMU A/B helper must attach the image as `usb-storage,removable=on` (`scripts/qemu-ab-usb-boot.sh`). |
+| **Lab stick** | 2026-12-04: ESP hotfixes + bake-5 rewrite with full read-back. **Confirmed on hardware (Nink):** after ISS-192 file-only search + healthy OSA, selecting Test loads Debian (kernel/initrd OK). Superseded for menu-pause by ISS-194. **R2 HOLD.** |
+
+### ISS-190 — ISO downloads move from Google Drive to R2 (`updates.stickllm.com/downloads/`), N and N-1 only (DL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | Release hosting (outside the ISO content) |
+| **Status** | In tree → operate (publish script + token path; public GitHub/website links wait for Nink's ISO confirmation) |
+| **Fix (in tree)** | `scripts/publish-downloads.py` uploads verified artefacts + `SHA256SUMS` to `downloads/vX.Y.Z/`, writes `downloads/latest.json` (current + previous), verifies by HEAD size and range GET, then prunes older than N-1. R2 token lives at `C:\Users\peter\.stickllm-secrets\cloudflare-r2-token.txt` (path only in docs); override with `STICKLLM_R2_TOKEN_FILE`. Approximate cost above the 10 GB free tier: about US$0.015/GB-month. |
+
+### ISS-189 — On a larger disk, first-boot grow trusted the stale GPT `lastlba` before `sgdisk -e`, skipped the grow, then tripped the free-space gate (GRW2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image first boot (`stickllm_firstboot.py`) |
+| **Status** | In tree → bake v0.8.16 |
+| **Found by** | QEMU/OVMF test of rebake 4 on a 61.9 GB virtual stick: the image booted unaided and reached setup, but Data stayed 12 GiB and there was no `space-gate.state`, so Agent Zero never became installable. Offline read of the booted overlay showed `grow.json` with `already_full: true`, `before_bytes = after_bytes = 12884901888`, while the virtual disk itself was 61,865,984,000 B. |
+| **Cause** | In `_step_preflight`, `already_full` was decided from `sfdisk -J`'s GPT `lastlba` **before** `sgdisk -e` moved the backup GPT to the end of the larger stick. On an image booted on a larger disk, that header still reports the original image geometry, so the grow is skipped incorrectly. |
+| **Fix (in tree)** | Preflight now computes the real disk end from `lsblk` (`disk_bytes // 512 - 34`) and uses that for the `already_full` decision, while still recording the GPT header `last_lba` for diagnostics. Unit test `test_stale_gpt_header_on_a_larger_disk_still_grows` simulates a 61.9 GB disk whose GPT header still reports the old 35.17 GB image end and proves that the grow now runs, writes `space-gate.state`, and passes. |
+
+### ISS-185 — First bake would not boot unaided: the FAT boot label was truncated (`STICKLLM-BOOT` stored as `STICKLLM-BO`), GRUB dropped to `grub>` (BTL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image (all modes) |
+| **Status** | In tree → bake v0.8.16 (first bake `30413bc7…` was found defective in QEMU/OVMF and superseded; never flashed) |
+| **Found by** | QEMU/OVMF test of the first v0.8.16 image: embedded GRUB searched for label `STICKLLM-BOOT`, the FAT volume keeps 11 characters, so no ESP was found. The OS booted fine once the ESP was located by file. |
+| **Fix (in tree)** | `LABEL_ESP = "STICKLLM-BT"` (11 chars); GRUB (`boot/grub-ab.cfg` and the embedded `embed.cfg`) finds the ESP by file (`search --file /EFI/stickllm/grub.cfg`, module `search_fs_file` added); `stickllm_layout.label_problems()` rejects labels longer than FAT 11 / ext4 16 and runs in the image validation; the build reads the FAT label back with `fatlabel` and fails if it differs; the updater finds the boot partition with `blkid -L` on the new label. Tests: `tests/test_ab_build_pieces.py`. |
+
+### ISS-186 — First-boot grow never ran: `sfdisk -J` JSON parse died on sfdisk's stderr warnings, so Data stayed 12 GiB ("4.4 GB free") and Agent Zero never loaded (GRW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Status** | In tree → bake v0.8.16 (real defect, not a manual-boot artefact) |
+| **Evidence** | Serial journal of the first image: `stickllm-firstboot` traceback `json.decoder.JSONDecodeError: Extra data` in `_sfdisk`, service "Finished" (exit 0). Offline read of the stick afterwards: GPT unchanged (Data still 12 GiB, backup GPT not at the end), ext4 block count 3,145,728, no `.stickllm/firstboot` state. Reproduced: `sfdisk -J` on a not-yet-grown stick prints `GPT PMBR size mismatch…` and `The backup GPT table is not on the end of the device.` and the runner concatenates stderr to the JSON. The offline tests used a clean fake sfdisk, so they missed it. |
+| **Fix (in tree)** | `parse_sfdisk_json` / `_json_object` take the first JSON object and ignore tool chatter; any unparseable tool output now fails the grow cleanly (retry, then state `failed` with the kiosk message) instead of crashing; the fake disk in `tests/test_firstboot_grow.py` now emits the real stderr lines. |
+
+### ISS-187 — Setup wizard showed "Not verified in the manifest." for the default model when the catalog had not loaded yet (WIZ1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Status** | In tree → bake v0.8.16 (cause inferred from code: the card showed the fallback "about 4 GB", i.e. the catalog was empty when the step rendered; confirmed or not on the new image in QEMU) |
+| **Fix (in tree)** | STEP_MODEL re-reads the catalog (up to 8 tries, 4 s apart) and repaints; while empty it says "Reading the model manifest…" instead of the false "Not verified in the manifest." (`app.js`, overlay and `ui/` twin; `tests/test_default_model_verified.py`). |
+
+### ISS-188 — Release gate: customer-bound images must carry the production update key; lab-key bakes need an explicit opt-in (KEYG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-04 |
+| **Status** | In tree → bake v0.8.16 (build-time gate, no image content change) |
+| **Fix (in tree)** | `scripts/check-release-key.py` runs first in `scripts/build.sh`: `STICKLLM_BUILD_KIND=release` fails on the lab key and requires the staged `docs/update-pubkey.prod-*.json`; the default `lab` kind needs `STICKLLM_ALLOW_LAB_KEY=1` for a lab key and prints a "NOT FOR CUSTOMERS" banner. Runbook text in `docs/DEV-WORKFLOW.md` and `docs/UPDATE-SIGNING-KEY.md` section 6 (keep the lab seed until lab sticks move to the production key through a lab-signed update). Tests: `tests/test_release_key_gate.py`. v0.8.16 is the deliberate lab-key bake (Nink, 2026-12-04). |
+### ISS-184 — Stand up the update host: DNS, hosting, signed manifest publishing, production key (UPH1)
+
+| | |
+|---|---|
+| **ID** | ISS-184 (short id **UPH1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | Infrastructure / release process (outside the v0.8.16 bake) |
+| **Status** | Open — **follow-up task, NOT part of the v0.8.16 bake.** Agreed host `https://updates.stickllm.com/v1/stable/manifest.json` (D4); it does **not exist** today (no DNS, no server). Until it does, About > Updates says "No update server is available yet." (ISS-183). |
+| **Owner** | Nink (domain, hosting account, offline signing key); agent can prepare files and test scripts with the public key only. |
+| **Checklist** | See below. |
+
+**Progress (2026-12-04): host is up; tooling done.** R2 bucket `stickllm-updates` with custom domain `https://updates.stickllm.com` exists; the Nink-supplied R2 S3 token file was parsed locally (key id, secret and endpoint found by shape; values never printed or stored; the token is not in the repo or the ISO). Verified: single PUT, 150 MB multipart PUT, HEAD and DELETE through the S3 endpoint; objects served over HTTPS from the custom domain with a valid certificate (200 for a PUT test object, 206 for a range request, 404 after delete); test objects deleted. Note: this PC's resolver does not resolve `updates.stickllm.com` yet (1.1.1.1 does, so it is local negative caching); the test connected to the edge IP with the correct hostname/SNI and certificate checks. `scripts/publish-update.py` + `scripts/lib/r2_s3.py` (stdlib SigV4) upload tar first then manifest last, never overwrite an existing tar, default channel `lab` (`v1/lab/`); `stable` is refused for lab-signed manifests and needs `--confirm-stable PUBLISH-STABLE`. Still open: production key from Nink (`scripts/make-update-key.py`, `docs/UPDATE-SIGNING-KEY.md`), the end-to-end lab-stick update test (after v0.8.16 is flashed and Nink agrees to touch the lab stick), and flipping `host_status` in `update-config.json` once a real signed update is published.
+
+**Production public key recorded (2026-12-04):** key id `prod-2026-12`, public key `Gbdqz/xFAtbDzpNo8D1B5/KroyvSRANj2Y8zRSGYucA=`, fingerprint `FFD9:3FE5:8FCC:C043:F3CA:7D99:A238:5452` (re-derived and matching). Staged as `docs/update-pubkey.prod-2026-12.json`; **not baked** (v0.8.16 keeps the lab key; a prod-key bake needs Nink's approval and a new build). What it changes: `docs/UPDATE-SIGNING-KEY.md`. A lab-key stick can be moved to the prod key by one lab-signed update whose OS slot contains the prod key file (lab channel only). Private key never seen by an agent.
+
+- [ ] **Domain and DNS**: confirm Nink controls `stickllm.com`; create the `updates` record (CNAME to the host below). **As of 2026-12-04 there is no DNS record and no server.**
+- [ ] **Hosting**: e.g. Cloudflare R2 bucket with custom domain `updates.stickllm.com`, or Cloudflare Pages. Static files only; HTTPS only; HTTP Range requests must work (the updater resumes downloads).
+- [ ] **Layout**: `/v1/stable/manifest.json` (short cache TTL) and `/v1/stable/StickLLM-os-<version>.tar` (immutable names, never overwritten, long cache).
+- [ ] **Production key (Nink)**: generate offline, public half swapped into `update-pubkey.json`, rebake (plan 9.2). Private key never leaves Nink's offline storage.
+- [ ] **Publishing procedure**: build the bundle with `scripts/make-update-bundle.py` (sign offline), upload the tar first, verify its SHA-256 from the host, upload `manifest.json` last. Keep the previous manifest copy for rollback of the publication itself.
+- [ ] **End-to-end test on a lab stick** with the production key: check finds the update, staged download resumes after a network drop, install, trial boot, commit; a lab-signed manifest is rejected; a bad-signature manifest says "could not be trusted"; with the host switched off the screen says "No update server is available yet."
+- [ ] **Privacy**: no per-device logging beyond standard edge request logs; the request carries only `User-Agent: StickLLM/<version>` and `Accept`.
+- [ ] **Docs**: update plan 9.2 / FLASH / RESTORE with the live status; change `host_status` in `update-config.json` from "planned, not live".
+
+### ISS-183 — Check-for-updates: signed manifest, staged download, inactive-slot install, trial boot, commit or rollback (UPD1)
+
+| | |
+|---|---|
+| **ID** | ISS-183 (short id **UPD1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | A/B image only (inert on the hybrid ISO); kiosk Settings > About |
+| **Status** | In tree → bake v0.8.16 (offline-tested; not run on a stick yet) |
+| **Fix (in tree)** | `stickllm_updater.py` + pure-Python Ed25519 (`stickllm_ed25519.py`, RFC 8032 vectors pass) + `stickllm-updater` + `stickllm-updater@.service` + gateway `POST /api/update/check|install` (kiosk UI only: AB layout, loopback, not via StickLink, `X-StickLLM-Client: ui`) + About "Updates" block. Manifest `{payload, sig}` signed over canonical JSON; https only; user-initiated check sending only `User-Agent` and `Accept`; Range-resume staging verified by size and SHA-256; install refuses unless `grubenv slot` equals the booted slot, mkfs the **inactive** slot only, safe tar extract, SLOT-MANIFEST check, ro remount and a read-back hash, then `begin_trial`. Status states: idle, available, downloading, verifying, staged, installing (added to the plan's seven), trial, failed. `scripts/make-update-bundle.py` builds the signed tar + manifest. |
+| **No server yet (Nink, 2026-12-04)** | **Update host is PLANNED, NOT LIVE (Nink, 2026-12-04).** `updates.stickllm.com` has no DNS and no server. The updater handles that honestly: unreachable host, DNS failure, timeout, HTTP error or a non-manifest answer all end in state `idle` with `server_available: false` and the message "No update server is available yet." (not an error, no red state); one attempt per click (10 s timeout), a 60 s cooldown reuses the last answer so repeated clicks make no network calls; `stickllm-updater check` exits 0. Nothing in the boot, grow, free-space or Agent Zero load path references the updater (`stickllm-os-commit` only runs the local `commit`). The manifest address is one value: env `STICKLLM_UPDATE_URL`, else the one-line file `stickllm/update-url` on Data, else `update-config.json` (baked default, marked planned), so the host can change without a rebuild. Bad signature stays a separate message ("could not be trusted"). |
+| **D4 resolved (Nink, 2026-12-04)** | Host `https://updates.stickllm.com/v1/stable/manifest.json`; Nink holds the offline Ed25519 signing key (no agent generates or stores the private key). **Still open:** the production public key must be generated by Nink and swapped into `update-pubkey.json`, then a rebake. Until then the tree and the lab bake carry only the **lab key** `lab-2026-12`: such a stick accepts lab-signed manifests and rejects production-signed ones, so the lab build is **not publishable** as the public v0.8.16. Steps and the lab-key trust statement: plan section 9.2. No update host content exists yet; publish nothing there before the swap. |
+
+### ISS-182 — Finding: the `ui/` twin lacked the ISS-179 context toast; twins had diverged (UI1)
+
+| | |
+|---|---|
+| **ID** | ISS-182 (short id **UI1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | Repo hygiene (`ui/` vs `overlay/opt/stickllm/ui/`) |
+| **Status** | In tree → bake v0.8.16 |
+| **Finding** | At the start of the A/B UI work `ui/app.js` did not contain the ISS-179 "loaded at a smaller context" toast that the shipping overlay copy had; copying `ui/app.js` over the overlay would have silently dropped it. Fixed by restoring the block in `ui/` and keeping both files byte-identical (now also contain the About Updates block). Rule: edit both twins in the same change. |
+
+### ISS-181 — A/B partition image, shared Data, first-boot grow with ordering and free-space gates, os-commit (AB-LAYOUT)
+
+| | |
+|---|---|
+| **ID** | ISS-181 (short id **AB-LAYOUT**; also covers the grow-then-load ordering and free-space gate of ISS-178 / MIN1) |
+| **Date** | 2026-12-04 |
+| **Mode** | New A/B image `StickLLM-v0.8.16.img` (UEFI, GPT); hybrid ISO paths unchanged |
+| **Status** | In tree → bake v0.8.16 (offline-tested; image assembly dry-run passed; boot behaviour verified only as listed in NEXT-0.8.16) |
+| **Fix (in tree)** | Layout (`stickllm_layout.py`): 1 STICKLLM-BT ESP 512 MiB (first bake: STICKLLM-BOOT, truncated, ISS-185), 2 STICKLLM-OSA 10 GiB, 3 STICKLLM-OSB 10 GiB, 4 raw 256 MiB settings slot, 5 STICKLLM-DATA 12 GiB grown once at first boot to the end of the stick. GRUB (`boot/grub-ab.cfg`, `grubenv` slot/trial_slot/tries_left/failed_slot) with a tested state machine. `stickllm_firstboot.py` / `stickllm-firstboot.service`: restartable grow (preflight, fix GPT, grow partition, re-read, resize2fs, verify; 3 retries) then the free-space gate (11.4 GiB required) then state files; `stickllm-agent install` loads Agent Zero only when `require-ready` passes for this boot; on failure the screen says "Storage could not be expanded; Agent Zero not installed." or the 64 GB message. `stickllm-os-commit.service` commits the trial slot after a health check. Build: `STICKLLM_LAYOUT=ab` (OS-only squashfs, Spark and Agent Zero bundle live in Data) then `scripts/lib/build-ab-image.sh`. Never mkfs Data or the vault. |
+| **Deviation** | The deliverable is a raw `.img` (plus the OS-only `-ab-source.iso`), not a hybrid `StickLLM-v0.8.16.iso` (D6). |
+
+### ISS-180 — Spark X2.6 MTP (multi-token prediction) via a custom llama.cpp build: later test, OFF for now (MTP1)
+
+| | |
+|---|---|
+| **ID** | ISS-180 (short id **MTP1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | Engine / default model (llama.cpp binary, planner, About) |
+| **Status** | Open — **backlog, later test; OUT OF SCOPE for v0.8.16 (dropped from the release).** Decision (Nink, 2026-12-04): leave MTP **off**, keep stock llama.cpp. Nothing is built, downloaded or changed for it. |
+| **What it is** | Multi-token prediction (speculative-style decoding: the model proposes several tokens per step and verifies them), which can raise generation tokens/s. Per Nink, Spark X2.6 has a **custom llama.cpp build** for MTP. Stock llama.cpp runs Spark X2.6 without MTP (native `spark2_5` support from upstream `b10828`; the baked CUDA binary is `b12617`). |
+| **Source of the custom build** | **Unconfirmed.** The Hugging Face model card for `XHToken/Spark-X2.6-4B-GGUF` (read 2026-12-04) mentions only stock llama.cpp `b10828`+, Ollama, LM Studio and Unsloth, with no MTP or custom-build link; its Spark plugin lives at `github.com/XHToken/Spark-plugin` (for vLLM) and `XHToken/Spark-MLX-LLM`. Nink to supply the repo/URL, branch/commit and licence of the MTP build before any test. Nothing was fetched or built. |
+| **Risks** | (1) **Separate binary**: a second llama-server (CUDA, Vulkan, CPU variants) to build, bake, sign and size; the ISO and the llama update path (Settings > Experimental) would have two engines. (2) **Version pinning**: a custom fork lags upstream; every upstream fix (planner-relevant arch support, Vulkan fixes) needs a re-merge; pin by commit and record it. (3) **About tab llama.cpp version row** (ISS-176 / AB1): a second binary needs its own row/tag; today About reads `b12617` from `stickllm_experimental`, which would be wrong or ambiguous while MTP is active. (4) **Planner / KV assumptions**: MTP needs a draft/extra head and extra buffers, so VRAM and KV per token (calibrated 20.7 KB/token, planner 24.6 KB/token, ISS-179) and the context-fit decision change; the 8 GB card margin must be re-measured. (5) Engine selection: which binary Activate launches, fallbacks if the custom one fails, and the Experimental update flow not replacing it. (6) Verification: the Verified record (ISS-177) is for stock llama.cpp; an MTP build is a different engine and needs its own verification before it can be a default. |
+| **Proposed test plan** (lab stick only, after Nink supplies the source; no ISO) | (a) Build or fetch the custom binary side by side under a distinct name, never replacing `/opt/stickllm/bin/llama-server*`. (b) **Tokens/s vs stock**, same model file, same prompts and sampling, short and 14K-token prompts, on the **8 GB RX 580 (Vulkan)** and the **24 GB RTX 3090 (CUDA)**; record generation and prompt tok/s, time to first token, and acceptance rate if the build reports it. (c) **VRAM and KV**: idle and long-prompt VRAM at 64K and 128K, compare with the planner; note extra MTP buffers. (d) **Stability**: 30-minute soak and repeated load/unload and Activate cycles; no crashes, no OOM, no output differences beyond sampling. (e) **Agent Zero loop test** (PHONE OK x3 fresh chats, tool-use task): no new looping or malformed tool calls compared with stock. (f) Decision: adopt (second engine, planner profile, About row, verification record) or drop. |
+| **Runbook** | [docs/CHANGE-DEFAULT-MODEL.md](docs/CHANGE-DEFAULT-MODEL.md): "check whether the model needs a custom llama.cpp build and record the decision" (recorded for Spark X2.6: stock, MTP off). |
+
+### ISS-179 — Selected 44K context loads as 32K on an 8 GB Vulkan card, silently (CTX1)
+
+| | |
+|---|---|
+| **ID** | ISS-179 (short id **CTX1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | Kiosk Models > Load (llama.cpp, Vulkan/AMD), v0.8.15 |
+| **Severity** | MEDIUM (user setting not honoured, and the UI does not say so) |
+| **Status** | In tree + lab stick → bake v0.8.16 (runtime patch on stick 10.0.0.165 only; not in any ISO; no version bump) |
+| **Evidence** | Stick 10.0.0.165, RX 580 8 GB (Vulkan), model Spark X2.6 4B Q8_0 (4,375,021,824 B), KV q8_0. **Selected:** `STICKLLM_CTX_SIZE=45056` in `/run/stickllm/model.env` and `ctx_size 45056` in `last-model.json`. **Launched:** `llama-server-vulkan ... --ctx-size 32768 --n-gpu-layers 34 --cache-type-k q8_0`; `stickllm-llama-start` logged `capping ctx-size 45056 to model limit 32768`. **Loaded:** `/props` `default_generation_settings.n_ctx` 32768 and `n_ctx_slot = 32768` in the server log. |
+| **Cause** | Not a preset or UI-state bug; three disagreeing estimators. (1) The Models slider max comes from `estimate_context_budget`, which assumes `0.85 x (VRAM - 1.05 x weights)` and no buffer: for this model it offers up to **45056 (44K)** (computed on the stick with the shipped code: 45056 when the size is taken as 4.07 GiB, 40960 as 4.38 GB; which one the UI shows depends on the model row's size). (2) `activate_model` pre-checks with `plan_gpu_fit(gpus=fit_gpus)` where `fit_gpus` comes from `nvidia_gpu_rows()`, which is **empty on Vulkan/AMD**; the plan degenerates to `fit cpu, ctx unchanged` (reproduced on the stick: ctx 45056 -> 45056 "CPU"), so Activate writes 45056 unchecked. (3) At service start `build_offload_plan` uses the real Vulkan row (free 7865 MiB, 327 MiB already used) and `plan_gpu_fit` needs weights + KV + a fixed 1.5 GiB buffer: 44K needs about 8876 MiB, room gives a full-fit ctx of about 30K, below the 32K floor, so it falls back to partial offload (`-ngl 34` of 37) at the **32K floor**, sets `STICKLLM_PLAN_CTX_MAX=32768` (`ctx_max = ctx` when shrunk), and `stickllm-llama-start` caps the ctx and calls it a "model limit" (the model's trained context is 1,048,576). The cap is a VRAM-fit decision, not a model limit. Balanced (64K in the presets) is irrelevant here: the user typed 44K, and the same cap would apply to any value above about 32K on this card. |
+| **Intended?** | The VRAM-aware cap is intended (comment in `plan_gpu_fit`: partial offload at the floor rather than refuse). The silence is not: Activate returns and stores the requested 45056, the log says "model limit", and nothing in the UI shows the effective 32K. The slider offering 44K when the launcher will always cap it is a bug. |
+| **Measured (lab stick, Spark X2.6 4B Q8_0, q8_0 KV, `-ngl 37` full offload, RX 580 8 GB, ~321 MiB desktop baseline)** | All loads succeeded in about 6 s, no OOM or fallback. Idle VRAM / after a 14,410-token prompt: **64K** 5953 / 6048 MiB, **96K** 6601 / 6692 MiB, **128K** 7244 / 7337 MiB. Speed: short prompt 33.2 (64K), 33.2 (96K), 32.4 (128K) tok/s generation, ~51 tok/s prompt; 14.4K-token prompt: pp ~263 tok/s, tg 25.2-25.3 tok/s at every size (context size does not change speed). KV cost from the VRAM step: 648 MiB per +32768 tokens = **about 20.7 KB/token** at q8_0 (weights 4172 MiB, compute buffers ~155 MiB, constant). The launcher planner assumed 73,728 B/token (3.6x too high) because `spark2_5` has no `full_attention_interval` key but is sliding-window (512): only ~1 layer in 3.6 keeps full KV. **Real max full-fit on this card is above 128K** (128K leaves ~855 MiB of 8192 free after a long prompt; extrapolated limit about 160-170K; 160K+ not tested). The planner now caps at 105472 (103K) with its conservative 1.5 GiB buffer; 128K physically fits but is above the planned cap. |
+| **Fix (in tree)** | (1) `planning_gpu_rows()`: NVIDIA rows, else the Vulkan card(s), free VRAM taken as total; used by `activate_model` (pre-check) and `build_offload_plan` (launcher), so both see the Vulkan card. (2) `SWA_FULL_LAYER_DIVISOR = {spark2_5: 3}` in `gguf_arch_dims`: sliding-window arch counts 12 KV layers (24,576 B/token at q8_0, 19% above the measured 20.7 KB; applies only to archs measured, never guessed). (3) Slider max (`ctx_max` in the model list) is clamped by the same planner, so the UI never offers what the launcher would cut. (4) Activate returns `ctx_requested` (what the user asked), `ctx_applied` and `ctx_note` when reduced; `model.env` / `last-model.json` hold the effective context; kiosk `app.js` toasts the note and moves the slider. (5) `stickllm-llama-start` log now says "GPU memory fit or model limit". Still caps when it does not fit (planner: 256K requested on the 8 GB card -> 105472). Offline tests: `tests/test_ctx_honour_iss179.py` (Vulkan rows at 7865 and 8192 MiB, 64K plans full offload at 65536, 1M request still capped, slider max reloads unchanged). |
+| **Lab hotfix (stick 10.0.0.165 only)** | Applied 2026-12-04 as an in-place patch on the stick's RAM overlay (root is `overlay` on `/run/live/overlay/rw`, so it is lost on reboot/reflash): `/usr/local/bin/stickllm-control`, `/usr/local/bin/stickllm-llama-start`, `/opt/stickllm/ui/app.js` (the same diff as in tree: [docs/hotfix-iss179-ctx.diff](docs/hotfix-iss179-ctx.diff), applied with `cd / && patch -p2`; patched `stickllm-control` md5 509a8d95…, equal to the tree file). Originals backed up in `/root/iss179-backup/` on the stick. `stickllm-control.service` restarted; the earlier manual 64K wrapper and drop-in were removed. **Verified through the real Activate path** (`model_activate` action on the control port, as the UI calls it, `ctx_size` 65536): response `ctx_requested` 65536, `ctx_applied` 65536, plan `fit full`, `-ngl 37`; `model.env` `STICKLLM_CTX_SIZE=65536`, `last-model.json` ctx_size 65536; process args `--ctx-size 65536 --n-gpu-layers 37 --device Vulkan0`; `/props` **n_ctx 65536**; VRAM 5973 MiB. Cap check: a 262144 request returned `ctx_applied` 105472 with note "Context reduced from 256K to 103K to fit this GPU's memory" and loaded n_ctx 105472 (6762 MiB). Stick left on 64K. **Revert:** `cd /root/iss179-backup && cp -p usr/local/bin/stickllm-control usr/local/bin/stickllm-llama-start /usr/local/bin/ && cp -p opt/stickllm/ui/app.js /opt/stickllm/ui/app.js && systemctl restart stickllm-control.service` (or reboot: the RAM overlay reverts to the v0.8.15 ISO). The earlier manual override (wrapper + `zz-lab-ctx64k.conf` drop-in under `/run`) is already removed. |
+| **Not in** | No existing fix found in ISSUES, CHANGELOG, or other branches (`model-load-llama-controls`, `v089-mustbake-170c`, `main`). Not in any ISO; v0.8.15 ships the bug. Only the lab stick is patched (RAM only). Planner buffer (1.5 GiB) and the 160K+ range are not re-measured; no product choice needed (honour whenever it fits, cap otherwise). |
+
+### ISS-178 — v0.8.16 sizing: the "~11 GB Agent Zero Docker store" figure was wrong as a USB figure; plan uses verified numbers only (SZ1)
+
+| | |
+|---|---|
+| **ID** | ISS-178 (short id **SZ1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | Documentation / plan correctness (`plans/v0.8.16-ab-layout-and-updates.md` sections 1, 2, 10) |
+| **Status** | Open — docs corrected 2026-12-04 (fit analysis rewritten per Nink: 12 GiB is flash-time only, not a problem); the unmeasured items below remain. Implementation of the ordered grow-then-load first boot is part of the v0.8.16 layout work (Agreed → plan; design only). No ISO change. |
+| **What was wrong** | The plan and reports quoted "Agent Zero Docker store about 11 GB". That came from `du -sb /opt/stickllm/docker` on the running stick (11,527,998,367 B): the **uncompressed** size of the Docker seed inside the read-only OS squashfs, which is stored compressed on the ISO partition. It is not space used on any USB partition. Nink's kiosk reading (62 GB total, 9.3 GiB used, 44.8 GiB free) is correct. |
+| **Verified numbers** (stick 10.0.0.165, read-only, 2026-12-04) | USB 61,865,984,000 B. `sdb1` iso9660 9,466,877,952 B, 100% used (squashfs 9,392,021,504 B). `sdb3` DATA ext4: 0.48 GiB used (512,008,192 B), 44.56 GiB free. `sdb4` LUKS settings 256 MiB, 44 KiB used. Docker (`docker system df`): image 8.601 GB, container writable layer 443 MB, volumes 0, build cache 0, nothing reclaimable. Models: Qwen2.5-7B Q4_K_M 4,683,073,632 B (parts 3,993,201,664 + 689,872,384). The image layers live in the squashfs (bind-mounted into the DATA Docker root); DATA holds only the container layer (489 MB allocated) and Docker metadata (14 MB). `du` over the DATA Docker root reads 23.4 GB only because it walks those bind mounts repeatedly. |
+| **Fit result** | 12 GiB is the **flash-time** Data size only (keeps the flashed image small). As flashed, Data holds the shipped model (4.36 GiB) plus the compressed Agent Zero seed (2.98 GiB, 3.20 GB) plus filesystem overhead: about 7.6 GiB, which fits 12 GiB. First boot grows Data to the full stick **before** Docker loads Agent Zero; the loaded image (8.601 GB, 8.01 GiB) is a post-grow free-space check: a 64 GB stick leaves about 18 GiB free (30.9 GiB after an 8 GiB Vault, minus 12.37 GiB). Not a sizing problem. Details in the plan, section 2. |
+| **Acceptance (boot test)** | First boot grows Data, verify the filesystem actually grew (`lsblk -b`, `resize2fs`, `df -B1`), **then** load Agent Zero. `docker load` must not start before the grow is verified (enforced ordering gate, not best effort). If the grow fails: bounded retry, then a hard failure with a clear kiosk message and Agent Zero left unloaded. Interrupted grow resumes without formatting. |
+| **Minimum stick size (MIN1)** | **Supported minimum is 64 GB; 32 GB sticks are unsupported by design.** After the Data grow is verified and before `docker load`, check Data free space (`df -B1 --output=avail`) against `required_free = ceil_0.1GiB(A0_loaded x 1.10 + 0.5 GiB + 2 GiB + model_copy)` = 11.4 GiB today (A0_loaded 8.01 GiB from the manifest; 10% margin and 2 GiB headroom are proposed, unmeasured; model copy is 0 because the model ships in Data). Insufficient: do not load, no format, no modification, nothing half-loaded; show an on-screen message (stick too small, 32 GB unsupported, 64 GB minimum, GiB missing). Acceptance test: offline gate table, VM with a 36 GiB disk (fail) and 64 GiB (pass), real 32 GB stick only with Nink's explicit go; no writes to Drives D or F without his say-so. Decision (Nink, 2026-12-04): no separate device-size floor; a 32 GB stick cannot be imaged and the gate covers anything that gets through. Plan section 2 and section 10(f). |
+| **The one real risk left** | **Ordering and the grow step failing on some sticks**, plus the first-start `docker load` time (unmeasured). Not capacity. |
+| **Unmeasured (must close before sizes are final)** | (1) Agent Zero compressed size inside the squashfs (at most 4.7 GB; registry gzip layers 3.20 GB; the ISO has no separate bundle parts). (2) OS-only compressed size (slot sizing). (3) The 2.9 GB gap between the seed in the squashfs (11.5 GB) and Docker's 8.6 GB image size, concentrated in layer dir `overlay2/1906668c…` (6.89 GB). (4) First-start `docker load` time from the bundle (counts against the two-minute target). (5) EFI partition usage. (6) Whether the grow succeeds on every stick model (not yet tested on Drives D and F). (7) The pre-load gate's 10% margin, 2 GiB headroom and Docker load staging overhead (proposed, not measured). |
+| **Plan** | [plans/v0.8.16-ab-layout-and-updates.md](plans/v0.8.16-ab-layout-and-updates.md) sections 1.1, 1.2, 2. |
+
+### ISS-177 — Better default model for 8 GB-class hardware (Qwen2.5-7B loops in Agent Zero) (DM1)
+
+| | |
+|---|---|
+| **ID** | ISS-177 (short id **DM1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | Default model choice (ISO baked file under `/opt/stickllm/models/appagent`, manifest `config/models/catalog.toml`), first-run setup, Agent Zero (A0) prompts and loop limits |
+| **Status** | In tree → bake v0.8.16 (**decision changed 2026-12-04**: Nink's testing passed, so **Spark X2.6 4B Q8_0 is the default in v0.8.16**, replacing Qwen2.5-7B; the earlier "no model change" (D9) is superseded). Code and docs committed in the 0.8.16 tree; **not baked, no ISO, nothing flashed**, lab stick unchanged. Agent Zero loop guards / prompt limits: still not decided (D9b). |
+| **Implemented in tree** | Manifest-driven default (`base_model_id = "spark-x26-4b-q8"` in `config/models/catalog.toml`; row has `quality_rank` 47, Apache-2.0, 4,375,021,824 B, SHA-256 `145c2aa6...8b81`). Build chain bakes the single file (`build.sh`, `docker-build-live.sh` refuses to also bake Qwen2.5-7B), hook, `default-model.env`, `profile.toml`, appagent unit, `bootstatus`, `model-probe` fallback, `verified.json`. `stickllm-control`: `BAKED_BASE`, `is_default` flag, `verified` record parsed from the manifest. **First-run setup now asks "Load the default model?"** (name, size, **Verified** with date, hardware, tester and checks from the manifest, a note that it can be changed in Settings or Models; **Skip** or **Load it**, then loads it). **Verified label** in setup, Models catalog (row and detail), Settings > Model load settings > Default model, About > Default model, all driven by the `verified*` fields (not hard coded). **Verification gate:** the ISO build fails unless the default's manifest row is `verified = true` with date, tester, hardware, checks and evidence. Runbook [docs/CHANGE-DEFAULT-MODEL.md](docs/CHANGE-DEFAULT-MODEL.md); evidence [docs/evidence/default-model-spark-x26.md](docs/evidence/default-model-spark-x26.md). Tests: `tests/test_default_model_verified.py` (new), `test_model_4b_catalog.py`, `test_appagent.py`, `test_v067/068_version.py` updated. |
+| **Decisions (Nink 2026-12-04)** | **Closed:** (1) **24 GB and larger tiers:** keep offering the baked Spark on every card, including 24 GB+; the larger tier model stays an optional download (docs-level, no code change). (2-ctx) **Default and setup context raised from 32K to 64K** (`LLAMA_CTX_DEFAULT` 65536 in `stickllm-control`, `DEFAULT_CTX` and the Balanced preset in the UI, slider default 65536). The ISS-179 planner still caps: tested offline with Spark Q8_0 + q8_0 KV, a 64K request is **honoured on 8, 12 and 24 GB** (full offload) and **capped to the 32K floor on 4 GB (12 of 37 layers on GPU) and 6 GB (30 of 37)**, never refused; no-GPU plans run on CPU. (3) **Apache-2.0 compliance** done: verbatim upstream licence text (`licenses/Spark-X2.6-4B-GGUF-LICENSE.txt`, SHA-256 `525c465a...4c36`, "Copyright 2026 XHToken") plus a source/attribution note (`licenses/Spark-X2.6-4B-GGUF-SOURCE.txt`: repo link, copyright, licence, **changes: none**, same GGUF SHA-256) are baked next to the model (`/opt/stickllm/models/appagent/`) and into the UI (`/opt/stickllm/ui/licenses/`); `THIRD_PARTY_NOTICES.md` (shipped in the ISO, served at `/THIRD_PARTY_NOTICES.md`) has a new Spark section; README names the model and licence; About has a Third-party licences link. The upstream repo has no NOTICE file. The ISO build checks the licence hash. (4) **CPU fallback:** no test needed (see known limitation). CPU-only default context stays at the 32K floor, not 64K (`LLAMA_CTX_DEFAULT_CPU`, `defaultCtx()`); an explicit user choice is still honoured. **Still open:** (a) `quality_rank` 47 (one above Qwen2.5-7B Q4 so it wins the 8 GB tier), confirm; (b) the HF sidecar lists 4,375,497,932 B vs the 4,375,021,824 B file we hold (SHA-256 matches the full file; 476,108 B unexplained); (c) Q4_K_M sibling (3.5 GB) never tested, not offered; (d) raw transcripts of Nink's PHONE OK / 24 GB tests are not archived; (e) MTP custom llama.cpp is ISS-180 (backlog); (f) browsers that already saved a Models tune (`stickllm_tune`) keep their saved context, so only fresh profiles start at 64K. |
+| **Known limitation (CPU fallback)** | With no usable GPU, Spark X2.6 4B Q8_0 **runs, but very slowly**. The CPU `llama-server` (`build 1`, `f477f79`) was **not tested** with `spark2_5` (Nink: no test needed). Mitigation: the CPU-only default context is the 32K floor (not 64K) so prompt processing stays as short as the product allows. A lower CPU default is not applied because 32K is the Agent Zero floor (`LLAMA_CTX_FLOOR`); **flagged for Nink:** if CPU-only use matters, consider a lighter model for CPU (for example the Q4_K_M sibling, untested) or a CPU-only 16K exception to the floor. |
+| **Symptom** | 2026-12-04, Work chat in Agent Zero with the shipped default Qwen2.5-7B Instruct: the model looped on browser tool calls (14+ calls), filled about 93% of the context window, and never produced a `response` item, so the phone showed nothing. The same Work test on Qwen3.8-27B Q4_K_M with 64K context answered normally ("PHONE OK" in about 4 s on A0). |
+| **Candidate** | "sparkx 2.6" = **Spark X2.6 4B Q8_0** (`XHToken/Spark-X2.6-4B-GGUF`, 4,375,021,824 B). Tested by Nink on the RTX 3090 (pass) and on the 8 GB RX 580 (pass, 2026-12-04); lab measurements in ISS-179 (64K to 128K fit in 8 GB, 25 to 33 tok/s). Now the default; see the runbook and evidence file. |
+| **Acceptance criteria** | (1) On a stick with an **8 GB GPU**, the chosen model answers the Work test **"Reply with PHONE OK"** from the phone with a `response` item and **no tool loop** (no browser/tool call at all for this prompt, or at most one, and the turn ends with a response). (2) Same test passes 3 times in a row, fresh chat each time. (3) Prompt eval and generation speed on the 8 GB card are recorded (tokens/s, time to first token) and are acceptable to Nink. (4) Context size that fits in 8 GB VRAM is recorded; A0 context stays within it. (5) Fits the Data/ISO budget in the v0.8.16 plan. (6) Qwen2.5-7B stays available as a fallback until the new default is proven (kept as an optional catalog download in v0.8.16, not baked). **Status of the criteria:** (1) passed per Nink on the 8 GB card (raw transcripts not archived); (2) to be repeated on the flashed ISO; (3) speed recorded in ISS-179; (4) 64K+ fits (ISS-179); (5) smaller than before. |
+| **Also consider** | Agent Zero loop guards and prompt limits independent of the model: a cap on consecutive tool calls per turn (for example 6), a context-fill guard (stop tool use and force a final response at about 70 to 75% of context), duplicate-tool-call detection, and a shorter A0 system prompt for small models. Design only; separate test with Qwen2.5-7B to confirm the guard turns the 93% loop into a response. |
+| **Plan** | [plans/v0.8.16-ab-layout-and-updates.md](plans/v0.8.16-ab-layout-and-updates.md) (item DM1). |
+
+### ISS-176 — About's llama.cpp row shows "—" instead of the llama.cpp version (AB1)
+
+| | |
+|---|---|
+| **ID** | ISS-176 (short id **AB1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-control` `system_info`, kiosk Settings > About |
+| **Status** | In tree → bake v0.8.16 (offline-tested; also in the lab stick runtime only if applied there). Found on the flashed v0.8.15 ISO. |
+| **Symptom** | Settings > Experimental shows llama.cpp `b12617`; Settings > About "llama.cpp build" shows "—". |
+| **Cause** | `system_info` runs `llama-server-cpu --version` (the CPU fallback, tried first and only) with no `LD_LIBRARY_PATH`, and parses only `version: <n> (<hash>)`. The CPU binary cannot load `libllama-server-impl.so` without a library path, and even with one prints `version: 0.9.0-dev (build 1, commit f477f79)`, which does not match. See ISS-175 for the stick evidence. |
+| **Fix** | Read the version from the same source as Experimental (`stickllm_experimental.llama_cpp_current_tag()` and its baked commit, honouring the update marker), not from the CPU binary. Offline test: no marker gives the baked `b12617`; a marker gives its tag. |
+
+### ISS-175 — Full production customer flow passed on the flashed v0.8.15 ISO (production backend) (PF1)
+
+| | |
+|---|---|
+| **ID** | ISS-175 (short id **PF1**) |
+| **Date** | 2026-12-04, about 12:24 EST |
+| **Status** | Verification record only (no code, not a bake item). Result is on the **flashed v0.8.15 ISO**. Kiosk Settings > About reads `GET /stickllm.json` (the file `/opt/stickllm/ui/stickllm.json`, baked into the ISO) and shows **"StickLLM v0.8.15 (f4f7b0e)"** in the Version row (the HTML default is `StickLLM v0.8.15`; the page script appends the commit). `/api/health` also reports `version` `0.8.15`. The running stick `10.0.0.165` reports (`/opt/stickllm/ui/stickllm.json`) `version` `0.8.15`, `commit` `f4f7b0e`, `build_time` `2026-12-04T07:44:59Z`, `profile` `amd-rtx3090`, `mode` ephemeral; `f4f7b0e` is the "Bump version to 0.8.15" commit and every commit after it on the integration branch is docs only. Build `out/v0.8.15/StickLLM-v0.8.15.iso` (9,466,910,720 bytes) has SHA-256 `2b3553503497e42bcd732cac2b0950fbcc202574f30a8e40de75c82529ab326b` (matches the `.sha256` file and the flash+readback record, 03:28 ET). On this branch it has no `v0.8.15` tag and no `checksums/v0.8.15.sha256`, so it is not yet a published ship. An earlier version of this entry wrongly called it a v0.8.13 ISO plus hotfixes; that was wrong. Other About rows come from `stickllm-control system_info`: Default engine "llama.cpp (default)" (active engine file reads `llama.cpp`). **llama.cpp version, two different sources (checked on the stick, read-only; Nink reports Settings > Experimental shows `b12617`):** Experimental reads `llama_cpp` from `stickllm_experimental.py`: the update marker `/var/lib/stickllm/experimental/llama-cpp-version.json` if present, else the constants baked in the ISO (`LLAMA_CPP_BAKED_TAG` `b12617`, commit `44c20b1c0`, date 2026-11-21). The marker does not exist on this stick (never updated), so it shows the baked `b12617`, and that matches the running CUDA `llama-server` (`--version`: build 12617, commit 44c20b1c0). The About "llama.cpp build" row is different: `system_info` runs `llama-server-cpu --version` (the CPU fallback, tried first and only) with no `LD_LIBRARY_PATH`, and matches only `version: <n> (<hash>)`. Here the CPU binary fails to load `libllama-server-impl.so` without a lib path, and even with one it prints `version: 0.9.0-dev (build 1, commit f477f79)`, so the regex cannot match and About's row falls back to "—" instead of `b12617`. This is derived from the code and the commands above; I did not see the kiosk About screen. Not agreed as a fix yet (candidate: have About use the same source as Experimental). |
+| **Passed (Nink, on the phone)** | Kiosk email OTP, trial, QR, pairing, then Work chat and Direct chat, each with voice and text, over production (`link.stickllm.com`, production StickApp, Worker version `ea3b34c5`). |
+| **Log corroboration** | Peer: joined 12:21:15 to 12:21:22 (datachannel open, noise ok, `pair_psk+confirm ok`, `published connected`, `sess.open ok`, `resume.put durable ok`). Through 12:24:52 the peer served 89 phone requests via the mux (85 A0 `poll`, 1 `chat_create`, 1 `message_async`, `csrf_token`, `/api/chat/status`), all 200, no non-2xx, no peer leave or error after the 12:21:22 reconnect blip. Local model served 13 tasks in the same window. `trial.json` has `caps` (`bytes_day`, `bytes_total`), `ent_until` 2027-01-03 (30 days) and `trial_days` 30. The logs do not independently show Direct chat or voice requests (only the one A0 chat appears in the mux log), so those two rest on Nink's report. |
+| **Follow-ups** | ISS-174 (stale `/run` resume token) hit once during this switch, worked around by hand. |
+
+### ISS-174 — Stale resume token makes the kiosk show "phone reconnecting" (no QR) after an identity change (SR1)
+
+| | |
+|---|---|
+| **ID** | ISS-174 (short id **SR1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-methodc-peer`, `stickllm-sticklink-ensure-identity`, `/run/stickllm/sticklink-*` |
+| **Severity** | Medium (wrong screen, no QR; self-heals only by clearing the state) |
+| **Status** | In tree → bake v0.8.16 (`reconcile_volatile_state` in `methodc_peer.py`, offline-tested; not in any ISO). Workaround on the lab stick: stop the peer, move the four `/run/stickllm` files below aside, start the peer. |
+| **Symptom** | After a fresh enrollment (new trial or a lab to production switch) with **no phone ever paired to the new identity**, the kiosk showed "phone reconnecting" and no QR. |
+| **Cause** | The peer treats an existing `/run/stickllm/sticklink-resume.token` as "a paired phone" without checking that it belongs to the current device identity. It logged "mint needed: resume offer for paired phone", registered the old session's token as a resume offer on the new service, and published `reconnecting reason=resume-offer` (which has no QR). Stale volatile state that survived the switch: `sticklink-resume.token`, `sticklink-methodc-bearer`, `sticklink-join.json`, `sticklink-join-remint.json`. |
+| **Fix** | When the device identity changes or is newly enrolled, delete (or key to the device id and ignore on mismatch) the resume token, bearer and join/remint state in `/run/stickllm` before the peer mints. Add an offline test: old resume token + new identity must yield a fresh QR, not `resume-offer`. |
+| **Runbook** | [docs/SWITCH-STICK-TO-PRODUCTION.md](docs/SWITCH-STICK-TO-PRODUCTION.md) now includes the four `/run` files. |
+
+### ISS-173 — Lab stick 10.0.0.165 switched to production StickLink (ops change, SW1)
+
+| | |
+|---|---|
+| **ID** | ISS-173 (short id **SW1**) |
+| **Date** | 2026-12-04 |
+| **Status** | Done on the lab stick only (ops, no code, not a bake item). Rollback: restore the backups below. |
+| **What** | Lab endpoint `https://sticklink-signalling-lab.stickllm.workers.dev` and the lab identity/trial/pairing state moved aside; the peer now uses production `https://link.stickllm.com` (`wss://link.stickllm.com/v1/ws`). Kiosk email trial and QR check follow. |
+| **Gotcha found** | The peer and `stickllm-sticklink-ensure-identity` **restore** identity, pairing, resume token and session key from the USB data partition (`/mnt/stickllm-data/sticklink-identity/`, `/mnt/stickllm-data/sticklink/`). Moving only `/var/lib/sticklink/*` is not enough; the mirrors must be moved aside too (done) or the stick comes back as the lab identity. |
+| **Runbook** | [docs/SWITCH-STICK-TO-PRODUCTION.md](docs/SWITCH-STICK-TO-PRODUCTION.md). Follow-up ISS-174 (stale `/run` resume token). |
+| **Backups** | PC: `out/backups/lab-identity-20261204T171152Z/{lab-identity,lab-data-partition}.tar` (SHA-256 `31df9b41…`, `816ffe97…`, git-ignored). Stick: `/var/lib/sticklink-backups/lab-20261204T171152Z{,.tar}` and `lab-data-partition-20261204T171152Z.tar` (root only), with the original files under `moved-aside/` and `moved-aside-2/`. |
+
+### ISS-172 — A0 API keys / tokens must never land on the unencrypted USB data partition (A0K1)
+
+| | |
+|---|---|
+| **ID** | ISS-172 (short id **A0K1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-agent`, `stickllm_agent.py`, `stickllm-journal-persist` |
+| **Severity** | Medium hardening (audit found no leak; closes the remaining routes) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: **In tree -> bake v0.8.15.** Not on any stick, not in any ISO. |
+| **Findings (lab stick `10.0.0.165`, read-only, no key value read)** | Agent Zero stores Settings > Models > API keys as `API_KEY_<PROVIDER>` in `/a0/usr/.env`, the Secrets page in `/a0/usr/secrets.env`, other settings in `/a0/usr/settings.json`. `.env` and `settings.json` are bind mounts from the LUKS settings partition (`/mnt/stickllm-settings/agent-zero/`, mode 0600); with the vault locked they come from `/run/stickllm/a0-ephemeral` (tmpfs). `secrets.env` is under the `usr` state mount (vault, or tmpfs when locked). StickLLM Settings > API KEYS live in the central keystore on the settings partition `secrets/` (or the vault `settings/`); `stickllm_agent.sync_hosted_keys_env` copies hosted-LLM keys into A0's `.env` only in Public mode and removes them in Vault/Ephemeral (ISS-127). `docker diff` of the running container shows no `.env`/`settings.json`/`secrets.env` in the writable layer; a pattern scan (names only) of USB DATA found no key material. Remaining routes: (1) the `--log-driver local` container log under the docker data-root on plain DATA would hold anything A0 prints; (2) a stray `.env`/`secrets.env` in a container layer from a differently-mounted older run; (3) the persisted journal snapshot on DATA only redacted Wi-Fi secrets. |
+| **Fix** | (1) A0 container runs with `--log-driver none` (A0's own logs stay in `usr/logs` on the vault or tmpfs; nothing used `docker logs`). (2) `stickllm-agent scrub-secrets` (`scrub_unencrypted_agent_secrets`) zero-fills and deletes `.env`/`secrets.env`/`settings.json` under `a0/usr` and `a0/tmp` of every overlay2 layer plus legacy plain copies, before every container start. (3) `stickllm-journal-persist` also redacts `*api_key*`/`*token*`/`*secret*` assignments, `Authorization`/`Bearer` values, `sk-`/`hf_`/`ghp_`-style tokens. Keys are not moved to env-only injection: A0's own UI writes `.env`, so the file stays on the encrypted settings partition (or tmpfs); no key goes in `docker -e` and none in the image. |
+| **Tests** | `tests/test_v0815_a0_keys_and_boot.py`. |
+
+### ISS-171 — `stickllm-usb-claim` could reformat an existing DATA partition at boot (DA1)
+
+| | |
+|---|---|
+| **ID** | ISS-171 (short id **DA1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-usb-claim` (run every boot by `stickllm-usb.service` with `--auto --yes`) |
+| **Severity** | Medium (data loss path, only reached when DATA will not mount even after `e2fsck -fy`) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: **In tree -> bake v0.8.15.** |
+| **Fix** | `mount_existing_data` never runs `mkfs`; an unmountable existing `STICKLLM-DATA` is a `soft_exit` with a plain message. The only `mkfs.ext4` left creates a brand-new partition. |
+| **Tests** | `tests/test_v0815_a0_keys_and_boot.py`. |
+
+### ISS-170 — Agent Zero starts after the vault unlock, not at boot (A0W1 interim)
+
+| | |
+|---|---|
+| **ID** | ISS-170 (short id **A0S1**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-agent.service`, live-build hook, smoke check |
+| **Severity** | Medium hardening (interim for ISS-167) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: **In tree -> bake v0.8.15.** Nink approved 2026-12-04. |
+| **Fix** | `stickllm-agent.service` is no longer enabled (hook disables it, unit has no install section). Unlock still starts it (`stickllm-vault start_agent_addon` -> `stickllm-agent start`); the Agent window Retry and the Ephemeral choice still start it on demand. No A0 container is created at boot on the unencrypted data partition before an unlock. Residual: a vault lock followed by the Ephemeral restart still runs A0 on the plain layer (ISS-167 stays open for the read-only/relocated-layer fix). |
+| **Tests** | `tests/test_v0815_a0_keys_and_boot.py`, `tests/test_agent_zero.py`, smoke check `smoke-iso-verify.sh`. |
+### ISS-169 — A failed Wi-Fi connect (wrong password) overwrote the working profile and the vault copy (WF5)
+
+| | |
+|---|---|
+| **ID** | ISS-169 (short id **WF5**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-wifi-apply`, `stickllm-vault` (`sync_vault_wifi`), `stickllm-bootstatus`, kiosk Settings → Network |
+| **Severity** | **High** (one wrong password takes a stick offline and destroys the only saved network) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: **Fixed in source (`5ad6900`) → bake. Not on any stick, not in any ISO.** Lab stick `10.0.0.165` was recovered by Nink re-entering the password; the fix is NOT hotfixed there. |
+| **Summary** | Before: `stickllm-wifi-apply` wrote the new profile into NetworkManager, the vault copy, the RAM pending copy and `wifi.json` first, then tried to connect, and always printed `OK` (exit 0). A wrong password left the bad credential in all of them, replaced the previous network (one fixed profile name/UUID) and dropped the working link. Also an invalid WPA passphrase (shorter than 8 characters) was written anyway; NetworkManager then logs "secrets are required / no secrets: No agents were available" and never tries. |
+| **Evidence (lab stick `10.0.0.165`, 2026-12-04, read-only, no PSK read)** | NetworkManager journal: 01:50:35 activation of `stickllm-wifi` started, 01:50:36 "has security, but secrets are required", "no secrets: No agents were available", `need-auth -> failed (no-secrets)`: at that moment the only saved profile (fixed name/UUID `stickllm-wifi`) had already been replaced by one with no usable secret, so the previous good profile was gone before success was known. 01:53:13 re-entry (new `wifi-apply` runs, one `connection-update` rejected "key-mgmt: property is missing", then profile with secrets), 01:53:18 `Activation: successful`. Now: live `stickllm-wifi.nmconnection` and vault `settings/network/stickllm-wifi.nmconnection` both mtime 01:53:13, same SHA-256 prefix `0a5b39201c91`, ssid `nink`; `wifi.json` and `wifi-vault.state` stamped 01:53:13; no `wifi-pending` dir (vault open); `/mnt/stickllm-data/network` empty (no plaintext on USB). No copy of the pre-attempt profile survives (vault copy was overwritten), so a failed attempt DID replace the good profile; the vault holds a good one only because Nink re-entered it. |
+| **Fix (design)** | Transactional connect. `stickllm-wifi-apply` snapshots the previous profile and the active Wi-Fi connection, installs only the new live NM profile, and waits for `nmcli -w` activation. Only on success does it write the vault copy (or the RAM pending copy before a vault exists) and `wifi.json`. On failure it restores the previous profile for that SSID (or removes the new one), re-activates the Wi-Fi that was up before, leaves the vault, pending copy and `wifi.json` untouched, prints `FAIL ...` and exits 1. A WPA passphrase must be 8-63 characters or 64 hex digits; anything else exits 2 before anything is touched. |
+| **Tests** | `tests/test_vault_wifi_restore.py`: failed connect for a new SSID and for the same SSID keeps the old profile, vault copy and `wifi.json` and re-activates the old network; failed first connect leaves no profile anywhere; invalid passphrases change nothing; no password in logs. 38 passed with `test_v061_network.py` and `test_live_user_lockdown.py`. |
+
+### ISS-168 — Wi-Fi: keep every saved network in the vault (multi-network, no forget button) (WF4)
+
+| | |
+|---|---|
+| **ID** | ISS-168 (short id **WF4**) |
+| **Date** | 2026-12-04 |
+| **Mode** | `stickllm-wifi-apply`, `stickllm-vault` (`sync_vault_wifi`), `stickllm-bootstatus` |
+| **Severity** | Medium (usability: connecting to another network used to replace the only saved one) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: **Design changed by Nink 2026-12-04: no forget/disable button ("won't do": he can disable from the terminal).** Replaced by multi-network: **fixed in source (`5ad6900`) → bake. Not on any stick, not in any ISO.** |
+| **Summary** | First proposal was a forget/disable action; Nink first chose replace-on-new-SSID, then refined it: keep ALL saved Wi-Fi networks in the vault (one profile per SSID, the vault is encrypted). A new SSID adds a profile, the same SSID updates its own profile, a failed connect never overwrites or removes a working profile (ISS-169). Live profiles stay RAM-only, no plaintext outside the vault, Wi-Fi stays up when locked. |
+| **Layout** | Same `settings/network/` directory, now one file per SSID: `stickllm-wifi-<first 12 hex of sha256(ssid)>.nmconnection` (connection id = file name, UUID derived from the SSID hash). The old single `stickllm-wifi.nmconnection` stays valid as one more profile and is reused in place when the same SSID is entered again. Live NM dir and the RAM pending dir use the same names. `sync_vault_wifi` backs up every live profile into the vault (newer wins), restores every vault profile that is not already live, never overwrites a live profile, and tries the most recently saved first (NetworkManager autoconnect covers the rest). `stickllm-bootstatus` tries every `stickllm-wifi*` profile before unlock. |
+| **Not done (by decision)** | No forget/disable button; the user can remove a profile from the terminal. Profiles accumulate; priority is NetworkManager's (all `autoconnect-priority=50`, last used wins). |
+| **Tests** | `tests/test_vault_wifi_restore.py`: two SSIDs keep one profile each, same SSID updates in place without touching the other; sync restores every saved network and never overwrites a live profile; bootstatus tries every profile; existing single-profile tests still pass. |
+### ISS-167 — A0 container writable layer sits unencrypted on the USB data partition (Medium hardening, A0W1)
+
+| | |
+|---|---|
+| **ID** | ISS-167 (short id **A0W1**, security hardening) |
+| **Date** | 2026-12-04 |
+| **Mode** | Agent Zero container (`stickllm-agent`, `stickllm-dockerd`), all modes where A0 runs |
+| **Severity** | **Medium.** No user data was found in it on the lab stick, but the design lets anything A0 writes outside its binds land on the unencrypted USB. |
+| **Status** | **Open — Agreed → implement; not implemented.** Bake in the next version (v0.8.14 or later). Re-audit queued after the first chat/tool run (see Notes). |
+| **Summary** | The Agent Zero Docker data-root is `/mnt/stickllm-data/stickllm-docker` on the unencrypted ext4 `STICKLLM-DATA` (`/dev/sdb3`). Image layers are overlay mounts from the ISO seed (read-only), but the container is not `--read-only`, so its writable layer (`overlay2/<id>/diff`, about 415 MB, 12.5k files) is on the USB. Read-only audit of lab stick `10.0.0.165` (2026-12-04 01:40–01:45 EST, names/sizes/types only): that layer holds a copy of A0 app code (`a0/` git repo, webui, docs, plugins; `opt/venv-a0`, pyenv), bind-mount placeholders (0 bytes) and a few container files; image/container metadata (`config.v2.json` stores env values such as `ALLOWED_ORIGINS` and proxy URLs, no key/token/secret env names). A0 chats, memory, workdir, logs, plugins/state are bind-mounted from the vault; `settings.json`, `.env` (API keys), skills, prompts and the open-app token from the LUKS settings partition. Nothing user-derived was found in the USB docker root, but no chat turn or tool run had happened yet. Anything the agent or its code-execution tool writes outside its binds and `/tmp` (pip installs, files under `/root`, `/opt`, `/var`, other paths) goes to the USB in clear and survives power-off. Already noted as "not `--read-only`" in `docs/ARCHITECTURE-AGENTZERO.md`. **Autostart:** `stickllm-agent.service` (`WantedBy=multi-user.target`, `ExecStart=stickllm-agent run`) starts A0 at boot before any unlock (ISS-076 ephemeral mode, binds on tmpfs) and unlock restarts it with the vault binds, so the container is running, and writing its code/venv into the USB writable layer, before the vault is unlocked; the pre-unlock container and layer are deleted, not shredded, on the unlock restart. |
+| **Fix (choose one)** | (a) run the container `--read-only` with only the existing vault/settings binds and RAM tmpfs for `/tmp`, `/root`, `/var/tmp`, pip/cache dirs (as the add-ons already do), or (b) put the docker data-root / the container writable layer inside the vault so it is encrypted and locks with it (A0 would then start only after unlock, which conflicts with the ISS-076 goal of A0 without a vault; (a) is preferred). Either way verify A0 still installs plugins and runs code. |
+| **Notes / re-audit** | **Queued: repeat the read-only audit of the USB docker root after the first chat turn and first tool/code-execution run on the lab stick** (new files in the writable layer, `containers/<id>`, `stickllm-logs`, `logs/journal-*`; names/sizes/types only, no contents) and record the result here. Evidence: `C:\Users\peter\stick-backups\10.0.0.165-2026-12-04\TEST-B-result.md` (section "A0 Docker data on the USB data partition"). |
+
+### ISS-166 — SECURITY (high): Wi-Fi password stored in plaintext on the USB data partition (v0.8.13 and earlier)
+
+| | |
+|---|---|
+| **ID** | ISS-166 (short id **WF3**, security) |
+| **Date** | 2026-12-04 |
+| **Mode** | all (any stick that ever saved Wi-Fi): `stickllm-wifi-apply`, `stickllm-bootstatus`, `stickllm-vault`, `stickllm-journal-persist` |
+| **Severity** | **High / security.** The Wi-Fi SSID and WPA password are readable in clear text by anyone who can read the USB stick offline; the "your secrets are only in the vault" expectation does not hold for Wi-Fi. |
+| **Found by** | Lab Test A (stock reboot of `10.0.0.165`, clean `v0.8.13` ISO, 2026-12-04 01:12 EST): Wi-Fi came up before the vault was unlocked. Trace: `stickllm-wifi-apply` (stock) wrote `/mnt/stickllm-data/network/stickllm-wifi.nmconnection` (dir 0700, file 0600 root, plaintext NM keyfile with `ssid=` and `psk=`, on the unencrypted ext4 `STICKLLM-DATA`), and stock `stickllm-bootstatus` `ensure_network()` copied it into `/etc/NetworkManager/system-connections/` (RAM) and ran `nmcli connection up stickllm-wifi` at every boot, with no vault involved. |
+| **Affected** | Every ISO that contains stock `stickllm-wifi-apply` writing `$DATA/network` and `stickllm-bootstatus` restoring it: present in the oldest history in this tree (v0.7.5 import `72ccb9a`, 2026-11-19) through the `v0.8.13` lab ISO `07a80dc`, including shipped `v0.8.11` and earlier sticks of that line (earlier ISOs not inspected). The unreleased lab ISO `StickLLM-v0.8.14.iso` (from `f88f8a8`) is also affected: it does **not** contain WF2 (`9bd69c2` is not an ancestor of `f88f8a8`) and its ISS-155/WF1 code still wrote `$DATA/network`. `STICKLLM-DATA` survives reflash, so an old plaintext copy stays on a stick until a build with WF2 runs and the vault is unlocked. |
+| **Status** | Fix = ISS-163 / WF2 (`9bd69c2`). In tree → bake in the next build; **do not bake v0.8.14 from `f88f8a8`**. Lab-hotfixed on `10.0.0.165` (Test B, 2026-12-04 01:18:43 EST; legacy copy purged 01:18:52); not in any ISO. Open until a WF2 ISO is flashed, the legacy copy is gone from the stick, and the stick checklist passes (source gaps are closed, see below). |
+| **Other places a Wi-Fi password can exist outside the vault** | (1) legacy `STICKLLM-DATA/network/` copy (above); (2) the live NM profile in `/etc/NetworkManager/system-connections/` (RAM overlay; needed for the link; not scrubbed on vault lock); (3) `/run/stickllm/wifi-pending/` (tmpfs, until unlock); (4) argv: `stickllm-control` and `stickllm-wifi-setup` pass the password to `stickllm-wifi-apply` on the command line (`ps`, and a `sudo` journal line when run via `sudo`), and the fallback `nmcli ... password` does the same; (5) `stickllm-journal-persist` copies the last 5000 journal lines to `STICKLLM-DATA/logs/journal-current.txt` in clear (checked on the lab stick: no password in it); (6) `stickllm-hotfix` installs any `*.nmconnection` found in a hotfix bundle; (7) PC backups of a stick (lab: see `WIFI-TRACE-stock-vs-WF2.md`); (8) flash remnants after delete/`shred` on USB flash. |
+| **Gaps WF2 left and their status** | **Closed in source (In tree → bake, MUST SHIP; not in any ISO):** (a) no password in argv: `stickllm-wifi-apply` reads it with `--pass-stdin` (positional form kept only for old callers), `stickllm-control` `wifi_connect` and `stickllm-wifi-setup` pipe it over stdin, and the `nmcli ... password` fallback is removed; (b) `stickllm-journal-persist` redacts `psk=`/`password`/`passphrase` values and `stickllm-wifi-apply`/`-setup` command lines before writing `STICKLLM-DATA/logs/journal-*.txt`; (c) a legacy plaintext copy on the data partition is moved to RAM and shredded at every boot (`stickllm-vault wifi-quarantine-legacy`, called once per boot from `stickllm-bootstatus`, which still never reads `STICKLLM-DATA/network`), so it no longer waits for a vault unlock; (d) stale "save WiFi on DATA" wording removed from `stickllm-wifi-setup`, `stickllm-bootstatus` and `FEATURES.md`; (e) WF1 CHANGELOG text about restoring into `STICKLLM-DATA/network/` is superseded by WF2. **Decided (Nink 2026-12-04): no scrub of the RAM NM profile on vault lock** (see Design decision row). **Still open:** (1) no deliberate "forget / disable Wi-Fi" action exists, tracked as ISS-168 / WF4; (2) `stickllm-hotfix` still installs any `*.nmconnection` found in a bundle (do not put a Wi-Fi profile in a bundle); (3) `shred -u` is not reliable on flash: an affected USB data partition should be reflashed/erased; (4) PC backups of a stick may hold the profile (lab: purged, see TEST-A-result.md); (5) only a build + flash makes any of this real on a stick.
+| **Design decision (Nink 2026-12-04)** | "Wi-Fi stays up when locked. RAM-only credentials. We need Wi-Fi access unless we deliberately disable it." The Wi-Fi credential exists only in RAM (live NM profile in `/etc/NetworkManager/system-connections/` on the tmpfs overlay, plus `/run/stickllm/wifi-pending/` until the vault is unlocked) while the stick is powered, and in the encrypted vault (`settings/network/`) once saved. It is never written to the USB (`STICKLLM-DATA`) and is gone at power-off. Locking the vault does **not** scrub the RAM profile or drop the Wi-Fi link. The only thing that removes it from RAM is a deliberate disable/forget action; none exists yet (ISS-168 / WF4). A checklist item in `docs/NEXT-0.8.14.md` verifies the RAM-only behaviour. |
+| **Fix** | WF2 (ISS-163, `9bd69c2`) plus the gap closure committed after it (see above). **Must ship in the next version (v0.8.14 or later); do not close until the stick checklist in `docs/NEXT-0.8.14.md` (WF3) passes on a flashed build.** Website/in-product claims are audited separately (no edits applied). |
+| **Evidence** | `C:\Users\peter\stick-backups\10.0.0.165-2026-12-04\WIFI-TRACE-stock-vs-WF2.md` and `TEST-A-result.md` (Wi-Fi = FAIL). |
+
+### ISS-165 — Lab StickApp: relay allowance used up is explained (not "Connection interrupted"), resume pauses until reset
+
+| | |
+|---|---|
+| **ID** | ISS-165 (short id **RC1**, lab StickApp item, **not an ISO item**) |
+| **Date** | 2026-12-04 |
+| **Mode** | StickApp (static PWA), repo `C:\Users\peter\stickapp`, worktree `stickapp-lab-wt`, branch `lab/email-trial-stickapp`: `app/js/relay-cap.js` (new), `app/lib/agent_join_client.js`, `app/js/app.js` |
+| **Severity** | Usability (lab cap test 2026-12-04 00:17 EST: the Worker sent `{"t":"err","code":"relay_cap","scope":"day","resets_at":1796428800}` and closed 4413, but the phone only said "Connection interrupted. Waiting to reconnect." and retried forever) |
+| **Root cause** | StickApp dropped the plaintext `err` after the Noise handshake, turned close 4413 into a generic transport loss, threw away `sess.resume err {...relay_cap...}` in the resume retry loop, ignored `/v1/resume` 429/402, and the Direct Chat watch showed a hardcoded message. |
+| **Status** | In lab StickApp preview only (commit `c57a139` on `lab/email-trial-stickapp`, local, not pushed; lab Pages preview `lab.stickllm-com.pages.dev`). **Not in production StickApp. Not in any ISO.** No Worker change. Production StickApp still has the old behaviour. |
+| **Fix** | Typed `RelayCapError` from err frame, close 4413, `sess.resume` err and `/v1/resume` 429 (day) / 402 (total); `sticklink-relay-cap` event; banner and Direct Chat status say "Today's relay allowance for this free trial is used up ... It resets at <local time>." (total cap: "used its whole relay allowance"); automatic resume paused until `resets_at` (clock-gated), one retry then, five-minute backoff if the cap is still on, a **Try again** button for a manual retry. No promise of a direct path: wording stays silent about direct connections until a fresh-QR direct join has been tested on a phone. Unit tests: `tests/relay-cap.test.mjs`. |
+| **Related observation (not an ISS)** | After the cap fired, the stick logged ~361 `err code=offline` lines (about 9 s) while the in-flight stream finished; cosmetic. The kiosk connected/reconnecting flip every few minutes while the relay mux is idle is also an observation only. |
+
+### ISS-164 — Trial code email lands in Junk: tell the user where to look and who sends it
+
+| | |
+|---|---|
+| **ID** | ISS-164 (short id **TR4**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Kiosk free-trial code-entry screen and resend state (`ui/index.html`, `ui/app.js`, identical overlay copies) |
+| **Severity** | Usability (the verification email from `no-reply@mail.stickllm.com` went to Junk on the first real activation, hotmail.com, so the user could not tell why no code arrived) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: In tree + lab stick -> bake (next version after v0.8.13). Hotfixed on the second lab stick `10.0.0.165` only (UI files copied; backup `/var/tmp/junkhint-backup-20261203-233946/`). Not in any ISO. |
+| **Fix** | The code-entry screen shows "Check your spam or junk folder if you don't see it within a minute, then mark the email “Not junk”. It comes from no-reply@mail.stickllm.com." beside the 6-digit code field (`#pairTrialJunkHint`, visible whenever the code stage is shown, so after the first send and after every resend). The resend confirmation repeats the same advice and sender. Wording updated 2026-12-04 (adds "then mark the email Not junk"); the first wording ("Check your Junk or Spam folder ...") was the one hotfixed on the lab stick. |
+| **Wording follow-up status** | In tree -> bake (next version after v0.8.13). The updated wording is **not** on any stick yet and not in any ISO; the lab stick `10.0.0.165` still shows the first wording until the two UI files are copied again (needs the owner's go-ahead). |
+| **Tests** | `tests/sticklink_enroll_ui.test.js` (hint and sender on the code screen, resend text; overlay copies byte-identical). |
+
+### ISS-163 — Wi-Fi credentials live only in the vault (RAM-only until a vault exists; prompt when unlocked with none)
+
+| | |
+|---|---|
+| **ID** | ISS-163 (short id **WF2**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Kiosk setup/Settings, `stickllm-wifi-apply`, `stickllm-vault`, `stickllm-bootstatus`, `stickllm-control` `net_info`, `ui/app.js` |
+| **Severity** | Usability (Wi-Fi lost after a reflash/unlock) and security (Wi-Fi password was mirrored in plaintext on the USB `STICKLLM-DATA`) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: In tree → bake (next version after v0.8.13). Lab-hotfixed on the second lab stick `10.0.0.165`; see the NEXT truth table for what is verified. Not in any ISO. |
+| **Decision** | Nink 2026-12-03: Wi-Fi SSID/password are stored only in the encrypted vault (`settings/network/`). Before a vault exists or is unlocked they are RAM-only (tmpfs, 0600, cleared on reboot/after use). If a vault is already unlocked when Wi-Fi is entered, it is saved straight into it. Never stored outside the vault. **Addendum, Nink 2026-12-04:** Wi-Fi stays up when the vault is locked; the RAM profile is not scrubbed on lock. It persists only in RAM while powered, never on the USB, cleared at power-off; only a deliberate disable/forget removes it (ISS-166, ISS-168). |
+| **Fix** | `stickllm-wifi-apply` no longer writes `STICKLLM-DATA/network/`: with the vault mounted it saves into `settings/network/`; otherwise it keeps the live NM profile (RAM overlay) plus a 0600 copy in `/run/stickllm/wifi-pending/` and prints `stored=ram`. `stickllm-vault` `sync_vault_wifi()` now runs on every vault create/unlock (`refresh_gateway_vault_view`): pending RAM profile (wins) or live profile is written into the vault and the RAM copy is shredded; with no live profile the vault copy is restored into NM and brought up (reflash/reboot). Legacy plaintext copies on `STICKLLM-DATA/network/` are migrated into the vault and shredded. `stickllm-bootstatus` no longer restores Wi-Fi from `STICKLLM-DATA`. It also writes `/run/stickllm/wifi-vault.state` (`saved=0|1`, no SSID/secret); `net_info` returns `wifi_vault_saved`. The kiosk opens the existing Settings → Network Wi-Fi entry (same Scan/SSID/password/Connect, no new prompt style) after an unlock when the stick has no network and the vault has no saved Wi-Fi; what is entered is saved in the vault. |
+| **Notes** | Corrects the ISS-155 coverage check: the second stick's vault already held a profile from 17:52, so ISS-155 would have restored Wi-Fi on unlock; the stick simply lacked the ISS-155 code (clean v0.8.13 ISO). `stickllm-control` still passes the password to `stickllm-wifi-apply` as an argument (visible in `ps` for a moment); not changed here. |
+| **Tests** | `tests/test_vault_wifi_restore.py` (RAM-only then vault, straight-into-vault, legacy migration/shred, reflash restore, state file, `net_info`, kiosk prompt logic under node), `tests/test_v061_network.py`. |
+### ISS-162 — Free 30-day trial by verified email (replaces the USB-serial trial)
+
+| | |
+|---|---|
+| **ID** | ISS-162 (short id **TR3**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Kiosk StickLink setup, gateway, `stickllm-sticklink-ensure-identity`, `methodc_peer.py`, systemd units |
+| **Severity** | Feature (new-customer onboarding); security (a USB serial must never allow takeover) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: In tree + lab stick → bake (second stick `10.0.0.165` only, lab endpoint selected; end-to-end mailbox/OTP check pending; approved by Nink 2026-12-03; implemented against the lab contract `internal/lab-endpoint.md` and `docs/stick-trial-email-design.md`; offline tests pass; not on any stick yet; no ISO; nothing deployed to production) |
+| **Service selection** | `stickllm_sticklink_endpoint.py`: env `STICKLINK_SIGNALLING_BASE` (alias `STICKLINK_API_BASE`) → first existing file of `/etc/stickllm/sticklink-endpoint`, `/mnt/stickllm-data/sticklink-endpoint` (one `https://host` line) → production `https://link.stickllm.com`. Re-read on every call, https only (http only for loopback tests), a bad value falls back to production. The ensure-identity trial/enroll calls, the Method C peer relay and join URLs and the kiosk's "Test service" hint all use it. Lab: write `https://sticklink-signalling-lab.stickllm.workers.dev` into `/mnt/stickllm-data/sticklink-endpoint`; delete the file to go back to production. |
+| **Kiosk states** | Email → 6-digit code (masked hint, expiry and resend countdowns, attempts left, lockout) → activated, or "trial already active" confirmation (10 min window, "Move trial to this stick") with a contact-support message on `replace_cap_reached`. Pending/lost reply shows "Finishing your free trial" and resolves by signed replay. Relay cap banner ("direct connections still work"), key-replaced screen ("Start over on this stick"), expired screen. |
+| **Summary** | The kiosk "Start free 30-day trial" button verifies an email with a 6-digit code (10 min, 5 wrong tries across resends), then shows the unchanged StickLink pairing QR. One trial per verified account server-side. A lost reply is recovered by a signed replay (7 days, same key and original activation). After a clean reflash, verifying the original email asks for confirmation, authorizes the new key and revokes the old one, keeping the original expiry and relay usage (10 min confirmation window, rolling replacement limit with a contact-support message). Relay caps (250 MiB per UTC day, 2 GiB per trial) show a clear message and say direct connections still work; direct/LAN/P2P, identity and pairing are kept. The serial reader and every serial path are removed. The endpoint is chosen by a config file on the stick and defaults to production. The existing lab trial (`oHUuPBouoj60RFTBxLjr3Q`) and enrolled sticks are untouched. |
+| **Supersedes** | ISS-159 (TR1) and the serial parts of ISS-160 (TR2); the identity mirror of ISS-160 is kept. |
+| **Tests** | `tests/test_trial_kiosk.py` (email-trial simulator), `tests/sticklink_enroll_ui.test.js`. |
+
+### ISS-161 — Lab sticks drift from the ISO: every in-place patch since `v0.8.13` is listed and reapplied to every lab stick
+
+| | |
+|---|---|
+| **ID** | ISS-161 (short id **PX1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Process / lab sticks (no ISO, no build) |
+| **Severity** | Medium (a clean `v0.8.13` stick lacks fixes the original lab stick carries, so results differ between sticks) |
+| **Status** | Open — Agreed → implement (inventory written; reapply to the second stick once it is reachable; no build or ISO) |
+| **Summary** | The original lab stick was patched in place; the second stick was flashed from the unchanged `v0.8.13` ISO (`07a80dc`, SHA-256 `89695700…`), so it has none of those patches. Anything that fixed a problem on a lab stick must be in the next version, so the list lives here. |
+| **Inventory (commits after `07a80dc`, oldest first; files vs the `v0.8.13` ISO)** | **1. `8b256c1` ISS-155 WF1 + ISS-156 A0E1:** `overlay/usr/local/bin/stickllm-vault` (`sync_vault_wifi`), `stickllm-wifi-apply`, `stickllm-agent-entrypoint` (`$A0_PY` SearXNG patch). **2. `093e520` ISS-157 NM3 + ISS-158 A0N1:** `overlay/etc/NetworkManager/conf.d/stickllm-no-block.conf`, `stickllm-bootstatus`, `stickllm-agent-entrypoint` (numpy wheel before uninstall). **3. `f88f8a8` version bump to 0.8.14:** `stickllm-kiosk`, `ui/index.html`, `stickllm.json`, `scripts/build.sh` — labels only, **not** reapplied (the stick is `v0.8.13` plus patches, not `v0.8.14`). **4. `837e364`/`89d211c` ISS-159 TR1 (USB-serial trial):** superseded and removed by the email trial (ISS-162); not reapplied. **5. `723808e` ISS-160 TR2 (identity mirror to `STICKLLM-DATA`):** carried into the email-trial code (`persist_mirror_identity`/`persist_restore_identity` kept), reapplied through it. **6. Email trial (ISS-162):** ensure-identity, gateway, `methodc_peer.py`, UI (`ui/*` = `overlay/opt/stickllm/ui/*`), both systemd units, `stickllm_boot_serial.py` removed. Live-only actions on the original lab stick (SearXNG settings patched live, `reset-failed` + restart, trial identity restore/expiry tests) are state, not files; when the lab stick is reachable again its installed file hashes are compared with the repo to catch any patch missing from this list. |
+| **Fix** | Reapply items 1, 2 and 6 (and 5 inside 6) to the second stick in that order, each file installed with a backup, SHA-256 compared with the repo file after install, services restarted only where the changed files require it; the same set goes on the original lab stick through the email-trial hotfix. Nothing is built; no ISO. Items stay **Open — In tree + lab stick → bake** until an ISO contains them. |
+| **Coverage of the Wi-Fi report** | See ISS-155 "Coverage check". |
+
+### ISS-160 — Free trial survives reboot and reflash: persist the StickLink identity; rebind on a new key
+
+| | |
+|---|---|
+| **ID** | ISS-160 (short id **TR2**) |
+| **Date** | 2026-12-03 |
+| **Mode** | `stickllm-sticklink-ensure-identity` + gateway/UI trial messages (+ backend rebind) |
+| **Severity** | High (a customer could lose a trial they were granted) |
+| **Status** | Open — In tree → next bake (version number open). Not on any stick yet; lab hotfix only after Nink/coordinator go (a reboot test would risk the live trial). Rebind side built against the revised contract, backend not deployed. |
+| **Summary** | `/var/lib/sticklink` is on the RAM overlay, so a reboot dropped the device key and the trial bound to it. The server refused a new key for the same USB serial. Reflashing the USB wipes its data partition too. |
+| **Fix** | (1) `ensure-identity` mirrors `device-auth-seed/pub`, `device.ids.json`, `<dev>.ids.json` and `trial.json` to `/mnt/stickllm-data/sticklink-identity` (dir 0700, files 0600, only when the data partition is a real mount) and restores them before any enrollment logic on boot (waits up to 20 s for the mount when the `STICKLLM-DATA` partition exists). Incomplete mirrors are ignored. Chosen over the vault because the vault needs the user's passcode and the identity must come back unattended before the QR; same trust level as the already-persisted noise key. (2) Reflash: the same activation request with a new key now returns `200 rebound:true` (original expiry, new dev/home, old device disabled). Kiosk saves it like an activation, shows "Your free trial is back on this stick. Scan the new QR" and phones re-pair. `429 rebind_cooldown` waits and retries with the same key; `409 rebind_limit` and `403 device_disabled` show "contact support"; `410 trial_expired` shows "Free trial ended"; `serial_in_use` stays terminal if it ever appears. |
+| **Tests** | `tests/test_trial_kiosk.py` (`TestIdentityPersistence`, rebind tests), `tests/sticklink_enroll_ui.test.js`. |
+
+### ISS-159 — Free 30-day trial: one-click "Start free 30-day trial" on the kiosk's StickLink setup
+
+| | |
+|---|---|
+| **ID** | ISS-159 (short id **TR1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Kiosk StickLink setup + `stickllm-sticklink-ensure-identity` + `methodc_peer` |
+| **Severity** | Feature (new-customer onboarding) |
+| **Status** | Open — In tree → bake v0.8.14 (not in lab ISO `6e1b8c55…`); lab hotfix on `10.0.0.165` pending backend deploy |
+| **Summary** | A new stick should activate its free trial and show the normal StickLink pairing QR in one click, with no website, serial typing or code copying. |
+| **Fix** | Kiosk button reads the boot USB serial (`stickllm_boot_serial`, udev `ID_SERIAL_SHORT` of the disk behind `/run/live/medium`; refuses before any request if unusable), stages a request, and `ensure-identity` sends it over HTTPS to the StickLink trial endpoint signed with the stick's own key (idempotent retry with the persisted seed; original expiry is returned on retry). The result is saved as a normal identity and the unchanged pairing QR is shown. UI messages for serial unreadable, already used on another device, ended, offline (starts automatically when online) and rate limited. Peer stops reconnecting when the service reports the trial ended and the kiosk shows "Free trial ended". |
+| **Contract** | Server contract: sticklink repo `docs/TRIAL-KIOSK.md`. |
+| **Tests** | `tests/test_trial_kiosk.py`, `tests/sticklink_enroll_ui.test.js`. |
+
+### ISS-158 — Offline A0 startup uninstalled `numpy` before checking PyPI reachability, breaking preload/memory/TTS/STT
+
+| | |
+|---|---|
+| **ID** | ISS-158 (short id **A0N1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Agent Zero container startup (`stickllm-agent-entrypoint`) |
+| **Severity** | HIGH (offline boot leaves `/opt/venv-a0` without `numpy`, breaking VectorDB/memory preload and `_kokoro_tts`/`_whisper_stt`) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree + lab stick → bake v0.8.14 |
+| **Summary** | On a v0.8.13 boot where Wi-Fi was down at vault unlock, `stickllm-agent-entrypoint` saw a `scipy.special` ABI error, ran `pip uninstall -y numpy` twice, then failed `pip install "numpy>=2.0,<2.3"` with `502 Bad Gateway` from the offline egress proxy — leaving `/opt/venv-a0` with `ModuleNotFoundError: No module named 'numpy'`. |
+| **Fix** | Download `"numpy>=2.0,<2.3"` into a temp wheel directory (`pip download --no-deps`) *before* uninstalling `numpy`, and install from that local wheelhouse (`--no-index --find-links`). When offline, keep the existing `numpy` intact. |
+| **Tests** | `tests/test_vault_wifi_restore.py` (incl. `test_entrypoint_reinstalls_a_missing_numpy_iss158_selfheal`). |
+| **Follow-up (2026-12-03, second lab stick `10.0.0.165`)** | The guard only PREVENTS a repeat; it does not repair a venv that was already stripped. On this stick the first boot ran the `v0.8.13` ISO entrypoint offline, which uninstalled `numpy` from `/opt/venv-a0` (in the container's writable layer, so it persisted); Agent Zero then failed with `No module named 'numpy'` / `RuntimeError: Numpy is not available`. Direct chat was unaffected. Lab repair: `pip download` + `pip install --no-index --no-deps numpy-2.2.6` inside the container (pip freeze saved in `/var/tmp/a0numpy-backup-20261203-235420/`); torch caches the NumPy failure per process, so one Agent Zero restart is also needed. Verified 2026-12-04: Nink's own close/reload of the model did NOT restart the A0 `run_ui.py` process (pid 146 unchanged since boot) and a probe prompt still logged `RuntimeError: Numpy is not available` from memory recall while chat replied; after one `systemctl restart stickllm-agent` (phone off) the same probe replied `pong` with no numpy warning, and the entrypoint log showed the normal `numpy 2.2.6 scipy 1.17.1` ABI-repair line. The new missing-numpy branch was not exercised (numpy was already present). In tree for the next bake: `stickllm-agent-entrypoint` now also reinstalls a MISSING `numpy` (online start, never uninstalls) before the scipy ABI check, and logs when PyPI is unreachable. Offline starts with `numpy` already missing still cannot self-heal until the next online start. |
+
+### ISS-157 — NetworkManager hijacked Agent Zero's Docker `veth*` interface (`stickllm-ethernet`), detaching it from `stickllm-a0` and killing Agent Zero (`503` / input dead)
+
+| | |
+|---|---|
+| **ID** | ISS-157 (short id **NM3**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Local / Agent Zero (`NetworkManager`, `stickllm-bootstatus`) |
+| **Severity** | CRITICAL (Agent Zero UI stops accepting input / Enter does nothing; `/agent-zero/*` returns `503 agent_not_running` forever until container restart) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree + lab stick → bake v0.8.14 |
+| **Summary** | On an offline boot after Docker created `stickllm-agent-zero`, `stickllm-bootstatus`'s `ensure_network()` iterated `nmcli device` entries with `TYPE=ethernet` (which includes Docker's `veth*`), ran `nmcli device set veth… managed yes` and activated `stickllm-ethernet` on it. NetworkManager logged `device (stickllm-a0): detached bridge port veth…`, dropping the `stickllm-a0` bridge to `DOWN` (`linkdown`). Host traffic to `172.30.0.2:5099` became unreachable (`Connection reset by peer` via `docker-proxy`), so `/agent-zero/*` returned `503` while `agent-status.json` still reported `running` and the kiosk A0 window ignored input/Enter. |
+| **Fix** | (1) Add `[keyfile] unmanaged-devices=interface-name:veth*;interface-name:docker*;interface-name:stickllm-a0;interface-name:br-*;interface-name:virbr*;interface-name:cni*;interface-name:podman*` to `overlay/etc/NetworkManager/conf.d/stickllm-no-block.conf`. (2) Filter virtual interfaces in `stickllm-bootstatus` (`is_physical_eth()` checks virtual prefixes and `/sys/class/net/$dev/device`) and bind `nmcli connection up stickllm-ethernet` explicitly to `ifname "$phys_eth"`. |
+| **Tests** | `tests/test_vault_wifi_restore.py`. |
+
+### ISS-156 — `stickllm-agent-entrypoint` used bare `python3` for SearXNG engine patching under `set -eu`
+
+| | |
+|---|---|
+| **ID** | ISS-156 (short id **A0E1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Agent Zero container startup (`stickllm-agent-entrypoint`) |
+| **Severity** | MEDIUM (can abort A0 container startup silently before `initialize.sh` if `/usr/bin/python3` loses `+x` on a fresh overlay) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.14 |
+| **Summary** | The ISS-154 SearXNG engine-patching block in `overlay/usr/local/bin/stickllm-agent-entrypoint` invoked bare `python3 - "$searx"` under `set -eu` before `exec >>/tmp/a0-init.log`, whereas every other Python snippet in the entrypoint uses `"$A0_PY"` (`/opt/venv-a0/bin/python` fallback) specifically because bare `python3` can fail on fresh sticks. |
+| **Fix** | Switch the SearXNG engine patch block to `"$A0_PY" - "$searx" <<'PYSEARX' || true` so it uses the verified A0 interpreter and can never abort container boot. |
+| **Tests** | `tests/test_vault_wifi_restore.py`. |
+
+### ISS-155 — Saved Wi-Fi credentials lost on USB reflash (not persisted in or restored from vault)
+
+| | |
+|---|---|
+| **ID** | ISS-155 (short id **WF1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Local / Vault unlock (`stickllm-wifi-apply`, `stickllm-vault`) |
+| **Severity** | HIGH (user must re-enter Wi-Fi manually after reflashing USB even after unlocking an existing SSD vault) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.14. Not in the `v0.8.13` ISO and not on any stick (never hotfixed onto the lab stick); lab-hotfix pending the second stick (see ISS-161). |
+| **Coverage check (2026-12-03, second stick = clean `v0.8.13` ISO)** | Nink had to enable Wi-Fi by hand on the second stick even after unlocking the vault. This fix does **not** cover that boot, for two reasons: (1) the `v0.8.13` ISO (`07a80dc`) predates `8b256c1`, so the stick has none of `sync_vault_wifi()`; (2) even with the code present, it only restores a profile that is already in `$VAULT/settings/network/`, and the pre-fix `stickllm-wifi-apply` never wrote one there, so the existing vault holds nothing to restore. After the fix is installed the profile has to be saved once (enter Wi-Fi, or unlock with a live profile: `sync_vault_wifi` backs it up); later reflashes then restore automatically. ISS-156 (python path), ISS-157 (Docker `veth*`, Ethernet only) and ISS-158 (`numpy`) are not Wi-Fi fixes. Unverified on the stick: logs (`/run/stickllm/vault-wifi-restore.log`, `nmcli`, `rfkill`) are needed to rule out a blocked radio; check them when the second stick is reachable. The "first boot with an empty vault still needs manual Wi-Fi" part is **not an agreed fix**; ask Nink whether to add an in-kiosk Wi-Fi prompt after unlock. |
+| **Summary** | `stickllm-wifi-apply` persisted `stickllm-wifi.nmconnection` only to `/mnt/stickllm-data/network/` (USB `STICKLLM-DATA`, wiped on every USB reflash) and `stickllm-bootstatus` restored only from there. Unlocking an existing SSD vault never saved or restored Wi-Fi profiles, so a freshly flashed v0.8.13 boot stayed offline after vault unlock until Wi-Fi was re-entered manually. |
+| **Fix** | `stickllm-wifi-apply` now mirrors `stickllm-wifi.nmconnection` (0600) into `$VAULT/settings/network/` whenever the vault is mounted. `stickllm-vault` adds `sync_vault_wifi()` (backgrounded from `start_agent_addon()` on unlock): on a fresh USB without a live NM profile it restores `$VAULT/settings/network/*.nmconnection` to `/etc/NetworkManager/system-connections/` and `/mnt/stickllm-data/network/`, reloads NetworkManager, brings up `stickllm-wifi` if offline, and refreshes LAN IP/NTP; if a live profile was already entered before unlock, it leaves it intact and backs it up to the vault so subsequent reflashes restore automatically. |
+| **Tests** | `tests/test_vault_wifi_restore.py`. |
+
+### ISS-154 — Direct Chat web search returned Czech/adult junk (`seznam` + `safe_search: 0`), lacked observability, and allowed raw `<tool_call>` stops
+
+| | |
+|---|---|
+| **ID** | ISS-154 (short id **WS2**) |
+| **Date** | 2026-12-03 |
+| **Mode** | Direct Chat (kiosk + StickApp, SearXNG config) |
+| **Severity** | HIGH (junk/adult search results, silent `<tool_call>` stops, low user confidence in web search) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree + lab stick → bake v0.8.13 (lab stick `10.0.0.165` hotfixed 2026-12-03: gateway `400e1c98b942`, ui `840e98a043e1`, agent-entrypoint `5e22a918a719`, SearXNG live settings patched + `run_searxng` restarted; kiosk + phone `web:"on"`/`"auto"` live-verified; ISO bake on hold) |
+| **Summary** | Live kiosk vault chats and probes showed three compounding web-search defects: (1) `stickllm-agent-entrypoint` enabled `seznam` (Czech engine) with `safe_search: 0` and `request_timeout: 12.0` while disabling google/ddg/brave/startpage, causing SearXNG to hit dead `yahoo` (HTTP 500, 12s timeout) and return Czech weather/spam (`slunecno.cz`, `meteobox.cz`, `price-check.cz`) and adult (`xnxx.com`) hits, and Bing's bot-mitigation silently truncated multi-word conversational queries (`"What is the current price of Bitcoin in USD"` → `current.com`, `"weather in Toronto"` → geo-IP Ottawa; iPhone curly apostrophe `’` `\u2019` and ASCII `'` turned `"What's the weather in Markham"` into `'What s ...'` / `'What’s ...'` so Bing returned `off_topic` → `all_backends_failed`); (2) queries like `"what is high and low in ottawa"` or `"what about ottawa"` missed `needs_web()`, and with no no-tools instruction in the system prompt Qwen emitted raw `<tool_call>{"name":"search",...}</tool_call>` and stopped; (3) the UI sources chip showed bare URLs without titles, gave no inline failure notice when search failed, `stream_events: true` without `stream: true` skipped SSE streaming, and the gateway journal lacked a single per-search summary line. |
+| **Fix** | (1) `stickllm-agent-entrypoint`: idempotently disable `seznam` and `yahoo`, set `safe_search: 1` and `request_timeout: 3.5`, keep `bing` + `wikipedia`. (2) `stickllm-gateway`: pass `engines=bing,wikipedia`, `safesearch=1`, `language=en` to SearXNG and `adlt=strict` to Bing; enforce hard timeouts (`SEARXNG_TIMEOUT_S=4s`, `WEB_BACKEND_TIMEOUT_S=4s`, `WEB_FETCH_TIMEOUT_S=4s`, `WEB_SEARCH_BUDGET_S=8s` total cap); filter out `seznam`, adult/spam domains, off-language ccTLDs, and non-Latin spam for English queries in all backends AND inside `fetch_url()` before any HTTP request; detect Bing single-word truncation via `_hits_match_query()` (`off_topic`, top-5 check, apostrophe-normalized) and cascade to Bing News RSS + DuckDuckGo Lite (`lite.duckduckgo.com/lite/`); normalize curly apostrophes/quotes (`\u2018`/`\u2019`/`\u02bc`), preserve contraction apostrophes (`What's` no longer splits to `What s`), strip `[[...]]` client wrappers, loop-strip conversational lead-ins (`_simplify_search_query`), and handle subject-swap follow-ups (`what about ottawa`); supplement weather queries with live Open-Meteo current+3-day high/low and fall back to Open-Meteo directly when search engines fail; honor `stream_events: true` for SSE (`chat_meta` / `chat_delta` / `chat_done`); log one structured summary line per search (`query`, `engine`, `results`, `domains`, `fetch`, `search_ms`, `fetch_ms`, `ms`); always inject `DIRECT_CHAT_NO_TOOLS_NOTE` (and `DIRECT_CHAT_WEB_FAILED_NOTE` on failure) via `_prepare_chat_messages()`; wrap `augment_with_web()` non-fatally; intercept/suppress `<tool_call>` in both streaming (`_ToolCallStreamFilter`) and non-streaming paths with a one-shot search retry and clean strip. (3) `ui/app.js` (= overlay copy): render real `title — url` entries in `<details class="sources">` and show an inline `"Web search failed / no results"` notice when `webInfo?.unavailable`. |
+| **Tests** | `tests/test_iss154_direct_chat_web_quality.py` + `tests/test_iss150_direct_chat_web_search.py` + `tests/test_direct_chat_restore.py`. |
+
+### ISS-153 — StickLink `StickWS.req()` dropped live `sess.frame` messages during WSS resume-token rotation
+
+| | |
+|---|---|
+| **ID** | ISS-153 (short id **SL3**) |
+| **Date** | 2026-12-03 |
+| **Mode** | StickLink (`methodc_peer.py`) |
+| **Severity** | MED-HIGH (intermittent dropped phone frames / timeouts during resume-token rotation) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree + lab stick → bake v0.8.13 (lab stick `10.0.0.165` hotfixed 2026-12-03: `methodc_peer.py` `8fd88aa3fc10`, `stickllm-methodc-peer` active + durable resume verified; ISO bake on hold) |
+| **Summary** | While `StickWS.req()` waited for a `resume.put` / control reply on the shared signalling WebSocket, interleaved `sess.frame` messages from an active phone session could be read and discarded instead of dispatched/buffered, causing intermittent client timeouts when token rotation overlapped a live request. |
+| **Fix** | `overlay/usr/local/lib/sticklink/methodc_peer.py`: route interleaved non-reply frames through the active reader / pending frame queue instead of discarding them, and fail fast when the WebSocket closes. |
+| **Tests** | `tests/test_stickws_no_drop.py`. |
+
+### ISS-152 — StickLink mux logged nothing for forbidden or never-answered requests (Sun "http timeout" could not be traced)
+
+| | |
+|---|---|
+| **ID** | ISS-152 (short id **MX1**) |
+| **Date** | 2026-12-03 |
+| **Mode** | StickLink (mux bridge, diagnostics) |
+| **Severity** | LOW (observability); found while tracing Sun readiness on the v0.8.13 lab stick |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree + lab stick → bake v0.8.13 (lab stick `10.0.0.165` hotfixed 2026-12-03; verified with rolled-back StickApp; ISO bake on hold) |
+| **Summary** | On the lab stick Sun (Direct Chat) showed `http timeout /app/chat/status` and the input stayed blocked. The stick journal had no record of any `/api/chat/status` request, and `app_mux_bridge.py` answered a path outside `ALLOWED_PREFIXES` with an instant `403 forbidden path` **without logging it**, so "never arrived" and "refused" looked identical. The only per-request line was written after a successful upstream call. Deployed StickApp (`app.js` `stickapp-sun-direct.5`) calls `GET /api/chat/status` with a 12 s client timeout (`request("GET", "/api/chat/status")`); the stick code contains no `http timeout` text, so that error is StickApp's own timer. |
+| **Fix** | `AppMuxBridge._http_req` logs `http_req id=<24 chars> <METHOD> <path>` on arrival (query strings dropped), and `... -> 403 forbidden path (0ms)` for a refused path. The existing completion lines (`http ... -> <status> (<B>, up=<ms>ms)`, `http stream ... (<frames>, <ms>ms)`) now end with the same `id=`, and an upstream exception logs `-> 502 <ExceptionClass> (<ms>ms)`. No behaviour change; no path alias for `/app/chat/status` (StickApp does not send it, and `/app/*` is not a stick route). |
+| **Tests** | `tests/test_app_mux_trace_log.py` (arrival + forbidden + id on the reply, long ids truncated, query string never logged, no `/app/chat/status` alias). |
+
+### ISS-151 — Kiosk pairing QR too dense for older phone cameras (shorten the join link)
+
+| | |
+|---|---|
+| **ID** | ISS-151 (short id **QR2**) |
+| **Date** | 2026-12-03 |
+| **Mode** | StickLink (kiosk QR, StickApp) |
+| **Severity** | MED (older phones cannot pair by camera) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree + lab stick → bake v0.8.13 (lab stick `10.0.0.165` hotfixed 2026-12-03; stick side: `fragment` default + integer-cell/quiet-zone/ECC L render, sealed `short` mode off by default). Worker CORS + StickApp `#p=` redeem still to ship before `short` can be enabled |
+| **Summary** | Nink: older phone cameras can't read the QR in detail. The kiosk QR encoded a 215-char URL (`?ws=<pct-encoded wss>&qr=<pct-encoded sl1>`) at ECC M: 61 modules drawn in 200 px (3.28 px/module, fractional) with about a 3-module margin. |
+| **Fix** | (1) `methodc_peer.kiosk_join_url` now emits `https://stickllm.com/app/#sl1:M=…&K=…&P=…&E=…` (153 chars; no `ws=`, no percent-encoding; the deployed StickApp already parses it). `SL_JOIN_QR_FORMAT=query` keeps the legacy long URL; the join document also carries `url_long` + `qr_format`. (2) Kiosk `paintSticklinkQr`: ECC L, whole-pixel modules (`pairQrLayout`), 4-module quiet zone: 49 modules at 5 px with a 20 px margin (was 61 at 3.28 px). (3) Opt-in `SL_JOIN_QR_FORMAT=short`: QR carries only `https://stickllm.com/app/#p=<22-char token>` (50 chars, 29 modules at 8 px); the stick parks a sealed (ChaCha20-Poly1305, key/id derived from the token) copy of the sl1 payload with the existing `resume.put`, so the worker never sees `P`; on any failure the stick keeps the `#sl1:` QR. Spec + exact worker/StickApp deliverables + rollout order: [docs/sticklink/SHORT-JOIN-LINK.md](docs/sticklink/SHORT-JOIN-LINK.md); test vector `vectors/short-join-v1.json`. |
+| **Not done (other repos)** | Worker: CORS + OPTIONS on `GET /v1/resume`. StickApp: parse `#p=`, redeem, decrypt, rebuild `sl1:`, cache bump. Do not enable `short` on shipped sticks until both are live. |
+| **Lab action (stick only, 2026-12-03 ~13:33 America/Toronto)** | On `10.0.0.165` (no ISO; vault, partitions, saved chats, model and identity untouched): backed up the previous files to `/var/tmp/qr2-backup-20261203-133336/` (with `ROLLBACK.sh`), installed the exact committed (`c105245`) files and verified SHA-256 after install: `overlay/usr/local/lib/sticklink/methodc_peer.py` → `/usr/local/lib/sticklink/methodc_peer.py` (`405748e5…`, was `e746154b…`, the pre-ISS-149 peer, so this also brought the ISS-149 peer-waits-for-identity change), `pair_qr.py` (`3e092c98…`, was `b078f233…`), `/etc/stickllm/methodc-peer.env` (`b27d909b…`, was `9cb15093…`), `/etc/systemd/system/stickllm-methodc-peer.service` (`4b3838af…`, was `4a705a08…`), `overlay/opt/stickllm/ui/app.js` → `/opt/stickllm/ui/app.js` (`bc83ace6…`, was `320d0334…`). Gateway (`4e562bcd…`) and `index.html` (`dfd11abc…`) already equalled `c105245` and were not re-installed. `daemon-reload`, then `systemctl restart stickllm-methodc-peer` only (active, 0 restarts after). Live check: a Generate-a-new-QR equivalent (`POST /api/pair/sticklink-join-refresh` from loopback) published a join with `qr_format: fragment`, URL **153 chars** (was 215), `url_long` **215** kept in `/run/stickllm/sticklink-join.json`; the served `app.js` hash equals the installed one. Rendered with the kiosk's own vendored qrcode lib (ECC L) and the real `pairQrLayout`: **49 modules** (long form: 53), **5 px/module**, **4-module quiet zone** (20 px), 285 px image; both forms decode (OpenCV QRCodeDetector, 1x and 3x) back to the exact URL, and the **deployed StickApp `parseJoinInput`** returns `ok:true`, relay `wss://link.stickllm.com/v1/ws`, `source:app-url` for both. Kiosk page reloaded with F5 so the new `app.js` is used; `/api/chat/status` still `ready`, `session_mode: vault`, `vault_unlocked: true`; llama, gateway and peer all `active`. Not changed: the stick's ensure-identity unit (ISS-149 unit file) and the gateway. Lasts until the stick reboots; not in any ISO. |
+| **Tests** | `tests/test_iss151_short_qr_link.py`, `tests/short_qr_layout.test.js` (real qrcode lib + `pairQrLayout`), `tests/test_iss124_pairing_qr_app_url.py` (legacy long form). |
+
+### ISS-150 — Direct Chat web search returned "no results" (DuckDuckGo bot challenge) and trashed the prompt; Web defaulted to forced-On
+
+| | |
+|---|---|
+| **ID** | ISS-150 |
+| **Date** | 2026-12-03 |
+| **Mode** | Direct Chat (kiosk + StickApp) |
+| **Severity** | MED-HIGH ("the chat doesn't talk to the internet") |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree + lab stick → bake v0.8.13 (committed code hotfixed onto lab stick `10.0.0.165` only; not in any ISO) |
+| **Summary** | Nink: chat "doesn't seem to talk to the internet". Host, DNS and Agent Zero/SearXNG all had internet. Direct Chat's own lookup (`duckduckgo_search`) POSTed to `html.duckduckgo.com`, which now returns **HTTP 202 + an `anomaly` bot-challenge page**; the scraper found no `result__a` links and returned an empty-success `"no results"` hit with no journal line. The kiosk Web chip defaulted ON and sent `web:"on"` (forced search), so **every** message ran the failing search, then `augment_with_web` replaced the system prompt (dropping the stick prompt and Agent Zero note) and rewrote the user turn as "…no results… User question: …". |
+| **Fix** | Backend (`stickllm-gateway`): `web_search()` tries **SearXNG** (Agent Zero's, on the container loopback; reached with `docker exec` on `/run/stickllm/agent-docker.sock`, ~1 s), then **Bing** (HTML parse, `/ck/a` redirects unwrapped), then **DuckDuckGo**. DDG HTTP 202 / anomaly page is an explicit `bot_challenge` failure; every backend failure is journaled (`stickllm-gateway: web search: <backend> failed (<code>)`). Web mode respected: `none` makes no request and returns `web_mode_none`; `tor` sends SearXNG via the agent egress proxy (Tor upstream) and Bing/DDG via the Tor HTTP proxy. On failure the messages are returned **unchanged** with `web: {used:false, unavailable:true, reason, message, results:[]}`; on success the stick system prompt is kept (web note appended), not replaced. `/api/web/search` returns `ok/backend/unavailable/reason`. Page-fetch failures no longer inject "fetch failed" text. UI (`ui/app.js`, `index.html`, identical overlay copies): Web chip is 3-state **Web: Auto / On / Off**, default **Auto** (so plain chat does not search; `needs_web()` queries do), Settings "Web lookup by default" is an Auto/On/Off select defaulting to Auto, and a toast shows when search was unavailable. Contract documented in `docs/DIRECT-CHAT-STICKAPP.md`. Short id **WS1**. |
+| **Left in place (Nink's decision)** | App Agent, hidden A0 chip, A0 system-prompt note, `open <app>` fast path, file uploads, image passthrough. |
+| **Lab action (stick only, 2026-12-03 ~11:40 America/Toronto)** | On `10.0.0.165` (no ISO, no vault/partition/model/chat changes): backed up the previous files to `/var/tmp/ws1-backup-20261203/`, installed the exact committed (`19682c0`) `overlay/usr/local/bin/stickllm-gateway` → `/usr/local/bin/stickllm-gateway` (sha256 `4e562bcd…bbc95`), `ui/app.js` → `/opt/stickllm/ui/app.js` (`320d0334…1f`), `ui/index.html` → `/opt/stickllm/ui/index.html` (`dfd11abc…bf7`), then `systemctl restart stickllm-ui` (the gateway unit; `active`, `/api/chat/status` ready, model still loaded, `session_mode: vault`). The stick previously ran exactly `f025bd3`, so this also brought the ISS-149 gateway/UI parts and ISS-147/148 UI parts onto it; `stickllm-control` was **not** deployed. Live results: auto chit-chat 0.5 s no search; auto weather → `searxng` ×5, grounded answer (6 s); auto news (non-stream + SSE meta) → `searxng` ×5 (SearXNG relevance for vague "latest news" queries is weak, answer says so honestly); `web:"off"` no search; `web:"on"` searches; `/api/web/search` ok via searxng (1.8 s). Fallback checked read-only by loading the deployed gateway with a bogus A0 container name: journal `searxng failed (agent_not_running)` then `bing answered after failures`, 5 real results; DDG direct → `bot_challenge (HTTP 202)`; web mode `none` (patched in-process, live mode left `internet`) → zero requests. Not live-tested: `tor` mode (unit tests only). |
+| **Tests** | `tests/test_iss150_direct_chat_web_search.py` (SearXNG primary + Bing/DDG fallback, DDG 202 detection, all-fail unavailable + journal, `none`/`tor` respected, no prompt rewrite on failure, auto chit-chat no search, UI default Auto, `ui/` = overlay copies). |
+
+### ISS-149 — "Create join key" does nothing: StickLink identity never registered (ensure-identity hit start limit on a Wi-Fi-only boot)
+
+| | |
+|---|---|
+| **ID** | ISS-149 |
+| **Date** | 2026-12-03 |
+| **Mode** | StickLink |
+| **Severity** | HIGH (blocks QR pairing / StickApp) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree + lab stick → bake v0.8.13 (code not on the stick; the **live stick `10.0.0.165` was unstuck by a manual `reset-failed` + `restart`**, see Lab action; not in any ISO) |
+| **Summary** | Lab v0.8.13: selecting **Create join key** showed "Creating join key…" then timed out. Related: ISS-137 / BT2 (`b030ee2`), ISS-135 / EN1. |
+| **Cause** | `b030ee2` moved `StartLimitBurst=12` / `StartLimitIntervalSec=120` for `stickllm-sticklink-ensure-identity` into `[Unit]` (now effective). The lab PC is Wi-Fi only and joins Wi-Fi in the Setup Wizard after boot, so all 12 attempts (RestartSec=5) failed with `URLError` inside ~60 s → `start-limit-hit`, no `/var/lib/sticklink/device.ids.json`. `methodc_peer` then raised `FileNotFoundError('no device ids')` and spun in its 5 s retry loop while consuming `remint.req` instantly, so `systemctl is-active` passed and the UI waited forever. Confirmed on the stick (journal: 12× `provision failed: URLError`, `Start request repeated too quickly`, empty `/var/lib/sticklink`). |
+| **Fix** | (1) ensure-identity unit: `StartLimitIntervalSec=0` (still in `[Unit]`), `Restart=on-failure`, `RestartSec=15` — retries until the network is up. (2) Gateway: `request_sticklink_join_remint()` and `GET /api/pair/sticklink-join` check for identity (`device.ids.json`/`*.ids.json` + `device-auth-seed`); when missing they kick ensure-identity (`reset-failed` + `start --no-block`, rate-limited 10 s), drop any stuck `remint.req`, and return `no_identity` (503 on refresh) with "connect this PC to the internet…". (3) `methodc_peer.py`: `wait_for_identity()` parks (no crash-loop, publishes the no-identity message) until the identity exists. (4) UI (`ui/app.js` = overlay copy): `paintSticklinkQrNoIdentity` shows the message instead of a spinner/timeout. Short id **JK1**. |
+| **Lab action (stick only)** | 2026-12-03 ~01:35 EST on `10.0.0.165`: `systemctl reset-failed stickllm-sticklink-ensure-identity && systemctl restart …` → registered (`device.ids.json`, `device-auth-seed`, `device-auth-pub` created); peer minted a join key (`sticklink-join-remint.json` status `done`). Nothing else on the stick was changed. Lasts until reboot only if identity persists on that stick; **not** a shipped fix. |
+| **Tests** | `tests/test_sticklink_identity_retry.py` (unit never gives up + limits in `[Unit]`, gateway kick + message + no `remint.req`, kick rate limit, no kick when identity exists, peer waits instead of raising). |
+
+### ISS-148 — Models list empty after vault unlock / SSD select until "Refresh models"
+
+| | |
+|---|---|
+| **ID** | ISS-148 |
+| **Date** | 2026-12-03 |
+| **Mode** | all (Models) |
+| **Severity** | MEDIUM (UX) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13 (not hotfixed on the lab stick `10.0.0.165`; not in any ISO) |
+| **Summary** | Lab v0.8.13 (vault unlocked): after selecting the SSD the Models list showed no models until **Refresh models** was clicked. Related earlier work: ISS-116 / DL1 (download completion) and 0.6.1 item 20 (vault change refresh); neither covered this path. |
+| **Cause** | (1) The UI refreshed with plain `refreshModels()` after unlock / mount / models-folder pick / setup; only the Refresh button sent `{fresh:true}` (status `refresh:true` → GGUF index invalidate). A plain call also joins any in-flight status request that started before the change (stale list). (2) `stickllm-control` invalidated the 20 s GGUF index only at the **start** of unlock / mode-switch / models-dir actions, so a status poll landing while they ran re-cached the old mounts; `vault_mount` / `mount_host_partition` never invalidated at all. |
+| **Fix** | Control: `handle()` invalidates the GGUF index before **and after** storage-changing actions; `vault_mount` and `mount_host_partition` added. UI (`ui/app.js` = overlay copy): `refreshModels({ fresh: true })` on vault open/close chrome change, at the end of `enterVaultModeNow` (after the mode switch), when the setup wizard closes, after Settings and wizard mounts, after the models-folder pick (Settings + wizard STEP_STOR), in the starter-model step, after Search-for-vault, and when the Models/Downloads tab opens. Short id **MR1**. |
+| **Tests** | `tests/test_models_list_auto_refresh.py` (post-action invalidation with a mid-action cache fill, mount actions in the invalidate set, every UI trigger uses `fresh:true`, `app.js` copies identical). |
+
+### ISS-147 — Setup Wizard did not see an existing vault (read `hits`/`exists`, not find-vault's `best`/`candidates`)
+
+| | |
+|---|---|
+| **ID** | ISS-147 |
+| **Date** | 2026-12-03 |
+| **Mode** | all (Setup Wizard) |
+| **Severity** | HIGH |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13 (not hotfixed on the lab stick `10.0.0.165`; not in any ISO) |
+| **Summary** | `stickllm-vault find-vault` answers `{ best, candidates[] }` (ISS-096 already moved Settings / Delete / Erase onto it). The Setup Wizard callers `probeBootVault`, STEP_STOR Continue and STEP_VAULT still tested only `found.vaults \|\| found.hits \|\| found.paths` and `found.exists \|\| found.blob`, which `find-vault` never emits, so an existing SSD vault was invisible. On a fresh stick (no `stickllm-vault-location.json` for the `setup_status` fallback) the wizard set `vaultMode = "create"` and offered a new 4 GiB SSD vault (ISS-112 non-sparse default on exFAT) instead of unlock. Lab case: intact 32 GiB + 16 GiB LUKS2 blobs on the internal SSD (`/dev/sda2`). |
+| **Fix** | Shared `vaultFindList` / `vaultFindMatch` in `ui/app.js` (= overlay copy) normalise `best`, `candidates` (matching `.blob` / `.root` / `.path`) and the legacy `hits` / `vaults` / `paths` / `blob` shapes; healthy LUKS first, damaged blobs still listed. `probeBootVault` asks once (find-vault is machine-wide) and prefers a hit on the best-ranked drive, else the overall best candidate, and sets path/blob from the candidate. STEP_STOR and STEP_VAULT unlock only when a candidate lives at the chosen vault folder. Short id **VF1**. Every other `vault_find` caller (Settings search, Delete list, Erase) already read `best`/`candidates`. |
+| **Tests** | `tests/test_vault_find_wizard_schema.py` (both `app.js` identical, backend schema pinned, every `vault_find` caller reads the schema, wizard uses helpers) + `tests/vault_find_schema.test.js` (real lab payload; `probeBootVault` finds the SSD vault). |
+
+### ISS-146 — Strata v0.2.24+ / engine 0.1.72 flat tarball not found by Set default
+
+| | |
+|---|---|
+| **ID** | ISS-146 |
+| **Date** | 2026-12-03 |
+| **Mode** | Experimental (Strata) |
+| **Severity** | HIGH |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree + lab stick → bake v0.8.13 |
+| **Summary** | Newer Strata engine packs extract flat into `extracted/` (beside `squashfs-root/`), not under `strata-engine-*/`, so `find_strata_engine_pack` returned nothing and Set default / component install failed. |
+| **Fix** | Commit `0d78fa5`: `find_strata_engine_pack` accepts the flat layout and the old nested layout (never inside `squashfs-root`); component install updated. **Hotfixed live on the lab stick on 2026-12-03** (not in any ISO; still must be baked). Short id **ST2**. |
+| **Tests** | `tests/test_experimental_detect.py` (`test_find_strata_engine_pack_supports_flat_and_nested_layouts`, flat Set-default end-to-end, flat manifest normalization). |
+
+### ISS-139 … ISS-145 — A0 start-failure quick wins Q1–Q7 (follow-up to ISS-136; source: `agent-zero-start-root-cause.md`)
+
+A0 not starting has recurred across versions; ISS-136 fixed only `prepare_portable`/`sync_model`. These close the remaining locked-boot and unlock-path failures. All are **Open — In tree → bake v0.8.13** (local commits; not in any ISO, not on any stick). R1–R4 supervisor redesign is **not** done.
+
+| ID | Short id | Summary | Fix | Tests |
+|---|---|---|---|---|
+| ISS-139 | BT4 / Q1 | `assemble_plugins()` raised `SystemExit("vault locked")`; `ensure_open_app_plugin` returned early; `open_app_token_file()` hardcoded `/mnt/stickllm-settings` on a locked boot | Plugins/prompt/skill/token/embedding/model-config use `addon_root()` / `portable_root()` (ephemeral when locked); `_addon_scope()` rebinds plugin paths | `TestLockedVaultPlugins` |
+| ISS-140 | BT5 / Q2 | Unlock did a no-op `systemctl start` on an A0 already running the ephemeral profile, so it never moved to the vault profile | `/run/stickllm/agent-profile` marker; `stickllm-agent start` does `reset-failed` + `restart` when the running profile differs from the desired one | `TestUnlockMovesEphemeralAgentToVault` |
+| ISS-141 | BT6 / Q3 | Gateway `_agent_restart`/`_agent_install` returned `403 vault_needed`; `desktop.js` gated `openAppNow`, `startChatAgentPoll`, `renderAgentPanel` on vault state | Gates removed (A0 runs ephemeral when locked); `ui/desktop.js` and overlay copy identical | `TestLockedVaultIsNotAGate` |
+| ISS-142 | BT7 / Q4 | Vault → Ephemeral switch raced: ephemeral A0 could start while the vault was still unlocking/locking (and dockerd halt killed it) | `set_session_mode("ephemeral")` locks the vault synchronously (`vault lock --keep-dockerd`, halt-and-retry only if umount is busy), then restarts A0 | `TestEphemeralSwitchSerialization` |
+| ISS-143 | BT8 / Q5 | `stickllm-agent.service` `Restart=always` respawned after clean early exits (`settings_missing`, `needs_install`, `no_ssd`) and burned the start limit | `Restart=on-failure`; clean exits leave the unit inactive. `exit 1` failures still retry, bounded by StartLimit; unlock/Retry use `reset-failed` | `TestSystemdUnits` |
+| ISS-144 | BT9 / Q6 | `write_status()` was non-atomic (torn `agent-status.json`); gateway used raw TCP `:5099` (docker-proxy accepts early) | Temp file + `os.replace`; `set_session_mode`, `set_chat_store`, speech, `_agent_chat` use `_agent_http_ready(5099)` | `TestStatusAndReadinessChecks` |
+| ISS-145 | BT10 / Q7 | Full overlay `os.walk` chmod on every start | Sentinel check (`bash`, `python3`, `venv-a0` python via `seed_layers_executable`) first; walk only if a sentinel is not executable (ensure_seeded writable-root path and `materialize_seed`) | `TestSeedPerformance` |
+
+### ISS-138 — A0 boot cost: chmod walks RO bind-mounts, double seed, agent not ordered after USB claim
+| | |
+|---|---|
+| **ID** | ISS-138 |
+| **Date** | 2026-12-02 |
+| **Mode** | all |
+| **Severity** | MEDIUM |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13 |
+| **Summary** | Each A0 start spent 5–10 s CPU: `ensure_seeded()` ran twice (ExecCondition + start) and `chmod_overlay_exec()` walked ~23 read-only bind-mounted layer diffs (always EROFS). |
+| **Fix** | `ensure_seeded()` is a no-op when every seed diff is already bound; chmod skipped when layers are RO binds (and `diff` mount points pruned); `stickllm-agent.service` `After=stickllm-usb.service`. Short id **BT3**. |
+| **Tests** | `tests/test_v0812_a0_boot_resilience.py` (`TestSeedPerformance`, `TestSystemdUnits`). |
+
+### ISS-137 — `stickllm-exp-engine` crash-loops with no NInfer model; StartLimit in `[Service]`
+| | |
+|---|---|
+| **ID** | ISS-137 |
+| **Date** | 2026-12-02 |
+| **Mode** | Experimental |
+| **Severity** | MEDIUM |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13 |
+| **Summary** | With `ninfer-all` selected and no model, the unit exited 1 every ~8 s (82 restarts in 10 min) and kept `/api/health` on "Loading NInfer weights…". Its `StartLimit*` sat in `[Service]` (ignored by systemd). Same misplacement in `stickllm-sticklink-ensure-identity.service`. |
+| **Fix** | Limits moved to `[Unit]` in both; serve exits 78 when no model is selected/downloaded, unit has `SuccessExitStatus=78` + `RestartPreventExitStatus=78`. Unit scan test fails on any `StartLimit*` outside `[Unit]`. Short id **BT2**. |
+| **Tests** | `tests/test_v0812_a0_boot_resilience.py` (`TestSystemdUnits`). |
+
+### ISS-136 — A0 never starts after locked-vault boot (start-limit-hit); RELEASE-BLOCKING, recurring
+| | |
+|---|---|
+| **ID** | ISS-136 |
+| **Date** | 2026-12-02 |
+| **Mode** | all |
+| **Severity** | HIGH — **release-blocking for v0.8.13** |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13. Not in any ISO. |
+| **Summary** | **A0 not starting has recurred across versions** (see ISS-075, ISS-076, ISS-087, ISS-088, ISS-099; present in v0.8.10 and v0.8.12 trees). Locked-vault boot: `prepare-portable` demanded the settings partition and exited 1 five times, systemd hit `start-limit-hit`, then vault unlock ran `systemctl start` without `reset-failed` and was refused. A0 stayed dead. Diagnosis: `a0-slow-start.md`. |
+| **Fix** | `prepare_portable()` / `sync_model()` use `portable_root()` (ephemeral when locked) and fail only if the vault is mounted and settings are not. `stickllm-agent start` does `reset-failed` + `start` with a bounded 3-try retry (`start_agent_unit`), independent of earlier unit state. Release gate: locked boot, unlock after 60+ s, A0 healthy ([HW-BOOT-CHECKLIST.md](docs/HW-BOOT-CHECKLIST.md)). Short id **BT1**. |
+| **Tests** | `tests/test_v0812_a0_boot_resilience.py` (`TestLockedVaultPrepare`, `TestUnlockAfterStartLimit`). Hardware verification still required. |
+
+### ISS-135 — Shared lab provision token baked into ISOs (security, beta blocker)
+| | |
+|---|---|
+| **ID** | ISS-135 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | HIGH (security) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: In tree + lab stick → bake v0.8.13 (lab stick `10.0.0.165` hotfixed 2026-12-03; stick side, short id **EN1**). Worker side (`POST /v1/enroll`, private repo commit `c7ce56f`) is **not deployed**; the old `/v1/lab/device-provision` route still exists until rollout step D. Not in any ISO yet; v0.8.11 and v0.8.12 ISOs still carry the shared token. |
+| **Summary** | First-boot registration was gated by a single shared static token embedded in the image. |
+| **Fix (stick side, in tree)** | Token-free `stickllm-sticklink-ensure-identity`: owner types a single-use `XXXXX-XXXXX-XXXXX` code (kiosk, or `/var/lib/sticklink/enroll-code`), the stick persists its Ed25519 seed (`device-auth-seed.pending`) **before** the first request, redeems it with `POST /v1/enroll {v:1,code,ak}` (no Authorization header) and reuses the same seed on retry; every enroll error code is handled (400/403/404/409 `code_used`/409 `ak_in_use`/410/429/503); network errors keep the ISS-149 behaviour (exit 1, 15 s retry, no start-limit death). Gateway/kiosk: distinct `needs_enrollment` state with a code form (separate from the "connect to the internet" message), `POST/GET /api/pair/sticklink-enroll`, `sticklink_enroll` on `/api/pair/status`. Build: no token read or baked (`scripts/build.sh`, `docker-build-live.sh`, hook `0110`, `stickllm-hotfix` no longer stage `sticklink-factory.env`); `scripts/lib/check-no-lab-secrets.sh` fails the build if the factory env or any token name is in `config/includes.chroot` or the post-build `chroot/` (optional value check via `STICKLINK_LAB_TOKEN_CHECK_FILE`). Dev/lab switches off in release: `METHODC_DEV_AUTH`, `STICKLINK_TESTING`, `STICKLINK_LAB`, `STICKLINK_FAST_KDF` removed from the peer unit and peer code; `pair_qr_lab.py` / `webrtc_lab.py` removed; the peer now gets its gateway Bearer from the root-only `stickllm-sticklink-grant` via the loopback-only `/api/pair/sticklink-grant` (replaces `stickllm-sticklink-lab-grant` and `/api/pair/sticklink-lab`). |
+| **Remaining (not stick code)** | Owner (Nink): mint codes offline with `worker/scripts/enroll-mint.mjs` in the private repo; rollout A (deploy worker with `LEGACY_LAB_PROVISION="1"`), B (ship token-free stick / hotfix lab sticks), C (audit shows no more `dev.provision`), D (`LEGACY_LAB_PROVISION="0"`), E (rotate/delete the shared token, only after C). Drive ISO lockdown and `dev.provision` audit review remain Nink decisions. Do not rotate before C. |
+| **Lab action (stick only, 2026-12-03 ~13:36 America/Toronto)** | On `10.0.0.165` (no ISO; vault, partitions, saved chats, model and the enrolled identity untouched). Identity files were copied root-only to `/var/tmp/en1-identity-backup-20261203-133637/` and hashed; the previous runtime files were backed up to `/var/tmp/en1-backup-20261203-133643/` (with `ROLLBACK.sh`). Installed the exact `5f529a6` files, SHA-256 verified after install (gateway, peer, ensure-identity, grant, units, sudoers, UI together, because the route and helper names changed): `/usr/local/bin/stickllm-gateway` `6bfc0668…` (was `4e562bcd…`), `/usr/local/lib/sticklink/methodc_peer.py` `867f208d…` (was `405748e5…`), `/usr/local/bin/stickllm-sticklink-ensure-identity` `3f6b6468…` (was `e3372ffc…`), new `/usr/local/bin/stickllm-sticklink-grant` `eca75882…`, `stickllm-sticklink-ensure-identity.service` `8b6d0230…` (was `a1da0cd6…`), `stickllm-methodc-peer.service` `bd322ba8…` (was `4b3838af…`), `/etc/sudoers.d/stickllm` `c48c44d3…` (was `4f31987c…`; `visudo -cf` passed on the staged file before install), `/opt/stickllm/ui/app.js` `4907dcf2…`, `index.html` `893ea1db…`, `style.css` `5bfb88e7…` (was `bc83ace6…`, `dfd11abc…`, `2db82de3…`). Removed (originals in the backup): `/usr/local/bin/stickllm-sticklink-lab-grant`, `/usr/local/lib/sticklink/pair_qr_lab.py`, `/usr/local/lib/sticklink/webrtc_lab.py`, and the stale tmpfs files `/run/stickllm/sticklink-lab.enabled` and `sticklink-lab-dev.flag`. `daemon-reload`, then restarted `stickllm-ui`, `stickllm-sticklink-ensure-identity` and `stickllm-methodc-peer` only (llama not restarted; model stayed loaded). Kiosk page reloaded with F5. Verified live: identity hashes unchanged (`device.ids.json` `abe69564…`, `device-auth-seed` `e5a6f8aa…`, `device-auth-pub` `41d505b9…`), no `device-auth-seed.pending` or `enroll-code` file; ensure-identity logged `already provisioned` (no network call) and `/run/stickllm/sticklink-enroll.json` is `{state: enrolled}`; `GET /api/pair/sticklink-enroll` and `/api/pair/status.sticklink_enroll` return `enrolled` / `needs_enrollment: false`; `/api/pair/sticklink-join` has no `needs_enrollment`; the old `/api/pair/sticklink-lab` is 404; `POST /api/pair/sticklink-enroll` on the enrolled stick is refused `409 already_enrolled` (no state change); `/api/pair/sticklink-grant` is loopback-only (`403 ui_only` from the LAN) and refuses a wrong grant (`403 bad_grant`) while the root-only helper refuses non-root (rc 2); the peer process environment has no `METHODC_DEV_AUTH`, `STICKLINK_TESTING`, `STICKLINK_LAB` or `STICKLINK_FAST_KDF`; no reference to `sticklink-lab`/`pair_qr_lab`/`webrtc_lab` remains in the installed gateway, peer, unit or sudoers; peer active, durable resume reconnected a phone right after the restart (`sess noise resume ok`), `/api/chat/status` ready, `session_mode: vault`, `vault_unlocked: true`, model unchanged. **Not exercised live:** (a) a real enrollment with an owner code (needs a code minted by Nink with `worker/scripts/enroll-mint.mjs`; deliberately not simulated on this enrolled stick), (b) the peer's fresh Bearer mint through the new grant route: the peer reused the existing boot Bearer, and redeeming a grant replaces the gateway's single Bearer and would have dropped the live phone session, so only the route's gates were probed. It runs at the next boot or whenever the boot Bearer dies. Lasts until the stick reboots; not in any ISO. |
+| **Tests** | `tests/test_iss135_enrollment.py` (simulated enroll server for every status code, seed persistence/reuse, no Authorization header, no code/seed in logs or status, gateway state/endpoints, peer blob, release-switch and token-name lint, secret-check script), `tests/test_sticklink_identity_retry.py` (ISS-149 behaviour kept). Hardware / live-stick verification pending (no stick was changed). |
+
+### ISS-134 — Read-only `/api/update/status` contract stub for StickApp
+| | |
+|---|---|
+| **ID** | ISS-134 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | LOW |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13. Stick side stub only (no updater implemented). |
+| **Summary** | StickApp needed a stable read-only update status endpoint, capabilities handshake, and `stick_event` schema ahead of the future OS updater while keeping all write `/api/update/*` routes blocked. |
+| **Fix** | `GET /api/pair/status` adds `stick_version` and `api_capabilities`. `GET`/`HEAD /api/update/status` returns running version, `update_in_progress`, `state: "idle"`, `last_trial_boot`, `last_rollback`, and `last_result` (`updater_implemented: false`). `methodc_peer.UpdateStatusWatcher` emits `stick_event` `update_status`. `app_mux_bridge.path_allowed` allows `GET`/`HEAD /api/update/status` and blocks all `/api/update/*` writes with `403 update_write_blocked` (loopback returns `501 updater_not_implemented`). Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **UP1**. |
+| **Tests** | `tests/test_v0812_stickapp_gaps.py`, `tests/test_app_mux_files_allow.py`. |
+
+### ISS-133 — Structured Agent Zero attachments + Range downloads over StickLink
+| | |
+|---|---|
+| **ID** | ISS-133 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | MEDIUM |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13. |
+| **Summary** | Agent Zero generated files (charts, presentations, spreadsheets, PDFs) needed structured attachment metadata and open-time-enforced download/Range endpoints over StickLink. |
+| **Fix** | Reuses `stickllm_files` (ISS-095) safety rules with `ATTACHMENT_ALLOWLIST` (`png`, `jpg`/`jpeg`, `pdf`, `pptx`, `xlsx`, `csv`; 32 MiB limit) and `AttachmentRegistry`. Agent Zero polls (`/api/agent/poll`, `/agent-zero/api/poll`, `/agent-zero/chat_load`) and `POST /api/docs` automatically register and attach `file_id`, `display_name`, `mime_type`, `ext`, `file_type`, `size`, and download URLs. Adds `POST /api/files/attachments/register`, `GET`/`HEAD /api/files/attachments/<id>`, and `GET`/`HEAD /api/files/attachments/<id>/content` with `Range` (`206`/`416`) support and open-time mode + Vault-lock revocation (`423 vault_locked` / `403 access_revoked`); `stickllm-files` `/read` also gains `HEAD` and `Range`. Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **AT1**. |
+| **Tests** | `tests/test_v0812_stickapp_gaps.py`, `tests/test_app_mux_files_allow.py`. |
+
+### ISS-132 — StickApp mode state (`allowed_transitions`, Public confirm) & Vault lock revocation
+| | |
+|---|---|
+| **ID** | ISS-132 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | HIGH (privacy) |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13. |
+| **Summary** | Paired phones needed allowed-transition hints, pending/confirmed state, explicit confirmation before entering Public mode, hard cloud key-validation blocking outside Public, and immediate private-state clearing on Vault lock. |
+| **Fix** | `session_mode_snapshot` and `stick_event` `session_mode` include `state` (`pending`/`confirmed`), `allowed_transitions`, `can_request_vault_unlock`, and `clear_private_state`. Entering `public` via `POST /api/session-mode` requires `confirm_public: true` (`409 confirmation_required` otherwise) and starts a fresh `chat_id`. Locking the Vault cancels active Direct Chat (`reason: "vault_locked"`), revokes all issued attachment `file_id`s, and emits `stick_event` `vault_locked` (`clear_private_chat: true`, `clear_attachments: true`). `POST /api/keys` `validate`/`test` on LLM providers returns `403 cloud_blocked_in_mode` outside `public` regardless of local engine state. Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **SM5**. |
+| **Tests** | `tests/test_v0812_stickapp_gaps.py`, `tests/test_iss127_keys_modes.py`, `tests/test_iss091_public_mode.py`. |
+
+### ISS-131 — Direct Chat restore + unified stick-side streaming & error contract
+| | |
+|---|---|
+| **ID** | ISS-131 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Severity** | MEDIUM |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13. |
+| **Summary** | Restore Direct Chat in the kiosk UI and unify stick-side `/api/chat` + StickLink streaming (`stick_event` / chunked SSE) with stick-selected models, typed errors, local-only enforcement, and mid-reply mode-change cancellation. |
+| **Fix** | Restored Direct Chat on kiosk + StickLink mux (`stream_events: true` `chat_meta`/`chat_delta`/`chat_done`/`chat_error` and incremental `http_res`+`http_chunk`). Gateway selects the configured local model, returns `supported` on `/api/chat/status` + `501 unsupported` when unsupported in Public, `409 busy`, `503 engine_unavailable` (never falls back to cloud in Vault/Ephemeral), and reports `cloud_provider` before cloud use. Mode changes or `/api/chat/stop` cancel generation immediately and emit `chat_done` (`stopped: true`, `reason: "mode_changed"` / `"user_stop"` / `"vault_locked"`). Includes documented live/mock streaming proof script `scripts/test-direct-chat-stream-lab.py`. Contract: [docs/STICKAPP-STICK-CONTRACT.md](docs/STICKAPP-STICK-CONTRACT.md). Short id **DC1**. |
+| **Tests** | `tests/test_direct_chat_restore.py`, `tests/test_v0812_stickapp_gaps.py`, `scripts/test-direct-chat-stream-lab.py --mock`. |
+
+### ISS-130 — Move the vault to the SSD or to the USB
+| | |
+|---|---|
+| **ID** | ISS-130 |
+| **Date** | 2026-12-02 |
+| **Mode** | Vault |
+| **Severity** | MEDIUM |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13. Branch `cursor/vault-move-ssd-usb-b537` (merged into `cursor/v0.8.12-integration`); no ISO, not lab-tested on a real stick. |
+| **Summary** | The vault is created USB-first, but there was no way to move it later to the SSD (or back to the USB). |
+| **Fix** | Two actions only: Move vault to SSD, Move vault to USB. `stickllm_vault_migrate.py` does a logical copy (new LUKS blob, fresh ext4, rsync, fsck, passphrase re-test), runs as a background job with progress and cancel, then cuts over atomically: backup of any destination vault (`.backup-<ts>`), rename into place, mount, update container/root/location pointers, old blob kept as `.migrated-<ts>`, computers json synced. A journal plus reconcile at boot/unlock rolls back or finishes forward after a crash. Preflight checks free space, FAT32 limit, locked vault, and unsafe or same destination. Passphrase travels on stdin only. Replacing an existing destination vault needs an explicit confirm. No sync/merge/delete handling (deferred). Short id **VM1**. |
+| **Tests** | `tests/test_vault_migrate.py` (fake host: preflight, moves both ways, backup, cancel, failure rollback, reconcile, stdin-only passphrase, UI ids). |
+
+### ISS-129 — Remote write-only API keys + two-way mode sync
+| | |
+|---|---|
+| **ID** | ISS-129 |
+| **Date** | 2026-12-02 |
+| **Mode** | StickLink / all |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13. Stick side only; StickApp not edited. |
+| **Summary** | Keys are hard to paste on the kiosk, and mode changes made on the kiosk must reach the phone with vault state. |
+| **Fix** | `/api/keys` is mux-allowlisted; remote clients (StickLink, paired browser) can set / replace / delete and see masked status only; `reveal` is kiosk-only (403 `write_only_remote`; `keys_reveal` also local-UI-only in `/api/control`). `stick_event` `session_mode` adds `vault_unlocked` and `source`. Vault requested while locked returns 409 and publishes SSE `session_mode_request` so the kiosk prompts for the passcode. Contract: [docs/STICKAPP-MODE-KEYS-CONTRACT.md](docs/STICKAPP-MODE-KEYS-CONTRACT.md). Short id **KY2**. |
+| **Tests** | `tests/test_iss127_keys_modes.py`, `tests/test_iss091_public_mode.py`. |
+
+### ISS-128 — Settings > API keys tab with one central key store
+| | |
+|---|---|
+| **ID** | ISS-128 |
+| **Date** | 2026-12-02 |
+| **Mode** | all |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13. Passphrase re-prompt deferred (hook only). |
+| **Summary** | Cloud keys and the HF token were scattered (cloud-config.json, Models box, hf-token file) and not shared by other tools. |
+| **Fix** | New `stickllm_keystore.py`: one 0600 file on the LUKS settings partition, mirrored into the unlocked vault; legacy `hf-token` and `cloud-config.json` `api_key` migrate in. New Settings tab "API keys" (xAI, Gemini, Claude, OpenAI, OpenRouter, Groq, Mistral, DeepSeek, Together, Fireworks, Perplexity, Cohere, Hugging Face, GitHub, Brave, Tavily). HF field removed from Models; `read_hf_token()` (downloads, NInfer, Strata) reads the store. Hosted keys are pushed into Agent Zero `.env` only in Public and removed otherwise. Hook for a later passphrase gate: `KEYS_REQUIRE_PASSPHRASE` / `keys_gate()` / `keysGate()`. Short id **KY1**. |
+| **Tests** | `tests/test_iss127_keys_modes.py`, `tests/keys_tab.test.js`, `tests/test_iss091_public_mode.py`. |
+
+### ISS-127 — One mode control + popup; Ephemeral locks the vault
 | | |
 |---|---|
 | **ID** | ISS-127 |
 | **Date** | 2026-12-02 |
-| **Mode** | Vault |
-| **Severity** | MEDIUM |
-| **Status** | Open — In tree → bake v0.8.12. Branch `cursor/vault-move-ssd-usb-b537`; no ISO, not lab-tested on a real stick. |
-| **Summary** | The vault is created USB-first, but there was no way to move it later to the SSD (or back to the USB). |
-| **Fix** | Two actions only: Move vault to SSD, Move vault to USB. `stickllm_vault_migrate.py` does a logical copy (new LUKS blob, fresh ext4, rsync, fsck, passphrase re-test), runs as a background job with progress and cancel, then cuts over atomically: backup of any destination vault (`.backup-<ts>`), rename into place, mount, update container/root/location pointers, old blob kept as `.migrated-<ts>`, computers json synced. A journal plus reconcile at boot/unlock rolls back or finishes forward after a crash. Preflight checks free space, FAT32 limit, locked vault, and unsafe or same destination. Passphrase travels on stdin only. Replacing an existing destination vault needs an explicit confirm. No sync/merge/delete handling (deferred). Short id **VM1**. |
-| **Tests** | `tests/test_vault_migrate.py` (fake host: preflight, moves both ways, backup, cancel, failure rollback, reconcile, stdin-only passphrase, UI ids). |
+| **Mode** | all |
+| **Status** | **Closed — shipped in v0.8.15 ISO** (`StickLLM-v0.8.15.iso`, commit `f4f7b0e`, SHA-256 `2b355350…ab326b`; Nink flashed and verified 2026-12-04). Status before ship: Open — In tree → bake v0.8.13. |
+| **Summary** | Public / Vault / Ephemeral showed as three side-by-side options, and Ephemeral left the vault open. |
+| **Fix** | `ui/desktop.js` tray is one item (active mode); click opens one popup with all choices. Ephemeral locks the vault; Vault toggles unlock/lock. Cloud model access is blocked outside Public in control, the agent proxy and egress (more provider hosts added); hosted keys are removed from Agent Zero outside Public. Short id **MP1**. |
+| **Tests** | `tests/test_iss127_keys_modes.py`, `tests/test_iss091_public_mode.py`. |
 
 ### ISS-126 — Remote (StickLink) mode read/switch + mode-change push to paired phones
 | | |

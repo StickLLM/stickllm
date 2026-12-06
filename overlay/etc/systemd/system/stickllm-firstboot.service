@@ -1,0 +1,17 @@
+[Unit]
+Description=StickLLM first boot: grow Data, verify, free-space gate (A/B image only)
+ConditionKernelCommandLine=stickllm.layout=ab
+DefaultDependencies=no
+After=local-fs.target stickllm-usb.service
+Wants=stickllm-usb.service
+Before=stickllm-agent-install.service stickllm-agent.service stickllm-llama.service stickllm-bootstatus.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=infinity
+ExecStart=/usr/local/bin/stickllm-firstboot boot
+SuccessExitStatus=0 3
+
+[Install]
+WantedBy=multi-user.target

@@ -3,7 +3,13 @@
 # /stickllm = repo (ro), /work = Linux filesystem volume (rw) for live-build.
 set -euo pipefail
 
-# 0.6.7: ISO bakes one model, Qwen2.5-7B Instruct Q4_K_M. 4B/Q5 are catalog downloads.
+# STICKLLM_LAYOUT=ab: OS-only squashfs. Agent Zero's image ships as the bundle on the medium and is
+# loaded into the grown Data partition on first boot (no baked docker graph, no baked model copy).
+if [[ "${STICKLLM_LAYOUT:-iso}" == "ab" ]]; then
+  export STICKLLM_A0_SEED=0
+fi
+
+# 0.8.16: ISO bakes one model, Spark X2.6 4B Q8_0. Qwen2.5-7B and the rest are catalog downloads.
 # 0.8.0: fresh Debian 13 (trixie) image for NInfer-all / Experimental engines.
 
 export DEBIAN_FRONTEND=noninteractive
@@ -215,70 +221,76 @@ mkdir -p config/includes.chroot/opt/stickllm/ui
 rsync -a /stickllm/ui/ config/includes.chroot/opt/stickllm/ui/
 # Third-party licence index (WinBox.js, bundled apps); each licence file ships in ui/.
 install -m 644 /stickllm/THIRD_PARTY_NOTICES.md config/includes.chroot/opt/stickllm/ui/THIRD_PARTY_NOTICES.md
-# ui/ has no stickllm.json — restore version stamp from overlay after the rsync.
+# ui/ has no stickllm.json — restore version stamp from overlay after the rsync,
+# and stamp build version/commit/build_time when provided by scripts/build.sh.
 if [[ -f /stickllm/overlay/opt/stickllm/ui/stickllm.json ]]; then
   install -m 644 /stickllm/overlay/opt/stickllm/ui/stickllm.json \
     config/includes.chroot/opt/stickllm/ui/stickllm.json
+  python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+p = Path("config/includes.chroot/opt/stickllm/ui/stickllm.json")
+doc = json.loads(p.read_text(encoding="utf-8"))
+ver = (os.environ.get("STICKLLM_VERSION") or "").strip()
+commit = (os.environ.get("STICKLLM_BUILD_COMMIT") or "").strip()
+built = (os.environ.get("STICKLLM_BUILD_TIME") or "").strip()
+if ver:
+    doc["version"] = ver
+if commit:
+    doc["commit"] = commit
+if built:
+    doc["build_time"] = built
+p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+PY
 fi
 
 mkdir -p config/includes.chroot/opt/stickllm/models
-# 0.6.7: Qwen2.5-7B Instruct Q4_K_M is the baked base model (4B is download-only limp).
+# 0.8.16: Spark X2.6 4B Q8_0 is the baked base model.
 
 mkdir -p config/includes.chroot/etc/stickllm config/includes.chroot/etc/stickllm/models
 cp /stickllm/config/profiles/amd-rtx3090.toml config/includes.chroot/etc/stickllm/profile.toml
 cp /stickllm/config/models/catalog.toml config/includes.chroot/etc/stickllm/models/catalog.toml
 
-# StickLink lab factory token: chroot hooks do not inherit docker -e, so write
-# sticklink-factory.env into includes.chroot here (mode 600). Never bake a token
-# from the repo tree — only from STICKLINK_LAB_PROVISION_TOKEN on the build host.
-if [[ -n "${STICKLINK_LAB_PROVISION_TOKEN:-}" ]]; then
-  # Scope umask 077 to the secret file only — a leaked umask made baked
-  # /opt/stickllm models 600/700 so stickllm-llama could not read them.
-  (
-    umask 077
-    {
-      echo "# Lab factory token for StickLink first-boot provision (do not commit)."
-      echo "STICKLINK_LAB_PROVISION_TOKEN=${STICKLINK_LAB_PROVISION_TOKEN}"
-      echo "STICKLINK_LAB_PROVISION_URL=${STICKLINK_LAB_PROVISION_URL:-https://link.stickllm.com/v1/lab/device-provision}"
-    } >config/includes.chroot/etc/stickllm/sticklink-factory.env
-  )
-  chmod 600 config/includes.chroot/etc/stickllm/sticklink-factory.env
-  echo "[stickllm] wrote sticklink-factory.env into includes.chroot (token present)"
-else
-  echo "[stickllm] STICKLINK_LAB_PROVISION_TOKEN unset — Method C first-boot provision will fail until set"
-fi
+# ISS-135 / EN1: no StickLink credential is baked into the image. First boot enrolls with an
+# owner-supplied one-time code (stickllm-sticklink-ensure-identity). Fail now if one slipped in.
+bash /stickllm/scripts/lib/check-no-lab-secrets.sh config/includes.chroot "includes.chroot (pre-build)"
 # Strip UTF-8 BOM / CRLF from baked *.env so systemd EnvironmentFile works.
 for envf in config/includes.chroot/etc/stickllm/*.env; do
   [[ -f "$envf" ]] || continue
   tr -d '\r' <"$envf" | sed '1s/^\xEF\xBB\xBF//' >"${envf}.nobom"
   mv "${envf}.nobom" "$envf"
-  case "$(basename "$envf")" in
-    sticklink-factory.env) chmod 600 "$envf" ;;
-    *) chmod 644 "$envf" ;;
-  esac
+  chmod 644 "$envf"
 done
 
 test -x config/includes.chroot/opt/stickllm/bin/llama-server
 test -x config/includes.chroot/opt/stickllm/bin/llama-server-cpu
 test -f config/includes.chroot/opt/stickllm/lib/libllama-server-impl.so
 
-# Base model (0.6.7): Qwen2.5-7B Instruct Q4_K_M (~4.4 GB split), chat + app agent.
+# Base model (0.8.16): Spark X2.6 4B Q8_0 (~4.4 GB, single GGUF), chat + app agent.
 # Required: never downloaded here (scripts/build.sh fetches it before the build).
-AA_GGUF_1="qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
-AA_GGUF_2="qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
-AA_SHA_1="dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db"
-AA_SHA_2="539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a"
-# Per-part mkdir: lb clean / Windows bind mounts can drop the dest dir between
-# the two split GGUF copies (part1 OK then part2 "No such file or directory").
+AA_GGUF_1="Spark-X2.6-4B-Q8_0.gguf"
+AA_SHA_1="145c2aa606820663f26ad530b8fc141ed885e2e9ca29f9be7c3bfe8931d58b81"
+# mkdir before the copy: lb clean / Windows bind mounts can drop the dest dir.
 # Use a literal path (not a temp var) — set -u once tripped AA_DEST_DIR unbound
 # after both parts hashed OK on a Windows→Docker bind mount bake.
 mkdir -p config/includes.chroot/opt/stickllm/models/appagent
-for pair in "${AA_GGUF_1}|${AA_SHA_1}" "${AA_GGUF_2}|${AA_SHA_2}"; do
+for pair in "${AA_GGUF_1}|${AA_SHA_1}"; do
   f="${pair%%|*}"
   sha="${pair##*|}"
   if [[ ! -f "/stickllm/models/appagent/${f}" ]]; then
-    echo "ERROR: models/appagent/${f} missing (the 0.6.7 base model)" >&2
+    echo "ERROR: models/appagent/${f} missing (the 0.8.16 base model)" >&2
     exit 1
+  fi
+  if [[ "${STICKLLM_LAYOUT:-iso}" == "ab" ]]; then
+    # A/B image: the OS slot carries no weights. The assembler copies this exact file into
+    # Data (stickllm/models/appagent) and the slot only holds a symlink to it.
+    echo "[stickllm] A/B layout: verify base model ${f} (kept out of the OS slot)..."
+    echo "${sha}  /stickllm/models/appagent/${f}" | sha256sum -c -
+    ln -sfn "/mnt/stickllm-data/stickllm/models/appagent/${f}" \
+      "config/includes.chroot/opt/stickllm/models/appagent/${f}"
+    continue
   fi
   echo "[stickllm] bake base model ${f}..."
   mkdir -p config/includes.chroot/opt/stickllm/models/appagent
@@ -290,16 +302,39 @@ done
 chmod 755 config/includes.chroot/opt/stickllm \
   config/includes.chroot/opt/stickllm/models \
   config/includes.chroot/opt/stickllm/models/appagent
-# Do not also bake the old 4B / 3B next to the 7B.
+# Apache-2.0 for the baked model: licence text travels with the weights and with the UI notices
+# (licenses/README.md, THIRD_PARTY_NOTICES.md). Unmodified upstream LICENSE; no NOTICE file upstream.
+SPARK_LIC="Spark-X2.6-4B-GGUF-LICENSE.txt"
+test -f "/stickllm/licenses/${SPARK_LIC}"
+echo "525c465ab952779d2d360a9ff36f7f49ae018a23d80302ff839a850a77784c36  /stickllm/licenses/${SPARK_LIC}" | sha256sum -c -
+install -m 644 "/stickllm/licenses/${SPARK_LIC}" "config/includes.chroot/opt/stickllm/models/appagent/LICENSE-Spark-X2.6-4B-GGUF.txt"
+install -D -m 644 "/stickllm/licenses/${SPARK_LIC}" "config/includes.chroot/opt/stickllm/ui/licenses/${SPARK_LIC}"
+install -m 644 /stickllm/licenses/Spark-X2.6-4B-GGUF-SOURCE.txt "config/includes.chroot/opt/stickllm/models/appagent/SOURCE-Spark-X2.6-4B-GGUF.txt"
+install -D -m 644 /stickllm/licenses/Spark-X2.6-4B-GGUF-SOURCE.txt "config/includes.chroot/opt/stickllm/ui/licenses/Spark-X2.6-4B-GGUF-SOURCE.txt"
+# Do not also bake the old 4B / 3B / Qwen2.5-7B next to the default.
 rm -f config/includes.chroot/opt/stickllm/models/appagent/Qwen3.5-4B-Q4_K_M.gguf
 if compgen -G "config/includes.chroot/opt/stickllm/models/*3b*" >/dev/null; then
-  echo "ERROR: 0.6.7 bakes one model (the 7B Q4); no 3B at models root" >&2
+  echo "ERROR: one baked model only (Spark X2.6 4B Q8_0); no 3B at models root" >&2
   exit 1
 fi
-if compgen -G "config/includes.chroot/opt/stickllm/models/qwen2.5-7b-instruct-q5*" >/dev/null; then
-  echo "ERROR: 7B Q5 must not be baked; Q4 is the default" >&2
+if compgen -G "config/includes.chroot/opt/stickllm/models/qwen2.5-7b-instruct-*" >/dev/null \
+   || compgen -G "config/includes.chroot/opt/stickllm/models/appagent/qwen2.5-7b-instruct-*" >/dev/null; then
+  echo "ERROR: Qwen2.5-7B must not be baked; Spark X2.6 4B Q8_0 is the default" >&2
   exit 1
 fi
+# The default must be verified in the manifest (docs/CHANGE-DEFAULT-MODEL.md).
+python3 - config/includes.chroot/etc/stickllm/models/catalog.toml <<'PYV'
+import re, sys
+t = open(sys.argv[1], encoding="utf-8").read()
+base = re.search(r'^base_model_id\s*=\s*"([^"]+)"', t, re.M).group(1)
+blk = [b for b in re.split(r"\n\[\[model\]\]\n", t)[1:] if re.search(r'^id\s*=\s*"%s"' % re.escape(base), b, re.M)]
+assert blk, "base_model_id %s has no [[model]] row" % base
+b = blk[0]
+for key in ("verified_date", "verified_tester", "verified_hardware", "verified_checks", "verified_evidence"):
+    assert re.search(r"^%s\s*=" % key, b, re.M), "default model %s lacks %s" % (base, key)
+assert re.search(r"^verified\s*=\s*true", b, re.M), "default model %s is not verified = true" % base
+print("default model verified:", base)
+PYV
 
 # Voice weights live in /opt/stickllm/speech (a normal folder). Not the SSD vault.
 echo "[stickllm] bake speech (whisper.cpp CPU + KittenTTS mini 0.8)…"
@@ -319,7 +354,7 @@ if find config/includes.chroot -path '*vault*' \( -name 'ggml-tiny.en.bin' -o -n
 fi
 test -x config/includes.chroot/usr/local/bin/stickllm-kiosk
 test -f config/includes.chroot/etc/systemd/system/stickllm-kiosk.service
-grep -q 'base_model_id = "qwen25-7b-q4km"' config/includes.chroot/etc/stickllm/models/catalog.toml
+grep -q 'base_model_id = "spark-x26-4b-q8"' config/includes.chroot/etc/stickllm/models/catalog.toml
 grep -q 'stickllm-llama-start' config/includes.chroot/etc/systemd/system/stickllm-llama.service
 grep -q 'STICKLLM_LLAMA_HOST=127.0.0.1' config/includes.chroot/etc/systemd/system/stickllm-llama.service
 test -f config/includes.chroot/usr/local/share/stickllm/agent-zero.pin
@@ -492,6 +527,14 @@ chmod 755 /bin/sync
 
 echo "[stickllm] lb build (long)…"
 lb build
+
+# The squashfs cannot be grepped; the chroot it was built from can (hooks run inside it).
+if [[ -d chroot ]]; then
+  bash /stickllm/scripts/lib/check-no-lab-secrets.sh chroot "chroot (post-build)"
+else
+  echo "[stickllm] ERROR: chroot/ missing after lb build; cannot run lab secret check" >&2
+  exit 1
+fi
 
 mkdir -p /stickllm-out
 shopt -s nullglob

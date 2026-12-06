@@ -1,0 +1,3 @@
+#!/bin/bash
+# Thin wrapper for the A/B updater (check | install | commit | status). Root only.
+exec python3 "${STICKLLM_UPDATER_LIB:-/usr/local/lib/stickllm_updater.py}" "$@"

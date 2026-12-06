@@ -15,10 +15,20 @@ cd "$ROOT"
 PROFILE="amd-rtx3090"
 # Next unshipped bake. Override only for a *new* version name.
 # Never point this at a published or lab ISO (see refuse list below).
-# Do not rebuild under 0.7.0–0.8.10 / methodc-a / nvidia-kms — those names are cut.
-VERSION="${STICKLLM_VERSION:-0.8.11}"
+# Do not rebuild under 0.7.0–0.8.14 / methodc-a / nvidia-kms — those names are cut.
+VERSION="${STICKLLM_VERSION:-0.8.16}"
 VERSION_DIR="v${VERSION}"
-ISO_NAME="${STICKLLM_ISO_NAME:-StickLLM-v${VERSION}.iso}"
+# 0.8.16: STICKLLM_LAYOUT=ab (default) builds an OS-only source ISO and then the partitioned A/B
+# disk image StickLLM-vX.Y.Z.img (scripts/lib/build-ab-image.sh). STICKLLM_LAYOUT=iso keeps the
+# old single-partition hybrid ISO named StickLLM-vX.Y.Z.iso.
+LAYOUT="${STICKLLM_LAYOUT:-ab}"
+if [[ "$LAYOUT" == "ab" ]]; then
+  ISO_NAME="${STICKLLM_ISO_NAME:-StickLLM-v${VERSION}-ab-source.iso}"
+  IMG_NAME="StickLLM-v${VERSION}.img"
+else
+  ISO_NAME="${STICKLLM_ISO_NAME:-StickLLM-v${VERSION}.iso}"
+  IMG_NAME=""
+fi
 OUT_DIR="${STICKLLM_OUT_DIR:-out}"
 # STICKLLM_OUT_DIR may be absolute (e.g. /e/stickllm-build/out on another local
 # drive when C: is short on space); otherwise it is relative to the repo root.
@@ -27,16 +37,14 @@ case "$OUT_DIR" in
   *) OUT_HOST="${ROOT}/${OUT_DIR}" ;;
 esac
 CHECKSUM_FILE="checksums/v${VERSION}.sha256"
-# 0.6.7+: baked default is Qwen2.5-7B Instruct Q4_K_M (official split GGUF).
-BASE_GGUF_1="qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
-BASE_GGUF_2="qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
-BASE_SHA_1="dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db"
-BASE_SHA_2="539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a"
-BASE_HF_REPO="Qwen/Qwen2.5-7B-Instruct-GGUF"
+# 0.8.16+: baked default is Spark X2.6 4B Q8_0 (single GGUF). Change it with docs/CHANGE-DEFAULT-MODEL.md.
+BASE_GGUF_1="Spark-X2.6-4B-Q8_0.gguf"
+BASE_SHA_1="145c2aa606820663f26ad530b8fc141ed885e2e9ca29f9be7c3bfe8931d58b81"
+BASE_HF_REPO="XHToken/Spark-X2.6-4B-GGUF"
 VOL_WORK="stickllm-lb-work"
 
 case "$VERSION_DIR" in
-  v0.2.0|v0.2.1-local-nvidia-kbd|v0.3.0|v0.3.1|v0.3.2|v0.3.3|v0.3.4|v0.3.5|v0.3.6|v0.3.7|v0.3.8|v0.3.9|v0.4.0|v0.4.1|v0.4.2|v0.5.0|v0.5.1|v0.5.2|v0.6.4|v0.6.6|v0.6.7|v0.6.8|v0.6.9|v0.6.10|v0.6.11|v0.6.12|v0.7.0|v0.7.1|v0.7.2|v0.7.3-methodc-a|v0.7.4-nvidia-kms|v0.7.5|v0.7.6|v0.7.7|v0.7.8|v0.8.0|v0.8.1|v0.8.2|v0.8.3|v0.8.4|v0.8.5|v0.8.6|v0.8.7|v0.8.8|v0.8.9|v0.8.10)
+  v0.2.0|v0.2.1-local-nvidia-kbd|v0.3.0|v0.3.1|v0.3.2|v0.3.3|v0.3.4|v0.3.5|v0.3.6|v0.3.7|v0.3.8|v0.3.9|v0.4.0|v0.4.1|v0.4.2|v0.5.0|v0.5.1|v0.5.2|v0.6.4|v0.6.6|v0.6.7|v0.6.8|v0.6.9|v0.6.10|v0.6.11|v0.6.12|v0.7.0|v0.7.1|v0.7.2|v0.7.3-methodc-a|v0.7.4-nvidia-kms|v0.7.5|v0.7.6|v0.7.7|v0.7.8|v0.8.0|v0.8.1|v0.8.2|v0.8.3|v0.8.4|v0.8.5|v0.8.6|v0.8.7|v0.8.8|v0.8.9|v0.8.10|v0.8.11|v0.8.12|v0.8.13|v0.8.14)
     echo "REFUSE: VERSION=${VERSION} would overwrite a shipping artifact" >&2
     exit 1
     ;;
@@ -51,11 +59,22 @@ fi
 
 
 echo "=== StickLLM build (${ISO_NAME}) ==="
+# Which update public key goes into this image (ISS-188): release = production key only; lab needs an opt-in.
+if [[ -x /c/Python314/python.exe ]]; then
+  /c/Python314/python.exe scripts/check-release-key.py
+  /c/Python314/python.exe scripts/check-release-creds.py
+elif command -v python3 >/dev/null 2>&1; then
+  python3 scripts/check-release-key.py
+  python3 scripts/check-release-creds.py
+else
+  python scripts/check-release-key.py
+  python scripts/check-release-creds.py
+fi
 ./scripts/verify-host.sh
 
-# 0.6.7: one baked model, Qwen2.5-7B Instruct Q4_K_M (chat + app agent).
+# 0.8.16: one baked model, Spark X2.6 4B Q8_0 (chat + app agent).
 mkdir -p models/appagent
-for pair in "${BASE_GGUF_1}|${BASE_SHA_1}" "${BASE_GGUF_2}|${BASE_SHA_2}"; do
+for pair in "${BASE_GGUF_1}|${BASE_SHA_1}"; do
   f="${pair%%|*}"
   sha="${pair##*|}"
   if [[ ! -f "models/appagent/${f}" ]]; then
@@ -88,18 +107,29 @@ docker volume create "$VOL_WORK" >/dev/null
 
 echo "Assembling live-build tree on Docker volume ${VOL_WORK}…"
 
-# Lab StickLink first-boot provision token (never commit). Optional for non-Method-C bakes.
-if [[ -z "${STICKLINK_LAB_PROVISION_TOKEN:-}" && -f /c/Users/peter/sticklink-secrets/lab-provision-token ]]; then
-  STICKLINK_LAB_PROVISION_TOKEN="$(tr -d '\r\n' < /c/Users/peter/sticklink-secrets/lab-provision-token)"
-  export STICKLINK_LAB_PROVISION_TOKEN
+# ISS-135 / EN1: no shared StickLink credential is baked. Sticks enroll with an owner code at
+# first boot. Opt-in leak guard: STICKLINK_LAB_TOKEN_CHECK_FILE=<file holding the retired token>
+# is mounted read-only so scripts/lib/check-no-lab-secrets.sh can prove the value is absent.
+# The build never reads the operator's secrets directory on its own.
+TOKEN_CHECK_ARGS=()
+if [[ -n "${STICKLINK_LAB_TOKEN_CHECK_FILE:-}" ]]; then
+  [[ -r "${STICKLINK_LAB_TOKEN_CHECK_FILE}" ]] || { echo "STICKLINK_LAB_TOKEN_CHECK_FILE is not readable" >&2; exit 2; }
+  TOKEN_CHECK_ARGS=(-v "${STICKLINK_LAB_TOKEN_CHECK_FILE}:/run/lab-token-check:ro" -e "STICKLINK_LAB_TOKEN_CHECK_FILE=/run/lab-token-check")
 fi
 
+BUILD_COMMIT="${STICKLLM_BUILD_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
+BUILD_TIME="${STICKLLM_BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+
 docker run --rm --privileged --network host \
+  -e "STICKLLM_VERSION=${VERSION}" \
+  -e "STICKLLM_BUILD_COMMIT=${BUILD_COMMIT}" \
+  -e "STICKLLM_BUILD_TIME=${BUILD_TIME}" \
   -e "STICKLLM_DEBIAN_MIRROR=${STICKLLM_DEBIAN_MIRROR:-}" \
   -e "STICKLLM_DEBIAN_SECURITY_MIRROR=${STICKLLM_DEBIAN_SECURITY_MIRROR:-}" \
   -e "STICKLLM_A0_BUNDLE=${STICKLLM_A0_BUNDLE:-1}" \
-  -e "STICKLINK_LAB_PROVISION_TOKEN=${STICKLINK_LAB_PROVISION_TOKEN:-}" \
-  -e "STICKLINK_LAB_PROVISION_URL=${STICKLINK_LAB_PROVISION_URL:-https://link.stickllm.com/v1/lab/device-provision}" \
+  -e "STICKLLM_LAYOUT=${LAYOUT}" \
+  -e "STICKLLM_A0_SEED=${STICKLLM_A0_SEED:-1}" \
+  "${TOKEN_CHECK_ARGS[@]}" \
   -v "${ROOT}:/stickllm:ro" \
   -v "${OUT_HOST}:/stickllm-out" \
   -v "${VOL_WORK}:/work" \
@@ -163,6 +193,39 @@ else
   ls -lh "${OUT_DIR}/${VERSION_DIR}/${ISO_NAME}"
   echo "=== Build complete: ${OUT_DIR}/${VERSION_DIR}/${ISO_NAME} ==="
   echo "Checksum: ${CHECKSUM_FILE}"
+fi
+if [[ "$LAYOUT" == "ab" ]]; then
+  echo "=== Assembling A/B disk image ${IMG_NAME} ==="
+  docker run --rm --network host \
+    -e "MODEL_GGUF=${BASE_GGUF_1}" \
+    -v "${ROOT}:/stickllm:ro" \
+    -v "${OUT_HOST}:/stickllm-out" \
+    -v "${VOL_WORK}:/work" \
+    -w //work \
+    debian:bookworm \
+    bash //stickllm/scripts/lib/build-ab-image.sh \
+      "/stickllm-out/${VERSION_DIR}/${ISO_NAME}" "/stickllm-out/${VERSION_DIR}/${IMG_NAME}" "${VERSION}"
+  (
+    cd "${OUT_HOST}/${VERSION_DIR}"
+    sha256sum -b "${IMG_NAME}" "${ISO_NAME}" > SHA256SUMS
+    cat SHA256SUMS
+  )
+  if [[ "$OUT_DIR" == "out" ]]; then
+    cp -f "${OUT_HOST}/${VERSION_DIR}/SHA256SUMS" "$CHECKSUM_FILE"
+  fi
+fi
+# CRED1: scan built ISO (and update-shaped source ISO) for hardcoded/default creds.
+echo "=== CRED1 credential gate on build outputs ==="
+CRED_ARGS=(--overlay overlay --grub boot/grub-ab.cfg)
+if [[ -f "${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}" ]]; then
+  CRED_ARGS+=(--iso "${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}")
+fi
+if [[ -x /c/Python314/python.exe ]]; then
+  /c/Python314/python.exe scripts/check-release-creds.py "${CRED_ARGS[@]}"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 scripts/check-release-creds.py "${CRED_ARGS[@]}"
+else
+  python scripts/check-release-creds.py "${CRED_ARGS[@]}"
 fi
 echo "Flash: docs/FLASH.md (Rufus DD on Windows, or dd on Linux)"
 echo "Note: does not overwrite checksums/v0.3.6.sha256 or Drive golden; Naming: StickLLM-vX.Y.Z.iso"

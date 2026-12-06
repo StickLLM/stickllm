@@ -5,9 +5,11 @@ version = 1
 family = "qwen"
 
 base_image = "lite"
-# 0.6.7: baked default is Qwen2.5-7B Instruct Q4_K_M (8 GB GPU @ 32K floor).
-base_model_id = "qwen25-7b-q4km"
-base_model_target_id = "qwen25-7b-q4km"
+# 0.8.16 (DM1): baked default is Spark X2.6 4B Q8_0 (verified on 8 GB RX 580 and 24 GB RTX 3090).
+# A model may only be the default when its row carries verified = true with the evidence fields
+# (docs/CHANGE-DEFAULT-MODEL.md). The kiosk reads the Verified label from these fields, not from code.
+base_model_id = "spark-x26-4b-q8"
+base_model_target_id = "spark-x26-4b-q8"
 optional_fat_default_id = "qwen38-27b-q4km"
 family_policy = "qwen_only"
 # Quality vision (Qwen2.5-VL-7B + mmproj @ 32K) needs ~12 GB; do not market 8 GB as a vision tier.
@@ -35,9 +37,9 @@ entries = ["qwen35-4b-q4km"]
 id = "vram_8gb"
 label = "8 GB VRAM (installed default)"
 min_vram_gb = 8
-series = "qwen2.5"
+series = "spark2.6"
 # Text only on 8 GB — no quality vision pin fits 8 GB @ 32K + mmproj.
-entries = ["qwen25-7b-q4km", "qwen25-7b-q5km"]
+entries = ["spark-x26-4b-q8", "qwen25-7b-q4km", "qwen25-7b-q5km"]
 
 [[tier]]
 id = "vram_12gb"
@@ -144,6 +146,26 @@ vision = false
 notes = "12 GB recommend. Fits Agent Zero Minimum 32K on a 12 GB card."
 
 [[model]]
+id = "spark-x26-4b-q8"
+name = "Spark X2.6 4B Q8_0"
+tier = "vram_8gb"
+quality_rank = 47
+approx_size_gb = 4.1
+min_vram_gb = 8
+hf_repo = "XHToken/Spark-X2.6-4B-GGUF"
+hf_files = ["Spark-X2.6-4B-Q8_0.gguf"]
+sha256 = ["145c2aa606820663f26ad530b8fc141ed885e2e9ca29f9be7c3bfe8931d58b81"]
+vision = false
+license = "apache-2.0"
+verified = true
+verified_date = "2026-12-04"
+verified_tester = "Nink"
+verified_hardware = ["8 GB AMD RX 580 (Vulkan)", "24 GB NVIDIA RTX 3090 (CUDA)"]
+verified_checks = ["Agent Zero: no tool looping", "Tool use OK", "Chat OK"]
+verified_evidence = "ISSUES.md ISS-177, ISS-179; docs/evidence/default-model-spark-x26.md"
+notes = "On the stick (/opt/stickllm/models/appagent). Installed default since 0.8.16. Sliding-window arch (spark2_5): about 20.7 KB/token KV at q8_0, 64K-128K context fits an 8 GB card. Protected from Delete."
+
+[[model]]
 id = "qwen25-7b-q4km"
 name = "Qwen2.5-7B Instruct Q4_K_M"
 tier = "vram_8gb"
@@ -160,7 +182,7 @@ sha256 = [
   "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a",
 ]
 vision = false
-notes = "On the stick (/opt/stickllm/models/appagent). 8 GB installed default @ 32K. Protected from Delete."
+notes = "Optional download (no longer baked since 0.8.16; Spark X2.6 4B Q8_0 is the installed default). Loops in Agent Zero on small cards."
 
 [[model]]
 id = "qwen25-7b-q5km"
@@ -218,11 +240,12 @@ name = "Qwen3.5-4B Q4_K_M"
 tier = "ram_only"
 # 0.6.7: no longer baked. Optional catalog download for weak GPU / RAM-only.
 quality_rank = 16
-approx_size_gb = 2.6
+approx_size_gb = 2.7
 min_vram_gb = 0
 hf_repo = "unsloth/Qwen3.5-4B-GGUF"
 hf_files = ["Qwen3.5-4B-Q4_K_M.gguf"]
-sha256 = ["25082a7dd3776cc3c741c6347d3bd04523f05796607b3fbc32fa3a25dfa1418c"]
+# ISS-201: unsloth re-pushed this GGUF; old pin 25082a7d… no longer matches HF LFS.
+sha256 = ["00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"]
 vision = false
 probe_recommend = false
 notes = "Optional download only (not baked, not Open default). For weak GPU / RAM-only hosts below the 8 GB minimum."

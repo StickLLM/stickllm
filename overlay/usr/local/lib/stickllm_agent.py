@@ -14,6 +14,7 @@ API keys, vault passcodes, or chat text.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -68,7 +69,8 @@ MOVE_STATUS = Path(os.environ.get(
 # Agent Zero image bundled on the ISO (scripts/lib/a0_bundle.py).
 A0_BUNDLE_DIRS = tuple(Path(p) for p in os.environ.get(
     "STICKLLM_A0_BUNDLE_DIRS",
-    "/run/live/medium/stickllm/agent-zero:/lib/live/mount/medium/stickllm/agent-zero",
+    "/run/live/medium/stickllm/agent-zero:/lib/live/mount/medium/stickllm/agent-zero"
+    ":/mnt/stickllm-data/stickllm/agent-zero",
 ).split(":") if p)
 A0_LOCAL_REPO = "stickllm/agent-zero"
 # llama-server stays on 127.0.0.1:8080. The container reaches it through a
@@ -128,6 +130,13 @@ CLOUD_LLM_HOST_SUFFIXES = (
     "api.deepseek.com",
     "openai.azure.com",
     "cognitiveservices.azure.com",
+    "x.ai",
+    "mistral.ai",
+    "deepseek.com",
+    "perplexity.ai",
+    "fireworks.ai",
+    "cohere.com",
+    "cohere.ai",
 )
 LLAMA_BRIDGE_SUBNET = "172.30.0.0/24"
 LLAMA_BRIDGE_IFACE = "stickllm-a0"
@@ -406,6 +415,51 @@ def ensure_ephemeral_addon_tree(root: Path | None = None) -> Path:
                 pass
     return base
 
+
+def scrub_unencrypted_agent_secrets(data_root: Path | None = None) -> list[str]:
+    """Remove A0 key/secret files that a run left on the unencrypted USB DATA (ISS-172).
+
+    A0 reads and writes its API keys in usr/.env, usr/secrets.env and
+    usr/settings.json. Those paths are bind mounts onto the LUKS settings
+    partition, the vault or /run tmpfs, so nothing should land in the docker
+    graph. This sweeps container writable layers (overlay2 diff dirs) for the
+    same file names anyway, plus legacy plain copies, and deletes them. Only
+    these exact names under a0/usr and a0/tmp are touched; image layers hold
+    none of them. Returns the removed paths relative to the data root.
+    """
+    base = Path(data_root) if data_root is not None else DATA_MNT
+    removed: list[str] = []
+    names = (".env", "secrets.env", "settings.json")
+    candidates: list[Path] = []
+    try:
+        for diff in sorted((base / "stickllm-docker" / "overlay2").glob("*/diff")):
+            for sub in ("a0/usr", "a0/tmp"):
+                for name in names:
+                    candidates.append(diff / sub / name)
+            candidates.append(diff / "a0" / ".env")
+    except OSError:
+        pass
+    for legacy in ("agent-zero", "a0", "stickllm-agent"):
+        for name in names:
+            candidates.append(base / legacy / name)
+            candidates.append(base / legacy / "usr" / name)
+    for path in candidates:
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            size = path.stat().st_size
+            try:
+                with open(path, "r+b") as fh:
+                    fh.write(b"\0" * size)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except OSError:
+                pass
+            path.unlink()
+            removed.append(str(path.relative_to(base)))
+        except (OSError, ValueError):
+            continue
+    return removed
 
 def agent_http_allowed(require_pair: bool, authorized: bool) -> bool:
     """Unpaired browsers are refused. Loopback callers are already authorized."""
@@ -1042,7 +1096,12 @@ def chmod_overlay_exec(overlay: Path) -> int:
     fixed = 0
     if not overlay.is_dir():
         return 0
-    for dirpath, _dirnames, filenames in os.walk(overlay):
+    for dirpath, dirnames, filenames in os.walk(overlay):
+        # Seed layer diffs are RO bind-mounts: chmod always fails with EROFS.
+        dirnames[:] = [
+            d for d in dirnames
+            if not (d == "diff" and os.path.ismount(os.path.join(dirpath, d)))
+        ]
         for name in filenames:
             path = Path(dirpath) / name
             try:
@@ -1054,6 +1113,34 @@ def chmod_overlay_exec(overlay: Path) -> int:
             except OSError:
                 continue
     return fixed
+
+
+def seed_binds_attached(root: Path, seed: Path | None = None) -> int:
+    """Layer count when every seed layer diff is already bind-mounted under root.
+
+    0 unless *all* diffs are mounted: a partial attach must run the full path.
+    """
+    seed_overlay = (seed or SEED_DIR) / "overlay2"
+    if not seed_overlay.is_dir():
+        return 0
+    mounted = {
+        parts[1]
+        for parts in (ln.split() for ln in _read_mounts().splitlines())
+        if len(parts) >= 2
+    }
+    if not mounted:
+        return 0
+    total = 0
+    try:
+        for ent in seed_overlay.iterdir():
+            if ent.name == "l" or not (ent / "diff").is_dir():
+                continue
+            total += 1
+            if (root / "overlay2" / ent.name / "diff").as_posix() not in mounted:
+                return 0
+    except OSError:
+        return 0
+    return total
 
 
 def ensure_seeded(root: Path | None = None) -> dict:
@@ -1085,6 +1172,12 @@ def ensure_seeded(root: Path | None = None) -> dict:
         return out
     if not seed_matches_pin():
         out["error"] = "seed_pin_mismatch"
+        return out
+    # ExecCondition (image-ready) and ExecStart both seed; the second pass must
+    # not re-walk every layer when all diffs are already bound.
+    attached = seed_binds_attached(root)
+    if attached and (root / "image").is_dir():
+        out.update(ok=True, skipped=True, already_attached=True, mounted=True, mounts=attached)
         return out
     # Seed has no +x: RO binds would make every container exit 126. Prefer chmod
     # on the seed (writable overlays); if still broken, materialize onto the
@@ -1193,7 +1286,10 @@ def ensure_seeded(root: Path | None = None) -> dict:
         out["ok"] = (root / "image").is_dir()
         out["mounted"] = mounts > 0
         out["mounts"] = mounts
-        if out["ok"] and overlay_dst.is_dir():
+        # Sentinels first (bash / python3 / venv-a0 python): a full os.walk of
+        # every layer on each start is minutes on a USB stick. Walk the writable
+        # layers only when a sentinel is not executable.
+        if out["ok"] and overlay_dst.is_dir() and mounts == 0 and not seed_layers_executable(root):
             try:
                 fixed = chmod_overlay_exec(overlay_dst)
                 if fixed:
@@ -1235,7 +1331,7 @@ def materialize_seed(root: Path) -> dict:
     out["ok"] = (root / "image").is_dir() and (root / "overlay2").is_dir()
     out["copied"] = True
     if out["ok"]:
-        out["chmod_fixed"] = chmod_overlay_exec(root / "overlay2")
+        out["chmod_fixed"] = 0 if seed_layers_executable(root) else chmod_overlay_exec(root / "overlay2")
     if not out["ok"]:
         out["error"] = "materialize_incomplete"
     return out
@@ -2278,6 +2374,72 @@ def sync_email_credentials_env(
             os.chmod(path, 0o600)
         except OSError:
             pass
+
+
+def _keystore_mod():
+    import importlib.util
+
+    cached = getattr(_keystore_mod, "_mod", None)
+    if cached is not None:
+        return cached
+    lib = Path(__file__).resolve().parent / "stickllm_keystore.py"
+    spec = importlib.util.spec_from_file_location("stickllm_keystore", lib)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("stickllm_keystore missing")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("stickllm_keystore", mod)
+    spec.loader.exec_module(mod)
+    _keystore_mod._mod = mod
+    return mod
+
+
+def central_keystore():
+    mod = _keystore_mod()
+    primary = (SETTINGS_MNT / "secrets") if settings_mounted() else None
+    vault_settings = (VAULT_MNT / "settings") if vault_mounted() else None
+    return mod.store_for(primary, vault_settings)
+
+
+def sync_hosted_keys_env(
+    mode: str | None = None, root: Path | None = None, store=None
+) -> dict:
+    """ISS-127: mirror central-store keys into agent-zero/.env.
+
+    Hosted LLM keys are written only in Public; in Vault/Ephemeral they are
+    removed so the A0 container never holds a live copy. Tool tokens flagged
+    for A0 (GitHub, search) stay. The Hugging Face token is never pushed.
+    Never prints or logs values.
+    """
+    base = root if root is not None else PORTABLE
+    if root is None and not settings_mounted():
+        return {"ok": False, "error": "settings_locked"}
+    try:
+        mod = _keystore_mod()
+        ks = store if store is not None else central_keystore()
+        keys = ks.keys() if ks.available else {}
+    except Exception as exc:
+        return {"ok": False, "error": exc.__class__.__name__}
+    want = mod.env_for_agent(keys, str(mode or "ephemeral"))
+    path = base / ".env"
+    existing = ""
+    if path.is_file():
+        try:
+            existing = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            existing = ""
+    text = existing
+    for name in mod.all_agent_env_names():
+        text = _remove_env_key(text, name)
+    for name, val in want.items():
+        text = _upsert_env_key(text, name, val)
+    if text != existing:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return {"ok": True, "pushed": len(want), "changed": text != existing}
 
 
 def _remove_env_key(text: str, key: str) -> str:
@@ -3530,8 +3692,6 @@ def ensure_open_app_plugin(root: Path | None = None) -> None:
 
     The assembled dir (ADDON/plugins) is mounted read-only at /a0/usr/plugins.
     """
-    if not vault_mounted():
-        return
     if root is None:
         root = PLUGINS_RO / "stickllm_apps"
     egress_scan = ""
@@ -3598,38 +3758,36 @@ def ensure_apps_instructions() -> None:
     /git/agent-zero/usr/skills (A0's files.get_abs_path base). A baked copy
     ships in the ISO so the skill exists before the first agent start.
     """
-    if vault_mounted():
-        prompt_dir = ADDON / "state" / "agents" / "agent0" / "prompts"
-        prompt_dir.mkdir(parents=True, exist_ok=True)
-        prompt_path = prompt_dir / "agent.system.main.specifics.md"
-        text = apps_prompt_text()
-        current = ""
-        if prompt_path.is_file():
-            current = prompt_path.read_text(encoding="utf-8", errors="replace")
-        if current != text:
-            prompt_path.write_text(text, encoding="utf-8")
-    if settings_mounted():
-        skill_dir = PORTABLE / "skills" / "stickllm-apps"
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        skill_path = skill_dir / "SKILL.md"
-        text = apps_skill_text()
-        current = ""
-        if skill_path.is_file():
-            current = skill_path.read_text(encoding="utf-8", errors="replace")
-        if current != text:
-            skill_path.write_text(text, encoding="utf-8")
-            try:
-                os.chmod(skill_path, 0o644)
-            except OSError:
-                pass
-        elif not skill_path.is_file() and BAKED_APPS_SKILL.is_file():
-            skill_path.write_text(
-                BAKED_APPS_SKILL.read_text(encoding="utf-8"), encoding="utf-8"
-            )
-            try:
-                os.chmod(skill_path, 0o644)
-            except OSError:
-                pass
+    prompt_dir = addon_root() / "state" / "agents" / "agent0" / "prompts"
+    prompt_dir.mkdir(parents=True, exist_ok=True)
+    prompt_path = prompt_dir / "agent.system.main.specifics.md"
+    text = apps_prompt_text()
+    current = ""
+    if prompt_path.is_file():
+        current = prompt_path.read_text(encoding="utf-8", errors="replace")
+    if current != text:
+        prompt_path.write_text(text, encoding="utf-8")
+    skill_dir = portable_root() / "skills" / "stickllm-apps"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    skill_path = skill_dir / "SKILL.md"
+    text = apps_skill_text()
+    current = ""
+    if skill_path.is_file():
+        current = skill_path.read_text(encoding="utf-8", errors="replace")
+    if current != text:
+        skill_path.write_text(text, encoding="utf-8")
+        try:
+            os.chmod(skill_path, 0o644)
+        except OSError:
+            pass
+    elif not skill_path.is_file() and BAKED_APPS_SKILL.is_file():
+        skill_path.write_text(
+            BAKED_APPS_SKILL.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        try:
+            os.chmod(skill_path, 0o644)
+        except OSError:
+            pass
     # The stickllm_apps plugin is written by assemble_plugins (read-only dir).
 
 
@@ -3711,8 +3869,7 @@ def open_app_token_file() -> Path:
     raw = os.environ.get("STICKLLM_OPEN_APP_TOKEN_FILE", "").strip()
     if raw:
         return Path(raw)
-    settings = Path(os.environ.get("STICKLLM_SETTINGS_MNT", str(SETTINGS_MNT)))
-    return settings / "agent-zero" / "open-app.token"
+    return portable_root() / "open-app.token"
 
 
 def ensure_open_app_token(path: Path | None = None) -> Path:
@@ -4359,12 +4516,20 @@ def write_status(state: str, **extra: object) -> dict:
         if key in ("api_key", "token", "password", "passcode"):
             continue
         doc[key] = value
+    # Atomic: the gateway polls this file about once a second while the start
+    # script rewrites it from several processes; a plain write_text can be read
+    # half-written (truncated JSON reads as "no status").
+    tmp = STATUS_PATH.with_name(f".{STATUS_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        STATUS_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
-        os.chmod(STATUS_PATH, 0o644)
+        tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, STATUS_PATH)
     except OSError:
-        pass
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
     return doc
 
 
@@ -4881,7 +5046,7 @@ def embedding_cache_root() -> Path:
     override = os.environ.get("STICKLLM_EMBED_CACHE", "").strip()
     if override:
         return Path(override)
-    return ADDON / "state" / ".cache" / "sentence-transformers"
+    return addon_root() / "state" / ".cache" / "sentence-transformers"
 
 
 def embedding_cached(root: Path | None = None) -> bool:
@@ -4925,7 +5090,7 @@ def seed_embedding(root: Path | None = None, hf_home: Path | None = None,
     rev = str(doc["revision"])
     folder = "models--" + MINILM_REPO.replace("/", "--")
     targets = [root or embedding_cache_root()]
-    hub = (hf_home or (ADDON / "state" / ".cache" / "huggingface")) / "hub"
+    hub = (hf_home or (addon_root() / "state" / ".cache" / "huggingface")) / "hub"
     targets.append(hub)
     ok = False
     for base in targets:
@@ -5108,9 +5273,10 @@ def prepare_portable(model_name: str | None = None) -> None:
     The active chat and utility models are merged into settings.json. Other
     keys the user already saved stay as they are.
     """
-    if not settings_mounted():
+    settings_open = settings_mounted()
+    if vault_mounted() and not settings_open:
         raise SystemExit("settings partition is not mounted")
-    root = PORTABLE
+    root = portable_root(settings_open=settings_open)
     for sub in ("prompts", "instruments", "skills", "model-config"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     model = (model_name or "").strip() or llama_model_id()
@@ -5136,6 +5302,10 @@ def prepare_portable(model_name: str | None = None) -> None:
     ensure_env_file(root / ".env")
     try:
         sync_email_credentials_env(root=root)
+    except Exception:
+        pass
+    try:
+        sync_hosted_keys_env("public" if session_mode_cloud_allowed() else "vault", root=root)
     except Exception:
         pass
     egress = root / "egress.json"
@@ -5269,7 +5439,8 @@ def sync_model(wait: float = 300.0, poll: float = 2.0, model_name: str | None = 
     http://172.30.0.1:8080/v1. Agent Zero reads these files per call, so a
     running agent picks the new name up without a restart.
     """
-    if not settings_mounted():
+    settings_open = settings_mounted()
+    if vault_mounted() and not settings_open:
         return {"ok": False, "error": "settings partition is not mounted"}
     model = (model_name or "").strip()
     deadline = time.time() + max(0.0, wait)
@@ -5288,7 +5459,7 @@ def sync_model(wait: float = 300.0, poll: float = 2.0, model_name: str | None = 
         patch_a0_llama_cpp_api_base()
     except Exception:
         pass
-    root = PORTABLE
+    root = portable_root(settings_open=settings_open)
     (root / "model-config").mkdir(parents=True, exist_ok=True)
     preset = root / "model-config" / "presets.yaml"
     text = preset_text(model)
@@ -5546,9 +5717,7 @@ def sanitize_model_config() -> list[str]:
     Only data files may live there. A plugin.yaml there would replace the
     built-in plugin's code, so anything else goes to quarantine."""
     moved: list[str] = []
-    if not settings_mounted():
-        return moved
-    root = PORTABLE / "model-config"
+    root = portable_root() / "model-config"
     if not root.is_dir():
         return moved
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -5654,11 +5823,33 @@ def _carry_user_plugins(stage: Path) -> list[str]:
     return kept
 
 
+@contextlib.contextmanager
+def _addon_scope():
+    """Point the vault add-on paths at the ephemeral tree while the vault is locked."""
+    global ADDON, PLUGINS_RO, PLUGIN_DATA, QUARANTINE, EMPTY_RO
+    root = addon_root()
+    if root == ADDON:
+        yield root
+        return
+    ensure_ephemeral_addon_tree(root)
+    saved = (ADDON, PLUGINS_RO, PLUGIN_DATA, QUARANTINE, EMPTY_RO)
+    ADDON = root
+    PLUGINS_RO, PLUGIN_DATA = root / "plugins", root / "plugin-data"
+    QUARANTINE, EMPTY_RO = root / "quarantine", root / "empty-ro"
+    try:
+        yield root
+    finally:
+        ADDON, PLUGINS_RO, PLUGIN_DATA, QUARANTINE, EMPTY_RO = saved
+
+
 def assemble_plugins() -> Path:
     """Rebuild ADDON/plugins (mounted at /a0/usr/plugins; read-write since
     v0.5.9 when PLUGINS_UNLOCKED, read-only before)."""
-    if not vault_mounted():
-        raise SystemExit("vault locked")
+    with _addon_scope():
+        return _assemble_plugins_scoped()
+
+
+def _assemble_plugins_scoped() -> Path:
     ADDON.mkdir(parents=True, exist_ok=True)
     migrate_user_plugins()
     sanitize_model_config()
@@ -6020,6 +6211,10 @@ def main(argv: list[str]) -> int:
             return 3
     if cmd == "prepare-vault":
         prepare_vault_dirs()
+        return 0
+    if cmd == "scrub-secrets":
+        for rel in scrub_unencrypted_agent_secrets():
+            print(f"scrubbed {rel}")
         return 0
     if cmd == "prepare-portable":
         prepare_portable()

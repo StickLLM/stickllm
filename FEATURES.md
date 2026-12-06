@@ -71,7 +71,7 @@ Parked with security (do not build yet):
 - [x] P0 Accurate loaded-model identity in UI/status (show what's actually loaded)
 - [x] P0 Model load progress UX — clear Loading model / progress so Term/LAN 503 isn't mistaken for broken pairing. v0.4.2: the status poll does not paint Loading until the browser is paired, and the meter starts at 1% instead of jumping to a fake 30%
 - [x] P0 Signed model catalog, pinned SHA-256, re-checked at load (v0.3: fatal sha256 on download)
-- [x] Baked default GGUF: **Qwen2.5-7B Instruct Q4_K_M** (current ship v0.8.8). **Q5_K_M** remains download-only. Earlier slim-ISO “3B only” experiment is historical — see [docs/MODELS.md](docs/MODELS.md)
+- [x] Baked default GGUF: **Qwen2.5-7B Instruct Q4_K_M** through v0.8.15; **Spark X2.6 4B Q8_0** (Verified, manifest-driven) from v0.8.16 (in tree, not shipped; runbook `docs/CHANGE-DEFAULT-MODEL.md`). **Q5_K_M** remains download-only. Earlier slim-ISO “3B only” experiment is historical — see [docs/MODELS.md](docs/MODELS.md)
 - [x] Hugging Face search, one-at-a-time download queue (stop / start / delete, resume), hash check, and VRAM fit labels — v0.3.9
 - [x] **v0.8.9** Model **Info** card popup before Download / Load (catalog notes + HF link) — ISS-084
 - [x] **v0.8.9** NInfer ram+usb: no double fallocate stub / “32 GB of 16 GB” (ISS-086)
@@ -142,7 +142,7 @@ Parked with security (do not build yet):
   - Paste / camera UX polish still open
 
 ## Client and networking
-- [x] P0 WiFi setup (SSID + password) — Settings → Network (when LAN already up); NM profile on STICKLLM-DATA (v0.3; Local WiFi HW OK)
+- [x] P0 WiFi setup (SSID + password) — Settings → Network (when LAN already up); NM profile in RAM until the vault is unlocked, then saved only in the encrypted vault; no copy on STICKLLM-DATA since the WF2 fix (ISS-163 / ISS-166; v0.3 to v0.8.13 kept a plaintext copy on STICKLLM-DATA; Local WiFi HW OK)
   - Ethernet DHCP still default; web WiFi form works on Local / Server / Term browsers after uplink exists
 - [x] P0 Console WiFi bootstrap (no browser) — `stickllm-wifi-setup` on Term/tty2 (scan + password); same `stickllm-wifi-apply` profile (v0.3.1)
   - Server with no Ethernet: Ctrl+Alt+F2 → `user` / `stickllm` → `stickllm-wifi-setup`; or Local-first WiFi then reboot Server; or one-time Ethernet

@@ -2106,6 +2106,8 @@ refresh_gateway_vault_view() {
   # to stickllm-ui restart (v069j) — that blinks the whole kiosk like a reboot.
   local pid mapper log="/run/stickllm/vault-ui-refresh.log"
   mkdir -p /run/stickllm 2>/dev/null || true
+  # Vault just created/unlocked: move RAM-only Wi-Fi into it, or restore Wi-Fi from it.
+  sync_vault_wifi >/dev/null 2>&1 &
   download_policy unlocked
   sync_gateway_settings_view
   pid="$(systemctl show -p MainPID --value stickllm-ui.service 2>/dev/null || true)"
@@ -2139,6 +2141,179 @@ refresh_gateway_vault_view() {
   return 0
 }
 
+sync_vault_wifi() {
+  # Wi-Fi credentials live only in the encrypted vault (settings/network/).
+  # Before a vault exists/unlocks they are RAM-only: the live NM profile (RAM
+  # overlay) and a 0600 copy in $RUN/wifi-pending (tmpfs). On vault create or
+  # unlock this moves the pending/live profile into the vault, or restores the
+  # vault copy into NM after a USB reflash. Nothing is written to
+  # STICKLLM-DATA; legacy plaintext copies there are migrated and shredded.
+  # Runs in the background; never blocks unlock or clobbers a profile entered
+  # earlier in the same boot.
+  local vnet="$MNT_POINT/settings/network"
+  local nm_dir="${STICKLLM_NM_SYS_DIR:-/etc/NetworkManager/system-connections}"
+  local data_dir="${STICKLLM_DATA_MNT:-/mnt/stickllm-data}"
+  local run_dir="${STICKLLM_RUN:-/run/stickllm}"
+  local pending_dir="$run_dir/wifi-pending"
+  local log="$run_dir/vault-wifi-restore.log"
+  local f base restored=0
+  mkdir -p "$run_dir" 2>/dev/null || true
+  rm -f "$run_dir/wifi-vault.state" 2>/dev/null || true
+  [[ -d "$MNT_POINT" && ! -L "$MNT_POINT" ]] || return 0
+  [[ -L "$MNT_POINT/settings" ]] && return 0
+  install -d -m 700 "$MNT_POINT/settings" 2>/dev/null || true
+  [[ -d "$MNT_POINT/settings" ]] || return 0
+  [[ -L "$vnet" ]] && return 0
+  umask 077
+
+  # 1) Entered before the vault existed/unlocked: pending (RAM) wins over the vault copy.
+  if [[ -d "$pending_dir" && ! -L "$pending_dir" ]]; then
+    for f in "$pending_dir"/*.nmconnection; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      base="$(basename "$f")"
+      install -d -m 700 "$vnet" 2>/dev/null || true
+      if install -m 600 "$f" "$vnet/$base" 2>/dev/null; then
+        echo "ts=$(date -Is) action=pending-ram-to-vault file=$base" >>"$log" 2>/dev/null || true
+        shred -u "$f" 2>/dev/null || rm -f "$f" 2>/dev/null || true
+      fi
+    done
+    rmdir "$pending_dir" 2>/dev/null || true
+  fi
+
+  # 2) Live profiles entered/restored this boot: keep them, back each one up
+  # into the vault (one profile per SSID, ISS-168). A newer live copy wins.
+  for f in "$nm_dir"/stickllm-wifi*.nmconnection; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    base="$(basename "$f")"
+    if [[ ! -f "$vnet/$base" || "$f" -nt "$vnet/$base" ]]; then
+      install -d -m 700 "$vnet" 2>/dev/null || true
+      install -m 600 "$f" "$vnet/$base" 2>/dev/null || true
+      echo "ts=$(date -Is) action=backup-live-to-vault file=$base" >>"$log" 2>/dev/null || true
+    fi
+  done
+
+  # 3) Fresh boot/reflash: every vault profile that is not already live -> NetworkManager.
+  # A profile already live this boot is never overwritten by the vault copy.
+  local restored_ids=()
+  if [[ -d "$vnet" && ! -L "$vnet" ]]; then
+    for f in $(ls -t "$vnet"/*.nmconnection 2>/dev/null); do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      base="$(basename "$f")"
+      [[ -e "$nm_dir/$base" ]] && continue
+      install -d -m 755 "$nm_dir" 2>/dev/null || true
+      if install -m 600 "$f" "$nm_dir/$base" 2>/dev/null; then
+        restored=1
+        restored_ids+=("${base%.nmconnection}")
+      fi
+    done
+  fi
+
+  # 4) Legacy: profile only on STICKLLM-DATA (older builds) -> vault, then remove it.
+  purge_legacy_wifi_on_data "$data_dir" "$vnet" "$log"
+  if [[ "$restored" -eq 0 && -d "$vnet" && ! -L "$vnet" ]]; then
+    for f in "$vnet"/*.nmconnection; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      base="$(basename "$f")"
+      [[ -e "$nm_dir/$base" ]] && continue
+      install -d -m 755 "$nm_dir" 2>/dev/null || true
+      if install -m 600 "$f" "$nm_dir/$base" 2>/dev/null; then
+        restored=1
+        restored_ids+=("${base%.nmconnection}")
+      fi
+    done
+  fi
+  write_wifi_vault_state "$vnet" "$run_dir"
+  [[ "$restored" -eq 1 ]] || return 0
+  echo "ts=$(date -Is) action=restore-vault-to-nm count=${#restored_ids[@]}" >>"$log" 2>/dev/null || true
+  if command -v nmcli >/dev/null 2>&1; then
+    systemctl start --no-block NetworkManager.service 2>/dev/null || true
+    timeout 5 nmcli connection reload >/dev/null 2>&1 || true
+    local have_ip=0 id tries=0
+    if command -v stickllm-lan-ip >/dev/null 2>&1 && [[ -n "$(stickllm-lan-ip 2>/dev/null || true)" ]]; then
+      have_ip=1
+    fi
+    if [[ "$have_ip" -eq 0 ]]; then
+      # Most recently saved first; NetworkManager autoconnect covers the rest.
+      for id in "${restored_ids[@]}"; do
+        tries=$((tries + 1))
+        [[ "$tries" -le 4 ]] || break
+        timeout 15 nmcli connection up "$id" >>"$log" 2>&1 || true
+        if command -v stickllm-lan-ip >/dev/null 2>&1 && [[ -n "$(stickllm-lan-ip 2>/dev/null || true)" ]]; then
+          break
+        fi
+      done
+      if [[ -x /usr/local/bin/stickllm-lan-ip ]]; then
+        /usr/local/bin/stickllm-lan-ip --wait 25 >/dev/null 2>&1 || true
+      fi
+      if [[ -x /usr/local/bin/stickllm-clock-sync ]]; then
+        /usr/local/bin/stickllm-clock-sync >/dev/null 2>&1 &
+      fi
+    fi
+  fi
+}
+write_wifi_vault_state() {
+  # Tells the UI (via net_info) whether the unlocked vault holds a saved Wi-Fi
+  # profile, so it can show the normal Wi-Fi entry only when none exists.
+  # No SSID or credentials are written here.
+  local vnet="$1" run_dir="$2" f saved=0
+  for f in "$vnet"/*.nmconnection; do
+    [[ -f "$f" && ! -L "$f" ]] && saved=1
+  done
+  mkdir -p "$run_dir" 2>/dev/null || true
+  printf 'saved=%s\nupdated=%s\n' "$saved" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$run_dir/wifi-vault.state" 2>/dev/null || true
+  chmod 644 "$run_dir/wifi-vault.state" 2>/dev/null || true
+  return 0
+}
+purge_legacy_wifi_on_data() {
+  # Older builds mirrored the Wi-Fi profile to STICKLLM-DATA/network in plaintext.
+  # Copy any such profile into the vault (if the vault has none) and shred it.
+  local data_dir="$1" vnet="$2" log="$3" f base
+  [[ -d "$data_dir/network" && ! -L "$data_dir/network" ]] || return 0
+  for f in "$data_dir/network"/*.nmconnection; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    base="$(basename "$f")"
+    if [[ ! -f "$vnet/$base" ]]; then
+      install -d -m 700 "$vnet" 2>/dev/null || true
+      install -m 600 "$f" "$vnet/$base" 2>/dev/null || continue
+    fi
+    shred -u "$f" 2>/dev/null || rm -f "$f" 2>/dev/null || true
+    echo "ts=$(date -Is) action=purged-legacy-data-copy file=$base" >>"$log" 2>/dev/null || true
+  done
+}
+cmd_wifi_quarantine_legacy() {
+  # Boot-time (no vault needed). A plaintext Wi-Fi profile left on STICKLLM-DATA
+  # by an older build is moved to RAM (tmpfs pending dir, same flow as a profile
+  # entered before the vault is unlocked) and shredded from the USB, so the
+  # password does not stay on the stick if the vault is never unlocked. The vault
+  # copy is written by sync_vault_wifi on the next unlock. ISS-166.
+  need_root
+  local data_dir="${STICKLLM_DATA_MNT:-/mnt/stickllm-data}"
+  local run_dir="${STICKLLM_RUN:-/run/stickllm}"
+  local nm_dir="${STICKLLM_NM_SYS_DIR:-/etc/NetworkManager/system-connections}"
+  local pending_dir="$run_dir/wifi-pending"
+  local log="$run_dir/vault-wifi-restore.log"
+  local f base moved=0
+  umask 077
+  [[ -d "$data_dir/network" && ! -L "$data_dir/network" ]] || { echo "none"; return 0; }
+  mkdir -p "$run_dir" 2>/dev/null || true
+  for f in "$data_dir/network"/*.nmconnection; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    base="$(basename "$f")"
+    mkdir -p "$pending_dir" 2>/dev/null || continue
+    chmod 700 "$pending_dir" 2>/dev/null || true
+    [[ -f "$pending_dir/$base" ]] || cp "$f" "$pending_dir/$base" 2>/dev/null || continue
+    chmod 600 "$pending_dir/$base" 2>/dev/null || true
+    if [[ ! -f "$nm_dir/$base" ]]; then
+      mkdir -p "$nm_dir" 2>/dev/null || true
+      cp "$f" "$nm_dir/$base" 2>/dev/null && chmod 600 "$nm_dir/$base" 2>/dev/null || true
+    fi
+    shred -u "$f" 2>/dev/null || rm -f "$f" 2>/dev/null || true
+    echo "ts=$(date -Is) action=quarantined-legacy-data-copy file=$base" >>"$log" 2>/dev/null || true
+    moved=1
+  done
+  rmdir "$data_dir/network" 2>/dev/null || true
+  [[ "$moved" -eq 1 ]] && echo "quarantined" || echo "none"
+}
 start_agent_addon() {
   # Docker, Agent Zero and ONLYOFFICE Docs stay down until this vault is mounted.
   if [[ -x /usr/local/bin/stickllm-agent ]]; then
@@ -2173,7 +2348,10 @@ stop_vault_addons() {
   if [[ -x /usr/local/bin/stickllm-agent ]]; then
     /usr/local/bin/stickllm-agent stop >/run/stickllm/agent-stop.log 2>&1 || true
   fi
-  if [[ -x /usr/local/bin/stickllm-dockerd ]]; then
+  # Vault -> Ephemeral switch (lock --keep-dockerd): the gateway starts A0
+  # again right after the lock, so skip the explicit halt (cmd_lock halts and
+  # retries only if the umount turns out busy).
+  if [[ "${KEEP_DOCKERD:-0}" != 1 && -x /usr/local/bin/stickllm-dockerd ]]; then
     /usr/local/bin/stickllm-dockerd halt >/run/stickllm/dockerd-halt.log 2>&1 || true
   fi
 }
@@ -2384,6 +2562,21 @@ PY
 }
 
 gen_recovery() {
+  # ISS-217 / PH1: BIP39 English 12-word mnemonic (~128-bit entropy + checksum).
+  local out=""
+  if out="$(python3 - <<'PY'
+import sys
+sys.path.insert(0, "/usr/local/lib")
+from stickllm_bip39 import mnemonic
+print(mnemonic(12))
+PY
+)"; then
+    if [[ -n "$out" ]]; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+  fi
+  # Fallback if the helper / wordlist is missing on a broken image.
   if [[ -f /usr/share/dict/words ]]; then
     python3 <<'PY'
 import random, pathlib
@@ -2926,6 +3119,8 @@ cmd_setup() {
   SETUP_FMT_START_SECTORS=0
   write_setup_progress 1 "preparing" "Preparing ${size_gb} GiB vault file"
 
+  # ISS-216 / VP1: keygen is its own progress stage (not silent under preparing).
+  write_setup_progress 1 "keygen" "Generating recovery phrase and stick key"
   local recovery
   recovery="$(gen_recovery)"
   echo
@@ -3182,6 +3377,10 @@ cmd_unlock() {
 
 cmd_lock() {
   need_root
+  KEEP_DOCKERD=0
+  if [[ "${1:-}" == "--keep-dockerd" ]]; then
+    KEEP_DOCKERD=1
+  fi
   mkdir -p /run/stickllm
   # Block kiosk downloads first, so none starts into the unmounted path.
   download_policy locked
@@ -3199,6 +3398,14 @@ cmd_lock() {
   if is_mounted; then
     sync || true
     if ! umount "$MNT_POINT"; then
+      if [[ "$KEEP_DOCKERD" == 1 ]]; then
+        # dockerd was kept warm and may still hold the vault: halt it, retry once.
+        /usr/local/bin/stickllm-dockerd halt >/run/stickllm/dockerd-halt.log 2>&1 || true
+        sleep 1
+      fi
+      is_mounted && ! umount "$MNT_POINT"
+    fi
+    if is_mounted; then
       # Put everything back the way it was: gateway view and add-ons.
       refresh_gateway_vault_view
       json_state unlocked "lock failed: vault busy"
@@ -3727,6 +3934,7 @@ main() {
     erase-setup|erase_setup) cmd_erase_setup "$@" ;;
     ui-mount-status|ui-ns) cmd_ui_mount_status ;;
     ui-refresh) cmd_ui_refresh ;;
+    wifi-quarantine-legacy) cmd_wifi_quarantine_legacy ;;
     ensure-addons) cmd_ensure_addons ;;
     move-model) cmd_move_model "$@" ;;
     list-movable) cmd_list_movable "$@" ;;

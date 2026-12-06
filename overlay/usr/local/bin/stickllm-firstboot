@@ -1,0 +1,23 @@
+#!/bin/bash
+# A/B image first boot: grow Data, verify, free-space gate, then (once) start the Agent Zero load.
+# Inert on the hybrid ISO (no stickllm.layout=ab on the kernel command line).
+set -u
+LIB="${STICKLLM_FIRSTBOOT_LIB:-/usr/local/lib/stickllm_firstboot.py}"
+
+case "${1:-boot}" in
+  boot)
+    python3 "$LIB" run
+    rc=$?
+    if [[ "$rc" -eq 0 ]] && grep -q 'stickllm.layout=ab' /proc/cmdline 2>/dev/null; then
+      if ! /usr/local/bin/stickllm-agent image-ready >/dev/null 2>&1; then
+        echo "stickllm-firstboot: Data verified and space gate passed; starting the Agent Zero load"
+        systemctl start --no-block stickllm-agent-install.service || true
+      fi
+    fi
+    # A failed grow or a too-small stick is shown by the kiosk; it must not fail the boot.
+    exit 0
+    ;;
+  *)
+    exec python3 "$LIB" "$@"
+    ;;
+esac

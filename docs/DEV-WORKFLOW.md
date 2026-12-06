@@ -1,4 +1,4 @@
-﻿# StickLLM development workflow
+# StickLLM development workflow
 
 Goal: ship features without rebuilding (or patching) an ISO for every tweak.
 Hardware validation stays on real sticks (example: 3090 desktop + ASUS laptop).
@@ -72,6 +72,26 @@ paths and checksums unchanged. Details: [BUILD.md](BUILD.md).
 Preserve **N / N-1** restore slots — see [RESTORE.md](RESTORE.md). Current public **N** is
 **v0.8.8** (Drive `StickLLM-v0.8.8.iso`); **N-1** is **v0.8.7**. Never overwrite
 published checksums or shipping tags. **Do not flash v0.3.5** (truncated).
+
+## v0.8.16 A/B image bake (partitioned disk image)
+
+```bash
+STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 STICKLLM_OUT_DIR=/e/stickllm-v0816-out ./scripts/build.sh   # STICKLLM_LAYOUT=ab is the default; lab-key bake, not for customers
+# -> v0.8.16/StickLLM-v0.8.16-ab-source.iso   (OS-only live ISO, intermediate; NOT a product)
+# -> v0.8.16/StickLLM-v0.8.16.img             (GPT: BOOT, OSA, OSB, settings slot, DATA; the flashable product)
+# -> v0.8.16/SHA256SUMS (both files) -> copy to checksums/v0.8.16.sha256 when the bake is accepted
+```
+
+**Update key gate (ISS-188).** `scripts/build.sh` refuses to start unless the baked update public key is allowed for the build kind: a customer-bound image needs `STICKLLM_BUILD_KIND=release` and the production key (the staged `docs/update-pubkey.prod-2026-12.json` copied over `overlay/usr/local/share/stickllm/update-pubkey.json`); a lab-key image needs `STICKLLM_ALLOW_LAB_KEY=1` and prints a "NOT FOR CUSTOMERS" banner. Keep the lab seed until lab sticks have moved to the production key with a lab-signed update. Details: [UPDATE-SIGNING-KEY.md](UPDATE-SIGNING-KEY.md) section 6.
+
+`STICKLLM_LAYOUT=iso` builds the old single-partition hybrid ISO. The image assembler is
+`scripts/lib/build-ab-image.sh` (layout comes from `overlay/usr/local/lib/stickllm_layout.py`; helper
+`scripts/lib/ab_image_tool.py`). Flash with `scripts/flash-image-win.py` (Windows; explicit disk number, exact
+size, serial suffix; refuses on any mismatch; writes the whole image; **required** full SHA-256 read-back of the
+written range — ISS-193; `--no-verify` is refused) or `dd` + `cmp -n` on Linux. Partition-layout checks alone
+are not enough. The `.img` is about 24.75 GiB with 6 GiB OS slots (was ~32.75 GiB at 10 GiB slots; sparse in the build output; the flash writes all of it). UEFI only; no
+Secure Boot (unsigned GRUB). Signed update bundles: `scripts/make-update-bundle.py` (signing seed stays
+outside the repo). Plan: [../plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md).
 
 ## After flash
 

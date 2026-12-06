@@ -63,11 +63,11 @@ PROBE_OUT="$STATUS_DIR/model-probe.json"
 python3 - "$CATALOG" "$vram_gb" "$free_gb" "$dest" "$PROBE_OUT" <<'PY'
 import json, re, sys
 path, vram, free, dest, out = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4], sys.argv[5]
-# 0.6.7: the baked Qwen2.5-7B Q4_K_M is the base model (chat AND app control).
+# 0.8.16: the baked Spark X2.6 4B Q8_0 is the base model (chat AND app control).
 best = {
-    "recommend_id": "qwen25-7b-q4km",
-    "recommend_name": "Qwen2.5-7B Instruct Q4_K_M",
-    "recommend_size_gb": 4.4,
+    "recommend_id": "spark-x26-4b-q8",
+    "recommend_name": "Spark X2.6 4B Q8_0",
+    "recommend_size_gb": 4.1,
 }
 try:
     text = open(path, encoding="utf-8").read()

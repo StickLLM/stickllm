@@ -1,7 +1,7 @@
 # StickLLM docs
 
-**Current ship:** **v0.8.11** (`StickLLM-v0.8.11.iso`, [`checksums/v0.8.11.sha256`](../checksums/v0.8.11.sha256) → `ca22585b…`)  
-**N-1 restore:** **v0.8.8** · **Next bake:** [NEXT-0.8.9.md](NEXT-0.8.9.md)  
+**Current ship:** **v0.8.15** (`StickLLM-v0.8.15.iso`, [`checksums/v0.8.15.sha256`](../checksums/v0.8.15.sha256) → `2b355350…`, tag `v0.8.15` on `f4f7b0e`)  
+**N-1 restore:** **v0.8.11** (`ca22585b…`) · **Next:** [NEXT-0.8.16.md](NEXT-0.8.16.md) · **Plan:** [../plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md)  
 Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md) · Changelog: [CHANGELOG.md](../CHANGELOG.md)
 
 ## Start here
@@ -25,7 +25,12 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 | [RELEASE.md](RELEASE.md) | Cut checklist: bake → checksum → Drive → docs |
 | [DEV-WORKFLOW.md](DEV-WORKFLOW.md) | Hotfix loop, product vs A0 fork |
 | [MAINTAINER.md](MAINTAINER.md) | Lab flash / integrity / not for end users |
+| [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md) | Stock 0.8.17 Errno 30 / ESP remount; 0.8.18 forward; morning checklist |
+| [NEXT-0.8.18.md](NEXT-0.8.18.md) | Next bake: SLOT1 6 GiB OS slots, ESP1, VS3, follow-ups |
+| [StickLLM-USB-Upgrade-Review-v3.pdf](StickLLM-USB-Upgrade-Review-v3.pdf) | Engineering review deck (v3: vault wording; regenerate via `scripts/gen-usb-upgrade-review-pdf.py`) |
+| [UPDATE-SHIP.md](UPDATE-SHIP.md) | Lab/stable OS update ship (tars, not ISO downloads) |
 | [MODELS.md](MODELS.md) | Baked vs catalog models |
+| [CHANGE-DEFAULT-MODEL.md](CHANGE-DEFAULT-MODEL.md) | Runbook: everything to change (and verify) when the default model changes; verified-default gate |
 | [DEBIAN13-EXPERIMENTAL.md](DEBIAN13-EXPERIMENTAL.md) | Experimental tab / NInfer / unlocks |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | PR / ship rules |
 
@@ -36,6 +41,7 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 | [APPS.md](APPS.md) | Apps page catalog + Agent Zero install path |
 | [ARCHITECTURE-AGENTZERO.md](ARCHITECTURE-AGENTZERO.md) | Ports, Docker data-root, open_app |
 | [sticklink/README.md](sticklink/README.md) | StickLink is closed-source / commercial |
+| [WIFI-PAIR-WP1.md](WIFI-PAIR-WP1.md) | Zero-identity StickApp Wi‑Fi pair (`#wp1:`) — ISS-204 / WP1 |
 | [WEB-MODE.md](WEB-MODE.md) | Internet / Tor / No internet |
 | [CHATS.md](CHATS.md) | Chat persistence |
 | [UI-PHONE.md](UI-PHONE.md) | Phone UI notes |

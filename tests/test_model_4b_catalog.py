@@ -1,4 +1,4 @@
-"""Baked base model (0.6.7: Qwen2.5-7B Q4_K_M) is a first-class catalog row in Models."""
+"""Baked base model (0.8.16: Spark X2.6 4B Q8_0) is a first-class, verified catalog row in Models."""
 from __future__ import annotations
 
 import importlib.machinery
@@ -12,10 +12,10 @@ CTL = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-control"
 CATALOG = ROOT / "config" / "models" / "catalog.toml"
 BUILD = ROOT / "scripts" / "lib" / "docker-build-live.sh"
 PROBE = ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-model-probe"
-FILE = "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
-FILE2 = "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
-BASE_ID = "qwen25-7b-q4km"
-HF_ID = "hf:Qwen__Qwen2.5-7B-Instruct-GGUF:" + FILE
+FILE = "Spark-X2.6-4B-Q8_0.gguf"
+BASE_ID = "spark-x26-4b-q8"
+HF_REPO = "XHToken/Spark-X2.6-4B-GGUF"
+HF_ID = "hf:XHToken__Spark-X2.6-4B-GGUF:" + FILE
 
 
 def _load(monkeypatch):
@@ -31,7 +31,6 @@ def _stub(ctl, monkeypatch, tmp_path, active: str = "", healthy: bool = False):
     baked = tmp_path / "opt" / "appagent" / FILE
     baked.parent.mkdir(parents=True)
     baked.write_bytes(b"GGUF" + b"\0" * 16)
-    (baked.parent / FILE2).write_bytes(b"GGUF" + b"\0" * 16)
     monkeypatch.setattr(ctl, "BAKED_BASE", baked)
     monkeypatch.setattr(ctl, "BAKED_4B", tmp_path / "missing-4b.gguf")
     monkeypatch.setattr(ctl, "BAKED_3B", tmp_path / "missing-3b.gguf")
@@ -39,7 +38,7 @@ def _stub(ctl, monkeypatch, tmp_path, active: str = "", healthy: bool = False):
     monkeypatch.setattr(
         ctl,
         "find_file",
-        lambda name: baked if name in (FILE, FILE2) else None,
+        lambda name: baked if name == FILE else None,
     )
     monkeypatch.setattr(ctl, "gguf_weight_bytes", lambda p: int(4.4 * 1024**3))
     monkeypatch.setattr(ctl, "discover_local_ggufs", lambda: [])
@@ -58,15 +57,18 @@ def test_catalog_entry_pins_baked_hash(monkeypatch):
     ctl = _load(monkeypatch)
     rows = {m["id"]: m for m in ctl.parse_catalog()}
     m = rows[BASE_ID]
-    assert m["hf_repo"] == "Qwen/Qwen2.5-7B-Instruct-GGUF"
-    assert m["hf_files"] == [FILE, FILE2]
+    assert m["hf_repo"] == HF_REPO
+    assert m["hf_files"] == [FILE]
     sha1 = re.search(r'AA_SHA_1="([0-9a-f]{64})"', BUILD.read_text()).group(1)
-    sha2 = re.search(r'AA_SHA_2="([0-9a-f]{64})"', BUILD.read_text()).group(1)
-    assert m["sha256"] == [sha1, sha2], "catalog hash must match the baked base files"
-    assert 4.0 <= m["approx_size_gb"] <= 5.0 and m["min_vram_gb"] == 8
+    build_sh = (ROOT / "scripts" / "build.sh").read_text()
+    assert re.search(r'BASE_SHA_1="([0-9a-f]{64})"', build_sh).group(1) == sha1
+    assert m["sha256"] == [sha1], "catalog hash must match the baked base file"
+    assert sha1 in (ROOT / "overlay/usr/local/share/stickllm/verified.json").read_text()
+    assert 3.9 <= m["approx_size_gb"] <= 4.5 and m["min_vram_gb"] == 8
     assert "qwen25-3b-q4km" in rows
     assert m["quality_rank"] > rows["qwen25-3b-q4km"]["quality_rank"]
     assert m["quality_rank"] > rows["qwen25-7b-q5km"]["quality_rank"]
+    assert m["quality_rank"] > rows["qwen25-7b-q4km"]["quality_rank"], "default must outrank the old 7B on the 8 GB tier"
     text = CATALOG.read_text()
     assert f'base_model_id = "{BASE_ID}"' in text
     four = text.split('id = "qwen35-4b-q4km"', 1)[1].split("[[model]]")[0]
@@ -104,6 +106,7 @@ def test_probe_recommends_by_vram_tier(tmp_path):
 def test_catalog_vram_tier_recommends():
     text = CATALOG.read_text(encoding="utf-8")
     for mid in (
+        "spark-x26-4b-q8",
         "qwen25-7b-q4km",
         "qwen25-14b-q4km",
         "qwen25-32b-q3km",
@@ -115,7 +118,7 @@ def test_catalog_vram_tier_recommends():
     ):
         assert f'id = "{mid}"' in text
     assert 'id = "qwen25-vl-3b-q4km"' not in text
-    assert 'base_model_id = "qwen25-7b-q4km"' in text
+    assert f'base_model_id = "{BASE_ID}"' in text
     four = text.split('id = "qwen35-4b-q4km"', 1)[1].split("[[model]]")[0]
     assert "probe_recommend = false" in four
     vl = text.split('id = "qwen25-vl-7b-q4km"', 1)[1].split("[[model]]")[0]
@@ -182,13 +185,12 @@ def test_hf_search_maps_to_catalog_row(monkeypatch, tmp_path):
     monkeypatch.setattr(ctl, "model_dirs", lambda: [baked.parent])
     monkeypatch.setattr(ctl, "gguf_index", lambda roots=None: {baked.parent: [baked]})
     listing = [
-        {"id": "Qwen/Qwen2.5-7B-Instruct-GGUF", "downloads": 10},
+        {"id": HF_REPO, "downloads": 10},
         {"id": "other/Qwen3.5-9B-GGUF", "downloads": 99},
     ]
     trees = {
-        "Qwen/Qwen2.5-7B-Instruct-GGUF": [
-            {"type": "file", "path": FILE, "size": 3_993_201_344},
-            {"type": "file", "path": FILE2, "size": 689_872_288},
+        HF_REPO: [
+            {"type": "file", "path": FILE, "size": 4_375_021_824},
         ],
         "other/Qwen3.5-9B-GGUF": [
             {"type": "file", "path": "Qwen3.5-9B-Q4_K_M.gguf", "size": 5_000_000_000}
@@ -204,11 +206,11 @@ def test_hf_search_maps_to_catalog_row(monkeypatch, tmp_path):
         return listing
 
     monkeypatch.setattr(ctl, "_hf_get_json", fake)
-    res = ctl.hf_search("Qwen2.5-7B")
+    res = ctl.hf_search("Spark-X2.6")
     ids = [m["id"] for m in res["models"]]
     assert ids.count(BASE_ID) == 1, ids
     hit = next(m for m in res["models"] if m["id"] == BASE_ID)
-    assert hit["installed"] and hit["verified"] and hit["hf_id"].startswith("hf:Qwen__")
+    assert hit["installed"] and hit["verified"] and hit["hf_id"].startswith("hf:XHToken__")
     assert not any(i.startswith("hf:") and FILE in i for i in ids)
 
 
@@ -235,7 +237,7 @@ def test_ui_search_sort_behaviour(tmp_path):
     harness = (
         "let state={mf:{q:''}};"
         f"let hfHits=[{{id:'x',name:'Qwen3.5-9B',installed:false}},{{id:'{BASE_ID}',hf_id:'hf:u:f',catalog_id:'{BASE_ID}',installed:true,sha256:'ab'}}];"
-        f"let lastCatalog=[{{id:'{BASE_ID}',name:'Qwen2.5-7B Instruct Q4_K_M',installed:true,running:true,deletable:false,sha256:['ab']}}];"
+        f"let lastCatalog=[{{id:'{BASE_ID}',name:'Spark X2.6 4B Q8_0',installed:true,running:true,deletable:false,sha256:['ab']}}];"
         + js[a:b]
         + "const r=searchRows();const searching=true;const have=(m)=>(searching?Number(!m.installed):0);"
         "r.sort((p,q)=>have(p)-have(q));"
@@ -283,15 +285,15 @@ def test_hf_search_strata_drops_generic_gguf(monkeypatch, tmp_path):
     monkeypatch.setattr(ctl, "gguf_index", lambda roots=None: {})
     listing = [
         {"id": "someone/Ornith-1.5-35B-A3B-GGUF", "downloads": 20},
-        {"id": "Qwen/Qwen2.5-7B-Instruct-GGUF", "downloads": 99},
+        {"id": HF_REPO, "downloads": 99},
         {"id": "unsloth/Qwen3.6-35B-A3B-GGUF", "downloads": 15},
     ]
     trees = {
         "someone/Ornith-1.5-35B-A3B-GGUF": [
             {"type": "file", "path": "Ornith-1.5-35B-Q4_K_M.gguf", "size": 21_000_000_000},
         ],
-        "Qwen/Qwen2.5-7B-Instruct-GGUF": [
-            {"type": "file", "path": FILE, "size": 4_000_000_000},
+        HF_REPO: [
+            {"type": "file", "path": FILE, "size": 4_375_021_824},
         ],
         "unsloth/Qwen3.6-35B-A3B-GGUF": [
             {"type": "file", "path": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "size": 22_000_000_000},

@@ -1,0 +1,153 @@
+diff --git a/overlay/opt/stickllm/ui/app.js b/overlay/opt/stickllm/ui/app.js
+index 14078fc..5003443 100644
+--- a/overlay/opt/stickllm/ui/app.js
++++ b/overlay/opt/stickllm/ui/app.js
+@@ -5526,6 +5526,10 @@ $("#activate").onclick = async () => {
+       showLoadMismatch(res.name || res.id);
+       return;
+     }
++    if (res.ctx_applied && res.ctx_requested && Number(res.ctx_applied) !== Number(res.ctx_requested)) {
++      if ($("#ctx")) $("#ctx").value = res.ctx_applied;
++      toast(res.ctx_note || `Context set to ${Math.round(res.ctx_applied / 1024)}K to fit this GPU`);
++    }
+     if (res.running || res.load_state === "running") {
+       finishLoadSuccess(res.name || name);
+     } else {
+diff --git a/overlay/usr/local/bin/stickllm-control b/overlay/usr/local/bin/stickllm-control
+index c3879a8..660f566 100644
+--- a/overlay/usr/local/bin/stickllm-control
++++ b/overlay/usr/local/bin/stickllm-control
+@@ -1604,6 +1604,9 @@ def split_first_part(path: str) -> str:
+     return first if Path(first).is_file() else path
+ 
+ 
++SWA_FULL_LAYER_DIVISOR = {"spark2_5": 3}
++
++
+ def gguf_arch_dims(meta: dict) -> dict:
+     """Pull architecture dims used for KV-cache sizing from GGUF metadata."""
+     arch = str(meta.get("general.architecture") or "").strip()
+@@ -1636,6 +1639,13 @@ def gguf_arch_dims(meta: dict) -> dict:
+     n_kv_layer = n_layer
+     if interval > 1 and n_layer > 0:
+         n_kv_layer = max(1, n_layer // interval)
++    elif n_layer > 0 and num(f"{arch}.attention.sliding_window") > 0:
++        # Sliding-window archs only keep ~window tokens of KV on most layers.
++        # Measured per arch (never guessed): spark2_5 uses ~20.7 KB/token at
++        # q8_0 on 36 layers, about 1 full-KV layer in 3.6; 1 in 3 stays safe.
++        swa_div = SWA_FULL_LAYER_DIVISOR.get(arch, 0)
++        if swa_div > 1:
++            n_kv_layer = max(1, -(-n_layer // swa_div))
+     return {
+         "architecture": arch,
+         "n_layer": n_layer,
+@@ -1826,6 +1836,24 @@ def _vk_link(g: dict) -> int:
+     return int(g.get("link_width") or 0) * int(g.get("link_mts") or 0)
+ 
+ 
++def planning_gpu_rows() -> list[dict]:
++    """GPU rows for the capacity plan (Activate, slider max and the launcher).
++
++    NVIDIA rows, or the Vulkan card(s) when nvidia-smi has none (AMD/Intel),
++    with free VRAM taken as the card total: the outgoing model still holds
++    VRAM during a reload, so live free would false-shrink the context (ISS-179).
++    """
++    rows = nvidia_gpu_rows() or vulkan_gpu_rows()
++    out: list[dict] = []
++    for row in rows:
++        r = dict(row)
++        tot = int(r.get("total_mib") or 0)
++        if tot > 0:
++            r["free_mib"] = tot
++        out.append(r)
++    return out
++
++
+ def suitable_gpus(rows: list[dict] | None = None, need_bytes: int | None = None) -> list[dict]:
+     """Every GPU large enough to hold weights. Skips tiny/display cards.
+ 
+@@ -2252,13 +2280,7 @@ def build_offload_plan(*, honor_override: bool = True) -> dict:
+         kv = "f16"
+     # Capacity plan: assume the card is empty (outgoing weights may still hold
+     # free_mib near zero while we are restarting into the new ctx).
+-    rows = []
+-    for row in nvidia_gpu_rows():
+-        r = dict(row)
+-        tot = int(r.get("total_mib") or 0)
+-        if tot > 0:
+-            r["free_mib"] = tot
+-        rows.append(r)
++    rows = planning_gpu_rows()
+     plan = plan_gpu_fit(
+         file_bytes=file_bytes,
+         ctx=max(LLAMA_CTX_FLOOR, int(ctx or LLAMA_CTX_FLOOR)),
+@@ -8676,6 +8698,19 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
+                 # Dense weights larger than VRAM: GPU+RAM partial offload at the floor.
+                 budget["ctx_fits_floor"] = True
+                 budget["ctx_max"] = max(int(budget.get("ctx_max") or 0), LLAMA_CTX_FLOOR)
++            # Slider max = what the launcher will actually load (same planner),
++            # so the UI never offers a context the planner would cut (ISS-179).
++            if gpu and preview_rows and int(budget.get("ctx_max") or 0) > LLAMA_CTX_FLOOR:
++                top = plan_gpu_fit(
++                    file_bytes=nbytes,
++                    ctx=int(budget["ctx_max"]),
++                    meta=meta if first else {},
++                    gpus=preview_rows,
++                    extra_gpu_bytes=mmproj_preview,
++                    kv_type="q8_0",
++                )
++                if top.get("ok", True) and int(top.get("ctx_shrunk_from") or 0):
++                    budget["ctx_max"] = max(LLAMA_CTX_FLOOR, int(top.get("ctx") or LLAMA_CTX_FLOOR))
+         entry = {
+             "installed": installed,
+             "runnable": runnable,
+@@ -9100,6 +9135,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
+                 f"need more VRAM or a smaller model (largest fit estimate was {ctx_hi})"
+             ),
+         }
++    ctx_asked = ctx
+     if ctx_hi >= LLAMA_CTX_FLOOR:
+         ctx = min(ctx, ctx_hi)
+     # Product default is q8_0 (Minimum preset) — smaller KV helps hit the 32K floor.
+@@ -9127,12 +9163,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
+     # still holds VRAM until restart, which would false-refuse a valid 32K load.
+     fit_gpus: list[dict] = []
+     if m.get("backend") != "cpu":
+-        for row in nvidia_gpu_rows():
+-            r = dict(row)
+-            tot = int(r.get("total_mib") or 0)
+-            if tot > 0:
+-                r["free_mib"] = tot
+-            fit_gpus.append(r)
++        fit_gpus = planning_gpu_rows()
+     plan = plan_gpu_fit(
+         file_bytes=nbytes,
+         ctx=ctx,
+@@ -9247,7 +9278,13 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
+     r["id"] = model_id
+     r["name"] = m.get("name") or model_id
+     r["ctx_size"] = ctx
+-    r["ctx_requested"] = ctx
++    r["ctx_requested"] = ctx_asked
++    r["ctx_applied"] = ctx
++    if ctx != ctx_asked:
++        r["ctx_note"] = (
++            f"Context reduced from {ctx_asked // 1024}K to {ctx // 1024}K "
++            "to fit this GPU's memory"
++        )
+     r["kv_type"] = kv
+     r["load_settings"] = load
+     r["running"] = healthy
+diff --git a/overlay/usr/local/bin/stickllm-llama-start b/overlay/usr/local/bin/stickllm-llama-start
+index 571f0af..3686299 100644
+--- a/overlay/usr/local/bin/stickllm-llama-start
++++ b/overlay/usr/local/bin/stickllm-llama-start
+@@ -198,7 +198,7 @@ if [[ ! "$CTX" =~ ^[0-9]+$ ]] || (( CTX < 256 )); then
+ fi
+ CTX_MAX="${STICKLLM_PLAN_CTX_MAX:-0}"
+ if [[ "$CTX_MAX" =~ ^[0-9]+$ ]] && (( CTX_MAX >= 256 && CTX > CTX_MAX )); then
+-  echo "stickllm-llama-start: capping ctx-size ${CTX} to model limit ${CTX_MAX}" >&2
++  echo "stickllm-llama-start: capping ctx-size ${CTX} to ${CTX_MAX} (GPU memory fit or model limit)" >&2
+   CTX="$CTX_MAX"
+ fi
+ 

@@ -13,12 +13,21 @@ Hugging Face catalog**, with hashes that live on the USB.
 
 | Image | Approx size | Stick | What’s on it |
 |---|---|---|---|
-| **Base (default ship)** | ~6–8 GB ISO | **16 GB** USB is enough; **32 GB** preferred | OS + runtime + **7B Q4_K_M** (~4.4 GB; 8 GB GPU @ 32K) |
+| **Base (default ship)** | ~6–8 GB ISO | **16 GB** USB is enough; **32 GB** preferred | OS + runtime + **Spark X2.6 4B Q8_0** (~4.1 GiB; 8 GB GPU, 64K+ fits) |
 | **Optional fat build** | ~18–22 GB | 32–64 GB | Base + large model pre-baked (power users / air-gap) |
 
-**Through current ship v0.8.8** the ISO still bakes **Qwen2.5-7B Instruct Q4_K_M** (official split GGUF under
-`/opt/stickllm/models/appagent/`, catalog id `qwen25-7b-q4km`). That is the Open
-model / probe default. **Q5_K_M** stays a pinned optional download (catalog
+**From v0.8.16 (in tree, not yet in an ISO)** the ISO bakes **Spark X2.6 4B Q8_0**
+(`XHToken/Spark-X2.6-4B-GGUF`, single 4.375 GB GGUF under
+`/opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf`, catalog id `spark-x26-4b-q8`,
+Apache-2.0). First-run setup asks whether to load it; it carries a **Verified** record
+(date, hardware, tester, checks) in `catalog.toml` that the UI shows in setup, Models,
+Settings and About. Why it replaced Qwen2.5-7B: the 7B looped on tool calls in Agent Zero
+on small cards. How to change the default again: [CHANGE-DEFAULT-MODEL.md](CHANGE-DEFAULT-MODEL.md).
+
+Spark X2.6 is **Apache-2.0** (Copyright 2026 XHToken), shipped unmodified; the licence text and a source note ship next to the model and in the UI (`licenses/`, [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). Default and setup context is **64K**; the planner caps it on 4 and 6 GB cards (32K floor) and the CPU-only default stays 32K. On CPU the model runs but very slowly (not tested).
+
+**Through shipped v0.8.15** the ISO bakes **Qwen2.5-7B Instruct Q4_K_M** (official split GGUF under
+`/opt/stickllm/models/appagent/`, catalog id `qwen25-7b-q4km`); in v0.8.16 it is an optional download. **Q5_K_M** stays a pinned optional download (catalog
 `min_vram_gb = 10`) — slightly better quality, but tight on a true 8 GB card at
 the Agent Zero **32K** floor. **Qwen3.5-4B** stays an **optional catalog download**
 (`probe_recommend = false`); it is **not** baked and not on the Open model screen.
@@ -81,13 +90,13 @@ merges stay out of the default catalog unless we pin and test them ourselves.
 
 ## VRAM / RAM tiers (supported recommends)
 
-StickLLM stays on the **Qwen** family only (no Moondream / SmolVLM / random merges).
+StickLLM's catalog is Qwen-family plus the verified Spark default (no Moondream / SmolVLM / random merges).
 One **recommend** per advertised tier (probe picks the highest `quality_rank` that
 fits detected VRAM + free disk). Other catalog rows may still download manually.
 
 | Tier | Role | Catalog id | Model | Approx size | Notes |
 |---|---|---|---|---|---|
-| **8 GB** | **Installed default (baked)** | `qwen25-7b-q4km` | Qwen2.5-7B Instruct **Q4_K_M** | ~4.4 GB | Open model / probe default @ 32K |
+| **8 GB** | **Installed default (baked, v0.8.16)** | `spark-x26-4b-q8` | Spark X2.6 4B **Q8_0** | ~4.1 GiB | Verified (8 GB RX 580 + 24 GB RTX 3090); setup asks to load it; 64K+ fits on 8 GB |
 | **12 GB** | Optional download | `qwen25-14b-q4km` | Qwen2.5-14B Instruct **Q4_K_M** | ~9.0 GB | 32K on a 12 GB card |
 | **16 GB** | Optional download | `qwen25-32b-q3km` | Qwen2.5-32B Instruct **Q3_K_M** | ~15.9 GB | 32K may shrink / light offload |
 | **24 GB** | Optional download | `qwen38-27b-q4km` | Qwen3.8-27B **Q4_K_M** | ~16.3 GB | RTX 3090 class; 32K headroom |
@@ -99,6 +108,7 @@ fits detected VRAM + free disk). Other catalog rows may still download manually.
 | Catalog id | Role |
 |---|---|
 | `qwen35-4b-q4km` | Optional download for weak GPU / RAM-only — **not** baked, **not** Open default, `probe_recommend = false` |
+| `qwen25-7b-q4km` | Optional 7B Q4 download (the old baked default through v0.8.15; loops in Agent Zero on small cards) |
 | `qwen25-7b-q5km` | Optional 7B Q5 (needs ~10 GB); prefer Q4 on true 8 GB @ 32K |
 | `qwen25-vl-7b-q4km` | Optional **vision** download (Qwen2.5-VL-7B Instruct Q4_K_M + mmproj Q8_0) — ≥12 GB; not Open/probe default. VL-3B removed (weak quality). 8 GB: no quality vision pin @ 32K |
 | `qwen25-3b-q4km` | Optional small download |

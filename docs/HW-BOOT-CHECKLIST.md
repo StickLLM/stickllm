@@ -27,6 +27,13 @@ It does **not** prove real NIC drivers, Wi‑Fi association, or NVIDIA GPU load.
 2. USB keyboard types in the kiosk (DRM + libinput).
 3. Screenshot / eyeball proof beats serial breadcrumbs.
 
+### Release gate: locked boot, late unlock (ISS-136, blocks release)
+
+1. Boot with the vault **locked** (do not unlock). Wait **60+ seconds**.
+2. `systemctl status stickllm-agent` must not be crash-looping on "settings partition is not mounted"; `systemctl status stickllm-exp-engine` must not restart-loop without a NInfer model.
+3. Unlock the vault. Without any manual `reset-failed`, A0 must reach healthy: `systemctl is-active stickllm-agent` is `active`, `curl -fsS http://127.0.0.1:5099/api/health` answers, `/run/stickllm/agent-start.log` has no "repeated too quickly".
+4. Repeat once with unlock **inside** the first 30 s.
+
 ## In-guest proof (tty2 / SSH)
 
 ```bash

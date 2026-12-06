@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html as html_lib
 import http.client
 import importlib.machinery
 import importlib.util
@@ -55,6 +56,34 @@ PAIR_WINDOW_SECS = 300
 PAIR_CODE_TTL_SECS = 900
 REMINT_MAX = 10
 REMINT_WINDOW_SECS = 300
+# Zero-identity StickApp Wi-Fi pair (ISS-204 / WP1). Fragment scheme #wp1:… —
+# not StickLink #sl1:. HTTP :80 + Chrome Local Network Access (no stick cert).
+LAN_PAIR_OFFER_PATH = RUN_DIR / "lan-pair-offer.json"
+LAN_PAIR_RATE_PATH = RUN_DIR / "lan-pair-rate.json"
+LAN_PAIR_TTL_SECS = 300
+LAN_PAIR_CODE_BYTES = 16  # token_urlsafe → 22 chars ≈ 128 bits
+LAN_PAIR_MAX_ATTEMPTS = 8
+LAN_PAIR_WINDOW_SECS = 300
+LAN_PAIR_ORIGINS = frozenset(
+    {
+        "https://stickllm.com",
+        "https://www.stickllm.com",
+        "https://lab.stickllm-com.pages.dev",
+    }
+)
+LAN_PAIR_VERSION = 1
+# Public LAN device id (ISS-208 / DI1). Survives A/B OS updates on STICKLLM-DATA;
+# not vault/settings (those need unlock / can be reset). Ephemeral fallback in /run
+# only when DATA is not mounted yet.
+DATA_MNT = Path(os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data"))
+LAN_DEVICE_ID_PATH = Path(
+    os.environ.get(
+        "STICKLLM_LAN_DEVICE_ID_FILE",
+        str(DATA_MNT / "stickllm" / "lan-device-id.json"),
+    )
+)
+LAN_DEVICE_ID_RUN_FALLBACK = RUN_DIR / "lan-device-id.ephemeral.json"
+LAN_DEVICE_ID_RE = re.compile(r"^stk_[A-Za-z0-9_-]{8,40}$")
 # Storage session mode (header dropdown) — not boot/kiosk profile in stickllm.json.
 SESSION_MODES = frozenset({"ephemeral", "vault", "public"})
 CSP = (
@@ -114,6 +143,14 @@ def csp_for_path(path: str, host: str = "") -> str:
         # own pages (443 / loopback) may frame it. Nothing else.
         return "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors " + addon_framers(host)
     if bare.startswith("/apps/"):
+        policy = policy.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+    elif bare == "/api/files/read" or (
+        bare.startswith("/api/files/attachments/") and bare.rstrip("/").endswith("/content")
+    ):
+        # ISS-214 / FW1: Files (and Media) open/preview same-origin file bodies
+        # in a desk iframe or Chromium window. frame-ancestors 'none' made
+        # Chromium report "127.0.0.1 refused to connect" when WinBox framed
+        # /api/files/read. Allow only this stick's UI to frame file bytes.
         policy = policy.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
     elif policy is CSP:
         # 0.5.6: the desktop layout opens installed apps (their own relay ports)
@@ -730,13 +767,68 @@ class _UiOpenBus:
 
     def publish_session_mode(self, doc: dict) -> dict:
         """Session mode changed: every main screen (kiosk + paired browsers) syncs."""
+        mode = str(doc.get("mode") or "")
+        vault_open = bool(doc.get("vault_unlocked"))
+        allowed = doc.get("allowed_transitions")
+        if not isinstance(allowed, list):
+            allowed = _allowed_mode_transitions(mode, vault_open)
         event = {
             "kind": "session_mode",
-            "mode": str(doc.get("mode") or ""),
+            "mode": mode,
+            "state": str(doc.get("state") or "confirmed"),
             "fresh_chat": bool(doc.get("fresh_chat")),
             "chat_id": str(doc.get("chat_id") or ""),
             "cloud_allowed": bool(doc.get("cloud_allowed")),
             "provider": str(doc.get("provider") or ""),
+            "vault_unlocked": vault_open,
+            "allowed_transitions": allowed,
+            "can_request_vault_unlock": not vault_open,
+            "clear_private_state": bool(doc.get("clear_private_state")),
+            "source": str(doc.get("source") or "")[:16],
+            "target": "",
+            "conn": None,
+            "published_at": time.time(),
+        }
+        with self._cond:
+            self._seq += 1
+            event["seq"] = self._seq
+            self._events.append(dict(event))
+            del self._events[:-40]
+            self._cond.notify_all()
+        return event
+
+    def publish_vault_locked(self, doc: dict | None = None) -> dict:
+        """Vault locked: tell clients to clear private chat and attachment previews."""
+        info = doc if isinstance(doc, dict) else {}
+        event = {
+            "kind": "vault_locked",
+            "mode": str(info.get("mode") or get_session_mode()),
+            "vault_unlocked": False,
+            "clear_private_chat": True,
+            "clear_attachments": True,
+            "source": str(info.get("source") or "")[:16],
+            "target": "",
+            "conn": None,
+            "published_at": time.time(),
+        }
+        with self._cond:
+            self._seq += 1
+            event["seq"] = self._seq
+            self._events.append(dict(event))
+            del self._events[:-40]
+            self._cond.notify_all()
+        return event
+
+    def publish_session_mode_request(self, mode: str, reason: str, source: str = "") -> dict:
+        """A remote client asked for a mode the kiosk must finish (Vault while locked)."""
+        event = {
+            "kind": "session_mode_request",
+            "mode": str(mode or ""),
+            "requested_mode": str(mode or ""),
+            "confirmed_mode": get_session_mode(),
+            "state": "pending",
+            "reason": str(reason or "")[:32],
+            "source": str(source or "")[:16],
             "target": "",
             "conn": None,
             "published_at": time.time(),
@@ -1009,6 +1101,7 @@ class _LlamaCancel:
         self._born: dict[int, int] = {}
         self._llama_epoch = 0
         self._inflight = 0
+        self._reason = ""
         self._idle = threading.Event()
         self._idle.set()
 
@@ -1017,6 +1110,8 @@ class _LlamaCancel:
             self._epoch += 1
             epoch = self._epoch
             self._born[epoch] = self._stop_id
+            if self._inflight == 0:
+                self._reason = ""
             self._inflight += 1
             self._idle.clear()
             if len(self._born) > 8:
@@ -1054,14 +1149,19 @@ class _LlamaCancel:
         if kill:
             _close_http_conn(conn)
 
-    def cancel(self) -> bool:
+    def cancel(self, reason: str = "stopped") -> bool:
         with self._lock:
             self._stop_id += 1
+            self._reason = str(reason or "stopped")[:32]
             conn = self._conn
         if conn is None:
             return False
         _close_http_conn(conn)
         return True
+
+    def cancel_reason(self) -> str:
+        with self._lock:
+            return self._reason or "stopped"
 
     def take_cancelled(self) -> bool:
         return self.is_cancelled()
@@ -2111,6 +2211,356 @@ def _sticklink_peer_active() -> bool:
         return False
 
 
+STICKLINK_ROOT = Path(os.environ.get("STICKLINK_ROOT", "/var/lib/sticklink"))
+STICKLINK_IDENTITY_UNIT = "stickllm-sticklink-ensure-identity.service"
+STICKLINK_NO_IDENTITY_MSG = (
+    "StickLink identity is not registered yet — connect this PC to the internet "
+    "(registration retries automatically), then try Generate again."
+)
+# EN1 (ISS-135): per-stick owner-approved enrollment. The identity unit publishes its state
+# here (never the code); the gateway turns it into the kiosk "needs enrollment" screen.
+STICKLINK_ENROLL_STATUS = RUN_DIR / "sticklink-enroll.json"
+STICKLINK_ENROLL_CODE_FILE = STICKLINK_ROOT / "enroll-code"
+STICKLINK_ENROLL_MESSAGES = {
+    "needs_enrollment": (
+        "Start your free 30-day trial with your email address, or enter the one-time "
+        "enrollment code from the owner to register this stick."
+    ),
+    "enrolling": "Enrolling this stick…",
+    "enrolled": "This stick is enrolled.",
+    "bad_code": "That enrollment code was not recognised. Check it and enter it again.",
+    "code_expired": "That enrollment code has expired. Ask the owner for a new one.",
+    "code_used": "That enrollment code was already used. Ask the owner for a new one.",
+    "rate_limited": "Too many attempts from this network. Waiting before trying again.",
+    "unreachable": STICKLINK_NO_IDENTITY_MSG,
+    "enroll_unavailable": "The enrollment service is not available yet — retrying automatically.",
+    "error": "Enrollment hit an error. Enter a new code from the owner, or try again shortly.",
+    "trial_code_sent": "We emailed you a 6-digit code. Enter it to start your free trial.",
+    "trial_activating": "Starting your free 30-day trial…",
+    "trial_pending_retry": "Finishing your trial activation — reconnecting automatically…",
+    "trial_replace_required": (
+        "Your free trial is already active on another device. You can move it to this stick: "
+        "the other device stops working and the trial end date does not change."
+    ),
+    "trial_expired": "The free trial for this stick has ended.",
+    "trial_blocked": "The free trial could not be activated. Please contact support.",
+    "trial_support": (
+        "This trial has been moved to a new device too many times recently. "
+        "Contact support to recover it."
+    ),
+    "trial_key_replaced": "This stick's free trial was moved to another device.",
+}
+STICKLINK_ENROLL_INPUT_STATES = (
+    "needs_enrollment", "bad_code", "code_expired", "code_used",
+    "trial_code_sent", "trial_replace_required", "trial_expired", "trial_blocked",
+    "trial_support", "trial_key_replaced",
+)
+STICKLINK_TRIAL_TERMINAL_STATES = ("trial_expired", "trial_blocked", "trial_support")
+STICKLINK_TRIAL_INFO_FILE = STICKLINK_ROOT / "trial.json"
+STICKLINK_TRIAL_EXPIRED_FLAG = RUN_DIR / "sticklink-trial.json"
+STICKLINK_TRIAL_PENDING_FILE = STICKLINK_ROOT / "pending-trial.json"
+STICKLINK_ENSURE_IDENTITY_BIN = os.environ.get(
+    "STICKLINK_ENSURE_IDENTITY_BIN", "/usr/local/bin/stickllm-sticklink-ensure-identity"
+)
+STICKLINK_TRIAL_CALL_TIMEOUT = float(os.environ.get("STICKLINK_TRIAL_CALL_TIMEOUT", "28"))
+STICKLINK_TRIAL_ACTIONS = ("start", "resend", "verify", "replace", "cancel", "reset-replaced")
+# error -> (HTTP status, kiosk message). Kiosk copy for countdowns uses retry_after / attempts_remaining.
+STICKLINK_TRIAL_ERRORS = {
+    "invalid_email": (422, "Enter a valid email address."),
+    "email_undeliverable": (422, "We could not deliver email to that address. Check it and try again."),
+    "email_delivery_failed": (503, "We could not send the code right now. Try again in a minute."),
+    "rate_limited": (429, "Too many requests. Please wait a moment before trying again."),
+    "code_invalid": (422, "That code is not right. Check the email and try again."),
+    "code_locked": (410, "Too many wrong codes. Wait up to 15 minutes before trying again."),
+    "code_expired": (410, "That code has expired. Send yourself a new one."),
+    "unreachable": (503, "No internet connection. Connect this PC to the internet and try again."),
+    "pending_retry": (202, "Still finishing your activation — checking again automatically."),
+    "replace_cap_reached": (409, STICKLINK_ENROLL_MESSAGES["trial_support"]),
+    "replace_cooldown": (429, "This trial was moved very recently. Please wait before moving it again."),
+    "recovery_expired": (410, "The confirmation window ended. Start again with your email address."),
+    "trial_expired": (410, STICKLINK_ENROLL_MESSAGES["trial_expired"]),
+    "trial_blocked": (403, STICKLINK_ENROLL_MESSAGES["trial_blocked"]),
+    "key_replaced": (410, STICKLINK_ENROLL_MESSAGES["trial_key_replaced"]),
+    "unavailable": (503, "The trial service is not available right now. Try again shortly."),
+    "server_error": (502, "The trial service had a problem. Try again shortly."),
+    "already_enrolled": (409, "This stick is already enrolled."),
+    "retry": (409, "Something changed while activating. Please try again."),
+    "timeout": (504, "The trial service took too long to answer. Try again."),
+    "bad_response": (502, "The trial service sent an unexpected answer. Try again shortly."),
+    "not_replaced": (409, "This stick's trial was not moved to another device."),
+    "bad_request": (400, "That request was not understood."),
+    "error": (502, "Something went wrong starting the trial. Try again shortly."),
+}
+_STICKLINK_ENROLL_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_sticklink_enroll_submits: list[float] = []
+_sticklink_trial_submits: list[float] = []
+_sticklink_identity_kick_at = 0.0
+
+
+def sticklink_normalize_enroll_code(raw: object) -> str | None:
+    """`XXXXX-XXXXX-XXXXX` (Crockford base32; I/L->1, O->0, case/dashes/spaces ignored) or None."""
+    s = re.sub(r"[\s-]+", "", str(raw or "")).upper()
+    s = s.replace("I", "1").replace("L", "1").replace("O", "0")
+    if len(s) != 15 or any(c not in _STICKLINK_ENROLL_ALPHABET for c in s):
+        return None
+    return f"{s[0:5]}-{s[5:10]}-{s[10:15]}"
+
+
+def _sticklink_identity_present() -> bool:
+    """device.ids.json (or *.ids.json) + device-auth-seed, as methodc_peer.load_identity needs."""
+    try:
+        if not (STICKLINK_ROOT / "device-auth-seed").is_file():
+            return False
+        if (STICKLINK_ROOT / "device.ids.json").is_file():
+            return True
+        return any(STICKLINK_ROOT.glob("*.ids.json"))
+    except OSError:
+        return False
+
+
+def _sticklink_kick_identity(min_gap: float = 10.0, restart: bool = False) -> bool:
+    """ISS-149: re-run first-boot registration (reset-failed + start --no-block).
+
+    `restart=True` (a new owner code was just entered) also re-runs a unit that is parked
+    in `active (exited)` or sleeping out a rate limit.
+    """
+    global _sticklink_identity_kick_at
+    now = time.monotonic()
+    if now - _sticklink_identity_kick_at < min_gap:
+        return False
+    _sticklink_identity_kick_at = now
+    try:
+        subprocess.run(["systemctl", "reset-failed", STICKLINK_IDENTITY_UNIT],
+                       capture_output=True, timeout=5, check=False)
+        subprocess.run(["systemctl", "restart" if restart else "start", "--no-block", STICKLINK_IDENTITY_UNIT],
+                       capture_output=True, timeout=5, check=False)
+        return True
+    except Exception:
+        return False
+
+
+def sticklink_trial_info() -> dict:
+    """{ent_until?, replaced?, expired, relay_cap?, key_replaced?} for a free-trial identity; {} when none."""
+    try:
+        info = json.loads(STICKLINK_TRIAL_INFO_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(info, dict):
+        return {}
+    out: dict = {}
+    try:
+        ent = int(info.get("ent_until") or 0)
+    except (TypeError, ValueError):
+        ent = 0
+    if ent > 0:
+        out["ent_until"] = ent
+    if info.get("replaced") is True or info.get("rebound") is True:
+        out["replaced"] = True
+    flag: dict = {}
+    try:
+        raw = json.loads(STICKLINK_TRIAL_EXPIRED_FLAG.read_text(encoding="utf-8"))
+        flag = raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        flag = {}
+    fstate = flag.get("state")
+    out["expired"] = fstate == "expired"
+    if fstate == "relay_cap":
+        cap: dict = {"scope": "total" if flag.get("scope") == "total" else "day"}
+        try:
+            resets = int(flag.get("resets_at") or 0)
+        except (TypeError, ValueError):
+            resets = 0
+        if resets > 0:
+            cap["resets_at"] = resets
+        if not (cap["scope"] == "day" and 0 < resets <= time.time()):
+            out["relay_cap"] = cap
+    if fstate == "key_replaced":
+        out["key_replaced"] = True
+    return out
+
+
+def sticklink_endpoint_hint() -> str:
+    """Host of a non-production StickLink service (kiosk shows it); '' for production."""
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        import stickllm_sticklink_endpoint as ep
+        return "" if ep.is_production() else ep.host_label()
+    except Exception:
+        return ""
+
+
+def sticklink_enroll_state() -> dict:
+    """{state, message, needs_enrollment, retry_after?, trial_* fields} for the kiosk and /api/pair/status."""
+    if _sticklink_identity_present():
+        out = {"state": "enrolled", "message": STICKLINK_ENROLL_MESSAGES["enrolled"], "needs_enrollment": False}
+        trial = sticklink_trial_info()
+        if trial:
+            out["trial"] = trial
+        return out
+    doc: dict = {}
+    try:
+        raw = json.loads(STICKLINK_ENROLL_STATUS.read_text(encoding="utf-8"))
+        doc = raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        doc = {}
+    code_pending = STICKLINK_ENROLL_CODE_FILE.is_file()
+    trial_pending = STICKLINK_TRIAL_PENDING_FILE.is_file()
+    state = str(doc.get("state") or "")
+    if state not in STICKLINK_ENROLL_MESSAGES or state == "enrolled":
+        state = "trial_pending_retry" if trial_pending else ("enrolling" if code_pending else "needs_enrollment")
+    out: dict = {
+        "state": state,
+        "message": STICKLINK_ENROLL_MESSAGES[state],
+        "needs_enrollment": state in STICKLINK_ENROLL_INPUT_STATES
+        or (state == "error" and not code_pending and not trial_pending),
+        "trial_available": state not in STICKLINK_TRIAL_TERMINAL_STATES,
+        "trial_pending": trial_pending,
+    }
+    if state in ("trial_code_sent", "trial_replace_required", "trial_pending_retry"):
+        for k in ("email_hint", "expires_at", "resend_at", "recovery_expires_at", "ent_until"):
+            if doc.get(k) is not None:
+                out[k] = doc[k]
+    if state in ("trial_expired", "trial_blocked") and doc.get("ent_until") is not None:
+        out["ent_until"] = doc["ent_until"]
+    if state == "unreachable" and trial_pending:
+        out["message"] = STICKLINK_ENROLL_MESSAGES["trial_pending_retry"]
+    if state == "rate_limited":
+        try:
+            left = int(float(doc.get("retry_after") or 0) - (time.time() - float(doc.get("at") or 0)) + 0.999)
+        except (TypeError, ValueError):
+            left = 0
+        out["retry_after"] = max(0, left)
+    hint = sticklink_endpoint_hint()
+    if hint:
+        out["service"] = hint
+    return out
+
+
+def _sticklink_enroll_public() -> dict:
+    st = sticklink_enroll_state()
+    keep = {
+        k: st[k]
+        for k in (
+            "state", "needs_enrollment", "retry_after", "trial_available", "trial_pending", "trial",
+            "email_hint", "expires_at", "resend_at", "recovery_expires_at", "ent_until", "service",
+        )
+        if k in st
+    }
+    keep["message"] = st["message"]
+    return keep
+
+def sticklink_submit_enroll_code(raw: object) -> tuple[int, dict]:
+    """Owner typed an enrollment code on the kiosk: stage it (0600) and re-run enrollment."""
+    code = sticklink_normalize_enroll_code(raw)
+    if code is None:
+        return 400, {
+            "ok": False,
+            "error": "bad_code_format",
+            "message": "Enrollment codes look like XXXXX-XXXXX-XXXXX.",
+        }
+    if _sticklink_identity_present():
+        return 409, {"ok": False, "error": "already_enrolled", "state": "enrolled"}
+    now = time.time()
+    _sticklink_enroll_submits[:] = [t for t in _sticklink_enroll_submits if now - t < 3600]
+    if _sticklink_enroll_submits and now - _sticklink_enroll_submits[-1] < 2.0:
+        return 429, {"ok": False, "error": "slow_down", "retry_after": 2}
+    if len(_sticklink_enroll_submits) >= 10:
+        wait = int(3600 - (now - _sticklink_enroll_submits[0]) + 0.999)
+        return 429, {"ok": False, "error": "too_many_attempts", "retry_after": max(1, wait)}
+    _sticklink_enroll_submits.append(now)
+    try:
+        STICKLINK_ROOT.mkdir(parents=True, exist_ok=True)
+        tmp = STICKLINK_ENROLL_CODE_FILE.with_name(STICKLINK_ENROLL_CODE_FILE.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(code + "\n")
+        os.replace(tmp, STICKLINK_ENROLL_CODE_FILE)
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        st_tmp = STICKLINK_ENROLL_STATUS.with_name(STICKLINK_ENROLL_STATUS.name + ".tmp")
+        st_tmp.write_text(json.dumps({"state": "enrolling", "at": int(now)}) + "\n", encoding="utf-8")
+        os.replace(st_tmp, STICKLINK_ENROLL_STATUS)
+    except OSError:
+        return 500, {"ok": False, "error": "enroll_stage_failed"}
+    _sticklink_kick_identity(min_gap=0.0, restart=True)
+    return 202, {"ok": True, "state": "enrolling", "message": STICKLINK_ENROLL_MESSAGES["enrolling"]}
+
+
+def sticklink_trial_action(action: str, req: dict) -> tuple[int, dict]:
+    """Kiosk email-trial step: run `stickllm-sticklink-ensure-identity --trial-<action>` (it owns the keys).
+
+    The email address and the 6-digit code go to the child on stdin only: never argv, disk or logs.
+    A step that outlives the timeout is killed; for verify/replace the pre-committed request is
+    then resolved by the identity unit (`/v1/trial/replay`), so the kiosk gets 202 pending_retry.
+    """
+    if action not in STICKLINK_TRIAL_ACTIONS:
+        return 404, {"ok": False, "error": "not_found"}
+    if action != "reset-replaced" and _sticklink_identity_present():
+        return 409, {"ok": False, "error": "already_enrolled", "state": "enrolled",
+                     "message": STICKLINK_TRIAL_ERRORS["already_enrolled"][1]}
+    now = time.time()
+    if action in ("start", "resend"):
+        _sticklink_trial_submits[:] = [t for t in _sticklink_trial_submits if now - t < 3600]
+        if _sticklink_trial_submits and now - _sticklink_trial_submits[-1] < 2.0:
+            return 429, {"ok": False, "error": "slow_down", "retry_after": 2}
+        if len(_sticklink_trial_submits) >= 20:
+            wait = int(3600 - (now - _sticklink_trial_submits[0]) + 0.999)
+            return 429, {"ok": False, "error": "too_many_attempts", "retry_after": max(1, wait)}
+        _sticklink_trial_submits.append(now)
+    payload: dict = {}
+    if action in ("start", "resend"):
+        payload["email"] = (req or {}).get("email")
+    elif action == "verify":
+        payload["code"] = (req or {}).get("code")
+    cmd = "--trial-" + action
+    try:
+        r = subprocess.run(
+            [STICKLINK_ENSURE_IDENTITY_BIN, cmd],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=STICKLINK_TRIAL_CALL_TIMEOUT,
+            check=False,
+        )
+        lines = [ln for ln in (r.stdout or "").splitlines() if ln.strip().startswith("{")]
+        res = json.loads(lines[-1]) if lines else None
+    except subprocess.TimeoutExpired:
+        if action in ("verify", "replace"):
+            _sticklink_kick_identity(min_gap=0.0, restart=True)
+            code, msg = STICKLINK_TRIAL_ERRORS["pending_retry"]
+            return code, {"ok": False, "error": "pending_retry", "state": "trial_pending_retry", "message": msg}
+        code, msg = STICKLINK_TRIAL_ERRORS["timeout"]
+        return code, {"ok": False, "error": "timeout", "message": msg}
+    except (OSError, ValueError):
+        res = None
+    if not isinstance(res, dict):
+        code, msg = STICKLINK_TRIAL_ERRORS["error"]
+        return code, {"ok": False, "error": "error", "message": msg}
+    if res.get("ok") is True:
+        return 200, res
+    err = str(res.get("error") or "error")
+    code, msg = STICKLINK_TRIAL_ERRORS.get(err, STICKLINK_TRIAL_ERRORS["error"])
+    out = {k: v for k, v in res.items() if k in (
+        "error", "retry_after", "attempts_remaining", "support_recovery", "ent_until", "scope", "local", "reason",
+    )}
+    out.update({"ok": False, "message": msg})
+    if err == "pending_retry":
+        out["state"] = "trial_pending_retry"
+    return code, out
+
+def _sticklink_no_identity_status() -> dict:
+    st = sticklink_enroll_state()
+    return {
+        "status": "idle",
+        "at": time.time(),
+        "message": st["message"],
+        "no_identity": True,
+        "needs_enrollment": bool(st["needs_enrollment"]),
+        "enroll_state": st["state"],
+        "enroll": _sticklink_enroll_public(),
+    }
+
+
 def _sticklink_clear_stuck_remint(message: str) -> dict:
     """Drop remint.req / requested status so the UI can leave the minting spinner."""
     try:
@@ -2163,6 +2613,15 @@ def request_sticklink_join_remint() -> dict:
         if left:
             out["retry"] = left
         return out
+    if not _sticklink_identity_present():
+        # No device identity: the peer cannot mint, so a queued remint.req would
+        # spin forever. Kick registration and say why.
+        _sticklink_kick_identity()
+        try:
+            STICKLINK_JOIN_REMINT_REQ.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return _sticklink_no_identity_status()
     if not _sticklink_peer_active():
         return _sticklink_clear_stuck_remint(
             "StickLink Method C peer is not running — start it (or reboot), then try Generate again."
@@ -2671,11 +3130,13 @@ def _model_env_engine() -> str:
 
 
 LOCAL_ONLY_CONTROL_PREFIXES = ("browser_", "terminal_")
+# Value-returning key actions: the stick's own screen only (remote keys are write-only).
+LOCAL_ONLY_CONTROL_ACTIONS = ("keys_reveal",)
 
 
 def control_action_allowed(action: str, loopback: bool, ui_client: bool) -> bool:
     """Control actions that act on the stick's screen are local-UI only."""
-    if str(action or "").startswith(LOCAL_ONLY_CONTROL_PREFIXES):
+    if str(action or "").startswith(LOCAL_ONLY_CONTROL_PREFIXES) or str(action or "") in LOCAL_ONLY_CONTROL_ACTIONS:
         return bool(loopback and ui_client)
     return True
 
@@ -2713,11 +3174,80 @@ def get_session_mode() -> str:
     return mode if mode in SESSION_MODES else "ephemeral"
 
 
-def set_session_mode(mode: str) -> dict:
+_ATTACHMENT_REGISTRY = None
+_ATTACHMENT_REGISTRY_LOCK = threading.Lock()
+
+
+def _attachment_registry():
+    global _ATTACHMENT_REGISTRY
+    with _ATTACHMENT_REGISTRY_LOCK:
+        if _ATTACHMENT_REGISTRY is None:
+            _ATTACHMENT_REGISTRY = files_lib().AttachmentRegistry()
+        return _ATTACHMENT_REGISTRY
+
+
+def _invalidate_attachments(reason: str = "revoked") -> int:
+    try:
+        return int(_attachment_registry().invalidate_all(reason=reason))
+    except Exception:
+        return 0
+
+
+def _allowed_mode_transitions(mode: str, vault_open: bool) -> list[str]:
+    mode = str(mode or "ephemeral").strip().lower()
+    if mode not in SESSION_MODES:
+        mode = "ephemeral"
+    out = []
+    for candidate in ("ephemeral", "vault", "public"):
+        if candidate == mode:
+            continue
+        if candidate == "vault" and not vault_open:
+            continue
+        out.append(candidate)
+    return out
+
+
+def _restart_agent_unit(*, try_only: bool) -> bool:
+    """Non-blocking (re)start of stickllm-agent.service; True when systemd took it.
+
+    try_only=False is for after a vault lock stopped A0: try-restart would be a
+    no-op on the now inactive unit, so reset-failed + restart instead.
+    """
+    try:
+        if not try_only:
+            subprocess.run(["systemctl", "reset-failed", "stickllm-agent.service"],
+                           capture_output=True, timeout=10, check=False)
+        verb = "try-restart" if try_only else "restart"
+        r = subprocess.run(["systemctl", verb, "--no-block", "stickllm-agent.service"],
+                           capture_output=True, timeout=15, check=False)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _lock_vault_for_ephemeral() -> dict:
+    """Ephemeral means no open vault: ask the control daemon to lock it."""
+    if not vault_unlocked():
+        return {"ok": True, "locked": False}
+    try:
+        res = control_call("vault_lock", {"keep_dockerd": True}, timeout=90)
+    except Exception as exc:
+        return {"ok": False, "error": f"vault_lock failed: {exc.__class__.__name__}"}
+    return {"ok": bool(res.get("ok")), "locked": bool(res.get("ok")), "error": str(res.get("error") or "")}
+
+
+def set_session_mode(
+    mode: str,
+    *,
+    lock_vault: bool = False,
+    source: str = "",
+    confirm_public: bool | None = None,
+) -> dict:
     mode = str(mode or "").strip().lower()
     if mode not in SESSION_MODES:
-        return {"ok": False, "error": "mode must be ephemeral, vault, or public"}
+        return {"ok": False, "error": "mode must be ephemeral, vault, or public", "code": "invalid_mode"}
     prev = get_session_mode()
+    vault_open = vault_unlocked()
     # Idempotent: re-selecting the same mode must not re-fire side effects
     # (UI health poll was toasting "Vault mode · starting your apps" forever).
     if prev == mode:
@@ -2726,17 +3256,60 @@ def set_session_mode(mode: str) -> dict:
         doc["addons_restart"] = False
         doc["unchanged"] = True
         doc["mode"] = prev
+        doc["state"] = "confirmed"
         doc["fresh_chat"] = False
         doc["cloud_allowed"] = prev == "public"
+        doc["provider"] = _session_cloud_provider(prev == "public")
+        if mode == "ephemeral" and lock_vault:
+            was_up = _agent_http_ready(5099)
+            lk = _lock_vault_for_ephemeral()
+            doc["vault_lock"] = lk
+            if lk.get("locked"):
+                _invalidate_attachments("vault_locked")
+                doc["vault_locked_event"] = True
+                doc["clear_private_state"] = True
+                if was_up:
+                    _restart_agent_unit(try_only=False)
+        vault_open = vault_unlocked()
+        doc["vault_unlocked"] = vault_open
+        doc["allowed_transitions"] = _allowed_mode_transitions(prev, vault_open)
+        doc["can_request_vault_unlock"] = not vault_open
         return doc
-    if mode == "vault" and not vault_unlocked():
+    if mode == "vault" and not vault_open:
         return {
             "ok": False,
             "error": "vault_locked",
+            "code": "vault_locked",
             "mode": prev,
+            "requested_mode": "vault",
+            "state": "pending",
             "vault_locked": True,
+            "vault_unlocked": False,
+            "allowed_transitions": _allowed_mode_transitions(prev, False),
+            "can_request_vault_unlock": True,
             "message": "Unlock the vault on the stick first.",
         }
+    if mode == "public" and confirm_public is False:
+        prov = _session_cloud_provider(True)
+        return {
+            "ok": False,
+            "error": "confirmation_required",
+            "code": "confirmation_required",
+            "mode": prev,
+            "requested_mode": "public",
+            "state": "pending",
+            "provider": prov,
+            "vault_unlocked": vault_open,
+            "allowed_transitions": _allowed_mode_transitions(prev, vault_open),
+            "can_request_vault_unlock": not vault_open,
+            "message": "Confirm switching to Public mode (starts a fresh chat and allows BYO cloud keys).",
+        }
+    # Cancel any in-flight Direct Chat request and revoke active attachments before switching.
+    try:
+        LLAMA_CANCEL.cancel(reason="mode_changed")
+    except Exception:
+        pass
+    _invalidate_attachments("mode_changed")
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     notes = {
         "vault": "Vault mode: chats/settings in LUKS blob; local models only.",
@@ -2745,9 +3318,11 @@ def set_session_mode(mode: str) -> dict:
     }
     doc = {
         "mode": mode,
+        "state": "confirmed",
         "updated": int(time.time()),
         "note": notes.get(mode, ""),
         "fresh_chat": mode == "public" or prev == "public",
+        "clear_private_state": bool(prev == "vault" or prev == "public" or mode == "ephemeral"),
         "cloud_allowed": mode == "public",
         "chat_id": secrets.token_hex(8) if (mode == "public" or prev == "public") else "",
     }
@@ -2765,16 +3340,9 @@ def set_session_mode(mode: str) -> dict:
         os.chmod(SESSION_MODE_PATH, 0o644)
     except Exception:
         pass
-    if _agent_port_open(5099):
-        try:
-            subprocess.Popen(
-                ["systemctl", "try-restart", "--no-block", "stickllm-agent.service"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            doc["agent_chats_remount"] = True
-        except OSError:
-            pass
+    agent_was_up = _agent_http_ready(5099)
+    if agent_was_up and mode != "ephemeral":
+        doc["agent_chats_remount"] = _restart_agent_unit(try_only=True)
     # Desktop Browser only — so next open matches Incognito (ephemeral) vs normal (vault).
     try:
         subprocess.run(
@@ -2807,6 +3375,23 @@ def set_session_mode(mode: str) -> dict:
     doc["mode"] = get_session_mode()
     doc["cloud_allowed"] = doc["mode"] == "public"
     doc["provider"] = _session_cloud_provider(doc["cloud_allowed"])
+    if mode == "ephemeral":
+        # Serialized: the vault lock (it stops the vault-bound A0 and unmounts)
+        # finishes first; only then does A0 come back, on the ephemeral profile.
+        # A try-restart before the lock raced it: the new A0 re-took the vault
+        # or the umount failed busy.
+        doc["vault_lock"] = _lock_vault_for_ephemeral()
+        if isinstance(doc["vault_lock"], dict) and doc["vault_lock"].get("locked"):
+            doc["vault_locked_event"] = True
+            doc["vault_locked_at"] = int(time.time())
+            doc["clear_private_state"] = True
+        if agent_was_up:
+            doc["agent_chats_remount"] = _restart_agent_unit(try_only=False)
+    doc["vault_unlocked"] = vault_unlocked()
+    doc["allowed_transitions"] = _allowed_mode_transitions(doc["mode"], doc["vault_unlocked"])
+    doc["can_request_vault_unlock"] = not doc["vault_unlocked"]
+    if source:
+        doc["source"] = source
     doc["a0_restarting"] = bool(doc.get("agent_chats_remount"))
     doc["a0_context_id"] = None
     try:
@@ -2815,6 +3400,8 @@ def set_session_mode(mode: str) -> dict:
         pass
     try:
         UI_OPEN.publish_session_mode(doc)
+        if doc.get("vault_locked_event"):
+            UI_OPEN.publish_vault_locked(doc)
     except Exception:
         pass
     return {"ok": True, **doc}
@@ -2830,7 +3417,7 @@ def _session_cloud_provider(cloud_allowed: bool) -> str:
     if not cloud_allowed:
         return "local"
     try:
-        res = control_call("cloud_config_get", {})
+        res = control_call("cloud_config_get", {}, timeout=2)
         return str(res.get("provider") or "") if isinstance(res, dict) else ""
     except Exception:
         return ""
@@ -2850,6 +3437,146 @@ def stickllm_version() -> str:
     except Exception:
         pass
     return "unknown"
+
+
+def session_mode_snapshot(state: str = "confirmed") -> dict:
+    """Current session mode + vault lock state + allowed transitions for StickApp & UI."""
+    mode = get_session_mode()
+    vault_open = vault_unlocked()
+    saved = read_json_safe(SESSION_MODE_PATH) or {}
+    return {
+        "ok": True,
+        "mode": mode,
+        "modes": sorted(SESSION_MODES),
+        "default": "ephemeral",
+        "state": str(state or saved.get("state") or "confirmed"),
+        "vault_unlocked": vault_open,
+        "cloud_allowed": mode == "public",
+        "provider": _session_cloud_provider(mode == "public"),
+        "allowed_transitions": _allowed_mode_transitions(mode, vault_open),
+        "can_request_vault_unlock": not vault_open,
+        "updated": saved.get("updated"),
+    }
+
+
+def _on_vault_locked(source: str = "") -> dict:
+    """Revoke attachments, cancel private chat, and notify paired clients on Vault lock."""
+    try:
+        LLAMA_CANCEL.cancel(reason="vault_locked")
+    except Exception:
+        pass
+    _invalidate_attachments("vault_locked")
+    prev = get_session_mode()
+    next_mode = "ephemeral" if prev == "vault" else prev
+    now = int(time.time())
+    doc = {
+        "mode": next_mode,
+        "state": "confirmed",
+        "updated": now,
+        "vault_unlocked": False,
+        "vault_locked_event": True,
+        "vault_locked_at": now,
+        "fresh_chat": True,
+        "clear_private_state": True,
+        "cloud_allowed": next_mode == "public",
+        "provider": _session_cloud_provider(next_mode == "public"),
+        "chat_id": secrets.token_hex(8),
+        "allowed_transitions": _allowed_mode_transitions(next_mode, False),
+        "can_request_vault_unlock": True,
+        "source": str(source or "")[:16],
+    }
+    try:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        SESSION_MODE_PATH.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        UI_OPEN.publish_session_mode(doc)
+        UI_OPEN.publish_vault_locked(doc)
+    except Exception:
+        pass
+    return doc
+
+
+def update_status_snapshot() -> dict:
+    """Read-only update status stub (no updater implemented in this build)."""
+    running = stickllm_version()
+    status_path = Path(os.environ.get("STICKLLM_UPDATE_STATUS_PATH") or str(RUN_DIR / "update-status.json"))
+    raw = read_json_safe(status_path) or {}
+    in_prog = bool(raw.get("update_in_progress", False))
+    state = str(raw.get("state") or ("updating" if in_prog else "idle")).strip().lower() or "idle"
+    last_trial = raw.get("last_trial_boot") if isinstance(raw.get("last_trial_boot"), dict) else None
+    last_rollback = raw.get("last_rollback") if isinstance(raw.get("last_rollback"), dict) else None
+    last_result = raw.get("last_result") if isinstance(raw.get("last_result"), dict) else {
+        "status": "none",
+        "from_version": None,
+        "to_version": None,
+        "rolled_back": False,
+        "reason": "",
+        "at": None,
+    }
+    doc = {
+        "ok": True,
+        "read_only": True,
+        "updater_implemented": False,
+        "running_version": running,
+        "stick_version": running,
+        "update_in_progress": in_prog,
+        "state": state,
+        "phase": str(raw.get("phase") or state),
+        "progress_percent": raw.get("progress_percent"),
+        "last_trial_boot": last_trial,
+        "last_rollback": last_rollback,
+        "last_result": last_result,
+    }
+    if ab_layout_active():
+        up = read_json_safe(Path(os.environ.get("STICKLLM_UPDATER_STATUS_PATH") or str(RUN_DIR / "update.json"))) or {}
+        ustate = str(up.get("state") or "idle")
+        total = up.get("bytes") or 0
+        done = up.get("done") or 0
+        doc.update(
+            {
+                "updater_implemented": True,
+                "layout": "ab",
+                "state": ustate,
+                "phase": ustate,
+                "update_in_progress": ustate in ("downloading", "verifying", "installing"),
+                "progress_percent": int(100 * done / total) if total and done else raw.get("progress_percent"),
+                "available_version": up.get("version") if ustate in ("available", "staged", "trial") else None,
+                "message": str(up.get("message") or ""),
+                "reboot_required": bool(up.get("reboot_required")),
+                "rolled_back": bool(up.get("rolled_back")),
+                "blocked": bool(up.get("blocked")),
+                "notes": str(up.get("notes") or ""),
+                "server_available": up.get("server_available"),
+            }
+        )
+        fb = read_json_safe(Path(os.environ.get("STICKLLM_FIRSTBOOT_STATUS") or str(RUN_DIR / "firstboot.json"))) or {}
+        if fb:
+            doc["storage_setup"] = {k: fb.get(k) for k in ("state", "message")}
+    return doc
+
+
+def ab_layout_active() -> bool:
+    try:
+        cmd = Path(os.environ.get("STICKLLM_CMDLINE") or "/proc/cmdline").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "stickllm.layout=ab" in cmd.split()
+
+
+def start_updater(cmd: str) -> bool:
+    """Kiosk-only: run the updater as a transient systemd job (own cgroup, survives a UI restart)."""
+    if cmd not in ("check", "install"):
+        return False
+    try:
+        r = subprocess.run(
+            ["systemctl", "start", "--no-block", f"stickllm-updater@{cmd}.service"],
+            capture_output=True, timeout=15, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
 
 
 def vault_host_mounted() -> bool:
@@ -3034,6 +3761,131 @@ def chats_available() -> tuple[bool, str]:
     return True, ""
 
 
+_DIRECT_CHAT_LOCAL_PROVIDERS = frozenset(
+    {"", "local", "llama", "llama_cpp", "llama.cpp", "ninfer", "ninfer-all", "strata", "stickllm"}
+)
+
+
+def _direct_chat_supported() -> bool:
+    raw = os.environ.get("STICKLLM_DIRECT_CHAT_SUPPORTED", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _direct_chat_upstream_model() -> str:
+    """Stick selects the configured local model instead of trusting arbitrary client models."""
+    try:
+        model_name, model_path, model_id, _ = resolve_model()
+        if model_id:
+            return str(model_id)
+        if model_path:
+            return Path(model_path).name
+        if model_name:
+            return str(model_name)
+    except Exception:
+        pass
+    return "stickllm"
+
+
+def _direct_chat_session_meta() -> dict:
+    mode = get_session_mode()
+    vault_doc = vault_health()
+    if mode == "vault" and not vault_doc.get("mounted"):
+        mode = "ephemeral"
+    chats_ok, _ = chats_available()
+    cloud_allowed = mode == "public"
+    cloud_prov = _session_cloud_provider(True) if cloud_allowed else ""
+    return {
+        "mode": mode,
+        "provider": "local",
+        "cloud_provider": cloud_prov,
+        "session_provider": cloud_prov or "local",
+        "cloud_allowed": cloud_allowed,
+        "local_only": not cloud_allowed,
+        "history_saved": bool(mode == "vault" and chats_ok),
+    }
+
+
+def _direct_chat_cloud_rejected(req: dict) -> dict | None:
+    """Block explicit cloud routing requests outside Public mode."""
+    if not isinstance(req, dict):
+        return None
+    want_cloud = bool(req.get("cloud") is True)
+    prov = str(req.get("provider") or "").strip().lower()
+    if not want_cloud and prov in _DIRECT_CHAT_LOCAL_PROVIDERS:
+        return None
+    mode = get_session_mode()
+    if mode != "public":
+        return {
+            "ok": False,
+            "error": "cloud_blocked_in_mode",
+            "code": "cloud_blocked_in_mode",
+            "mode": mode,
+            "message": "Cloud providers are blocked outside Public mode. Direct Chat uses the local model on this stick.",
+        }
+    return None
+
+
+def _direct_chat_unsupported(req: dict) -> dict | None:
+    """Return a typed unsupported error when Direct Chat or requested routing is unsupported."""
+    if not _direct_chat_supported():
+        return {
+            "ok": False,
+            "error": "unsupported",
+            "code": "unsupported",
+            "message": "Direct Chat is not supported on this StickLLM build.",
+        }
+    if isinstance(req, dict):
+        want_cloud = bool(req.get("cloud") is True)
+        prov = str(req.get("provider") or "").strip().lower()
+        if (want_cloud or prov not in _DIRECT_CHAT_LOCAL_PROVIDERS) and get_session_mode() == "public":
+            return {
+                "ok": False,
+                "error": "unsupported",
+                "code": "unsupported",
+                "mode": "public",
+                "cloud_provider": _session_cloud_provider(True),
+                "message": "Direct Chat uses the stick's local model on this build; use Agent Zero for cloud providers.",
+            }
+    return None
+
+
+def direct_chat_status() -> dict:
+    """Safe Direct Chat readiness/model/session status (no secrets, no Agent Zero dependency)."""
+    supported = _direct_chat_supported()
+    llama_ok = False
+    if supported:
+        try:
+            llama = http_json(LLAMA + "/health", timeout=3)
+            st = str(llama.get("status") or "").lower()
+            llama_ok = st in ("ok", "healthy") and not llama.get("error")
+        except Exception:
+            llama_ok = False
+    engine = _active_experimental_engine()
+    model_name, model_path, model_id, _ = resolve_model()
+    sess = _direct_chat_session_meta()
+    vault_doc = vault_health()
+    selected = model_name or model_id or (Path(model_path).name if model_path else "")
+    return {
+        "ok": True,
+        "supported": supported,
+        "ready": bool(supported and llama_ok),
+        "llama_ok": bool(llama_ok),
+        "engine": engine,
+        "model": selected,
+        "selected_model": _direct_chat_upstream_model(),
+        "model_id": model_id,
+        "session_mode": sess["mode"],
+        "cloud_allowed": sess["cloud_allowed"],
+        "local_only": sess["local_only"],
+        "provider": "local",
+        "cloud_provider": sess["cloud_provider"],
+        "session_provider": sess["session_provider"],
+        "history_saved": sess["history_saved"],
+        "vault_unlocked": bool(vault_doc.get("mounted")),
+        "busy": bool(_CHAT_GATE.locked()),
+    }
+
+
 def _chat_sync_bg() -> None:
     """Optional USB<->SSD sync (bug B10), off the request thread."""
     info = chat_store_info()
@@ -3112,13 +3964,9 @@ def set_chat_store(store: str, sync: bool) -> dict:
         except OSError as e:
             res["sync_error"] = e.__class__.__name__
     # Agent Zero binds the active store's agent-zero folder at start: rebind.
-    if _agent_port_open(5099):
-        try:
-            subprocess.Popen(["systemctl", "try-restart", "--no-block", "stickllm-agent.service"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if _agent_http_ready(5099):
+        if _restart_agent_unit(try_only=True):
             res["agent_restart"] = True
-        except OSError:
-            pass
     res.update({k: v for k, v in chat_store_info().items() if k not in ("ok",)})
     return res
 
@@ -3269,7 +4117,7 @@ def a0_speech(kind: str, value: str) -> dict | None:
 
     Returns None to mean "use the built-in engine" (A0 off, plugin disabled,
     model not downloaded, or any error)."""
-    if not _agent_port_open(5099):
+    if not _agent_http_ready(5099):
         return None
     try:
         client = a0client()
@@ -3444,6 +4292,279 @@ def pair_request_note(ip: str, paired: bool) -> tuple[bool, str, dict]:
     return True, "", doc
 
 
+def _lan_pair_b64url(nbytes: int) -> str:
+    return secrets.token_urlsafe(nbytes).rstrip("=")
+
+
+def _lan_device_id_from_doc(doc: object) -> str:
+    if not isinstance(doc, dict):
+        return ""
+    did = str(doc.get("device_id") or "").strip()
+    return did if LAN_DEVICE_ID_RE.fullmatch(did) else ""
+
+
+def load_lan_device_id_doc(path: Path | None = None) -> dict:
+    p = path or LAN_DEVICE_ID_PATH
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
+
+
+def ensure_lan_device_id() -> tuple[str, bool]:
+    """Return (device_id, durable). Creates once on DATA when possible (ISS-208 / DI1).
+
+    Durable path: /mnt/stickllm-data/stickllm/lan-device-id.json (survives A/B OS
+    updates and vault reset). If DATA is not mounted, mint an ephemeral id under
+    /run (lost on reboot) and report durable=False so the kiosk can say so.
+    """
+    durable_doc = load_lan_device_id_doc(LAN_DEVICE_ID_PATH)
+    did = _lan_device_id_from_doc(durable_doc)
+    if did:
+        return did, True
+
+    # Prefer creating on DATA when the mount exists.
+    data_ready = False
+    try:
+        data_ready = DATA_MNT.is_dir() and (
+            os.path.ismount(str(DATA_MNT)) or (DATA_MNT / "stickllm").is_dir()
+        )
+    except Exception:
+        data_ready = False
+
+    if data_ready:
+        did = "stk_" + _lan_pair_b64url(12)
+        out = {"schema": 1, "device_id": did, "created": int(time.time()), "durable": True}
+        try:
+            LAN_DEVICE_ID_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = LAN_DEVICE_ID_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(out) + "\n", encoding="utf-8")
+            os.chmod(tmp, 0o644)  # public discovery id — not a secret
+            tmp.replace(LAN_DEVICE_ID_PATH)
+            return did, True
+        except Exception:
+            pass
+
+    # Ephemeral fallback (pre-DATA / mount race).
+    ephemeral = load_lan_device_id_doc(LAN_DEVICE_ID_RUN_FALLBACK)
+    did = _lan_device_id_from_doc(ephemeral)
+    if did:
+        return did, False
+    did = "stk_" + _lan_pair_b64url(12)
+    out = {"schema": 1, "device_id": did, "created": int(time.time()), "durable": False}
+    try:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        LAN_DEVICE_ID_RUN_FALLBACK.write_text(json.dumps(out) + "\n", encoding="utf-8")
+        os.chmod(LAN_DEVICE_ID_RUN_FALLBACK, 0o644)
+    except Exception:
+        pass
+    return did, False
+
+
+def public_lan_pair_info() -> dict:
+    """Unauthenticated discovery payload — no secrets (ISS-208)."""
+    did, durable = ensure_lan_device_id()
+    host = discover_lan_ip() or ""
+    return {
+        "ok": True,
+        "lan_pair": True,
+        "version": LAN_PAIR_VERSION,
+        "scheme": "http",
+        "host": host,
+        "port": PORT,
+        "device_id": did,
+        "device_id_durable": durable,
+        "stick_version": stickllm_version(),
+        "message": (
+            "Public LAN discovery (device id). Pair via StickLink #sl1: or the F9 LAN code."
+        ),
+    }
+
+
+def lan_pair_rate_blocked() -> tuple[bool, str]:
+    now = time.time()
+    try:
+        doc = json.loads(LAN_PAIR_RATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        doc = {"fails": [], "locked_until": 0}
+    locked = float(doc.get("locked_until") or 0)
+    if locked > now:
+        return True, f"Too many Wi-Fi pair attempts — wait {int(locked - now)}s"
+    fails = [t for t in doc.get("fails") or [] if now - float(t) < LAN_PAIR_WINDOW_SECS]
+    doc["fails"] = fails
+    try:
+        LAN_PAIR_RATE_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    if len(fails) >= LAN_PAIR_MAX_ATTEMPTS:
+        doc["locked_until"] = now + LAN_PAIR_WINDOW_SECS
+        try:
+            LAN_PAIR_RATE_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+        return True, f"Too many Wi-Fi pair attempts — wait {LAN_PAIR_WINDOW_SECS}s"
+    return False, ""
+
+
+def lan_pair_rate_fail() -> None:
+    now = time.time()
+    try:
+        doc = json.loads(LAN_PAIR_RATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        doc = {"fails": [], "locked_until": 0}
+    fails = [t for t in doc.get("fails") or [] if now - float(t) < LAN_PAIR_WINDOW_SECS]
+    fails.append(now)
+    doc["fails"] = fails
+    if len(fails) >= LAN_PAIR_MAX_ATTEMPTS:
+        doc["locked_until"] = now + LAN_PAIR_WINDOW_SECS
+    try:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        LAN_PAIR_RATE_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        os.chmod(LAN_PAIR_RATE_PATH, 0o600)
+    except Exception:
+        pass
+
+
+def lan_pair_rate_ok() -> None:
+    try:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        LAN_PAIR_RATE_PATH.write_text(
+            json.dumps({"fails": [], "locked_until": 0}) + "\n", encoding="utf-8"
+        )
+        os.chmod(LAN_PAIR_RATE_PATH, 0o600)
+    except Exception:
+        pass
+
+
+def load_lan_pair_offer() -> dict:
+    try:
+        doc = json.loads(LAN_PAIR_OFFER_PATH.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_lan_pair_offer(doc: dict) -> None:
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    LAN_PAIR_OFFER_PATH.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+    try:
+        os.chmod(LAN_PAIR_OFFER_PATH, 0o600)
+    except Exception:
+        pass
+
+
+def clear_lan_pair_offer() -> None:
+    try:
+        LAN_PAIR_OFFER_PATH.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def mint_lan_pair_offer() -> dict:
+    """Mint a short-lived one-time Wi-Fi pair offer for StickApp #wp1: QR.
+
+    Returns public fields for the QR (never logs the raw code).
+    """
+    code = _lan_pair_b64url(LAN_PAIR_CODE_BYTES)
+    nonce = secrets.token_hex(8)
+    now = int(time.time())
+    exp = now + LAN_PAIR_TTL_SECS
+    ip = discover_lan_ip() or ""
+    port = int(os.environ.get("STICKLLM_PORT", "80") or "80")
+    scheme = "http"  # LNA path — avoids self-signed cert warnings
+    device_id, durable = ensure_lan_device_id()
+    doc = {
+        "version": LAN_PAIR_VERSION,
+        "created": now,
+        "exp": exp,
+        "code_hash": hashlib.sha256(code.encode()).hexdigest(),
+        "nonce": nonce,
+        "host": ip,
+        "port": port,
+        "scheme": scheme,
+        "device_id": device_id,
+        "used": False,
+    }
+    save_lan_pair_offer(doc)
+    # Fragment fields stay off StickLink / stickllm.com servers (QR → phone only).
+    # Optional D= is V=1 compatible (StickApp may ignore); claim soft-binds when sent.
+    frag = (
+        f"wp1:C={code}&H={ip}&P={port}&S={scheme}&E={exp}&N={nonce}"
+        f"&D={device_id}&V={LAN_PAIR_VERSION}"
+    )
+    url = f"https://stickllm.com/app/#{frag}"
+    return {
+        "ok": True,
+        "url": url,
+        "fragment": frag,
+        "code": code,  # kiosk-only; never returned over LAN
+        "host": ip,
+        "port": port,
+        "scheme": scheme,
+        "device_id": device_id,
+        "device_id_durable": durable,
+        "exp": exp,
+        "ttl_s": LAN_PAIR_TTL_SECS,
+        "nonce": nonce,
+        "version": LAN_PAIR_VERSION,
+        "via": "lan-pair-wp1",
+    }
+
+
+def claim_lan_pair_offer(
+    code: str, nonce: str, device_id: str | None = None
+) -> tuple[dict | None, str]:
+    """Validate one-time offer. Returns (auth_update_or_None, error_code)."""
+    code = (code or "").strip()
+    nonce = (nonce or "").strip()
+    if not code or not nonce:
+        return None, "missing_fields"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", code):
+        return None, "bad_code"
+    if not re.fullmatch(r"[0-9a-f]{16}", nonce):
+        return None, "bad_nonce"
+    doc = load_lan_pair_offer()
+    if not doc or not doc.get("code_hash"):
+        return None, "no_offer"
+    if doc.get("used"):
+        return None, "already_used"
+    if int(doc.get("exp") or 0) < int(time.time()):
+        return None, "expired"
+    # Optional D= soft-bind (V=1): if client sends device_id, it must match the offer.
+    want = str(device_id or "").strip()
+    have = str(doc.get("device_id") or "").strip()
+    if want and have and want != have:
+        return None, "bad_device"
+    if not hmac.compare_digest(str(doc.get("nonce") or ""), nonce):
+        return None, "bad_nonce"
+    got = hashlib.sha256(code.encode()).hexdigest()
+    if not hmac.compare_digest(str(doc.get("code_hash") or ""), got):
+        return None, "bad_code"
+    # Consume offer before minting token (one-time).
+    doc["used"] = True
+    doc["used_at"] = int(time.time())
+    save_lan_pair_offer(doc)
+    token = secrets.token_urlsafe(32)
+    auth = load_auth()
+    auth["token_hash"] = hashlib.sha256(token.encode()).hexdigest()
+    auth["paired"] = True
+    auth.pop("pending_token", None)
+    auth["code_hash"] = hashlib.sha256(secrets.token_bytes(16).hex().encode()).hexdigest()
+    auth["paired_at"] = int(time.time())
+    auth["paired_via"] = "lan-pair-wp1"
+    try:
+        (RUN_DIR / "pair-code.txt").unlink(missing_ok=True)
+    except Exception:
+        pass
+    try:
+        (RUN_DIR / "api-key.txt").unlink(missing_ok=True)
+    except Exception:
+        pass
+    save_auth(auth)
+    return {"token": token, "auth": auth}, ""
+
+
 def remint_pair_code() -> tuple[str, str]:
     """Invalidate any paired LAN session and mint a fresh pair code.
 
@@ -3587,66 +4708,463 @@ def uplink_ok() -> bool:
             return False
 
 
-def duckduckgo_search(query: str, n: int = 5) -> list[dict]:
-    if get_web_mode() == "none":
-        return [{
-            "title": "no internet",
-            "url": "",
-            "snippet": "Web mode is No internet. Stick-origin web lookup is blocked (remote browsers use their own network).",
-        }]
-    if not uplink_ok():
-        return [{
-            "title": "no uplink",
-            "url": "",
-            "snippet": "StickLLM has no internet route yet. Connect Ethernet or set WiFi in Models → Network.",
-        }]
-    body = urllib.parse.urlencode({"q": query, "kl": "us-en"}).encode()
-    req = urllib.request.Request(
-        "https://html.duckduckgo.com/html/",
-        data=body,
-        headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"},
-        method="POST",
-    )
-    try:
-        with _urlopen_web(req, timeout=15) as r:
-            html = r.read(400_000).decode("utf-8", errors="replace")
-    except Exception as e:
-        return [{"title": "search error", "url": "", "snippet": f"Web lookup failed: {e}"}]
+WEB_BROWSER_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0 Safari/537.36"
+)
+AGENT_DOCKER_SOCK = os.environ.get("STICKLLM_AGENT_DOCKER_SOCK", "/run/stickllm/agent-docker.sock")
+AGENT_CONTAINER = os.environ.get("STICKLLM_AGENT_CONTAINER", "stickllm-agent-zero")
+# Agent Zero's private SearXNG listens on the container loopback only, so the
+# host reaches it with `docker exec` on the agent docker socket (no port is published).
+SEARXNG_URL = os.environ.get("STICKLLM_SEARXNG_URL", "http://127.0.0.1:55510/search")
+SEARXNG_ENGINES = os.environ.get("STICKLLM_SEARXNG_ENGINES", "bing,wikipedia")
+SEARXNG_TIMEOUT_S = 4.0
+WEB_BACKEND_TIMEOUT_S = 4.0
+WEB_FETCH_TIMEOUT_S = 4.0
+WEB_WEATHER_TIMEOUT_S = 3.0
+WEB_SEARCH_BUDGET_S = 8.0
+WEB_SEARCH_BACKENDS = ("searxng", "bing", "duckduckgo")
+_SEARXNG_BLOCKED_ENGINES = frozenset({"seznam", "seznam_news", "seznam news"})
+_BLOCKED_WEB_DOMAINS = frozenset({
+    "xnxx.com", "xvideos.com", "pornhub.com", "xhamster.com", "redtube.com",
+    "youporn.com", "tube8.com", "spankbang.com", "eporner.com", "brazzers.com",
+    "onlyfans.com", "chaturbate.com", "stripchat.com", "bongacams.com",
+    "livejasmin.com", "cam4.com", "rule34.xxx", "nhentai.net", "hanime.tv",
+    "xv-videos1.com", "txxx.com", "beeg.com", "tnaflix.com", "motherless.com",
+    "slunecno.cz", "in-pocasi.cz", "meteobox.cz", "price-check.cz",
+})
+_OFF_LANG_TLDS = frozenset({
+    ".cz", ".sk", ".ru", ".by", ".ua", ".cn", ".jp", ".kr", ".tw",
+    ".pl", ".hu", ".ro", ".bg", ".tr", ".vn", ".th", ".ir",
+})
+_WMO_WEATHER_CODES = {
+    0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+    45: "Fog", 48: "Depositing rime fog",
+    51: "Light drizzle", 53: "Moderate drizzle", 55: "Dense drizzle",
+    56: "Light freezing drizzle", 57: "Dense freezing drizzle",
+    61: "Slight rain", 63: "Moderate rain", 65: "Heavy rain",
+    66: "Light freezing rain", 67: "Heavy freezing rain",
+    71: "Slight snow", 73: "Moderate snow", 75: "Heavy snow", 77: "Snow grains",
+    80: "Slight rain showers", 81: "Moderate rain showers", 82: "Violent rain showers",
+    85: "Slight snow showers", 86: "Heavy snow showers",
+    95: "Thunderstorm", 96: "Thunderstorm with slight hail", 99: "Thunderstorm with heavy hail",
+}
 
-    results: list[dict] = []
-    for m in re.finditer(
-        r'class="result__a"[^>]*href="(?P<href>[^"]+)"[^>]*>(?P<title>.*?)</a>'
-        r'.*?(?:class="result__snippet"[^>]*>(?P<snip>.*?)</(?:a|td)|$)',
-        html,
+
+class WebSearchError(Exception):
+    """One search backend failed. ``code`` is stable; the text goes to the journal."""
+
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(message or code)
+        self.code = code
+
+
+def _web_log(msg: str) -> None:
+    print(f"stickllm-gateway: web search: {msg}", file=sys.stderr, flush=True)
+
+
+def _url_host(url: str) -> str:
+    try:
+        host = (urllib.parse.urlparse(url or "").hostname or "").strip().lower().rstrip(".")
+    except Exception:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def _web_url_blocked(url: str) -> bool:
+    host = _url_host(url)
+    if not host:
+        return True
+    for bad in _BLOCKED_WEB_DOMAINS:
+        if host == bad or host.endswith("." + bad):
+            return True
+    for tld in _OFF_LANG_TLDS:
+        if host.endswith(tld):
+            return True
+    return False
+
+
+def _mostly_non_latin(text: str) -> bool:
+    letters = [ch for ch in (text or "") if ch.isalpha()]
+    if len(letters) < 12:
+        return False
+    non_ascii = sum(1 for ch in letters if ord(ch) > 127)
+    # Allow occasional accented words/units; drop predominantly non-English/Czech/CJK/Cyrillic hits.
+    return (non_ascii / len(letters)) > 0.25
+
+
+def _web_result_allowed(title: str, url: str, snippet: str = "", engine: str = "", query: str = "") -> bool:
+    if not url.startswith(("http://", "https://")) or not title:
+        return False
+    eng = (engine or "").strip().lower()
+    if eng in _SEARXNG_BLOCKED_ENGINES:
+        return False
+    if _web_url_blocked(url):
+        return False
+    # Only enforce English-script filtering when the query itself is ASCII/English.
+    q_letters = [ch for ch in (query or "") if ch.isalpha()]
+    q_is_ascii = not q_letters or all(ord(ch) < 128 for ch in q_letters)
+    if q_is_ascii and _mostly_non_latin(f"{title} {snippet}"):
+        return False
+    low = f"{title} {url}".lower()
+    if any(tok in low for tok in ("xnxx", "xvideos", "pornhub", "xhamster", "free porn", "porno movies")):
+        return False
+    return True
+
+
+def _web_get_text(req: urllib.request.Request, timeout: float = WEB_BACKEND_TIMEOUT_S, limit: int = 600_000) -> tuple[int, str]:
+    try:
+        with _urlopen_web(req, timeout=timeout) as r:
+            status = int(getattr(r, "status", 0) or 200)
+            return status, r.read(limit).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        raise WebSearchError(f"http_{e.code}", f"HTTP {e.code} from {req.full_url.split('?')[0]}")
+    except Exception as e:
+        raise WebSearchError("network", f"{e.__class__.__name__}: {e}")
+
+
+def _clean_html_text(raw: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", html_lib.unescape(raw or ""))).strip()
+
+
+def searxng_search(query: str, n: int = 5) -> list[dict]:
+    """Agent Zero's SearXNG (egress proxy honours Web mode: Tor or No internet)."""
+    if not os.path.exists(AGENT_DOCKER_SOCK):
+        raise WebSearchError("agent_docker_missing", "agent docker socket not present (Agent Zero not started)")
+    curl_max = str(max(1, int(round(SEARXNG_TIMEOUT_S))))
+    cmd = [
+        "docker", "-H", "unix://" + AGENT_DOCKER_SOCK, "exec", AGENT_CONTAINER,
+        "curl", "-sS", "-m", curl_max, "-G", SEARXNG_URL,
+        "--data-urlencode", "q=" + query,
+        "--data-urlencode", "format=json",
+        "--data-urlencode", "language=en",
+        "--data-urlencode", "safesearch=1",
+    ]
+    if SEARXNG_ENGINES:
+        cmd += ["--data-urlencode", "engines=" + SEARXNG_ENGINES]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=SEARXNG_TIMEOUT_S + 1.5)
+    except subprocess.TimeoutExpired:
+        raise WebSearchError("timeout", f"searxng docker exec timed out (>{SEARXNG_TIMEOUT_S:.0f}s)")
+    except OSError as e:
+        raise WebSearchError("docker_unavailable", f"docker exec failed to start: {e}")
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace").strip().replace("\n", " ")[:200]
+        raise WebSearchError("agent_not_running", f"docker exec rc={proc.returncode}: {err}")
+    try:
+        doc = json.loads(proc.stdout.decode("utf-8", "replace"))
+    except ValueError:
+        raise WebSearchError("bad_response", "searxng did not return JSON")
+    rows = doc.get("results") if isinstance(doc, dict) else None
+    out: list[dict] = []
+    seen_urls: set[str] = set()
+    raw_valid = 0
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "")
+        title = _clean_html_text(str(row.get("title") or ""))
+        snippet = _clean_html_text(str(row.get("content") or ""))[:400]
+        engine = str(row.get("engine") or "")
+        if not url.startswith(("http://", "https://")) or not title:
+            continue
+        raw_valid += 1
+        if not _web_result_allowed(title, url, snippet, engine=engine, query=query):
+            continue
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        out.append({"title": title[:200], "url": url, "snippet": snippet})
+        if len(out) >= n:
+            break
+    if not out:
+        dead = doc.get("unresponsive_engines") if isinstance(doc, dict) else None
+        if raw_valid > 0:
+            raise WebSearchError("low_quality", f"searxng returned only filtered/off-language results (unresponsive engines: {dead})")
+        raise WebSearchError("empty", f"searxng returned no results (unresponsive engines: {dead})")
+    if not _hits_match_query(query, out):
+        raise WebSearchError("off_topic", f"searxng results did not match query terms: {query[:80]!r}")
+    return out
+
+
+_QUERY_STOPWORDS = frozenset({
+    "the", "and", "for", "are", "was", "were", "with", "from", "this", "that",
+    "what", "whats", "who", "when", "where", "which", "why", "how", "can",
+    "could", "would", "should", "tell", "give", "show", "find", "check",
+    "please", "about", "into", "today", "tomorrow", "tonight", "now", "right",
+    "current", "currently", "latest", "live", "recent", "new", "high", "low",
+    "price", "cost", "value", "rate", "weather", "forecast", "temperature",
+    "temp", "news", "headline", "headlines", "score", "scores", "usd", "cad",
+    "eur", "gbp", "much", "many", "does", "did", "will", "like", "there",
+})
+
+
+def _hits_match_query(query: str, hits: list[dict]) -> bool:
+    """Detect off-topic results caused by search-engine single-word truncation (e.g. Bing bot mode)."""
+    if not hits:
+        return False
+    q_norm = re.sub(r"[\u2018\u2019\u02bc']s\b", "", (query or "").lower())
+    tokens = [
+        t for t in re.findall(r"[a-z0-9]{3,}", q_norm)
+        if t not in _QUERY_STOPWORDS
+    ]
+    if not tokens:
+        return True
+    blob = " ".join(
+        f"{h.get('title', '')} {h.get('url', '')} {h.get('snippet', '')}"
+        for h in hits[:5]
+    ).lower()
+    return any(t in blob for t in tokens)
+
+
+def _bing_unwrap(href: str) -> str:
+    href = html_lib.unescape(href or "")
+    parts = urllib.parse.urlparse(href)
+    if parts.netloc.endswith("bing.com") and parts.path.startswith("/ck/a"):
+        token = (urllib.parse.parse_qs(parts.query).get("u") or [""])[0]
+        if token.startswith("a1"):
+            raw = token[2:]
+            raw += "=" * (-len(raw) % 4)
+            try:
+                target = base64.urlsafe_b64decode(raw).decode("utf-8", "replace")
+            except Exception:
+                target = ""
+            if target.startswith(("http://", "https://")):
+                return target
+    return href
+
+
+def parse_bing_results(body: str, n: int = 5, query: str = "") -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for block in re.findall(r'<li class="b_algo"[^>]*>.*?</li>', body or "", re.S):
+        link = re.search(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
+        if not link:
+            continue
+        url = _bing_unwrap(link.group(1))
+        title = _clean_html_text(link.group(2))
+        snip = (
+            re.search(r'<p[^>]*class="[^"]*b_lineclamp[^"]*"[^>]*>(.*?)</p>', block, re.S)
+            or re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
+        )
+        snippet = _clean_html_text(snip.group(1) if snip else "")[:400]
+        if not _web_result_allowed(title, url, snippet, engine="bing", query=query):
+            continue
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append({"title": title[:200], "url": url, "snippet": snippet})
+        if len(out) >= n:
+            break
+    return out
+
+
+def parse_bing_news_rss(body: str, n: int = 5, query: str = "") -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in re.findall(r"<item>(.*?)</item>", body or "", re.S):
+        tm = re.search(r"<title>(.*?)</title>", item, re.S)
+        lm = re.search(r"<link>(.*?)</link>", item, re.S)
+        dm = re.search(r"<description>(.*?)</description>", item, re.S)
+        if not tm or not lm:
+            continue
+        title = _clean_html_text(tm.group(1))
+        href = html_lib.unescape(lm.group(1).strip())
+        # Bing News RSS wraps target links in ...&url=https%3a%2f%2f...
+        qs_url = (urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("url") or [""])[0]
+        if qs_url.startswith(("http://", "https://")):
+            href = qs_url
+        snippet = _clean_html_text(dm.group(1) if dm else "")[:400]
+        if not _web_result_allowed(title, href, snippet, engine="bing_news", query=query):
+            continue
+        if href in seen:
+            continue
+        seen.add(href)
+        out.append({"title": title[:200], "url": href, "snippet": snippet})
+        if len(out) >= n:
+            break
+    return out
+
+
+def bing_search(query: str, n: int = 5) -> list[dict]:
+    url = "https://www.bing.com/search?" + urllib.parse.urlencode(
+        {"q": query, "setlang": "en-US", "cc": "US", "adlt": "strict"}
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": WEB_BROWSER_UA, "Accept-Language": "en-US,en;q=0.8"})
+    _status, body = _web_get_text(req)
+    out = parse_bing_results(body, n, query=query)
+    if out and _hits_match_query(query, out):
+        return out
+    if not out and "captcha" in body.lower():
+        raise WebSearchError("bot_challenge", "bing served a CAPTCHA page")
+    # Bing Web HTML silently truncates some non-JS multi-word queries; Bing News RSS does not.
+    news_url = "https://www.bing.com/news/search?" + urllib.parse.urlencode(
+        {"q": query, "format": "rss", "setlang": "en-US", "adlt": "strict"}
+    )
+    news_req = urllib.request.Request(news_url, headers={"User-Agent": WEB_BROWSER_UA, "Accept-Language": "en-US,en;q=0.8"})
+    try:
+        _ns, nbody = _web_get_text(news_req)
+        nout = parse_bing_news_rss(nbody, n, query=query)
+        if nout and _hits_match_query(query, nout):
+            return nout
+    except Exception:
+        pass
+    if out:
+        raise WebSearchError("off_topic", f"bing results did not match query terms: {query[:80]!r}")
+    raise WebSearchError("empty", "bing page had no parseable results")
+
+
+def ddg_is_bot_challenge(status: int, body: str) -> bool:
+    low = (body or "").lower()
+    return status == 202 or "anomaly-modal" in low or "anomaly.js" in low or "challenge-form" in low
+
+
+def parse_ddg_lite_results(body: str, n: int = 5, query: str = "") -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    links = re.findall(
+        r'<a[^>]+class=[\'"]result-link[\'"][^>]*href=[\'"]([^\'"]+)[\'"][^>]*>(.*?)</a>',
+        body or "",
         re.I | re.S,
-    ):
-        title = re.sub(r"<[^>]+>", "", m.group("title")).strip()
-        snip = re.sub(r"<[^>]+>", "", m.group("snip") or "").strip()
-        href = m.group("href")
+    )
+    if not links:
+        links = [
+            (u, t)
+            for u, t in re.findall(
+                r'<a[^>]+href=[\'"]([^\'"]+)[\'"][^>]+class=[\'"]result-link[\'"][^>]*>(.*?)</a>',
+                body or "",
+                re.I | re.S,
+            )
+        ]
+    snips = re.findall(r'class=[\'"]result-snippet[\'"][^>]*>(.*?)</td>', body or "", re.I | re.S)
+    for i, (raw_href, raw_title) in enumerate(links):
+        title = _clean_html_text(raw_title)
+        href = html_lib.unescape(raw_href)
         um = re.search(r"uddg=([^&]+)", href)
         if um:
             href = urllib.parse.unquote(um.group(1))
-        if not title:
+        snippet = _clean_html_text(snips[i] if i < len(snips) else "")[:400]
+        if not _web_result_allowed(title, href, snippet, engine="duckduckgo", query=query):
             continue
-        results.append({"title": title, "url": href, "snippet": snip[:400]})
-        if len(results) >= n:
+        if href in seen:
+            continue
+        seen.add(href)
+        out.append({"title": title[:200], "url": href, "snippet": snippet})
+        if len(out) >= n:
             break
-    if not results:
-        results.append({"title": "no results", "url": "", "snippet": "Web search returned nothing useful."})
-    return results
+    return out
 
 
-def fetch_url(url: str) -> str:
-    if not url.startswith(("http://", "https://")):
-        return "invalid url"
-    if get_web_mode() == "none":
-        return "Web mode is No internet — stick-origin fetch is blocked."
+def parse_ddg_results(body: str, n: int = 5, query: str = "") -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for m in re.finditer(
+        r'class="result__a"[^>]*href="(?P<href>[^"]+)"[^>]*>(?P<title>.*?)</a>'
+        r'.*?(?:class="result__snippet"[^>]*>(?P<snip>.*?)</(?:a|td)|$)',
+        body or "",
+        re.I | re.S,
+    ):
+        title = _clean_html_text(m.group("title"))
+        href = html_lib.unescape(m.group("href"))
+        um = re.search(r"uddg=([^&]+)", href)
+        if um:
+            href = urllib.parse.unquote(um.group(1))
+        snippet = _clean_html_text(m.group("snip") or "")[:400]
+        if not _web_result_allowed(title, href, snippet, engine="duckduckgo", query=query):
+            continue
+        if href in seen:
+            continue
+        seen.add(href)
+        out.append({"title": title[:200], "url": href, "snippet": snippet})
+        if len(out) >= n:
+            break
+    return out
+
+
+def ddg_search(query: str, n: int = 5) -> list[dict]:
+    body = urllib.parse.urlencode({"q": query, "kl": "us-en", "kp": "1"}).encode()
+    headers = {"User-Agent": WEB_BROWSER_UA, "Content-Type": "application/x-www-form-urlencoded", "Accept-Language": "en-US,en;q=0.9"}
+    # Try DuckDuckGo Lite first (serves multi-word results cleanly without JS).
+    lite_req = urllib.request.Request("https://lite.duckduckgo.com/lite/", data=body, headers=headers, method="POST")
+    status, text = _web_get_text(lite_req, limit=400_000)
+    if ddg_is_bot_challenge(status, text):
+        raise WebSearchError("bot_challenge", f"DuckDuckGo bot challenge (HTTP {status})")
+    out = parse_ddg_lite_results(text, n, query=query) or parse_ddg_results(text, n, query=query)
+    if out:
+        return out
+    raise WebSearchError("empty", "DuckDuckGo page had no parseable results")
+
+
+def web_search(query: str, n: int = 5) -> dict:
+    """Search with SearXNG first, then Bing, then DuckDuckGo. Never silent on failure.
+
+    Honours stick Web mode: No internet makes no request at all; Tor sends every
+    backend through Tor (SearXNG via the agent egress proxy, others via the Tor
+    HTTP proxy). Failures are journaled and returned as ``unavailable``.
+    """
+    t0 = time.monotonic()
+    mode = get_web_mode()
+    if mode == "none":
+        _web_log(f"query={query[:120]!r} engine=none results=0 domains=[] reason=web_mode_none ms=0 (skipped: Web mode is No internet)")
+        return {
+            "ok": False, "backend": None, "results": [], "errors": [], "web_mode": mode,
+            "reason": "web_mode_none",
+            "message": "Web mode is No internet, so live web lookup is off.",
+        }
+    backends = (
+        ("searxng", searxng_search),
+        ("bing", bing_search),
+        ("duckduckgo", ddg_search),
+    )
+    errors: list[dict] = []
+    search_deadline = t0 + WEB_SEARCH_BUDGET_S
+    for name, fn in backends:
+        if errors and time.monotonic() >= search_deadline:
+            _web_log(f"{name} skipped (budget_exhausted after {int((time.monotonic() - t0) * 1000)}ms)")
+            errors.append({"backend": name, "code": "budget_exhausted"})
+            continue
+        try:
+            hits = fn(query, n)
+        except WebSearchError as e:
+            _web_log(f"{name} failed ({e.code}): {e}")
+            errors.append({"backend": name, "code": e.code})
+            continue
+        except Exception as e:  # a parser bug must not break chat
+            _web_log(f"{name} crashed: {e.__class__.__name__}: {e}")
+            errors.append({"backend": name, "code": "exception"})
+            continue
+        ms = int((time.monotonic() - t0) * 1000)
+        domains = [_url_host(h.get("url", "")) for h in hits]
+        if errors:
+            _web_log(f"{name} answered after failures: " + ", ".join(f"{x['backend']}={x['code']}" for x in errors))
+        _web_log(f"query={query[:120]!r} engine={name} results={len(hits)} domains={domains} ms={ms}")
+        return {"ok": True, "backend": name, "results": hits, "errors": errors, "web_mode": mode, "reason": "", "message": "", "ms": ms}
+    ms = int((time.monotonic() - t0) * 1000)
+    _web_log(f"all backends failed: " + ", ".join(f"{x['backend']}={x['code']}" for x in errors) + f" query={query[:120]!r} ms={ms}")
+    return {
+        "ok": False, "backend": None, "results": [], "errors": errors, "web_mode": mode,
+        "reason": "all_backends_failed",
+        "message": "Live web lookup is unavailable right now (no search backend answered).",
+        "ms": ms,
+    }
+
+
+def fetch_url(url: str, timeout: float = WEB_FETCH_TIMEOUT_S) -> str:
+    """Plain-text excerpt of a page, or '' when the fetch fails (never an error string)."""
+    if not url.startswith(("http://", "https://")) or get_web_mode() == "none":
+        return ""
+    if _web_url_blocked(url):
+        _web_log(f"page fetch skipped (blocked domain): {_url_host(url)}")
+        return ""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with _urlopen_web(req, timeout=12) as r:
+        req = urllib.request.Request(url, headers={"User-Agent": WEB_BROWSER_UA})
+        with _urlopen_web(req, timeout=max(1.0, float(timeout))) as r:
             text = r.read(200_000).decode("utf-8", errors="replace")
     except Exception as e:
-        return f"fetch failed: {e}"
+        _web_log(f"page fetch failed: {e.__class__.__name__} ({_url_host(url)})")
+        return ""
     text = re.sub(r"(?is)<script.*?>.*?</script>", " ", text)
     text = re.sub(r"(?is)<style.*?>.*?</style>", " ", text)
     text = re.sub(r"(?is)<[^>]+>", " ", text)
@@ -3717,33 +5235,627 @@ def _content_has_image(content) -> bool:
     return any(isinstance(p, dict) and p.get("type") == "image_url" for p in content)
 
 
-def needs_web(text: str) -> bool:
-    t = text.lower()
+_WEATHER_Q_RE = re.compile(
+    r"\b(weather|forecast|temperature|temp|high\s+and\s+low|high/low|low\s+and\s+high|"
+    r"how\s+hot|how\s+cold|how\s+warm|will\s+it\s+rain|will\s+it\s+snow|celsius|fahrenheit)\b",
+    re.I,
+)
+_FOLLOWUP_WEB_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:look\s+it\s+up|search\s+again|check\s+again|try\s+again|"
+    r"do\s+a\s+search|check\s+(?:the\s+)?links?|check\s+(?:weather|price|news|it)\s+again|"
+    r"give\s+me\s+live\s+info|what\s+about\b|how\s+about\b|and\s+tomorrow|and\s+in\s+\w+|high\s+and\s+low)\b",
+    re.I,
+)
+_NON_PLACE_WORDS = frozenset({
+    "the", "my", "here", "there", "today", "tomorrow", "tonight", "now",
+    "this", "that", "it", "weather", "forecast", "temperature", "links",
+    "search", "live", "online", "web", "internet", "canada",
+})
+
+
+def needs_web(text: str, messages: list[dict] | None = None) -> bool:
+    t = (text or "").lower().replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'")
     keys = (
         "http://", "https://", "www.", "search", "look up", "lookup", "look it up",
-        "latest", "today", "news", "current", "who is", "what is the price",
-        "whats the price", "what's the price", "price of", "how much", "weather",
-        "stock", "bitcoin", "btc", "according to", "on the internet", "online",
-        "live", "right now",
+        "latest", "today", "tomorrow", "tonight", "news", "headline", "headlines",
+        "current", "who is", "what is the price", "whats the price", "what's the price",
+        "price of", "cost of", "how much", "weather", "forecast", "temperature",
+        "high and low", "high/low", "low and high", "how hot", "how cold", "how warm",
+        "will it rain", "will it snow", "stock", "bitcoin", "btc", "ethereum", "eth",
+        "exchange rate", "score", "scores", "standings", "according to",
+        "on the internet", "online", "live", "right now", "this week", "this weekend",
     )
-    return any(k in t for k in keys) or bool(re.search(r"\b20\d{2}\b", t))
+    if any(k in t for k in keys) or bool(re.search(r"\b20\d{2}\b", t)):
+        return True
+    if messages and _FOLLOWUP_WEB_RE.search(text or ""):
+        # Trigger web lookup on short follow-ups if a recent user turn looked web-bound.
+        prev_users = [message_text(m.get("content")) for m in messages[:-1] if m.get("role") == "user"][-2:]
+        if any(needs_web(p) for p in prev_users):
+            return True
+    return False
 
 
-def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], list[dict]]:
+def _strip_client_wrappers(text: str) -> str:
+    """Strip StickApp / client style directive blocks so only the user's actual prompt remains."""
+    s = str(text or "")
+    # Remove paired [[tag]]...[[/tag]] blocks first.
+    s = re.sub(r"\[\[([a-z0-9_-]{1,64})(?:[^\]]*)\]\][\s\S]*?\[\[/\1\]\]", "\n", s, flags=re.I)
+    # Remove standalone lines that start with a [[directive]] tag (e.g. [[stickapp-chat-style]] ...).
+    lines = []
+    for raw in s.splitlines():
+        if re.match(r"^\s*\[\[[a-z0-9_-]{1,64}(?:[^\]]*)\]\].*$", raw, flags=re.I):
+            continue
+        lines.append(raw)
+    s = "\n".join(lines)
+    # Remove any remaining inline [[...]] tags.
+    s = re.sub(r"\[\[[^\]]{1,200}\]\]", " ", s)
+    return s
+
+
+def _clean_query_text(text: str) -> str:
+    q = _strip_client_wrappers(text)
+    q = q.replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'")
+    q = q.replace("\u201c", '"').replace("\u201d", '"')
+    # Strip double quotes and backticks, but keep contraction apostrophes (e.g. What's)
+    # intact so _simplify_search_query can strip "What's" instead of leaving "What s".
+    q = re.sub(r'["`]+', " ", q)
+    q = re.sub(r"\s+", " ", q).strip(" ?!.,;:'")
+    return q
+
+
+_LEAD_FILLER_RE = re.compile(
+    r"(?i)^(?:"
+    r"can\s+you|could\s+you|would\s+you|please|hey|hi|"
+    r"tell\s+me|show\s+me|give\s+me|check|find|"
+    r"what\s+is|what'?s|what\s+s|whats|"
+    r"where\s+is|where'?s|who\s+is|who'?s|how\s+is|how'?s|"
+    r"the"
+    r")\s+"
+)
+
+
+def _simplify_search_query(q: str) -> str:
+    """Turn conversational question scaffolding into a concise search query."""
+    s = (q or "").replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'").strip()
+    for _ in range(4):
+        nxt = _LEAD_FILLER_RE.sub("", s).strip(" ?!.,;:-")
+        if nxt == s or not nxt:
+            break
+        s = nxt
+    # Avoid leading "current ..." (Bing bot-mode can reduce it to the single word "current").
+    s = re.sub(r"(?i)^current\s+(?=(?:price|weather|temperature|forecast|exchange\s+rate|value|score|cost)\b)", "", s).strip()
+    # Rewrite "weather in <place> [today]" -> "<place> weather [today]" so the place leads the query.
+    wm = re.match(r"(?i)^(?:weather|forecast|temperature)\s+(?:in|for|at)\s+(.+)$", s)
+    if wm:
+        rest = wm.group(1).strip()
+        # Move trailing "today/tomorrow" after "weather".
+        tm = re.search(r"(?i)\s+(today|tomorrow|tonight|this\s+week|this\s+weekend)$", rest)
+        if tm:
+            place = rest[: tm.start()].strip()
+            when = tm.group(1)
+            if place:
+                s = f"{place} weather {when}"
+        elif rest:
+            s = f"{rest} weather"
+    # Rewrite "price of <asset> [in USD] [today]" -> "<asset> price [USD] [today]".
+    pm = re.match(r"(?i)^price\s+of\s+(.+)$", s)
+    if pm:
+        rest = re.sub(r"(?i)\bin\s+(usd|cad|eur|gbp)\b", r"\1", pm.group(1).strip())
+        if rest:
+            parts = rest.split()
+            s = f"{parts[0]} price " + " ".join(parts[1:]) if len(parts) > 1 else f"{rest} price"
+            s = re.sub(r"\s+", " ", s).strip()
+    return s or q
+
+
+def _build_search_query(messages: list[dict], user_text: str) -> str:
+    """Turn conversational user text (and short follow-ups) into a clean search query."""
+    cleaned = _clean_query_text(user_text)
+    if not cleaned:
+        return ""
+    # Strip pure conversational wrappers like "check price do a search" / "look it up" / "check the links for live data".
+    stripped = re.sub(
+        r"(?i)\b(?:please\s+)?(?:do\s+a\s+(?:web\s+)?search(?:\s+for)?|search\s+the\s+web(?:\s+for)?|"
+        r"look\s+it\s+up|look\s+up|check\s+the\s+links?(?:\s+for\s+live\s+data)?|"
+        r"give\s+me\s+live\s+(?:info|data)|check\s+(?:weather|price|news|it)\s+again|"
+        r"check\s+again|try\s+again)\b",
+        " ",
+        cleaned,
+    )
+    stripped = re.sub(r"\s+", " ", stripped).strip(" ?!.,;:-")
+    # Handle subject-swap follow-ups like "what about ottawa" / "how about ethereum".
+    swap_m = re.match(r"(?i)^(?:what\s+about|how\s+about|and\s+in|and)\s+(.+)$", stripped)
+    if swap_m and messages:
+        subj = swap_m.group(1).strip(" ?!.,;:-")
+        if subj and subj.lower() not in ("tomorrow", "tonight", "today", "it"):
+            prev_users = [
+                _clean_query_text(message_text(m.get("content")))
+                for m in messages[:-1]
+                if m.get("role") == "user"
+            ]
+            for prev in reversed(prev_users[-3:]):
+                if _WEATHER_Q_RE.search(prev):
+                    return f"{subj} weather today"[:200]
+                if re.search(r"(?i)\b(price|cost|stock|bitcoin|btc|ethereum|eth|crypto)\b", prev):
+                    return f"{subj} price USD today"[:200]
+                if len(prev.split()) >= 3 and not _FOLLOWUP_WEB_RE.search(prev):
+                    return f"{subj} {_simplify_search_query(prev)}"[:200]
+    # Check if this turn is a vague follow-up that relies on an earlier user turn's topic.
+    is_vague = (
+        bool(_FOLLOWUP_WEB_RE.search(cleaned))
+        or len(stripped.split()) <= 2
+        or stripped.lower() in ("check", "check price", "price", "weather", "check weather", "it", "high and low", "tomorrow")
+    )
+    if is_vague and messages:
+        prev_users = [
+            _clean_query_text(message_text(m.get("content")))
+            for m in messages[:-1]
+            if m.get("role") == "user"
+        ]
+        for prev in reversed(prev_users[-3:]):
+            if len(prev.split()) >= 3 and not _FOLLOWUP_WEB_RE.search(prev):
+                prev_s = _simplify_search_query(prev)
+                if stripped and stripped.lower() not in prev.lower():
+                    return f"{prev_s} {stripped}".strip()[:200]
+                return prev_s[:200]
+    q = _simplify_search_query(stripped or cleaned)
+    # If the user asked for "high and low in Ottawa" without saying "weather", anchor the query.
+    if re.search(r"\b(high\s+and\s+low|high/low|low\s+and\s+high)\b", q, re.I) and not re.search(r"\b(weather|forecast|temp)\b", q, re.I):
+        q = q + " weather today"
+    return q[:200]
+
+
+def _extract_weather_place(query: str) -> tuple[str, str]:
+    """Return (city, region_hint) if ``query`` asks for weather/temps in a place, else ('', '')."""
+    q = _clean_query_text(query)
+    if not q or not _WEATHER_Q_RE.search(q):
+        return "", ""
+    raw = ""
+    for pat in (
+        r"(?i)\b(?:in|for|at)\s+([A-Za-z][A-Za-z .,'-]{1,45}?)(?:\s+(?:today|tomorrow|tonight|now|right\s+now|this\s+week|this\s+weekend|weather|forecast|temperature|temp|high|low|please)\b|[?!;]|$)",
+        r"(?i)^([A-Za-z][A-Za-z .,'-]{1,35}?)\s+(?:weather|forecast|temperature)\b",
+    ):
+        m = re.search(pat, q)
+        if m:
+            raw = m.group(1).strip(" ,.-'")
+            break
+    if not raw:
+        return "", ""
+    # Strip trailing filler tokens if regex grabbed them.
+    raw = re.sub(r"(?i)\b(?:weather|forecast|temperature|today|tomorrow|tonight|now|right\s+now)\b.*$", "", raw).strip(" ,.-'")
+    if not raw or raw.lower() in _NON_PLACE_WORDS:
+        return "", ""
+    if "," in raw:
+        parts = [p.strip() for p in raw.split(",", 1)]
+        return parts[0], parts[1]
+    return raw, ""
+
+
+def _fetch_weather_live(query: str, timeout: float = WEB_WEATHER_TIMEOUT_S) -> dict | None:
+    """Fetch timestamped current + 3-day high/low weather via Open-Meteo (respects Web mode)."""
+    if get_web_mode() == "none":
+        return None
+    city, region_hint = _extract_weather_place(query)
+    if not city:
+        return None
+    step_t = max(1.0, float(timeout))
+    try:
+        def _geocode(name: str) -> list[dict]:
+            url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
+                {"name": name, "count": 5, "language": "en", "format": "json"}
+            )
+            req = urllib.request.Request(url, headers={"User-Agent": WEB_BROWSER_UA})
+            with _urlopen_web(req, timeout=step_t) as r:
+                doc = json.loads(r.read(100_000).decode("utf-8", errors="replace"))
+            return doc.get("results") or []
+
+        rows = _geocode(city)
+        hint = region_hint.lower()
+        if not rows and " " in city:
+            # Handle "Markham Ontario" / "Austin Texas" without a comma.
+            words = city.split()
+            rows = _geocode(" ".join(words[:-1]))
+            if rows and not hint:
+                hint = words[-1].lower()
+        if not rows:
+            return None
+        pick = rows[0]
+        if hint:
+            for r in rows:
+                hay = f"{r.get('admin1', '')} {r.get('country', '')} {r.get('country_code', '')}".lower()
+                if hint in hay:
+                    pick = r
+                    break
+        lat, lon = pick["latitude"], pick["longitude"]
+        fc_url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
+            "latitude": lat,
+            "longitude": lon,
+            "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m",
+            "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
+            "timezone": "auto",
+            "forecast_days": 3,
+        })
+        req = urllib.request.Request(fc_url, headers={"User-Agent": WEB_BROWSER_UA})
+        with _urlopen_web(req, timeout=step_t) as r:
+            fc = json.loads(r.read(100_000).decode("utf-8", errors="replace"))
+        cur = fc.get("current") or {}
+        daily = fc.get("daily") or {}
+        temp_c = cur.get("temperature_2m")
+        if temp_c is None:
+            return None
+        feels_c = cur.get("apparent_temperature")
+        wind = cur.get("wind_speed_10m")
+        hum = cur.get("relative_humidity_2m")
+        cond = _WMO_WEATHER_CODES.get(cur.get("weather_code"), "Unknown")
+        obs_time = str(cur.get("time") or "")
+        tz_abbr = str(fc.get("timezone_abbreviation") or fc.get("timezone") or "")
+        loc_parts = [str(pick.get("name") or city)]
+        if pick.get("admin1"):
+            loc_parts.append(str(pick["admin1"]))
+        if pick.get("country"):
+            loc_parts.append(str(pick["country"]))
+        loc = ", ".join(loc_parts)
+
+        def _c_and_f(c_val) -> str:
+            try:
+                c = float(c_val)
+                f = c * 9.0 / 5.0 + 32.0
+                return f"{c:.1f}°C ({f:.0f}°F)"
+            except Exception:
+                return str(c_val)
+
+        parts = [f"Current ({obs_time} {tz_abbr}): {_c_and_f(temp_c)}, {cond}"]
+        if feels_c is not None:
+            parts.append(f"feels like {_c_and_f(feels_c)}")
+        if hum is not None:
+            parts.append(f"humidity {hum}%")
+        if wind is not None:
+            parts.append(f"wind {wind} km/h")
+        dates = daily.get("time") or []
+        highs = daily.get("temperature_2m_max") or []
+        lows = daily.get("temperature_2m_min") or []
+        precs = daily.get("precipitation_probability_max") or []
+        fc_lines = []
+        for d, hi, lo, pr in list(zip(dates, highs, lows, precs))[:3]:
+            fc_lines.append(f"{d}: High {_c_and_f(hi)} / Low {_c_and_f(lo)}, precip {pr}%")
+        snippet = "; ".join(parts) + (". Forecast: " + " | ".join(fc_lines) if fc_lines else "")
+        return {
+            "title": f"Live Weather — {loc} (Open-Meteo)",
+            "url": fc_url,
+            "snippet": snippet[:600],
+        }
+    except Exception as e:
+        _web_log(f"weather live supplement skipped: {e.__class__.__name__}")
+        return None
+
+
+WEB_PROMPT_NOTE = (
+    "Live web results were fetched just now for this question. "
+    "Use them when relevant, cite URLs briefly, and say so if they are weak."
+)
+
+DIRECT_CHAT_DEFAULT_SYSTEM = (
+    "You are a helpful, accurate assistant running locally on StickLLM. "
+    "Answer concisely and clearly."
+)
+
+DIRECT_CHAT_NO_TOOLS_NOTE = (
+    "Important: You are in Direct Chat and have NO callable tools or functions. "
+    "Live web search results are already provided in the conversation when available. "
+    "NEVER output <tool_call>, JSON tool invocations, or say you will call a search tool — "
+    "always answer the user directly in plain text."
+)
+
+DIRECT_CHAT_WEB_FAILED_NOTE = (
+    "Live web search was attempted for this turn, but web search failed or returned no results. "
+    "State plainly at the start of your reply that web search failed / returned no results, "
+    "and do NOT pretend you searched the web or invent live/current facts."
+)
+
+_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
+
+
+def _extract_tool_call(text: str) -> dict | None:
+    """Return parsed ``{"name": ..., "query": ...}`` if ``text`` contains a ``<tool_call>`` block."""
+    if not text or "<tool_call" not in text.lower():
+        return None
+    m = _TOOL_CALL_RE.search(text)
+    raw = (m.group(1) if m else text.split("<tool_call", 1)[1]).strip()
+    name = ""
+    query = ""
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            name = str(obj.get("name") or "")
+            args = obj.get("arguments") or obj.get("args") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    args = {"q": args}
+            if isinstance(args, dict):
+                for key in ("q", "query", "search", "term", "input", "text"):
+                    if args.get(key):
+                        query = str(args[key]).strip()
+                        break
+    except Exception:
+        qm = re.search(r'"(?:q|query|search)"\s*:\s*"([^"]+)"', raw)
+        if qm:
+            query = qm.group(1).strip()
+        nm = re.search(r'"name"\s*:\s*"([^"]+)"', raw)
+        if nm:
+            name = nm.group(1).strip()
+    return {"name": name, "query": query[:200], "raw": raw[:300]}
+
+
+def _strip_tool_calls(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = _TOOL_CALL_RE.sub("", text)
+    # Also strip an unclosed trailing <tool_call>... fragment if max_tokens cut it off.
+    cleaned = re.sub(r"(?is)<tool_call\b.*$", "", cleaned)
+    return cleaned.strip()
+
+
+def _should_retry_tool_call(raw_content: str, raw_reason: str = "") -> dict | None:
+    tc = _extract_tool_call(raw_content) or _extract_tool_call(raw_reason)
+    if not tc:
+        return None
+    clean = _strip_tool_calls(raw_content).strip()
+    if not clean:
+        return tc
+    if len(clean) < 220 and re.search(
+        r"\b(let me|i['’]ll|i will|searching|checking|looking up|search for|look up)\b",
+        clean,
+        re.I,
+    ):
+        return tc
+    return None
+
+
+def _build_tool_call_retry(upstream: dict, tc_info: dict, allow_web: bool) -> tuple[dict, dict | None]:
+    retry_upstream = dict(upstream)
+    msgs = [dict(m) for m in (upstream.get("messages") or [])]
+    retry_web: dict | None = None
+    query = str(tc_info.get("query") or "").strip()
+    if allow_web and query:
+        try:
+            aug_msgs, retry_web = augment_with_web([{"role": "user", "content": query}], force=True)
+        except Exception as e:
+            _web_log(f"tool_call retry search crashed: {e.__class__.__name__}: {e}")
+            aug_msgs = []
+            retry_web = web_meta(
+                unavailable=True,
+                reason="exception",
+                message="Live web lookup failed right now.",
+                query=query,
+            )
+        if retry_web and retry_web.get("used") and aug_msgs:
+            block_msg = message_text(aug_msgs[-1].get("content"))
+            msgs.append({
+                "role": "user",
+                "content": (
+                    block_msg
+                    + "\n\nAnswer the user's original question directly in plain text using these results. "
+                    "Do NOT output <tool_call>."
+                ),
+            })
+        else:
+            msgs.append({
+                "role": "user",
+                "content": (
+                    "Web search failed or returned no results. Answer the user's original question "
+                    "directly in plain text and state plainly that web search failed / returned no results. "
+                    "Do NOT output <tool_call>."
+                ),
+            })
+    else:
+        msgs.append({
+            "role": "user",
+            "content": (
+                "You have NO callable tools in Direct Chat. Answer the user's original question "
+                "directly in plain text now. Do NOT output <tool_call>."
+            ),
+        })
+    retry_upstream["messages"] = _prepare_chat_messages(msgs, retry_web)
+    return retry_upstream, retry_web
+
+
+class _ToolCallStreamFilter:
+    """Suppresses raw ``<tool_call>...</tool_call>`` blocks while keeping normal text streaming unbuffered."""
+
+    _OPEN = "<tool_call"
+    _CLOSE = "</tool_call>"
+
+    def __init__(self) -> None:
+        self._in_tc = False
+        self._buf = ""
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        self._buf += chunk
+        out: list[str] = []
+        while self._buf:
+            if self._in_tc:
+                low = self._buf.lower()
+                end = low.find(self._CLOSE)
+                if end == -1:
+                    # Keep only enough tail to match a split closing tag.
+                    if len(self._buf) > len(self._CLOSE):
+                        self._buf = self._buf[-len(self._CLOSE):]
+                    break
+                self._buf = self._buf[end + len(self._CLOSE):]
+                self._in_tc = False
+                continue
+            lt = self._buf.find("<")
+            if lt == -1:
+                out.append(self._buf)
+                self._buf = ""
+                break
+            if lt > 0:
+                out.append(self._buf[:lt])
+                self._buf = self._buf[lt:]
+            low = self._buf.lower()
+            if low.startswith(self._OPEN):
+                self._in_tc = True
+                self._buf = self._buf[len(self._OPEN):]
+                continue
+            if self._OPEN.startswith(low):
+                # Potential split '<tool_call' at chunk boundary; wait for next token.
+                break
+            # Not a tool_call tag; emit the '<' and keep scanning.
+            out.append("<")
+            self._buf = self._buf[1:]
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self._in_tc:
+            self._buf = ""
+            return ""
+        rem = self._buf
+        self._buf = ""
+        return rem
+
+
+def _strip_choice_tool_calls(data: dict) -> None:
+    if not isinstance(data, dict):
+        return
+    for ch in data.get("choices") or []:
+        if not isinstance(ch, dict):
+            continue
+        msg = ch.get("message")
+        if not isinstance(msg, dict):
+            continue
+        if isinstance(msg.get("content"), str):
+            msg["content"] = _strip_tool_calls(msg["content"])
+        for rk in ("reasoning_content", "reasoning"):
+            if isinstance(msg.get(rk), str):
+                msg[rk] = _strip_tool_calls(msg[rk])
+
+
+def _prepare_chat_messages(messages: list[dict], web_info: dict | None = None) -> list[dict]:
+    """Ensure Direct Chat always carries a system prompt with no-tools discipline + honest web-failure note."""
+    out = [dict(m) for m in messages]
+    notes = [DIRECT_CHAT_NO_TOOLS_NOTE]
+    if isinstance(web_info, dict) and web_info.get("unavailable"):
+        notes.append(DIRECT_CHAT_WEB_FAILED_NOTE)
+    sys_idx = next((i for i, m in enumerate(out) if m.get("role") == "system"), None)
+    if sys_idx is None:
+        out.insert(0, {"role": "system", "content": DIRECT_CHAT_DEFAULT_SYSTEM + "\n\n" + "\n\n".join(notes)})
+    else:
+        base = message_text(out[sys_idx].get("content")).rstrip()
+        add = [n for n in notes if n not in base]
+        if add:
+            out[sys_idx] = {"role": "system", "content": (base + "\n\n" if base else "") + "\n\n".join(add)}
+    return out
+
+
+def web_meta(**extra) -> dict:
+    meta = {"used": False, "results": []}
+    meta.update(extra)
+    return meta
+
+
+def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], dict]:
+    """Add live web results to the last user turn when wanted and available.
+
+    Returns (messages, web meta). When search is not wanted or fails, the
+    messages come back untouched: the system prompt and user text are never
+    rewritten for a failure. Meta carries ``unavailable`` / ``reason`` instead.
+    """
     user_text = ""
     for m in reversed(messages):
         if m.get("role") == "user":
             user_text = message_text(m.get("content"))
             break
     if not user_text:
-        return messages, []
-    if not force and not needs_web(user_text):
-        return messages, []
+        return messages, web_meta()
+    if not force and not needs_web(user_text, messages):
+        return messages, web_meta()
 
-    hits = duckduckgo_search(user_text, n=5)
+    t0 = time.monotonic()
+    deadline = t0 + WEB_SEARCH_BUDGET_S
+    search_q = _build_search_query(messages, user_text) or user_text
+    found = web_search(search_q, n=5)
+    search_ms = int((time.monotonic() - t0) * 1000)
+    if not found["ok"]:
+        # Weather queries can still be answered directly via Open-Meteo even when
+        # search engines return off-topic or bot challenges.
+        if found.get("reason") != "web_disabled":
+            wx_city_fb, _ = _extract_weather_place(search_q)
+            rem = deadline - time.monotonic()
+            if wx_city_fb and rem >= 1.5:
+                wx = _fetch_weather_live(search_q, timeout=min(WEB_WEATHER_TIMEOUT_S, rem / 2.0))
+                if wx:
+                    found = {
+                        "ok": True,
+                        "backend": "open-meteo",
+                        "results": [wx],
+                        "reason": "",
+                        "message": "",
+                        "web_mode": found.get("web_mode"),
+                    }
+    if not found["ok"]:
+        _web_log(
+            f"summary query={search_q[:120]!r} engine=none results=0 domains=[] fetch=skip "
+            f"reason={found['reason']} search_ms={search_ms} fetch_ms=0 ms={search_ms}"
+        )
+        return messages, web_meta(
+            unavailable=True,
+            reason=found["reason"],
+            message=found["message"],
+            web_mode=found.get("web_mode"),
+            query=search_q,
+        )
+
+    hits = list(found["results"])
     page = ""
-    if hits and hits[0].get("url"):
-        page = fetch_url(hits[0]["url"])
+    fetch_status = "skip"
+    t_fetch0 = time.monotonic()
+    # Keep total search+fetch strictly within WEB_SEARCH_BUDGET_S (~8s) so replies start promptly.
+    for cand in hits[:2]:
+        u = cand.get("url") or ""
+        if not u:
+            continue
+        rem = deadline - time.monotonic()
+        if rem < 1.0:
+            if fetch_status == "skip":
+                fetch_status = "skip_budget"
+            break
+        fetch_status = "fail"
+        step_t = min(WEB_FETCH_TIMEOUT_S, max(1.0, rem))
+        try:
+            page = fetch_url(u, timeout=step_t)
+        except TypeError:
+            page = fetch_url(u)
+        if page:
+            fetch_status = "ok"
+            break
+    # Supplement weather queries with live Open-Meteo observations when snippets+page lack
+    # a temperature reading for the requested city and budget remains.
+    wx_city, _ = _extract_weather_place(search_q)
+    if wx_city:
+        combined_low = " ".join(f"{h.get('title', '')} {h.get('snippet', '')}" for h in hits).lower() + " " + page.lower()
+        has_city_and_temp = (
+            wx_city.lower() in combined_low
+            and bool(re.search(r"-?\d{1,2}(?:\.\d)?\s*(?:°\s*[cf]|[cf]\b|degrees)", combined_low, re.I))
+        )
+        if not has_city_and_temp:
+            rem = deadline - time.monotonic()
+            if rem >= 1.5:
+                wx = _fetch_weather_live(search_q, timeout=min(WEB_WEATHER_TIMEOUT_S, rem / 2.0))
+                if wx:
+                    hits.insert(0, wx)
+                    fetch_status = "ok"
+
+    fetch_ms = int((time.monotonic() - t_fetch0) * 1000)
+    total_ms = int((time.monotonic() - t0) * 1000)
+    domains = [_url_host(h.get("url", "")) for h in hits]
+    _web_log(
+        f"summary query={search_q[:120]!r} engine={found['backend']} results={len(hits)} "
+        f"domains={domains} fetch={fetch_status} search_ms={search_ms} fetch_ms={fetch_ms} ms={total_ms}"
+    )
 
     block_lines = ["Live web results (fetched just now for this answer):"]
     for i, h in enumerate(hits, 1):
@@ -3752,25 +5864,29 @@ def augment_with_web(messages: list[dict], force: bool) -> tuple[list[dict], lis
         block_lines.append("\nTop-page excerpt:\n" + page)
     block = "\n".join(block_lines)
 
-    sys = {
-        "role": "system",
-        "content": (
-            "You are StickLLM with optional live web lookup. "
-            "Use the provided web results when relevant. "
-            "Cite URLs briefly. If results are weak, say so. Be concise."
-        ),
-    }
-    rest = [m for m in messages if m.get("role") != "system"]
-    # Keep an image message intact. A text-only replacement would drop the picture.
-    if rest and rest[-1].get("role") == "user" and _content_has_image(rest[-1].get("content")):
-        rest = [{"role": "user", "content": block}] + rest
+    out = [dict(m) for m in messages]
+    sys_idx = next((i for i, m in enumerate(out) if m.get("role") == "system"), None)
+    if sys_idx is None:
+        out.insert(0, {"role": "system", "content": WEB_PROMPT_NOTE})
     else:
-        web_note = {"role": "user", "content": block + "\n\nUser question:\n" + user_text}
-        if rest and rest[-1].get("role") == "user":
-            rest = rest[:-1] + [web_note]
-        else:
-            rest = rest + [web_note]
-    return [sys] + rest, hits
+        base = message_text(out[sys_idx].get("content")).rstrip()
+        out[sys_idx] = {"role": "system", "content": (base + "\n\n" if base else "") + WEB_PROMPT_NOTE}
+    last_user = next((i for i in range(len(out) - 1, -1, -1) if out[i].get("role") == "user"), None)
+    if last_user is not None and _content_has_image(out[last_user].get("content")):
+        # Keep the picture message intact; put the web block in its own turn before it.
+        out.insert(last_user, {"role": "user", "content": block})
+    elif last_user is not None:
+        out[last_user] = {"role": "user", "content": block + "\n\nUser question:\n" + user_text}
+    else:
+        out.append({"role": "user", "content": block + "\n\nUser question:\n" + user_text})
+    return out, web_meta(
+        used=True,
+        results=hits,
+        backend=found["backend"],
+        query=search_q,
+        fetch=fetch_status,
+        ms=total_ms,
+    )
 
 
 def friendly_llama_error(exc: BaseException) -> str:
@@ -3816,7 +5932,47 @@ class Handler(SimpleHTTPRequestHandler):
             if path.endswith((".js", ".css", ".html")) or path in ("/", ""):
                 self.send_header("Cache-Control", "no-store, max-age=0")
                 self.send_header("Pragma", "no-cache")
+        cors_origin = getattr(self, "_lan_pair_cors_origin", None)
+        if cors_origin:
+            self.send_header("Access-Control-Allow-Origin", cors_origin)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Vary", "Origin")
+            # Harmless legacy Private Network Access header (Chrome LNA uses
+            # a client permission prompt instead; still useful for older builds).
+            self.send_header("Access-Control-Allow-Private-Network", "true")
         super().end_headers()
+
+    def _lan_pair_request_origin(self) -> str:
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin in LAN_PAIR_ORIGINS:
+            return origin
+        return ""
+
+    def _lan_pair_enable_cors(self) -> str:
+        """Allow StickApp origins to read lan-pair responses. Returns origin or ''."""
+        origin = self._lan_pair_request_origin()
+        if origin:
+            self._lan_pair_cors_origin = origin
+        return origin
+
+    def _lan_pair_options(self) -> None:
+        origin = self._lan_pair_enable_cors()
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        if origin:
+            self.send_header(
+                "Access-Control-Allow-Methods", "GET, POST, OPTIONS"
+            )
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization",
+            )
+            self.send_header("Access-Control-Max-Age", "600")
+            req_pna = (self.headers.get("Access-Control-Request-Private-Network") or "").lower()
+            if req_pna == "true":
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.end_headers()
 
     def _send(self, code: int, body: bytes, ctype: str = "application/json") -> None:
         self.send_response(code)
@@ -3913,10 +6069,6 @@ class Handler(SimpleHTTPRequestHandler):
             self.rfile.read(min(n, 4096))
         if self._agent_refused():
             return
-        if not vault_unlocked():
-            msg = vault_needed_message("Unlock vault to use Agent")
-            self._json(403, {"ok": False, "error": msg, "message": msg, "code": "vault_needed"})
-            return
         try:
             subprocess.run(["systemctl", "reset-failed", "stickllm-agent.service"],
                            capture_output=True, timeout=10, check=False)
@@ -3944,7 +6096,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not isinstance(req, dict):
             self._json(400, {"ok": False, "error": "bad_json"})
             return
-        if not _agent_port_open(5099):
+        if not _agent_http_ready(5099):
             # stop while A0 is already down is success (vault lock / clear UI).
             if action == "stop":
                 self._json(200, {"ok": True, "stopped": False, "message": "already stopped"})
@@ -3966,6 +6118,17 @@ class Handler(SimpleHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "no_context"})
                     return
                 out = client.poll(ctx, int(req.get("from") or 0))
+                if isinstance(out, dict):
+                    try:
+                        files_lib().extract_and_register_a0_attachments(
+                            out,
+                            mode=get_session_mode(),
+                            vault_open=vault_unlocked(),
+                            registry=_attachment_registry(),
+                            vault_mnt=VAULT_MNT,
+                        )
+                    except Exception:
+                        pass
             else:
                 client.pause(ctx)
                 out = {}
@@ -4056,10 +6219,6 @@ class Handler(SimpleHTTPRequestHandler):
         except (UnicodeDecodeError, ValueError):
             req = {}
         if self._agent_refused():
-            return
-        if not vault_unlocked():
-            msg = vault_needed_message("Unlock vault to use Agent")
-            self._json(403, {"ok": False, "error": msg, "message": msg, "code": "vault_needed"})
             return
         if not self._install_verified_ok("agent-zero", req if isinstance(req, dict) else {}):
             return
@@ -4705,6 +6864,20 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(500, {"ok": False, "error": "docs_failed"})
             return
         out = {"ok": True, "path": rel, "folder": "vault/Documents"}
+        try:
+            doc_path = lib.resolve_doc(rel.removeprefix("Documents/"))
+            if doc_path.is_file() and get_session_mode() == "vault" and vault_unlocked():
+                att_meta = _attachment_registry().register(
+                    root_kind="vault_docs",
+                    root_path=VAULT_MNT / "Documents",
+                    rel_path=str(doc_path.relative_to((VAULT_MNT / "Documents").resolve())).replace("\\", "/"),
+                    mode="vault",
+                    vault_required=True,
+                    display_name=doc_path.name,
+                )
+                out["attachment"] = att_meta
+        except Exception:
+            pass
         if req.get("open") is False:
             out["opened"] = False
             out["message"] = f"Saved {rel} in vault/Documents."
@@ -5088,10 +7261,39 @@ class Handler(SimpleHTTPRequestHandler):
                         return
                     payload = {
                         "mode": event.get("mode") or "",
+                        "state": event.get("state") or "confirmed",
                         "fresh_chat": bool(event.get("fresh_chat")),
                         "chat_id": event.get("chat_id") or "",
                         "cloud_allowed": bool(event.get("cloud_allowed")),
                         "provider": event.get("provider") or "",
+                        "vault_unlocked": bool(event.get("vault_unlocked")),
+                        "allowed_transitions": event.get("allowed_transitions") or [],
+                        "can_request_vault_unlock": bool(event.get("can_request_vault_unlock")),
+                        "clear_private_state": bool(event.get("clear_private_state")),
+                        "source": event.get("source") or "",
+                        "seq": event.get("seq"),
+                    }
+                elif kind == "vault_locked":
+                    if app or time.time() - float(event.get("published_at") or 0) > 30:
+                        return
+                    payload = {
+                        "mode": event.get("mode") or "",
+                        "vault_unlocked": False,
+                        "clear_private_chat": True,
+                        "clear_attachments": True,
+                        "source": event.get("source") or "",
+                        "seq": event.get("seq"),
+                    }
+                elif kind == "session_mode_request":
+                    if app or time.time() - float(event.get("published_at") or 0) > 120:
+                        return
+                    payload = {
+                        "mode": event.get("mode") or "",
+                        "requested_mode": event.get("requested_mode") or event.get("mode") or "",
+                        "confirmed_mode": event.get("confirmed_mode") or "",
+                        "state": event.get("state") or "pending",
+                        "reason": event.get("reason") or "",
+                        "source": event.get("source") or "",
                         "seq": event.get("seq"),
                     }
                 elif kind in ("app_state", "app_act"):
@@ -5118,6 +7320,144 @@ class Handler(SimpleHTTPRequestHandler):
         finally:
             UI_OPEN.disconnect(ip, conn)
 
+    def _serve_attachment_api(self, method: str, upstream: str) -> bool:
+        """Structured attachment metadata, streaming/range download, and registration."""
+        if upstream == "/attachments/register" and method == "POST":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 64 * 1024:
+                self._json(413, {"ok": False, "error": "too_large"})
+                return True
+            raw = self.rfile.read(length) if length else b""
+            try:
+                req = json.loads(raw.decode("utf-8") or "{}") if raw else {}
+            except Exception:
+                self._json(400, {"ok": False, "error": "bad_json"})
+                return True
+            if not isinstance(req, dict):
+                self._json(400, {"ok": False, "error": "bad_json"})
+                return True
+            root_id = str(req.get("root") or "").strip()
+            rel_path = str(req.get("path") or "").strip()
+            display_name = str(req.get("display_name") or "").strip()
+            mode = get_session_mode()
+            vault_open = vault_unlocked()
+            lib = files_lib()
+            roots_list = lib.a0_attachment_roots(mode=mode, vault_open=vault_open, vault_mnt=VAULT_MNT)
+            roots = {rk: (rp, vreq) for rk, rp, vreq in roots_list}
+            if root_id not in roots:
+                if root_id in ("a0work", "vault_docs", "vault") and not vault_open:
+                    self._json(423, {"ok": False, "error": "vault_locked", "code": "vault_locked", "message": "Vault is locked."})
+                else:
+                    self._json(403, {"ok": False, "error": "root_unavailable", "code": "root_unavailable"})
+                return True
+            root_path, vault_req = roots[root_id]
+            try:
+                att = _attachment_registry().register(
+                    root_kind=root_id,
+                    root_path=root_path,
+                    rel_path=rel_path,
+                    mode=mode,
+                    vault_required=vault_req,
+                    display_name=display_name or None,
+                )
+            except lib.FilesError as exc:
+                self._json(exc.status, {"ok": False, "error": exc.code, "code": exc.code, "message": str(exc)})
+                return True
+            self._json(200, {"ok": True, "attachment": att})
+            return True
+
+        m_content = re.fullmatch(r"/attachments/([A-Za-z0-9_-]{8,80})/content", upstream)
+        m_meta = re.fullmatch(r"/attachments/([A-Za-z0-9_-]{8,80})", upstream)
+        if not (m_content or m_meta):
+            return False
+        if method not in ("GET", "HEAD"):
+            self._json(405, {"ok": False, "error": "method_not_allowed"})
+            return True
+        file_id = (m_content or m_meta).group(1)
+        lib = files_lib()
+        mode = get_session_mode()
+        vault_open = vault_unlocked()
+        try:
+            resolved, entry = _attachment_registry().resolve_open(
+                file_id,
+                current_mode=mode,
+                vault_open=vault_open,
+            )
+        except lib.FilesError as exc:
+            self._json(exc.status, {"ok": False, "error": exc.code, "code": exc.code, "message": str(exc)})
+            return True
+
+        meta = {
+            "ok": True,
+            "file_id": entry["file_id"],
+            "display_name": entry["display_name"],
+            "mime_type": entry["mime_type"],
+            "ext": entry["ext"],
+            "file_type": dict(entry["file_type"]),
+            "size": entry["size"],
+            "mode": entry["mode"],
+            "accept_ranges": True,
+            "url": entry["url"],
+            "meta_url": entry["meta_url"],
+        }
+        if m_meta:
+            if method == "HEAD":
+                body = json.dumps(meta).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return True
+            self._json(200, meta)
+            return True
+
+        total = int(resolved.stat().st_size)
+        range_hdr = self.headers.get("Range")
+        try:
+            byte_range = lib.parse_http_range(range_hdr, total)
+        except lib.FilesError as exc:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{total}")
+            self.send_header("Content-Type", "application/json")
+            err_body = json.dumps({"ok": False, "error": exc.code, "code": exc.code, "message": str(exc)}).encode("utf-8")
+            self.send_header("Content-Length", str(len(err_body)))
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(err_body)
+            return True
+
+        if byte_range is None:
+            start, end = 0, total - 1
+            status = 200
+        else:
+            start, end = byte_range
+            status = 206
+        length = (end - start + 1) if total > 0 else 0
+        self.send_response(status)
+        self.send_header("Content-Type", entry["mime_type"])
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Disposition", f'attachment; filename="{entry["display_name"]}"')
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        if method == "HEAD" or length == 0:
+            return True
+        with resolved.open("rb") as fh:
+            if start:
+                fh.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+        return True
+
     def _proxy_files(self, method: str) -> None:
         if not self._desktop_allowed():
             length = int(self.headers.get("Content-Length") or 0)
@@ -5128,6 +7468,14 @@ class Handler(SimpleHTTPRequestHandler):
         upstream = parsed.path[len("/api/files") :] or "/"
         if not upstream.startswith("/"):
             upstream = "/" + upstream
+        if self._serve_attachment_api(method, upstream):
+            return
+        if upstream in ("/read", "/list") and method in ("GET", "HEAD"):
+            qs = urllib.parse.parse_qs(parsed.query)
+            req_root = (qs.get("root") or [""])[0].strip()
+            if req_root in ("vault", "a0work") and not vault_unlocked():
+                self._json(423, {"ok": False, "error": "vault_locked", "code": "vault_locked", "message": "Vault is locked."})
+                return
         target = upstream + (("?" + parsed.query) if parsed.query else "")
         length = int(self.headers.get("Content-Length") or 0)
         if length > 33 * 1024 * 1024:
@@ -5143,6 +7491,9 @@ class Handler(SimpleHTTPRequestHandler):
             ctype = self.headers.get("Content-Type")
             if ctype:
                 headers["Content-Type"] = ctype
+            rng = self.headers.get("Range")
+            if rng:
+                headers["Range"] = rng
             conn.request(method, target, body=body, headers=headers)
             resp = conn.getresponse()
             self.send_response(resp.status)
@@ -5156,6 +7507,8 @@ class Handler(SimpleHTTPRequestHandler):
             if size and size.isdigit():
                 self.send_header("Content-Length", size)
                 self.end_headers()
+                if method == "HEAD":
+                    return
                 remaining = int(size)
                 while remaining > 0:
                     chunk = resp.read(min(65536, remaining))
@@ -5167,7 +7520,7 @@ class Handler(SimpleHTTPRequestHandler):
                 data = resp.read()
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                if data:
+                if method != "HEAD" and data:
                     self.wfile.write(data)
         except Exception:
             self._json(503, {"ok": False, "error": "files_down", "message": "The file helper is not running."})
@@ -5298,7 +7651,26 @@ class Handler(SimpleHTTPRequestHandler):
         finally:
             conn.close()
         ctype = resp.getheader("Content-Type") or ""
-        rewritten = rewrite_agent_embed_payload(data, ctype)
+        if resp.status == 200 and "application/json" in ctype.lower() and upstream in ("/api/poll", "/poll", "/api/chat_load", "/chat_load"):
+            try:
+                parsed_json = json.loads(data.decode("utf-8"))
+                if isinstance(parsed_json, dict):
+                    _payload, atts = files_lib().extract_and_register_a0_attachments(
+                        parsed_json,
+                        mode=get_session_mode(),
+                        vault_open=vault_unlocked(),
+                        registry=_attachment_registry(),
+                        vault_mnt=VAULT_MNT,
+                    )
+                    if atts:
+                        data = json.dumps(parsed_json, ensure_ascii=False).encode("utf-8")
+            except Exception:
+                pass
+        # ISS-206: A0 virtual-desktop / Xpra HTML must stay byte-identical.
+        # Prefixing paths and injecting the A0 embed shim broke the Office
+        # canvas (path=/desktop/... websockets + layout CSS).
+        is_virtual_desktop = upstream == "/desktop" or upstream.startswith("/desktop/")
+        rewritten = data if is_virtual_desktop else rewrite_agent_embed_payload(data, ctype)
         changed = rewritten != data
         self._skip_stick_headers = True
         self.send_response(resp.status)
@@ -5330,6 +7702,83 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         if method != "HEAD" and rewritten:
             self.wfile.write(rewritten)
+
+    def _a0_virtual_desktop_requested(self) -> bool:
+        """A0 Office/Desktop iframe uses same-origin /desktop/session/<token>/."""
+        path = urllib.parse.urlparse(self.path).path
+        return path == "/desktop" or path.startswith("/desktop/")
+
+    def _a0_virtual_desktop_proxy(self, method: str) -> None:
+        """ISS-206: proxy /desktop/* → container A0 :5099 (HTTP + WebSocket).
+
+        The Office canvas iframe resolves ``/desktop/session/...`` against the
+        StickLLM origin (kiosk :80 / paired :443), not the container. Without
+        this relay Chromium hits host loopback and shows connection refused /
+        404 while xpra is only listening inside the Agent Zero container.
+        No HTML rewrite — Xpra's own client must keep its ``path=/desktop/...``.
+        """
+        if self._agent_refused():
+            return
+        if not _agent_http_ready(5099):
+            self._json(
+                503,
+                {
+                    "ok": False,
+                    "error": "agent_not_running",
+                    "message": "Agent Zero is not running yet.",
+                },
+            )
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        upstream = parsed.path or "/desktop"
+        if not upstream.startswith("/"):
+            upstream = "/" + upstream
+        target = upstream + (("?" + parsed.query) if parsed.query else "")
+        upgrade = (self.headers.get("Upgrade") or "").lower() == "websocket"
+        incoming = {
+            key: value
+            for key, value in dict(self.headers).items()
+            if key.lower() not in ("if-none-match", "if-modified-since", "accept-encoding")
+        }
+        incoming["Origin"] = "http://127.0.0.1:5099"
+        incoming["Referer"] = "http://127.0.0.1:5099" + upstream
+        headers = agent_lib().agent_proxy_headers(incoming, websocket=upgrade)
+        headers["X-Forwarded-Proto"] = self._docs_proto()
+        host = (self.headers.get("Host") or "").strip()
+        if host:
+            headers["X-Forwarded-Host"] = host
+        if upgrade and method == "GET":
+            self._relay_websocket(upstream, parsed.query, headers)
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else None
+        conn = http.client.HTTPConnection("127.0.0.1", 5099, timeout=300)
+        try:
+            conn.request(method, target, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+        except Exception:
+            self._json(502, {"ok": False, "error": "Agent is not running"})
+            return
+        finally:
+            conn.close()
+        self._skip_stick_headers = True
+        self.send_response(resp.status)
+        framers = addon_framers(self.headers.get("Host") or "")
+        sent_csp = False
+        for key, value in addon_frame_headers(resp.getheaders(), framers):
+            low = key.lower()
+            if low in ("transfer-encoding", "connection", "content-length") + TAB_REUSE_DROP:
+                continue
+            if low == "content-security-policy":
+                sent_csp = True
+            self.send_header(key, value)
+        if not sent_csp:
+            self.send_header("Content-Security-Policy", "frame-ancestors " + framers)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if method != "HEAD" and data:
+            self.wfile.write(data)
 
     def _serve_agent_gateway(self, method: str) -> None:
         """1:1 proxy to the loopback UI. No path or body rewriting."""
@@ -5863,6 +8312,40 @@ class Handler(SimpleHTTPRequestHandler):
         except OSError:
             pass
 
+    def _serve_update_status_head(self) -> None:
+        doc, ok = self._auth()
+        if doc.get("require_pair") and not ok and not self._is_loopback():
+            self._json(401, {"ok": False, "error": "pair_required"})
+            return
+        body = json.dumps(update_status_snapshot()).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _reject_update_write(self) -> None:
+        if self._is_sticklink_proxy() or not self._is_loopback():
+            self._json(
+                403,
+                {
+                    "ok": False,
+                    "error": "update_write_blocked",
+                    "code": "update_write_blocked",
+                    "message": "Stick updates are read-only over StickLink and LAN.",
+                },
+            )
+            return
+        self._json(
+            501,
+            {
+                "ok": False,
+                "error": "updater_not_implemented",
+                "code": "updater_not_implemented",
+                "message": "Stick updater is not implemented on this build.",
+            },
+        )
+
     def do_HEAD(self) -> None:  # noqa: N802
         if self._addon_id():
             self._serve_addon("HEAD")
@@ -5883,6 +8366,18 @@ class Handler(SimpleHTTPRequestHandler):
         if self._agent_embed_requested():
             self._agent_embed_proxy("HEAD")
             return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("HEAD")
+            return
+        if path.startswith("/api/files"):
+            self._proxy_files("HEAD")
+            return
+        if path == "/api/update/status":
+            self._serve_update_status_head()
+            return
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
+            return
         super().do_HEAD()
 
     def do_PUT(self) -> None:  # noqa: N802
@@ -5896,6 +8391,13 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._agent_embed_requested():
             self._agent_embed_proxy("PUT")
+            return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("PUT")
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
             return
         self._json(405, {"error": "method not allowed"})
 
@@ -5911,6 +8413,13 @@ class Handler(SimpleHTTPRequestHandler):
         if self._agent_embed_requested():
             self._agent_embed_proxy("DELETE")
             return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("DELETE")
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
+            return
         self._json(405, {"error": "method not allowed"})
 
     def do_PATCH(self) -> None:  # noqa: N802
@@ -5925,6 +8434,9 @@ class Handler(SimpleHTTPRequestHandler):
         if self._agent_embed_requested():
             self._agent_embed_proxy("PATCH")
             return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("PATCH")
+            return
         self._json(405, {"error": "method not allowed"})
 
     def do_OPTIONS(self) -> None:  # noqa: N802
@@ -5938,6 +8450,13 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._agent_embed_requested():
             self._agent_embed_proxy("OPTIONS")
+            return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("OPTIONS")
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/lan-pair/"):
+            self._lan_pair_options()
             return
         self._json(405, {"error": "method not allowed"})
 
@@ -6016,7 +8535,97 @@ class Handler(SimpleHTTPRequestHandler):
         if via in ("sticklink", "methodc"):
             return True
         ua = (self.headers.get("User-Agent") or "").lower()
-        return "sticklink-methodc-peer" in ua or "sticklink-lab-ws-mux" in ua
+        return "sticklink-methodc-peer" in ua
+
+    def _client_kind(self) -> str:
+        """kiosk (the stick's own screen) | sticklink (phone via mux) | browser (paired LAN)."""
+        if self._is_sticklink_proxy():
+            return "sticklink"
+        if self._is_loopback():
+            return "kiosk"
+        return "browser"
+
+    def _keys_authorized(self) -> bool:
+        """Pair auth + StickLLM UI marker for /api/keys. Writes the 401/403 reply on failure."""
+        if not stickllm_ui_client(self.headers):
+            self._json(403, {"ok": False, "error": "ui_only"})
+            return False
+        doc, ok = self._auth()
+        if doc.get("require_pair") and not ok and not self._is_loopback():
+            self._json(401, {"ok": False, "error": "pair_required"})
+            return False
+        return True
+
+    def _can_reveal_keys(self) -> bool:
+        """Full key values are readable on the stick's own screen only."""
+        return self._client_kind() == "kiosk"
+
+    def _keys_get(self) -> None:
+        if not self._keys_authorized():
+            return
+        try:
+            data = control_call("keys_status", {})
+        except Exception as exc:
+            self._json(502, {"ok": False, "error": f"keys failed: {exc.__class__.__name__}"})
+            return
+        data["can_reveal"] = self._can_reveal_keys()
+        data["write_only"] = not data["can_reveal"]
+        self._json(200 if data.get("ok") else 503, data)
+
+    def _keys_post(self, req: dict) -> None:
+        """Set / replace / delete one key. Never echoes a value except kiosk reveal."""
+        if not self._keys_authorized():
+            return
+        pid = str(req.get("id") or "").strip().lower()
+        try:
+            if req.get("reveal"):
+                if not self._can_reveal_keys():
+                    self._json(403, {"ok": False, "error": "write_only_remote",
+                                     "message": "Keys cannot be read back from a phone or browser."})
+                    return
+                data = control_call("keys_reveal", {"id": pid})
+            elif req.get("sync"):
+                data = control_call("keys_sync", {})
+            elif req.get("validate") or (req.get("test") and pid != "huggingface"):
+                mode_now = get_session_mode()
+                if mode_now != "public":
+                    self._json(
+                        403,
+                        {
+                            "ok": False,
+                            "error": "cloud_blocked_in_mode",
+                            "code": "cloud_blocked_in_mode",
+                            "mode": mode_now,
+                            "message": "Cloud key validation is blocked outside Public mode.",
+                        },
+                    )
+                    return
+                if req.get("validate"):
+                    data = control_call("cloud_config_validate", {})
+                else:
+                    self._json(400, {"ok": False, "error": "test_unsupported"})
+                    return
+            elif req.get("test"):
+                data = control_call("test_hf_token", {}, timeout=30)
+            else:
+                data = control_call(
+                    "keys_set",
+                    {"id": pid, "value": req.get("value"), "delete": bool(req.get("delete"))},
+                )
+        except Exception as exc:
+            self._json(502, {"ok": False, "error": f"keys failed: {exc.__class__.__name__}"})
+            return
+        if not isinstance(data, dict):
+            data = {"ok": False, "error": "bad_control"}
+        if not (req.get("reveal") and self._can_reveal_keys()):
+            data.pop("value", None)
+        try:
+            status = control_call("keys_status", {})
+            if status.get("ok"):
+                data["providers"] = status.get("providers")
+        except Exception:
+            pass
+        self._json(200 if data.get("ok") else 400, data)
 
     def _https_public_location(self) -> str | None:
         """https://<lan-host><path> when TLS is up; None for loopback / no TLS."""
@@ -6159,6 +8768,50 @@ class Handler(SimpleHTTPRequestHandler):
         if self._agent_embed_requested():
             self._agent_embed_proxy("GET")
             return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("GET")
+            return
+        if path in ("/api/lan-pair/ping", "/api/lan-pair/info"):
+            # Public CORS discovery for StickApp → LAN HTTP (ISS-208).
+            # Exposes device_id + LAN address only — no secrets / tokens.
+            self._lan_pair_enable_cors()
+            info = public_lan_pair_info()
+            if path == "/api/lan-pair/ping":
+                info["message"] = (
+                    "StickApp pairs via StickLink #sl1: or the F9 LAN code (WP1 claim removed)."
+                )
+            self._json(200, info)
+            return
+        if path == "/api/lan-pair/status":
+            # Kiosk / paired UI only — whether an unused offer is live.
+            if not (self._is_loopback() or stickllm_ui_client(self.headers)):
+                self._json(403, {"ok": False, "error": "ui_only"})
+                return
+            doc = load_lan_pair_offer()
+            now = int(time.time())
+            alive = bool(
+                doc
+                and doc.get("code_hash")
+                and not doc.get("used")
+                and int(doc.get("exp") or 0) >= now
+            )
+            did, durable = ensure_lan_device_id()
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "active": alive,
+                    "exp": int(doc.get("exp") or 0) if alive else None,
+                    "host": doc.get("host") if alive else None,
+                    "port": doc.get("port") if alive else None,
+                    "scheme": doc.get("scheme") if alive else None,
+                    "device_id": did,
+                    "device_id_durable": durable,
+                    "version": LAN_PAIR_VERSION,
+                    "ttl_s": LAN_PAIR_TTL_SECS,
+                },
+            )
+            return
         if path in ("/health", "/api/health"):
             auth = load_auth()
             # Pair skip is loopback-only; Chat serves LAN with pair.
@@ -6234,6 +8887,12 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 self._json(503, data)
             return
+        if path == "/api/pair/sticklink-enroll":
+            if not (self._is_loopback() or stickllm_ui_client(self.headers)):
+                self._json(403, {"ok": False, "error": "ui_only"})
+                return
+            self._json(200, {"ok": True, **sticklink_enroll_state()})
+            return
         if path == "/api/pair/sticklink-join":
             # StickLink phone join URL for the kiosk QR (cellular). Not the LAN address.
             # Published by the StickLink lab / Method C session into /run/stickllm.
@@ -6264,6 +8923,48 @@ class Handler(SimpleHTTPRequestHandler):
                                 break
                     except Exception:
                         pass
+            # ISS-200 correction: after free-trial expiry, StickApp can still pair over
+            # Wi‑Fi/LAN (WebRTC direct). Keep serving a minted join URL when present;
+            # do not blank the QR just because trial_expired is set.
+            if (
+                _sticklink_identity_present()
+                and sticklink_trial_info().get("expired")
+                and not ((doc or {}).get("url") or (doc or {}).get("join"))
+            ):
+                self._json(
+                    200,
+                    {
+                        "ok": False,
+                        "trial_expired": True,
+                        "minting": False,
+                        "connected": False,
+                        "url": "",
+                        "via": "sticklink",
+                        "message": STICKLINK_ENROLL_MESSAGES["trial_expired"]
+                        + " Pair phone (Wi‑Fi only) still mints a StickApp QR for same-network use.",
+                        "lan_pair_ok": True,
+                    },
+                )
+                return
+            if not _sticklink_identity_present() and not ((doc or {}).get("url") or (doc or {}).get("join")):
+                _sticklink_kick_identity()
+                nid = _sticklink_no_identity_status()
+                self._json(
+                    200,
+                    {
+                        "ok": False,
+                        "no_identity": True,
+                        "needs_enrollment": bool(nid.get("needs_enrollment")),
+                        "enroll_state": nid.get("enroll_state"),
+                        "minting": False,
+                        "connected": False,
+                        "url": "",
+                        "via": "sticklink",
+                        "message": nid["message"],
+                        "remint": nid,
+                    },
+                )
+                return
             remint = _sticklink_remint_status()
             remint_st = str((remint or {}).get("status") or "")
             req_present = STICKLINK_JOIN_REMINT_REQ.is_file()
@@ -6449,6 +9150,14 @@ class Handler(SimpleHTTPRequestHandler):
             auth = load_auth()
             # Pair skip is loopback-only; Chat serves LAN with pair.
             local_mode = self._is_loopback()
+            caps = {
+                "direct_chat": _direct_chat_supported(),
+                "session_mode": True,
+                "attachments": True,
+                "attachment_ranges": True,
+                "update_status_readonly": True,
+                "update_write": False,
+            }
             if local_mode:
                 self._json(
                     200,
@@ -6458,6 +9167,9 @@ class Handler(SimpleHTTPRequestHandler):
                         "local": True,
                         "hint": "On-stick browser — no pair for this screen. LAN clients still pair.",
                         "session_mode": get_session_mode(),
+                        "stick_version": stickllm_version(),
+                        "api_capabilities": caps,
+                        "sticklink_enroll": _sticklink_enroll_public(),
                     },
                 )
                 return
@@ -6471,20 +9183,27 @@ class Handler(SimpleHTTPRequestHandler):
                     # "this_paired" = this request (Bearer or HttpOnly cookie) is it.
                     "this_paired": bool(this_ok),
                     "session_mode": get_session_mode(),
+                    "stick_version": stickllm_version(),
+                    "api_capabilities": caps,
+                    "sticklink_enroll": _sticklink_enroll_public(),
                 },
             )
             return
+        if path == "/api/keys":
+            self._keys_get()
+            return
         if path == "/api/session-mode":
-            self._json(
-                200,
-                {
-                    "ok": True,
-                    "mode": get_session_mode(),
-                    "modes": sorted(SESSION_MODES),
-                    "default": "ephemeral",
-                    "vault_unlocked": vault_unlocked(),
-                },
-            )
+            self._json(200, session_mode_snapshot())
+            return
+        if path == "/api/update/status":
+            doc, ok = self._auth()
+            if doc.get("require_pair") and not ok and not self._is_loopback():
+                self._json(401, {"ok": False, "error": "pair_required"})
+                return
+            self._json(200, update_status_snapshot())
+            return
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
             return
         if path == "/api/cloud-config":
             doc, ok = self._auth()
@@ -6499,6 +9218,13 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path == "/api/web-mode":
             self._json(200, web_mode_info())
+            return
+        if path == "/api/chat/status":
+            doc, ok = self._auth()
+            if doc.get("require_pair") and not ok:
+                self._json(401, {"error": "pair_required"})
+                return
+            self._json(200, direct_chat_status())
             return
         if path == "/api/chats":
             doc, ok = self._auth()
@@ -6549,8 +9275,16 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(401, {"error": "pair_required"})
                 return
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
-            hits = duckduckgo_search(q or "StickLLM", n=5)
-            self._json(200, {"results": hits, "online": uplink_ok()})
+            found = web_search(q or "StickLLM", n=5)
+            self._json(200, {
+                "ok": found["ok"],
+                "results": found["results"],
+                "backend": found["backend"],
+                "unavailable": not found["ok"],
+                "reason": found["reason"],
+                "message": found["message"],
+                "online": uplink_ok(),
+            })
             return
         if path == "/api/agent/plugins":
             if self._agent_refused():
@@ -6631,6 +9365,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._agent_embed_requested():
             self._agent_embed_proxy("POST")
+            return
+        if self._a0_virtual_desktop_requested():
+            self._a0_virtual_desktop_proxy("POST")
             return
         if path.startswith("/api/files"):
             self._proxy_files("POST")
@@ -7116,6 +9853,20 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(200, {"ok": True, "t": ticket, "ttl": UI_EVENTS_TICKET_TTL})
             return
 
+        if path in ("/api/update/check", "/api/update/install"):
+            if (
+                ab_layout_active()
+                and self._is_loopback()
+                and not self._is_sticklink_proxy()
+                and stickllm_ui_client(self.headers)
+            ):
+                ok = start_updater(path.rsplit("/", 1)[-1])
+                self._json(202 if ok else 500, {"ok": ok, "started": ok})
+                return
+        if path == "/api/update" or path.startswith("/api/update/"):
+            self._reject_update_write()
+            return
+
         if path == "/api/session-mode":
             if not stickllm_ui_client(self.headers):
                 self._json(403, {"error": "ui_only", "message": "Session mode is StickLLM UI only."})
@@ -7124,9 +9875,32 @@ class Handler(SimpleHTTPRequestHandler):
             if doc.get("require_pair") and not ok and not self._is_loopback():
                 self._json(401, {"error": "pair_required"})
                 return
-            result = set_session_mode(str(req.get("mode") or ""))
-            code = 200 if result.get("ok") else (409 if result.get("error") == "vault_locked" else 400)
+            source = self._client_kind()
+            confirm_public = bool(req.get("confirm_public") is True or req.get("confirm") is True)
+            result = set_session_mode(
+                str(req.get("mode") or ""),
+                lock_vault=bool(req.get("lock_vault")) or source != "kiosk",
+                source=source,
+                confirm_public=confirm_public,
+            )
+            if result.get("error") == "vault_locked" and source != "kiosk":
+                # The phone cannot enter the passphrase; ask the kiosk to prompt for it.
+                try:
+                    UI_OPEN.publish_session_mode_request("vault", "unlock", source)
+                    result["kiosk_notified"] = True
+                except Exception:
+                    pass
+            if result.get("ok"):
+                code = 200
+            elif result.get("error") == "confirmation_required":
+                code = 409
+            else:
+                code = 409 if result.get("error") == "vault_locked" else 400
             self._json(code, result)
+            return
+
+        if path == "/api/keys":
+            self._keys_post(req)
             return
 
         if path in ("/api/cloud-config", "/api/cloud-config/validate"):
@@ -7187,7 +9961,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
 
         if path == "/api/chats":
-            if not stickllm_ui_client(self.headers):
+            if not (self._is_loopback() or stickllm_ui_client(self.headers)):
                 self._json(403, {"error": "ui_only"})
                 return
             doc, ok = self._auth()
@@ -7265,16 +10039,61 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(200, body)
             return
 
+        if path == "/api/pair/sticklink-enroll":
+            # Owner enters the one-time enrollment code on the kiosk (or a paired LAN browser).
+            # Never from a StickLink phone session, never logged, never echoed back.
+            if not stickllm_ui_client(self.headers) or self._is_sticklink_proxy():
+                self._json(403, {"ok": False, "error": "ui_only"})
+                return
+            if not self._is_loopback():
+                _d, paired_ok = self._auth()
+                if not paired_ok:
+                    self._json(401, {"ok": False, "error": "pair_required"})
+                    return
+            code_status, code_body = sticklink_submit_enroll_code((req or {}).get("code"))
+            self._json(code_status, code_body)
+            return
+
+        if path.startswith("/api/pair/sticklink-trial/"):
+            if not stickllm_ui_client(self.headers) or self._is_sticklink_proxy():
+                self._json(403, {"ok": False, "error": "ui_only"})
+                return
+            if not self._is_loopback():
+                _d, paired_ok = self._auth()
+                if not paired_ok:
+                    self._json(401, {"ok": False, "error": "pair_required"})
+                    return
+            trial_status, trial_body = sticklink_trial_action(path.rsplit("/", 1)[-1], req or {})
+            self._json(trial_status, trial_body)
+            return
+
         if path == "/api/pair/sticklink-join-refresh":
             # Mint a new StickLink phone-join (new tunnel/session). The lab PC
             # polls sticklink-join-remint.req and republishes /run join JSON.
             if not (self._is_loopback() or stickllm_ui_client(self.headers)):
                 self._json(403, {"ok": False, "error": "ui_only"})
                 return
+            # ISS-200: allow remint after trial expiry so StickApp can pair over Wi‑Fi/LAN.
+            # Cellular/remote relay may still be refused by the server; direct ICE still works.
             try:
                 status = request_sticklink_join_remint()
             except Exception as e:
                 self._json(500, {"ok": False, "error": "remint_request_failed", "message": str(e)})
+                return
+            if bool((status or {}).get("no_identity")):
+                self._json(
+                    503,
+                    {
+                        "ok": False,
+                        "no_identity": True,
+                        "needs_enrollment": bool((status or {}).get("needs_enrollment")),
+                        "enroll_state": (status or {}).get("enroll_state"),
+                        "peer_active": _sticklink_peer_active(),
+                        "remint": status,
+                        "message": str(status.get("message") or STICKLINK_NO_IDENTITY_MSG),
+                        "error": "no_identity",
+                    },
+                )
                 return
             if bool((status or {}).get("peer_dead")):
                 self._json(
@@ -7323,22 +10142,21 @@ class Handler(SimpleHTTPRequestHandler):
             )
             return
 
-        if path == "/api/pair/sticklink-lab":
-            # LAB ONLY: Method C / StickLink enrolment mint — no 6-digit LAN code.
-            # Requires /run/stickllm/sticklink-lab.enabled and a one-shot grant file
-            # written by stickllm-sticklink-lab-grant after StickLink pair-confirm.
-            if not stickllm_ui_client(self.headers):
+        if path == "/api/pair/sticklink-grant":
+            # Stick-local Bearer mint for the Method C peer (root on this stick, loopback only).
+            # Needs the one-shot grant file written by stickllm-sticklink-grant (root, 0600).
+            if not (self._is_loopback() and stickllm_ui_client(self.headers)):
                 self._json(403, {"ok": False, "error": "ui_only"})
                 return
-            enabled = RUN_DIR / "sticklink-lab.enabled"
-            grant_path = RUN_DIR / "sticklink-lab-grant"
+            enabled = RUN_DIR / "sticklink-grant.enabled"
+            grant_path = RUN_DIR / "sticklink-grant"
             if not enabled.is_file():
                 self._json(
                     403,
                     {
                         "ok": False,
-                        "error": "sticklink_lab_disabled",
-                        "message": "StickLink lab enrolment is off on this stick.",
+                        "error": "sticklink_grant_disabled",
+                        "message": "StickLink stick-local grant is off on this stick.",
                     },
                 )
                 return
@@ -7374,7 +10192,7 @@ class Handler(SimpleHTTPRequestHandler):
             auth["token_hash"] = hashlib.sha256(token.encode()).hexdigest()
             auth["paired"] = True
             auth["require_pair"] = True
-            auth["paired_via"] = "sticklink-lab"
+            auth["paired_via"] = "sticklink"
             auth.pop("pending_token", None)
             auth["code_hash"] = hashlib.sha256(secrets.token_bytes(16).hex().encode()).hexdigest()
             auth["paired_at"] = int(time.time())
@@ -7389,10 +10207,41 @@ class Handler(SimpleHTTPRequestHandler):
                 {
                     "ok": True,
                     "token": token,
-                    "via": "sticklink-lab",
-                    "message": "Paired via StickLink lab enrolment (no LAN pair code).",
+                    "via": "sticklink",
+                    "message": "Paired via StickLink (no LAN pair code).",
                 },
                 self._session_cookie_headers(auth, token),
+            )
+            return
+
+        if path == "/api/lan-pair/offer":
+            # WP1 (#wp1:) mint removed from this product line — StickLink #sl1: + F9 LAN code remain.
+            self._json(
+                410,
+                {
+                    "ok": False,
+                    "error": "wp1_removed",
+                    "message": (
+                        "Zero-identity Wi-Fi pair (#wp1:) is not available. "
+                        "Use Internet pair (StickLink #sl1:) or the F9 LAN pair code."
+                    ),
+                },
+            )
+            return
+
+        if path == "/api/lan-pair/claim":
+            # WP1 claim disabled; keep ping/info for device_id discovery only.
+            self._lan_pair_enable_cors()
+            self._json(
+                410,
+                {
+                    "ok": False,
+                    "error": "wp1_removed",
+                    "message": (
+                        "Zero-identity Wi-Fi pair (#wp1:) is not available. "
+                        "Use StickLink (#sl1:) or the F9 LAN pair code."
+                    ),
+                },
             )
             return
 
@@ -7466,6 +10315,9 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             action = str(req.get("action") or "")
             params = req.get("params") if isinstance(req.get("params"), dict) else {}
+            if action in LOCAL_ONLY_CONTROL_ACTIONS and self._is_sticklink_proxy():
+                self._json(403, {"ok": False, "error": "write_only_remote"})
+                return
             if not control_action_allowed(action, self._is_loopback(), stickllm_ui_client(self.headers)):
                 # 0.5.6: browser windows open on the stick's own screen, so
                 # only the stick's own StickLLM UI may ask for one.
@@ -7516,6 +10368,11 @@ class Handler(SimpleHTTPRequestHandler):
                     {"action": action, "params": params},
                     timeout=timeout,
                 )
+                if action == "vault_lock" and isinstance(data, dict) and data.get("ok"):
+                    try:
+                        _on_vault_locked(source=self._client_kind())
+                    except Exception:
+                        pass
                 self._json(200, data)
             except urllib.error.HTTPError as e:
                 # Forward control JSON (vault_mount, etc.) — never label as "Model error".
@@ -7677,6 +10534,16 @@ class Handler(SimpleHTTPRequestHandler):
             )
             return
 
+        denied = _direct_chat_cloud_rejected(req)
+        if denied:
+            self._json(403, denied)
+            return
+
+        unsupported = _direct_chat_unsupported(req)
+        if unsupported:
+            self._json(501, unsupported)
+            return
+
         chat_epoch = LLAMA_CANCEL.enter()
         try:
             self._finish_chat(req, messages_in=req.get("messages") or [], chat_epoch=chat_epoch)
@@ -7684,37 +10551,67 @@ class Handler(SimpleHTTPRequestHandler):
             LLAMA_CANCEL.leave()
         return
 
-    def _relay_chat_stream(self, upstream: dict, hits: list, attach_meta: dict, chat_epoch: int) -> None:
+    def _relay_chat_stream(
+        self,
+        upstream: dict,
+        web: dict,
+        attach_meta: dict,
+        chat_epoch: int,
+        allow_web: bool = True,
+    ) -> None:
         """Stream llama tokens to the browser. Speech is the client's job."""
         opener = urllib.request.build_opener(_TrackHTTPHandler)
-        req = urllib.request.Request(
-            LLAMA + "/v1/chat/completions",
-            data=json.dumps(upstream).encode(),
-            headers={"Content-Type": "application/json", "User-Agent": UA},
-            method="POST",
-        )
+
+        def _open_stream(payload: dict):
+            r = urllib.request.Request(
+                LLAMA + "/v1/chat/completions",
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json", "User-Agent": UA},
+                method="POST",
+            )
+            return opener.open(r, timeout=300)
+
         try:
-            resp = opener.open(req, timeout=300)
+            resp = _open_stream(upstream)
         except urllib.error.HTTPError as e:
             if LLAMA_CANCEL.take_cancelled() or LLAMA_CANCEL.superseded(chat_epoch):
-                self._json(200, {"stopped": True, "choices": []})
+                self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                 return
             body = e.read()[:2000]
             try:
                 err = json.loads(body.decode())
                 if isinstance(err, dict):
-                    err["error"] = friendly_llama_error(Exception(str(err.get("error") or e)))
+                    msg = friendly_llama_error(Exception(str(err.get("error") or e)))
+                    err["error"] = "engine_unavailable" if e.code in (502, 503, 504) else msg
+                    if e.code in (502, 503, 504):
+                        err["code"] = "engine_unavailable"
+                        err["message"] = msg
                     self._json(e.code, err)
                     return
             except Exception:
                 pass
-            self._json(e.code, {"error": friendly_llama_error(e)})
+            msg = friendly_llama_error(e)
+            if e.code in (502, 503, 504):
+                self._json(e.code, {"ok": False, "error": "engine_unavailable", "code": "engine_unavailable", "message": msg})
+            else:
+                self._json(e.code, {"ok": False, "error": msg, "message": msg})
             return
         except Exception as e:
             if LLAMA_CANCEL.take_cancelled() or LLAMA_CANCEL.superseded(chat_epoch):
-                self._json(200, {"stopped": True, "choices": []})
+                self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                 return
-            self._json(502, {"error": friendly_llama_error(e)})
+            msg = friendly_llama_error(e)
+            self._json(
+                503,
+                {
+                    "ok": False,
+                    "error": "engine_unavailable",
+                    "code": "engine_unavailable",
+                    "mode": get_session_mode(),
+                    "local_only": get_session_mode() != "public",
+                    "message": msg,
+                },
+            )
             return
 
         content_parts: list[str] = []
@@ -7745,39 +10642,13 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception:
                 pass
 
-        try:
-            try:
-                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except OSError:
-                pass
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Accel-Buffering", "no")
-            self.send_header("Content-Encoding", "identity")
-            self.send_header("Transfer-Encoding", "chunked")
-            self.end_headers()
-            self.wfile.flush()
-            headers_sent = True
-            meta: dict = {"stickllm_web": {"used": bool(hits), "results": hits or []}}
-            if attach_meta.get("used"):
-                meta["stickllm_attachments"] = {
-                    "truncated": bool(attach_meta.get("truncated")),
-                    "budget_tokens": attach_meta.get("budget_tokens"),
-                    "included_tokens": attach_meta.get("included_tokens"),
-                    "note": attach_meta.get("note") or "",
-                }
-            send_obj(meta)
+        def _drain_stream(stream_resp, out_content: list[str], out_reason: list[str]) -> bool:
+            nonlocal usage
+            tc_filter = _ToolCallStreamFilter()
             while True:
                 if LLAMA_CANCEL.superseded(chat_epoch):
-                    send_obj({
-                        "done": True,
-                        "stopped": True,
-                        "content": "".join(content_parts),
-                        "reasoning": "".join(reason_parts),
-                    })
-                    return
-                line = resp.readline()
+                    return True
+                line = stream_resp.readline()
                 if not line:
                     break
                 text = line.decode("utf-8", "replace").strip()
@@ -7801,17 +10672,110 @@ class Handler(SimpleHTTPRequestHandler):
                 if think is None:
                     think = delta.get("reasoning")
                 if piece:
-                    content_parts.append(str(piece))
-                    send_obj({"content": str(piece)})
+                    s = str(piece)
+                    out_content.append(s)
+                    safe = tc_filter.feed(s)
+                    if safe:
+                        send_obj({"content": safe})
                 if think:
-                    reason_parts.append(str(think))
+                    out_reason.append(str(think))
                     send_obj({"reasoning": str(think)})
+            tail = tc_filter.flush()
+            if tail:
+                send_obj({"content": tail})
+            return False
+
+        try:
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Content-Encoding", "identity")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.flush()
+            headers_sent = True
+            meta: dict = {
+                "stickllm_web": web,
+                "stickllm_session": {**_direct_chat_session_meta(), "model": upstream.get("model") or "stickllm"},
+            }
+            if attach_meta.get("used"):
+                meta["stickllm_attachments"] = {
+                    "truncated": bool(attach_meta.get("truncated")),
+                    "budget_tokens": attach_meta.get("budget_tokens"),
+                    "included_tokens": attach_meta.get("included_tokens"),
+                    "note": attach_meta.get("note") or "",
+                }
+            send_obj(meta)
+            cancelled = _drain_stream(resp, content_parts, reason_parts)
+            if cancelled:
+                send_obj({
+                    "done": True,
+                    "stopped": True,
+                    "reason": LLAMA_CANCEL.cancel_reason(),
+                    "content": _strip_tool_calls("".join(content_parts)),
+                    "reasoning": _strip_tool_calls("".join(reason_parts)),
+                })
+                return
+
+            raw_content = "".join(content_parts)
+            raw_reason = "".join(reason_parts)
+            tc = _should_retry_tool_call(raw_content, raw_reason)
+            if tc and not LLAMA_CANCEL.superseded(chat_epoch):
+                _web_log(
+                    f"intercepted <tool_call> name={tc.get('name')!r} query={tc.get('query')!r}; "
+                    "running one-shot retry"
+                )
+                retry_upstream, retry_web = _build_tool_call_retry(upstream, tc, allow_web=allow_web)
+                if retry_web is not None:
+                    web = retry_web
+                    send_obj({"stickllm_web": retry_web})
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                retry_resp = None
+                try:
+                    retry_resp = _open_stream(retry_upstream)
+                    retry_content: list[str] = []
+                    retry_reason: list[str] = []
+                    if _strip_tool_calls(raw_content):
+                        send_obj({"content": "\n\n"})
+                    cancelled = _drain_stream(retry_resp, retry_content, retry_reason)
+                    if retry_content:
+                        content_parts = retry_content
+                    if retry_reason:
+                        reason_parts = retry_reason
+                    if cancelled:
+                        send_obj({
+                            "done": True,
+                            "stopped": True,
+                            "reason": LLAMA_CANCEL.cancel_reason(),
+                            "content": _strip_tool_calls("".join(content_parts)),
+                            "reasoning": _strip_tool_calls("".join(reason_parts)),
+                        })
+                        return
+                except Exception as e:
+                    _web_log(f"tool_call retry stream failed: {e.__class__.__name__}: {e}")
+                finally:
+                    if retry_resp is not None:
+                        try:
+                            retry_resp.close()
+                        except Exception:
+                            pass
+
             done = {
                 "done": True,
                 "stopped": LLAMA_CANCEL.superseded(chat_epoch),
-                "content": "".join(content_parts),
-                "reasoning": "".join(reason_parts),
+                "content": _strip_tool_calls("".join(content_parts)),
+                "reasoning": _strip_tool_calls("".join(reason_parts)),
             }
+            if done["stopped"]:
+                done["reason"] = LLAMA_CANCEL.cancel_reason()
             if usage:
                 done["usage"] = usage
             send_obj(done)
@@ -7823,8 +10787,9 @@ class Handler(SimpleHTTPRequestHandler):
                     send_obj({
                         "done": True,
                         "error": "The model did not answer.",
-                        "content": "".join(content_parts),
-                        "reasoning": "".join(reason_parts),
+                        "code": "engine_unavailable",
+                        "content": _strip_tool_calls("".join(content_parts)),
+                        "reasoning": _strip_tool_calls("".join(reason_parts)),
                     })
             except Exception:
                 pass
@@ -7876,10 +10841,20 @@ class Handler(SimpleHTTPRequestHandler):
         else:
             force, use = False, True
 
-        hits: list[dict] = []
+        web = web_meta()
         out_messages = messages
         if use:
-            out_messages, hits = augment_with_web(messages, force=force)
+            try:
+                out_messages, web = augment_with_web(messages, force=force)
+            except Exception as e:
+                _web_log(f"augment_with_web crashed: {e.__class__.__name__}: {e}")
+                out_messages = messages
+                web = web_meta(
+                    unavailable=True,
+                    reason="exception",
+                    message="Live web lookup failed right now.",
+                )
+        out_messages = _prepare_chat_messages(out_messages, web)
 
         try:
             max_tokens = int(req.get("max_tokens") or 1024)
@@ -7890,9 +10865,10 @@ class Handler(SimpleHTTPRequestHandler):
             max_tokens = 1
         if max_tokens > 4096:
             max_tokens = 4096
-        want_stream = req.get("stream") is True
+        want_stream = (req.get("stream") is True) or (req.get("stream_events") is True)
+        selected_model = _direct_chat_upstream_model()
         upstream = {
-            "model": req.get("model") or "stickllm",
+            "model": selected_model,
             "messages": out_messages,
             "temperature": _sampling_num(req.get("temperature"), 0.7, 0.0, 2.0),
             "stream": want_stream,
@@ -7912,28 +10888,43 @@ class Handler(SimpleHTTPRequestHandler):
         if isinstance(think, dict) and "enable_thinking" in think:
             upstream["chat_template_kwargs"] = {"enable_thinking": bool(think.get("enable_thinking"))}
         if LLAMA_CANCEL.superseded(chat_epoch):
-            self._json(200, {"stopped": True, "choices": []})
+            self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
             return
         if not _CHAT_GATE.acquire(blocking=False):
-            self._json(409, {"error": "busy", "message": "Still answering. Press Stop first."})
+            self._json(409, {"ok": False, "error": "busy", "code": "busy", "message": "Still answering. Press Stop first."})
             return
         LLAMA_CANCEL.arm(chat_epoch)
         try:
             try:
                 if LLAMA_CANCEL.superseded(chat_epoch):
-                    self._json(200, {"stopped": True, "choices": []})
+                    self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
                 if want_stream:
-                    self._relay_chat_stream(upstream, hits, attach_meta, chat_epoch)
+                    self._relay_chat_stream(upstream, web, attach_meta, chat_epoch, allow_web=use)
                     return
                 data = http_json_llama(LLAMA + "/v1/chat/completions", upstream, timeout=300)
                 if LLAMA_CANCEL.superseded(chat_epoch):
-                    self._json(200, {"stopped": True, "choices": []})
+                    self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
-                if hits:
-                    data["stickllm_web"] = {"used": True, "results": hits}
-                else:
-                    data["stickllm_web"] = {"used": False, "results": []}
+                first_msg = ((data.get("choices") or [{}])[0] or {}).get("message") or {}
+                raw_c = str(first_msg.get("content") or "")
+                raw_r = str(first_msg.get("reasoning_content") or first_msg.get("reasoning") or "")
+                tc = _should_retry_tool_call(raw_c, raw_r)
+                if tc and not LLAMA_CANCEL.superseded(chat_epoch):
+                    _web_log(
+                        f"intercepted <tool_call> name={tc.get('name')!r} query={tc.get('query')!r}; "
+                        "running one-shot retry"
+                    )
+                    retry_upstream, retry_web = _build_tool_call_retry(upstream, tc, allow_web=use)
+                    if retry_web is not None:
+                        web = retry_web
+                    try:
+                        data = http_json_llama(LLAMA + "/v1/chat/completions", retry_upstream, timeout=300)
+                    except Exception as e:
+                        _web_log(f"tool_call retry failed: {e.__class__.__name__}: {e}")
+                _strip_choice_tool_calls(data)
+                data["stickllm_web"] = web
+                data["stickllm_session"] = {**_direct_chat_session_meta(), "model": selected_model}
                 if attach_meta.get("used"):
                     data["stickllm_attachments"] = {
                         "truncated": bool(attach_meta.get("truncated")),
@@ -7944,23 +10935,42 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(200, data)
             except urllib.error.HTTPError as e:
                 if LLAMA_CANCEL.take_cancelled():
-                    self._json(200, {"stopped": True, "choices": []})
+                    self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
                 body = e.read()[:2000]
                 try:
                     err = json.loads(body.decode())
                     if isinstance(err, dict):
-                        err["error"] = friendly_llama_error(Exception(str(err.get("error") or e)))
+                        msg = friendly_llama_error(Exception(str(err.get("error") or e)))
+                        err["error"] = "engine_unavailable" if e.code in (502, 503, 504) else msg
+                        if e.code in (502, 503, 504):
+                            err["code"] = "engine_unavailable"
+                            err["message"] = msg
                         self._json(e.code, err)
                         return
                 except Exception:
                     pass
-                self._json(e.code, {"error": friendly_llama_error(e)})
+                msg = friendly_llama_error(e)
+                if e.code in (502, 503, 504):
+                    self._json(e.code, {"ok": False, "error": "engine_unavailable", "code": "engine_unavailable", "message": msg})
+                else:
+                    self._json(e.code, {"ok": False, "error": msg, "message": msg})
             except Exception as e:
                 if LLAMA_CANCEL.take_cancelled():
-                    self._json(200, {"stopped": True, "choices": []})
+                    self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
                     return
-                self._json(502, {"error": friendly_llama_error(e)})
+                msg = friendly_llama_error(e)
+                self._json(
+                    503,
+                    {
+                        "ok": False,
+                        "error": "engine_unavailable",
+                        "code": "engine_unavailable",
+                        "mode": get_session_mode(),
+                        "local_only": get_session_mode() != "public",
+                        "message": msg,
+                    },
+                )
         finally:
             _CHAT_GATE.release()
 

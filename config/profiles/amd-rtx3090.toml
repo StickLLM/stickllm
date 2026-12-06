@@ -29,19 +29,13 @@ n_gpu_layers = -1  # offload all layers to GPU
 threads = 8
 
 [model]
-# 0.6.7: baked base is Qwen2.5-7B Instruct Q4_K_M (chat and the app agent).
-id = "qwen25-7b-q4km"
-filename = "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
-hf_repo = "Qwen/Qwen2.5-7B-Instruct-GGUF"
-hf_files = [
-  "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf",
-  "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf",
-]
-approx_size_gb = 4.4
-sha256 = [
-  "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db",
-  "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a",
-]
+# 0.8.16: baked base is Spark X2.6 4B Q8_0 (chat and the app agent), verified default.
+id = "spark-x26-4b-q8"
+filename = "Spark-X2.6-4B-Q8_0.gguf"
+hf_repo = "XHToken/Spark-X2.6-4B-GGUF"
+hf_files = ["Spark-X2.6-4B-Q8_0.gguf"]
+approx_size_gb = 4.1
+sha256 = ["145c2aa606820663f26ad530b8fc141ed885e2e9ca29f9be7c3bfe8931d58b81"]
 
 [ui]
 bind = "0.0.0.0"
