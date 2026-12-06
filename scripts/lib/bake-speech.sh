@@ -88,7 +88,7 @@ fi
 install -m 0755 "$WHISPER_BIN" "$BIN_DIR/whisper-cli"
 
 # Voice-on keeps whisper-server resident (stickllm-whisper.service).
-# Bake the host binary from out/whisper-srv when the image build produced it.
+# Prefer a prebuilt host binary from out/whisper-srv; otherwise build server in-tree.
 WHISPER_SRV=""
 for candidate in \
   /stickllm/out/whisper-srv/whisper-server \
@@ -100,7 +100,13 @@ do
   fi
 done
 if [[ -z "$WHISPER_SRV" ]]; then
-  echo "ERROR: whisper-server missing (expected out/whisper-srv/whisper-server)" >&2
+  echo "bake-speech: host whisper-server missing — building server target in chroot"
+  cmake --build /tmp/whisper-build --target server -j"$(nproc)" || \
+    cmake --build /tmp/whisper-build --target whisper-server -j"$(nproc)" || true
+  WHISPER_SRV="$(find /tmp/whisper-build -type f \( -name whisper-server -o -name server \) | head -1 || true)"
+fi
+if [[ -z "$WHISPER_SRV" || ! -f "$WHISPER_SRV" ]]; then
+  echo "ERROR: whisper-server missing (expected out/whisper-srv/whisper-server or cmake server target)" >&2
   exit 1
 fi
 install -m 0755 "$WHISPER_SRV" "$BIN_DIR/whisper-server"
