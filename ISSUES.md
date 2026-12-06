@@ -12,6 +12,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-231 — Update Admin / ship-update should refuse label≠OS-content (unless explicit lab relabel) (VER2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Maintainer Update Admin / ship-update |
+| **Status** | Open — Agreed → implement (next tooling; not required to ship the already-published stable 0.8.17) |
+| **Found by** | Nink: suspected old panel UA3 banner/override mismatch caused lab **0.8.19** to contain **0.8.16** payload. |
+| **Read-only verdict (2026-12-06)** | **UA3 is not the cause.** ISS-228: override path was already used for sign when filled; UA3 only fixed the step-2 **display**. Lab **0.8.17 / 0.8.18 / 0.8.19** all share squash `9c5d38ca…` (0.8.16-era). That is **SM1 `retarget_existing_tar`** rewriting SLOT-MANIFEST only (ISS-221 / ISS-226) — by design for Path L after 0.8.18. R2: lab 0.8.17+0.8.18 identical etag/size; lab 0.8.19 same size, new etag; stable 0.8.17 only other channel object, sha `932f541e…`, squash `06f3d931…` (real bake). |
+| **Fix (tooling)** | Before sign/publish: read `stickllm.json` (or equivalent) from the tar’s squash and **refuse** when it ≠ the version being signed, unless an explicit lab-only `--allow-relabel` / confirm. SLOT-MANIFEST alone is insufficient (SM1 rewrites it). Short id **VER2**. |
+
 ### ISS-227 — Choose published version to install (incl. downgrade); GRUB updates unsafe without extra care (VS1)
 
 | | |

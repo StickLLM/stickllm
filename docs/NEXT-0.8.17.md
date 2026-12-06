@@ -31,6 +31,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | **SU2** | Settings Check vs About Install clarity (ISS-230) | Agreed → implement next | One obvious Install where Check is / clear labels + state. |
 | **SU1** | Settings → System Online check for updates (ISS-224) | In tree + lab stick → bake v0.8.17 | Commit `2e9eb03`; hotfixed on `10.0.0.165` (0.8.16) 2026-12-06. |
 | **VER1** | Ship labels should match real OS content (ISS-226) | In tree → bake v0.8.17 | Updater trusts signed manifest + tar/slot hashes; it does **not** require squash `stickllm.json` == manifest version. Bake real **0.8.17** bits when that is the label. |
+| **VER2** | Update Admin / ship-update refuse label≠squash OS version (ISS-231) | Agreed → implement (tooling) | Read squash `stickllm.json` before sign; refuse mismatch unless explicit lab `--allow-relabel`. UA3 was display-only; lab 0.8.19 content mismatch was SM1 retarget of 0.8.16-era bits. Stable 0.8.17 confirmed real (`932f541e…` / squash `06f3d931…`). |
 | **TRIAL1** | Trial boot model/health so commit is not stuck on llama-down (ISS-226) | In tree → bake v0.8.17 | `os_commit` auto-kicks default Spark load; wait 480s. |
 | **CRED1** | Release gate: no hardcoded/default passwords in ISO/tar/squashfs (ISS-225) | In tree → bake v0.8.17 | `scripts/check-release-creds.py` in build.sh pre+post. |
 
