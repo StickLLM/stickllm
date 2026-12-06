@@ -2359,7 +2359,7 @@ def write_offload_plan(plan: dict) -> dict:
         f"STICKLLM_PLAN_TOK_S={int(plan.get('tok_s') or 0)}",
         f"STICKLLM_PLAN_EXPECTED_GPU_MIB={int(plan.get('expected_gpu_mib') or 0)}",
         f"STICKLLM_PLAN_CTX_MAX={int(plan.get('ctx_max') or 0)}",
-        f"STICKLLM_PLAN_MODE={mode}",
+        "STICKLLM_PLAN_MODE=" + _shell_quote(str(mode or "")),
     ]
     text = "\n".join(lines) + "\n"
     for dest in (RUN / "llama-plan.env",):
