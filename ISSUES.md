@@ -12,6 +12,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-227 — Choose published version to install (incl. downgrade); GRUB updates unsafe without extra care (VS1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-05 |
+| **Mode** | Updates / A/B / roadmap |
+| **Status** | Open — **Agreed → design only** (future; not v0.8.17 bake) |
+| **Found by** | Nink: releases can break; users should pick which published version to install, including downgrade. |
+| **Design** | Channel exposes a **versions list** (not only one latest manifest). Install still writes **one** chosen OS into the inactive A/B slot; the other slot remains fallback. Per-version **signed** manifests; keep **min-from** gates. |
+| **GRUB / bootloader** | Lives on **STICKLLM-BT** (ESP), runs **before** A/B slot selection — **outside** A/B fallback. A bad GRUB update can brick. If ever updated: fallback copy, write new beside old, verify, flip only after verify; ideally one-time gated script. Normal OS updates today only rewrite OSA/OSB `live/*` + `grubenv` trial bits, not GRUB binaries. |
+| **Short id** | **VS1** |
+
 ### ISS-225 — No hardcoded/default passwords in any shipped artefact (CRED1)
 
 | | |
