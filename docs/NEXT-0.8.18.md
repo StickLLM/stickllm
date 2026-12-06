@@ -24,6 +24,7 @@ Follows published stable **0.8.17** (sha `932f541e…`). Stock 0.8.17 cannot sel
 | **SU2** | Settings Check vs About Install clarity (ISS-230) | Agreed → implement | One obvious Install where Check is / clear labels so Settings and About do not diverge. |
 | **VS3** | Vault recommend wording + **capacity-aware default** (ISS-233) | Wording **in tree**; default size **Agreed → implement** | Copy: “Recommended Vault size to leave space for Models and Data” (PDF v3 + wizard). **Nink 2026-12-06:** default must **scale with USB capacity** (not fixed `VAULT_STICK_DEFAULT_GIB=8`). Source change **deferred** (picker is only 8/16/32 today; larger sticks need a defined scale + tests — not a one-line flip). |
 | **DL1r** | 0.8.16 ISO / large `.img` upload resume on R2 downloads | Partial in tree → finish | `r2_s3.py` has per-part retries (ConnectionReset/timeouts). Failed ~35 GiB `publish-downloads` upload left `downloads/` empty. Need reliable **resume** (or smaller SLOT1 img + finish publish) for large artefacts; do not publish until Nink OK. |
+| **DP1** | Devices & Pairing cleanup (ISS-234) | In tree → bake; lab-hotfixed | StickLink QR card first; LAN/Wi‑Fi pair card last. SSH password hidden until **View** (toggle Hide); Settings font back to normal **13px** (undo PW1 22px enlarge). Kiosk UI only. |
 
 ## Rules
 

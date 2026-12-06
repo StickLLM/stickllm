@@ -12,6 +12,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-234 — Devices & Pairing: QR first, Wi‑Fi last; SSH password behind View (DP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-06 |
+| **Mode** | Local (kiosk Settings → Devices & Pairing) |
+| **Status** | Open — in tree → bake v0.8.18; lab-hotfixed on `10.0.0.165` |
+| **Found by** | Nink: page order put Wi‑Fi/LAN pair above StickLink QR; SSH password always visible at oversized font. |
+| **Fix (in tree)** | Reorder: StickLink `#sl1:` QR card at top; LAN/Wi‑Fi pair card at bottom. SSH password masked until **View** (toggle **Hide**); F10 / Show SSH still reveals. Restore Settings password font to **13px** mono (pre-PW1; keep exact hyphenated BIP39 form). Files: `ui/{index.html,app.js,style.css}` = `overlay/opt/stickllm/ui/*`. Units: `tests/test_devices_pairing_layout.py`, `tests/test_ssh_bootstrap_testmode.py`. Short id **DP1**. |
+| **Notes** | Do not touch llama-server launch or model status UI. No ISO/bake/version bump for this hotfix alone. |
+
 ### ISS-233 — Vault recommend wording + capacity-aware default on stick DATA (VS3)
 
 | | |
@@ -262,7 +273,7 @@ ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Close
 | **Mode** | Terminal / Test boot (console + F10 + kiosk SSH row) |
 | **Status** | Open — In tree → bake v0.8.17 |
 | **Found by** | Nink: boot-screen password mixed-case / look-alikes hard to read from a phone photo. Agents later struggled with spaced dashes in photos; Nink reads fine — keep format, fix display only. |
-| **Fix (in tree)** | Primary: PH1 **10 lowercase BIP39 words** hyphen-joined (`word1-…-word10`, ≈110 bits). Display = **exact stored form** (dashes, **no spaces** around them) + **large** kiosk font (~22px). Fallback OCR alphabet `acdefhkmnpqrtxy3479` as `aaaa-bbbb-cccc-dddd` (no `0/O 1/l/I 5/S 8/B…`). Per-boot, `stickllm.ssh` only. Unit: `tests/test_ssh_bootstrap_testmode.py`. Short id **PW1**. |
+| **Fix (in tree)** | Primary: PH1 **10 lowercase BIP39 words** hyphen-joined (`word1-…-word10`, ≈110 bits). Display = **exact stored form** (dashes, **no spaces** around them). Settings font later restored to **13px** + View/Hide (ISS-234 / DP1); READY/F10 console still show the hyphenated phrase. Fallback OCR alphabet `acdefhkmnpqrtxy3479` as `aaaa-bbbb-cccc-dddd` (no `0/O 1/l/I 5/S 8/B…`). Per-boot, `stickllm.ssh` only. Unit: `tests/test_ssh_bootstrap_testmode.py`. Short id **PW1**. |
 
 ### ISS-212 — Settings control to set default model; persist across update (DM3)
 
