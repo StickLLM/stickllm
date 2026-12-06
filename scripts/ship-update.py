@@ -75,7 +75,14 @@ def cmd_create(a: argparse.Namespace) -> int:
         if not existing.is_file():
             _die(f"existing tar not found: {existing}")
         doc = bundle_mod.build_from_existing_tar(
-            existing, a.version, url, seed, out, a.min_from, a.notes or ""
+            existing,
+            a.version,
+            url,
+            seed,
+            out,
+            a.min_from,
+            a.notes or "",
+            allow_relabel=bool(getattr(a, "allow_relabel", False)),
         )
     else:
         slot = Path(a.slot_dir)
@@ -84,7 +91,16 @@ def cmd_create(a: argparse.Namespace) -> int:
         for rel in updater.SLOT_FILES:
             if not (slot / rel).is_file():
                 _die(f"missing {slot / rel}")
-        doc = bundle_mod.build(slot, a.version, url, seed, out, a.min_from, a.notes or "")
+        doc = bundle_mod.build(
+            slot,
+            a.version,
+            url,
+            seed,
+            out,
+            a.min_from,
+            a.notes or "",
+            allow_relabel=bool(getattr(a, "allow_relabel", False)),
+        )
     if a.pubkey_file:
         pub_src = Path(a.pubkey_file)
         if not pub_src.is_file():
@@ -180,6 +196,11 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--url", default="", help="override os_image_url (default matches channel)")
     c.add_argument("--min-from", default="0.8.16")
     c.add_argument("--notes", default="")
+    c.add_argument(
+        "--allow-relabel",
+        action="store_true",
+        help="lab only: allow signing when version ≠ squash stickllm.json (VER2)",
+    )
     c.add_argument("--pubkey-file", default="", help="optional: verify signature after signing")
 
     p = sub.add_parser("publish", help="upload tar then manifest to R2")

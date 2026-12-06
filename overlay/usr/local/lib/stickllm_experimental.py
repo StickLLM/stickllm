@@ -2645,8 +2645,8 @@ def find_gguf_for_strata(models_dirs: list[str | Path] | None = None) -> str:
 # baked build is never modified, so removing the env file is a full rollback.
 LLAMA_CPP_REPO = "ggml-org/llama.cpp"
 LLAMA_CPP_API = f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases/latest"
-LLAMA_CPP_BAKED_TAG = "b12617"
-LLAMA_CPP_BAKED_COMMIT = "44c20b1c0"
+LLAMA_CPP_BAKED_TAG = "b13026"
+LLAMA_CPP_BAKED_COMMIT = "4f96610ea"
 LLAMA_CPP_BAKED_DATE = "2026-11-21"
 LLAMA_CPP_BACKENDS = ("cuda", "vulkan", "cpu")
 LLAMA_ENGINE_ENV_PATH = Path(

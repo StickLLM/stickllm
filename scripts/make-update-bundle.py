@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -26,6 +27,12 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import stickllm_updater as updater  # noqa: E402
 from ab_image_tool import write_slot_manifest  # noqa: E402
 
+SQUASH_VERSION_REL = "opt/stickllm/ui/stickllm.json"
+
+
+class VersionMismatch(ValueError):
+    """ISS-231 / VER2: signed label does not match squash stickllm.json version."""
+
 
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -33,6 +40,85 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _seven_zip() -> str | None:
+    cand = Path(r"C:\Program Files\7-Zip\7z.exe")
+    if cand.is_file():
+        return str(cand)
+    return shutil.which("7z")
+
+
+def read_squash_os_version(squash: Path) -> str:
+    """Return stickllm.json ``version`` from a filesystem.squashfs (7z or unsquashfs)."""
+    squash = Path(squash)
+    if not squash.is_file():
+        raise FileNotFoundError(f"squashfs not found: {squash}")
+    with tempfile.TemporaryDirectory(prefix="stickllm-ver2-") as tmp:
+        dest = Path(tmp)
+        seven = _seven_zip()
+        unsquash = shutil.which("unsquashfs")
+        if seven:
+            subprocess.run(
+                [seven, "e", "-y", f"-o{dest}", str(squash), SQUASH_VERSION_REL],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            hits = list(dest.rglob("stickllm.json"))
+            if not hits:
+                raise FileNotFoundError(f"{squash}: no {SQUASH_VERSION_REL} inside squashfs")
+            doc = json.loads(hits[0].read_text(encoding="utf-8"))
+        elif unsquash:
+            root = dest / "root"
+            subprocess.run(
+                [unsquash, "-d", str(root), "-e", "-f", str(squash), SQUASH_VERSION_REL],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            path = root / SQUASH_VERSION_REL
+            if not path.is_file():
+                raise FileNotFoundError(f"{squash}: unsquashfs missed {SQUASH_VERSION_REL}")
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            raise RuntimeError("need 7z or unsquashfs to read squash stickllm.json (VER2)")
+    return str(doc.get("version") or "").strip()
+
+
+def read_os_version_from_tar(src_tar: Path) -> str:
+    """Extract live/filesystem.squashfs from an OS update tar and read stickllm.json version."""
+    with tempfile.TemporaryDirectory(prefix="stickllm-ver2-tar-") as tmp:
+        slot = Path(tmp) / "slot"
+        extract_slot_tar(Path(src_tar), slot)
+        return read_squash_os_version(slot / "live" / "filesystem.squashfs")
+
+
+def require_version_matches_os(
+    *,
+    version: str,
+    existing_tar: Path | None = None,
+    slot_dir: Path | None = None,
+    allow_relabel: bool = False,
+) -> str:
+    """ISS-231 / VER2: refuse signing when label ≠ squash OS version unless allow_relabel."""
+    updater.version_tuple(version)
+    if allow_relabel:
+        return ""  # lab opt-in: skip squash compare (SM1-style retarget)
+    if existing_tar is not None:
+        os_ver = read_os_version_from_tar(existing_tar)
+    elif slot_dir is not None:
+        os_ver = read_squash_os_version(Path(slot_dir) / "live" / "filesystem.squashfs")
+    else:
+        raise ValueError("need existing_tar or slot_dir for VER2 check")
+    if not os_ver:
+        raise VersionMismatch("squash stickllm.json has no version field")
+    if os_ver != version:
+        raise VersionMismatch(
+            f"label {version} does not match OS content version {os_ver} "
+            f"(refuse unless --allow-relabel / allow_relabel for lab only)"
+        )
+    return os_ver
 
 
 def write_slot_tar(slot_dir: Path, version: str, tar_path: Path) -> None:
@@ -84,7 +170,18 @@ def retarget_existing_tar(src_tar: Path, version: str, out_dir: Path) -> Path:
     return tar_path
 
 
-def build(slot_dir: Path, version: str, url: str, seed: bytes, out_dir: Path, min_from: str, notes: str = "") -> dict:
+def build(
+    slot_dir: Path,
+    version: str,
+    url: str,
+    seed: bytes,
+    out_dir: Path,
+    min_from: str,
+    notes: str = "",
+    *,
+    allow_relabel: bool = False,
+) -> dict:
+    require_version_matches_os(version=version, slot_dir=Path(slot_dir), allow_relabel=allow_relabel)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     tar_path = out_dir / f"StickLLM-os-{version}.tar"
@@ -100,8 +197,11 @@ def build_from_existing_tar(
     out_dir: Path,
     min_from: str,
     notes: str = "",
+    *,
+    allow_relabel: bool = False,
 ) -> dict:
     """Resign/retarget an existing OS update tar so SLOT-MANIFEST matches ``version``."""
+    require_version_matches_os(version=version, existing_tar=Path(src_tar), allow_relabel=allow_relabel)
     out_dir = Path(out_dir)
     tar_path = retarget_existing_tar(src_tar, version, out_dir)
     return _sign_tar(tar_path, version, url, seed, out_dir, min_from, notes)
@@ -147,17 +247,42 @@ def main() -> int:
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--min-from", default="0.8.16")
     ap.add_argument("--notes", default="")
+    ap.add_argument(
+        "--allow-relabel",
+        action="store_true",
+        help="lab only: allow signing a version that differs from squash stickllm.json (VER2)",
+    )
     a = ap.parse_args()
     seed = Path(a.seed_file).read_bytes()
     if len(seed) != 32:
         print("seed file must hold exactly 32 bytes", file=sys.stderr)
         return 2
-    if a.existing_tar:
-        doc = build_from_existing_tar(
-            Path(a.existing_tar), a.version, a.url, seed, Path(a.out_dir), a.min_from, a.notes
-        )
-    else:
-        doc = build(Path(a.slot_dir), a.version, a.url, seed, Path(a.out_dir), a.min_from, a.notes)
+    try:
+        if a.existing_tar:
+            doc = build_from_existing_tar(
+                Path(a.existing_tar),
+                a.version,
+                a.url,
+                seed,
+                Path(a.out_dir),
+                a.min_from,
+                a.notes,
+                allow_relabel=a.allow_relabel,
+            )
+        else:
+            doc = build(
+                Path(a.slot_dir),
+                a.version,
+                a.url,
+                seed,
+                Path(a.out_dir),
+                a.min_from,
+                a.notes,
+                allow_relabel=a.allow_relabel,
+            )
+    except VersionMismatch as exc:
+        print(f"VER2 refuse: {exc}", file=sys.stderr)
+        return 3
     print(json.dumps(doc["payload"], indent=2))
     return 0
 

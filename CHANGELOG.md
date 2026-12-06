@@ -1,5 +1,9 @@
 ## Unreleased (→ v0.8.18)
 
+- **v0.8.18 bake line.** Consolidation branch `cursor/v0.8.18-release-310e`; Nink approved build+flash 2026-12-06. No R2 publish/tag until further OK.
+- **STG1 staging cleanup after Install (ISS-238).** `cleanup_staging()` removes `updates/staging/*.tar` after successful slot write.
+- **SU2 Settings Install beside Check (ISS-230).** Settings → System shows **Download and install** when available/staged (same path as About).
+- **VER2 refuse label≠squash at sign (ISS-231).** `make-update-bundle` / Update Admin / ship-update compare squash `stickllm.json` to signed version; lab `--allow-relabel` only.
 - **Partial GPU offload + PLE/ngram + retry ladder (ISS-236 / PO1).** Probe ``-h`` for ``--fit`` → ``--fit on`` else planner ``-ngl``. Auto ``--ple`` + draft-MTP when ``ngram/*.gguf`` sits beside the model (Spark unchanged). Load-failure ladder + **full GPU** / **partial GPU** / **CPU** status.
 - **Bake llama.cpp b13026+ (ISS-237 / LLAMA1).** Vulkan + CPU (+ CUDA if present) so ``--fit on`` / ``--ple`` work without Experimental hotfix.
 - **Experimental llama.cpp Update did nothing (ISS-235 / LC2).** Lab: manual b13026 install path works; Update check/toast no-op still open (not blocking bake of LLAMA1).

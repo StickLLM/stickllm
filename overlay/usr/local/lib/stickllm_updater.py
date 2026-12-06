@@ -320,6 +320,20 @@ def sha256_file(path: Path, limit: int | None = None) -> str:
     return h.hexdigest()
 
 
+def cleanup_staging(payload: dict | None = None, base: Path | None = None) -> None:
+    """ISS-238 / STG1: remove staged OS tars after a successful install (free DATA)."""
+    root = Path(base or UPDATES_DIR) / "staging"
+    if not root.is_dir():
+        return
+    for pat in ("StickLLM-os-*.tar", "os-*.tar", "*.tar", "*.tar.part"):
+        for junk in root.glob(pat):
+            try:
+                if junk.is_file():
+                    junk.unlink()
+            except OSError:
+                pass
+
+
 def staging_paths(payload: dict, base: Path | None = None) -> tuple[Path, Path, Path]:
     d = Path(base or UPDATES_DIR) / "staging"
     stem = f"os-{payload['version']}"
@@ -525,6 +539,7 @@ def install(
         raise
     finally:
         run(["umount", str(esp)])
+    cleanup_staging(payload)  # ISS-238 / STG1
     return write_status({"state": "trial", "version": payload["version"], "reboot_required": True,
                          "slot": target,
                          "message": f"Update {payload['version']} is installed. Restart to finish; "

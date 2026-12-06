@@ -715,7 +715,12 @@
   </div>
   <h3>Updates</h3>
   <div class="group">
-    <div class="row"><div><b>Online check for updates</b><small id="sysUpdMsg">Checks the update server for a newer StickLLM OS.</small></div><button class="btn sm" id="checkUpd" type="button">Check for updates</button></div>
+    <div class="row"><div><b>Online updates</b><small id="sysUpdMsg">Checks the update server for a newer StickLLM OS. When one is ready, Install appears here too.</small></div>
+      <div class="actions" style="gap:8px;flex-wrap:wrap">
+        <button class="btn sm" id="checkUpd" type="button">Check for updates</button>
+        <button class="btn sm primary" id="sysUpdInstall" type="button" hidden>Download and install</button>
+      </div>
+    </div>
   </div>
   <h3>Help</h3>
   <div class="group">

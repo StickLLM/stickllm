@@ -585,8 +585,16 @@ class Handler(BaseHTTPRequestHandler):
                 assert spec.loader
                 spec.loader.exec_module(mod)
                 out_dir.mkdir(parents=True, exist_ok=True)
+                allow_relabel = channel == "lab" and bool(body.get("allow_relabel"))
                 doc = mod.build_from_existing_tar(
-                    existing_tar, version, url, seed, out_dir, min_from, notes
+                    existing_tar,
+                    version,
+                    url,
+                    seed,
+                    out_dir,
+                    min_from,
+                    notes,
+                    allow_relabel=allow_relabel,
                 )
             elif slot_dir.is_dir():
                 import importlib.util
@@ -597,7 +605,17 @@ class Handler(BaseHTTPRequestHandler):
                 mod = importlib.util.module_from_spec(spec)
                 assert spec.loader
                 spec.loader.exec_module(mod)
-                doc = mod.build(slot_dir, version, url, seed, out_dir, min_from, notes)
+                allow_relabel = channel == "lab" and bool(body.get("allow_relabel"))
+                doc = mod.build(
+                    slot_dir,
+                    version,
+                    url,
+                    seed,
+                    out_dir,
+                    min_from,
+                    notes,
+                    allow_relabel=allow_relabel,
+                )
             else:
                 json_response(
                     self,
@@ -848,7 +866,18 @@ class Handler(BaseHTTPRequestHandler):
             spec.loader.exec_module(mod)
             out_dir.mkdir(parents=True, exist_ok=True)
             source_info = inspect_os_tar(existing)
-            doc = mod.build_from_existing_tar(existing, version, url, seed, out_dir, min_from, notes)
+            # ISS-231 / VER2: refuse label≠squash unless lab channel + allow_relabel.
+            allow_relabel = channel == "lab" and bool(body.get("allow_relabel"))
+            doc = mod.build_from_existing_tar(
+                existing,
+                version,
+                url,
+                seed,
+                out_dir,
+                min_from,
+                notes,
+                allow_relabel=allow_relabel,
+            )
             got = updater.verify_manifest(doc, pub)
             pub_doc = {
                 "alg": "ed25519",

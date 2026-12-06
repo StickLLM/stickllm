@@ -84,7 +84,9 @@ def test_build_from_existing_tar_signs_matching_payload(tmp_path):
     seed = bytes(range(32))
     out = tmp_path / "bundle-018"
     url = "https://updates.stickllm.com/v1/lab/StickLLM-os-0.8.18.tar"
-    doc = B.build_from_existing_tar(src, "0.8.18", url, seed, out, "0.8.16", "retarget test")
+    doc = B.build_from_existing_tar(
+        src, "0.8.18", url, seed, out, "0.8.16", "retarget test", allow_relabel=True
+    )
     assert doc["payload"]["version"] == "0.8.18"
     assert doc["payload"]["os_image_url"] == url
     tar = out / "StickLLM-os-0.8.18.tar"

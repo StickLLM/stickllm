@@ -3937,12 +3937,18 @@ function updPaint(st) {
   const sysBtn = $("#checkUpd");
   const sysMsg = $("#sysUpdMsg");
   if (sysBtn) sysBtn.disabled = busy || !st.updater_implemented;
+  // ISS-230 / SU2: same Install control next to Settings Check.
+  const sysInst = $("#sysUpdInstall");
+  if (sysInst) {
+    sysInst.hidden = !["available", "staged"].includes(state);
+    sysInst.disabled = busy || !st.updater_implemented;
+  }
   if (sysMsg) {
     if (!st.updater_implemented) sysMsg.textContent = "Online updates are not available on this image.";
     else if (busy) sysMsg.textContent = msg || "Update in progress…";
-    else if (state === "available") sysMsg.textContent = msg;
+    else if (state === "available" || state === "staged") sysMsg.textContent = msg || "Update ready — tap Download and install.";
     else if (state === "idle" && msg === "Current Version") sysMsg.textContent = "Current Version";
-    else sysMsg.textContent = "Checks the update server for a newer StickLLM OS.";
+    else sysMsg.textContent = "Checks the update server for a newer StickLLM OS. When one is ready, Install appears here too.";
   }
   const ss = st.storage_setup;
   const bad = ss && ["failed", "space_low"].includes(String(ss.state));
@@ -3968,7 +3974,7 @@ document.addEventListener("click", (ev) => {
   const t = ev.target;
   if (!t || !t.id) return;
   if (t.id === "updCheck" || t.id === "checkUpd") updStart("check");
-  else if (t.id === "updInstall") updStart("install");
+  else if (t.id === "updInstall" || t.id === "sysUpdInstall") updStart("install");
 });
 
 /** Settings and About: the default model with its Verified label from the manifest. */
