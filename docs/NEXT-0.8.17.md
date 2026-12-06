@@ -8,7 +8,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 |-------|-------|
 | **v0.8.16 lab bake 6** | Flashed Disk 3 …6940; Nink boot-tested 2026-12-05. Lab-key only. |
 | **Branch `cursor/r2-multipart-retry-310e`** | Bake branch for v0.8.17 (includes followups + UPK1/VER1/TRIAL1/CRED1/PW1). |
-| **Lab stick `10.0.0.165`** | Path L **PASS**: flash **v0.8.17** on A → rollback to A → install **prod-signed 0.8.19** from **lab** channel → trial B → health (Spark load) → **commit slot b**. UI stamp still **0.8.16** (ISS-226). Trust **prod-2026-12** (hotfixed after OS re-baked lab key). `update-url` → lab. Stable empty / untouched. |
+| **Lab stick `10.0.0.165`** | Path L **PASS (mechanics only)**: flash **v0.8.17** on A → rollback to A → install prod-signed labelled **0.8.19** from **lab** → trial B → health → **commit b**. That “0.8.19” tar is a **re-labelled 0.8.16-era OS** (SLOT-MANIFEST only; four-group SSH) — **not** an upgrade to new bits (ISS-226). Trust **prod-2026-12**. `update-url` → lab. Stable empty / untouched. |
 
 ## Must bake
 
@@ -27,7 +27,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | **UA1** | Update Admin one-page Sign and publish (ISS-222) | In tree → bake v0.8.17 | Stable default; lab under Advanced; R2 part retries included. |
 | **UA2** | Update Admin kill stale :8765 before start (ISS-223) | In tree → bake v0.8.17 | Stale in-memory server + new static → plain 404; bat + no SO_REUSEADDR. |
 | **SU1** | Settings → System Online check for updates (ISS-224) | In tree → bake v0.8.17 | Commit `2e9eb03`; lab hotfix still pending. |
-| **VER1** | `stickllm.json` inside squashfs must match ship version (ISS-226) | In tree → bake v0.8.17 | Bumped to 0.8.17 for this bake. |
+| **VER1** | Real update/bake content must match the labelled version (ISS-226) | In tree → bake v0.8.17 | Do not ship `--existing-tar` re-labels of old OS as a “new” version; bake stamps `stickllm.json` **0.8.17**. |
 | **TRIAL1** | Trial boot model/health so commit is not stuck on llama-down (ISS-226) | In tree → bake v0.8.17 | `os_commit` auto-kicks default Spark load; wait 480s. |
 | **CRED1** | Release gate: no hardcoded/default passwords in ISO/tar/squashfs (ISS-225) | In tree → bake v0.8.17 | `scripts/check-release-creds.py` in build.sh pre+post. |
 

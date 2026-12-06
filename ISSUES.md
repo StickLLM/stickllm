@@ -36,16 +36,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Scan (read-only 2026-12-05)** | `StickLLM-os-0.8.19.tar` + latest ISO `StickLLM-v0.8.15.iso`: `/etc/shadow` **root** and **stickllm** locked (`*`/`!`); bootstrap uses `$PASS` (no literal chpasswd); `stickllm-ssh.service` has `ConditionKernelCommandLine=stickllm.ssh`; GRUB menu 1 is `stickllm.chat` only (no SSH). 0.8.19 tar bakes **lab-2026-12** pubkey (not a password; still violates UPK1 for customer ship). |
 | **Proposed gate** | Extend release checklist / `scripts/check-release-creds.py` (name TBD): unpack squashfs; refuse non-locked shadow for interactive users; refuse `PermitEmptyPasswords yes`; refuse hardcoded `chpasswd` literals; require SSH unit condition; require GRUB menu 1 without `stickllm.ssh`; keep existing `check-release-key.py` for prod pubkey. Short id **CRED1**. |
 
-### ISS-226 — Update image must stamp real UI version + trial health/model (VER1 / TRIAL1)
+### ISS-226 — Real update images must carry matching OS content + trial health/model (VER1 / TRIAL1)
 
 | | |
 |---|---|
 | **Date** | 2026-12-05 |
 | **Mode** | Updates / A/B trial |
 | **Status** | Open — In tree → bake v0.8.17 |
-| **Found by** | Path L 0.8.19: `SLOT-MANIFEST` 0.8.19 but `/api/health` + `stickllm.json` still **0.8.16**; trial boot had llama down → `/health` 503 until manual model load blocked auto-commit. |
-| **Fix (in tree)** | (VER1) `stickllm.json` + About default bumped to **0.8.17** for this bake. (TRIAL1) `os_commit` kicks `model_activate` for baked Spark default and waits up to 480s for `/health` 200. Short ids **VER1**, **TRIAL1**. |
-| **Confirm (2026-12-05 ~23:15 America/Toronto, stick `10.0.0.165`)** | After v0.8.17 Lexar flash + lab-signed **0.8.19** Path L install: **not a fallback**, not a different stick. Running **slot b** (`stickllm.slot=b`, label OSB). grubenv `slot=a` `trial_slot=b` `tries_left=2` `failed_slot=` (trial active). **OSA** `SLOT-MANIFEST` **0.8.17** (fresh bake squash). **OSB** `SLOT-MANIFEST` **0.8.19** but live `/opt/stickllm/ui/stickllm.json` = **0.8.16** commit `8cb9c69` (lab bake 6 bits); SSH password format still **four_group** (pre-PH1). Boot screen “v0.8.16” is the retargeted lab update tar UI stamp, not rollback. |
+| **Found by** | Path L “0.8.19”: `SLOT-MANIFEST` labelled **0.8.19**, but the payload is a **re-labelled 0.8.16-era OS image** (not a new bake with a wrong version string). Live `stickllm.json` **0.8.16** commit `8cb9c69`, four-group SSH passwords (pre-PH1). SM1/`--existing-tar` only rewrites SLOT-MANIFEST. Trial boot also had llama down → `/health` 503 until manual model load. |
+| **Clarification (Nink)** | Do **not** call this a “stamp bug.” The published 0.8.19 tar is **older 0.8.16-based content** re-labelled in SLOT-MANIFEST only. Path L proved install/trial/commit **mechanics**, **not** an upgrade to new OS bits. |
+| **Fix (in tree)** | (VER1) Bake real next content with `stickllm.json` + About matching the ship version (**0.8.17** this bake). (TRIAL1) `os_commit` kicks `model_activate` for baked Spark default and waits up to 480s for `/health` 200. Short ids **VER1**, **TRIAL1**. |
+| **Confirm (2026-12-05, stick `10.0.0.165`)** | After v0.8.17 flash + Path L to labelled 0.8.19: **not** rollback. Running slot **b**; OSB SLOT-MANIFEST **0.8.19**; OS is still **0.8.16-era** (four_group SSH, commit `8cb9c69`). OSA kept real **0.8.17**. |
 
 ### ISS-224 — Settings → System “Online check for updates” permanently disabled (SU1)
 
@@ -100,8 +101,8 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Status** | Open — In tree + lab stick → bake v0.8.17 (lab channel live; stable still empty) |
 | **Found by** | Nink: Check for Updates unavailable; approved Path L to make shipping an update work. |
 | **Fix (in tree)** | Lab-signed `0.8.17` published to `v1/lab/` only; `scripts/ship-update.py` + `docs/UPDATE-SHIP.md`; `publish-update.py --pubkey-file`. Stick `10.0.0.165`: restored `lab-2026-12` pubkey (prod kept at `update-pubkey.prod-2026-12.keep.json` + Data copy), `update-url` → lab manifest; Check → Install → trial reboot slot B → commit after model load. Short id **UPH1L**. |
-| **Lab stick** | Hotfixed 2026-12-05 (America/Toronto): lab pubkey restored; update-url set; committed on slot `b`. UI `stickllm.json` still 0.8.16 inside squashfs (test bundle reused live bits; SLOT-MANIFEST `0.8.17`). |
-| **Lab stick (later same day)** | After v0.8.17 flash: restored Nink’s **prod-signed** `out/update-0.8.19-lab` on lab channel (replaced mistaken lab-resign). Stick: prod key + lab `update-url`; grubenv abort trial→boot A; check/install/trial B/Spark health/**commit b**. OS re-baked lab key → hotfix prod again. Stable untouched. UI stamp 0.8.16 (ISS-226). |
+| **Lab stick** | Hotfixed 2026-12-05 (America/Toronto): lab pubkey restored; update-url set; committed on slot `b`. Test bundle reused **0.8.16-era** live bits under a newer SLOT-MANIFEST label (not a stamp-only mismatch). |
+| **Lab stick (later same day)** | After v0.8.17 flash: restored Nink’s **prod-signed** `out/update-0.8.19-lab` on lab channel (replaced mistaken lab-resign). Stick: prod key + lab `update-url`; grubenv abort trial→boot A; check/install/trial B/Spark health/**commit b**. OS re-baked lab key → hotfix prod again. Stable untouched. **PASS on mechanics only** — “0.8.19” tar is re-labelled **0.8.16-era** OS (ISS-226), not new content. |
 | **Needs Nink for stable** | Prod seed offline sign + `--confirm-stable PUBLISH-STABLE`; no agent holds prod seed. |
 
 **Source of truth for next bake:** [docs/NEXT-0.8.17.md](docs/NEXT-0.8.17.md) (v0.8.17). Lab v0.8.16 bake 6 inventory remains in [docs/NEXT-0.8.16.md](docs/NEXT-0.8.16.md).  
