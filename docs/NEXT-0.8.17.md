@@ -8,7 +8,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 |-------|-------|
 | **v0.8.16 lab bake 6** | Flashed Disk 3 …6940; Nink boot-tested 2026-12-05. Lab-key only. |
 | **Branch `cursor/r2-multipart-retry-310e`** | Bake branch for v0.8.17 (includes followups + UPK1/VER1/TRIAL1/CRED1/PW1). |
-| **Lab stick `10.0.0.165`** | Path L **PASS (mechanics + hash/sig)** with labelled-**0.8.19** (0.8.16-era bits). **Next:** Nink prod-signs real **0.8.17** update tar (`E:\stickllm-v0817-out\update-0.8.17-unsigned\`, sha `c68d9416…`); then unpublish lab 0.8.19, publish 0.8.17 to **lab only**, stick check→install→trial→health→commit (10-word SSH). No rebake/ISO. Trust **prod-2026-12**. Stable untouched. |
+| **Lab stick `10.0.0.165`** | Path L mechanics PASS (labelled 0.8.19). **Nink decided:** real **0.8.17** → **stable** via Update Admin (prod USB). Stable empty (404) so gate OK. After publish: point stick at stable → check/install/trial/health/commit. Trust **prod-2026-12**. |
 
 ## Must bake
 
@@ -22,7 +22,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 | **PW1** | SSH test-password display: exact hyphens, no spaces, large font (ISS-209) | In tree → bake v0.8.17 | Nink OK with format; agents need photo-readable display. |
 | **UPK1** | Bake **prod** update public key only (never `lab-2026-12` in customer ISO/update tar) + About “Current Version” idle (ISS-218) | In tree + lab stick → bake v0.8.17 | Lab stick restored to prod after 0.8.19 OS left lab key; release tar/ISO must not bake lab. |
 | **CG1** | Refresh stale catalog pins + release-gate check (ISS-219) | In tree → bake v0.8.17 | HF LFS audit 13/13 OK; `scripts/check-catalog-pins.py` added; release-gate green on prod key. |
-| **UPH1L** | Lab update host e2e + ship-update runbook (ISS-220) | In tree + lab stick → bake v0.8.17 | Path L mechanics via labelled **0.8.19** done. **Blocked on Nink prod-sign** of real **0.8.17** unsigned bundle (`E:\stickllm-v0817-out\update-0.8.17-unsigned\`); then lab unpublish 0.8.19 + publish 0.8.17 + stick upgrade. |
+| **UPH1L** | Lab update host e2e + ship-update runbook (ISS-220) | In tree + lab stick → bake v0.8.17 | Path L mechanics done. **Blocked on Nink:** Update Admin prod-sign + **stable** publish of real **0.8.17** (`E:\…\update-0.8.17-unsigned\StickLLM-os-0.8.17.tar`); then stick → stable + upgrade. |
 | **SM1** | Existing-tar version bump rewrites SLOT-MANIFEST (ISS-221) | In tree → bake v0.8.17 | Fixes stick “slot manifest is for a different version” on resign bumps. |
 | **UA1** | Update Admin one-page Sign and publish (ISS-222) | In tree → bake v0.8.17 | Stable default; lab under Advanced; R2 part retries included. |
 | **UA2** | Update Admin kill stale :8765 before start (ISS-223) | In tree → bake v0.8.17 | Stale in-memory server + new static → plain 404; bat + no SO_REUSEADDR. |
