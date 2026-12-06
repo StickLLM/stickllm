@@ -109,6 +109,62 @@ def resolve_use_fit(
     return supports_fit(llama_tag)
 
 
+def find_ngram_ple(model_path: str | Path) -> str:
+    """Return path to an n-gram / PLE GGUF next to the model, or "".
+
+    Looks in ``<model_dir>/ngram/*.gguf`` first, then ``<model_dir>/*ngram*.gguf``.
+    Used for Qwen4-style weights that need ``--ple`` (and optional draft-MTP).
+    """
+    try:
+        model = Path(model_path).resolve()
+    except OSError:
+        model = Path(model_path)
+    parent = model.parent
+    candidates: list[Path] = []
+    ngram_dir = parent / "ngram"
+    if ngram_dir.is_dir():
+        try:
+            candidates.extend(sorted(ngram_dir.glob("*.gguf")))
+        except OSError:
+            pass
+    try:
+        candidates.extend(sorted(parent.glob("*ngram*.gguf")))
+        candidates.extend(sorted(parent.glob("*ple*.gguf")))
+    except OSError:
+        pass
+    seen: set[str] = set()
+    for cand in candidates:
+        try:
+            if not cand.is_file() or cand.resolve() == model.resolve():
+                continue
+            if cand.stat().st_size < 1_000_000:
+                continue
+        except OSError:
+            continue
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        low = cand.name.lower()
+        if "ngram" in low or "ple" in low or ngram_dir in cand.parents:
+            return key
+    return ""
+
+
+def ngram_draft_mtp_args(ple_path: str) -> list[str]:
+    """Extra argv when a PLE / n-gram table is present (Qwen4 desktop recipe)."""
+    if not ple_path:
+        return []
+    return [
+        "--ple",
+        str(ple_path),
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "3",
+    ]
+
+
 def offload_mode_label(
     *,
     fit: str | None = None,
@@ -245,6 +301,8 @@ def build_llama_argv(
     llama_tag: str | int | None = "b12617",
     prefer_fit: bool = True,
     fit_supported: bool | None = None,
+    ple: str = "",
+    draft_mtp: bool | None = None,
     extra: list[str] | None = None,
 ) -> list[str]:
     """Build a llama-server argv.
@@ -252,6 +310,7 @@ def build_llama_argv(
     * ``fit_supported=True`` (or tag heuristic when None): omit ``--n-gpu-layers``,
       pass ``--fit on`` + ``--fit-ctx``.
     * ``fit_supported=False``: planner ``--n-gpu-layers`` / ``--n-cpu-moe``.
+    * ``ple``: path to n-gram / PLE GGUF → ``--ple`` (+ draft-MTP unless disabled).
     """
     argv = [
         str(binary),
@@ -290,6 +349,15 @@ def build_llama_argv(
         argv.extend(["--device", str(device)])
     if mmproj:
         argv.extend(["--mmproj", str(mmproj)])
+
+    ple_path = str(ple or "").strip()
+    if not ple_path:
+        ple_path = find_ngram_ple(model)
+    if ple_path and Path(ple_path).is_file():
+        if draft_mtp is False:
+            argv.extend(["--ple", ple_path])
+        else:
+            argv.extend(ngram_draft_mtp_args(ple_path))
 
     ctk = str(cache_type_k or "").strip()
     ctv = str(cache_type_v or "").strip()

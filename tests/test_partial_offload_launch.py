@@ -202,3 +202,38 @@ def test_llama_start_uses_launch_helper():
     assert "stickllm_llama_launch" in text
     assert "launch_with_retry" in text
     assert "b12617" in text
+
+
+def test_ple_and_draft_mtp_when_ngram_present(tmp_path):
+    m = _load()
+    model = tmp_path / "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
+    ngram_dir = tmp_path / "ngram"
+    ngram_dir.mkdir()
+    ngram = ngram_dir / "Qwen4-35B-A3B-ngram-BF16.gguf"
+    model.write_bytes(b"0" * 2_000_000)
+    ngram.write_bytes(b"1" * 2_000_000)
+    assert m.find_ngram_ple(model).endswith("Qwen4-35B-A3B-ngram-BF16.gguf")
+    argv = m.build_llama_argv(
+        binary="/opt/stickllm/bin/llama-server-vulkan",
+        model=str(model),
+        ctx=32768,
+        fit_supported=True,
+        kv_type="q8_0",
+    )
+    assert argv[argv.index("--ple") + 1] == str(ngram.resolve())
+    assert argv[argv.index("--spec-type") + 1] == "draft-mtp"
+    assert argv[argv.index("--spec-draft-n-max") + 1] == "3"
+    # Spark-style: separate dir with no ngram → no --ple / draft-MTP.
+    spark_dir = tmp_path / "spark"
+    spark_dir.mkdir()
+    spark = spark_dir / "Spark-X2.6-4B-Q8_0.gguf"
+    spark.write_bytes(b"2" * 2_000_000)
+    argv_s = m.build_llama_argv(
+        binary="/opt/stickllm/bin/llama-server-vulkan",
+        model=str(spark),
+        ctx=32768,
+        fit_supported=True,
+        kv_type="q8_0",
+    )
+    assert "--ple" not in argv_s
+    assert "--spec-type" not in argv_s
