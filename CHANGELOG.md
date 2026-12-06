@@ -1,7 +1,7 @@
 ## Unreleased (→ v0.8.17)
 
 - **Roadmap (design only): version picker + GRUB brick risk (ISS-227 / VS1).** Future: let users choose which published version to install (incl. downgrade) via a channel versions list, signed per-version manifests, A/B one-slot install + fallback, min-from rules. Note: GRUB/ESP updates sit outside A/B protection — need verify-then-switch / fallback copy if ever done; reflash is last-resort recovery (data loss unless backed up), so GRUB changes should be rare and heavily tested. Docs only; not this bake.
-- **Lab stick prod trust restore (ISS-220 note / UPK1).** After lab 0.8.19 Path L trial: stick `10.0.0.165` hotfixed back to **`prod-2026-12`** + stable `update-url`. Stable channel still empty (404) — no prod install, no R2 write.
+- **Path L lab stick: prod-signed 0.8.19 via lab channel (ISS-220).** Restored original prod-signed lab bundle; 0.8.17→0.8.19 install/trial/commit on `10.0.0.165` slot b; prod pubkey hotfixed after OS left lab key. Stable not published.
 - **No hardcoded/default passwords in shipped artefacts (ISS-225 / CRED1).** `scripts/check-release-creds.py` runs in `build.sh` (pre-bake overlay/GRUB + post-bake ISO). Per-boot Test/Terminal passwords OK; shipping menu 1 must not enable SSH.
 - **Update image version stamp + trial model/health (ISS-226 / VER1 / TRIAL1).** Bake stamps `stickllm.json` **0.8.17**; trial `os_commit` kicks default Spark load so `/health` can reach 200.
 - **v0.8.17 bake (Nink-approved):** UPK1 prod key, SU1 Settings check (`2e9eb03`), STI-46 polish (WC1/VP1/CG1), PH1 BIP39 already in tree.

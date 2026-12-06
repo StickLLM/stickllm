@@ -8,7 +8,7 @@ Follows lab v0.8.16 bake 6 (img `5aad02bc…9075` on Disk 3; lab-key, not public
 |-------|-------|
 | **v0.8.16 lab bake 6** | Flashed Disk 3 …6940; Nink boot-tested 2026-12-05. Lab-key only. |
 | **Branch `cursor/r2-multipart-retry-310e`** | Bake branch for v0.8.17 (includes followups + UPK1/VER1/TRIAL1/CRED1/PW1). |
-| **Lab stick `10.0.0.165`** | Lexar flash **v0.8.17** on **OSA**; Path L lab **0.8.19** on **OSB** (trial running slot **b**; UI stamp **0.8.16**, ISS-226). **Prod trust restored** (hotfix): pubkey **`prod-2026-12`**, `update-url` → **`v1/stable/manifest.json`**. Stable channel **empty (404)** → **no prod install**. No R2 publish. |
+| **Lab stick `10.0.0.165`** | Path L **PASS**: flash **v0.8.17** on A → rollback to A → install **prod-signed 0.8.19** from **lab** channel → trial B → health (Spark load) → **commit slot b**. UI stamp still **0.8.16** (ISS-226). Trust **prod-2026-12** (hotfixed after OS re-baked lab key). `update-url` → lab. Stable empty / untouched. |
 
 ## Must bake
 
