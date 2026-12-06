@@ -12,16 +12,16 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-### ISS-233 — Drop hard “8 GiB / Suggested Vault” recommendation wording (VS3)
+### ISS-233 — Vault recommend wording + capacity-aware default on stick DATA (VS3)
 
 | | |
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Setup wizard / product PDF |
-| **Status** | Open — In tree → bake v0.8.18 (wording); default size behavior noted for later |
-| **Found by** | Nink: on a **128 GB** key, setup pre-selected **8 GB** vault (PDF table had Suggested Vault **32 GiB** for 128 GB). Other sizes were offered. |
+| **Status** | Open — wording **In tree → bake v0.8.18**; capacity-aware default **Agreed → implement** (bake with 0.8.18) |
+| **Found by** | Nink: on a **128 GB** key, setup pre-selected **8 GB** vault (old PDF Suggested Vault was **32 GiB** for 128 GB). Other sizes were offered. |
 | **Fix (in tree, wording)** | Wizard copy: “Recommended Vault size to leave space for Models and Data” (no “(recommended)” on the 8 GiB button; no “matches PDF … 8 GiB”). Review PDF **v3** drops Suggested Vault / Remaining number columns; keeps Expanded Data. Generator: `scripts/gen-usb-upgrade-review-pdf.py`. |
-| **Behavior (unchanged)** | On StickLLM DATA, `VAULT_STICK_DEFAULT_GIB = 8` always — **not** scaled by stick capacity. So a 128 GB key still **pre-selects 8 GiB** (picker 8/16/32). Capacity-aware default is a follow-up if Nink wants it. Short id **VS3**. |
+| **Fix (Agreed 2026-12-06, Nink)** | Default vault size on stick DATA must **scale with USB capacity** (not fixed `VAULT_STICK_DEFAULT_GIB = 8`). **Source not landed yet** — picker is only 8/16/32 today; need a defined scale (and likely larger picker options) + unit tests before bake. Short id **VS3**. |
 
 ### ISS-232 — Shrink OS slots OSA/OSB from 10 GiB to 6 GiB (SLOT1)
 

@@ -1,6 +1,6 @@
 ## Unreleased (→ v0.8.18)
 
-- **Vault recommend wording (ISS-233 / VS3).** Setup copy + USB Upgrade Review **v3** PDF: “Recommended Vault size to leave space for Models and Data” (no hard 8 GiB / Suggested-Vault table). Stick DATA still **pre-selects 8 GiB** (`VAULT_STICK_DEFAULT_GIB`); capacity-aware default not changed.
+- **Vault recommend wording + capacity-aware default (ISS-233 / VS3).** Setup copy + USB Upgrade Review **v3** PDF: “Recommended Vault size to leave space for Models and Data.” **Nink:** 0.8.18 default must scale with USB capacity (not fixed 8 GiB); source deferred pending scale/picker design. Wording in tree.
 - **OS slots 6 GiB each (ISS-232 / SLOT1).** `OS_MIB = 6 * 1024` in `stickllm_layout.py` (was 10 GiB). Flash image ~24.75 GiB. Existing 10 GiB sticks stay as-is; OTA cannot repartition. Bake in next image only.
 - **ESP1 handoff for stock 0.8.17 (ISS-229).** Clean-boot proof: published 0.8.17 cannot finish Install (Errno 30 on ESP grubenv). Doc [docs/ESP1-HOTFIX-0.8.17.md](docs/ESP1-HOTFIX-0.8.17.md): one-time remount, 0.8.18 forward path, ISO/`downloads/` caveats, morning checklist. Fix in tree; **not** in published 0.8.17 tar.
 - **Update Admin should refuse label≠OS content (ISS-231 / VER2).** Tooling next: before sign/publish, compare squash `stickllm.json` to the signed version (explicit lab relabel opt-in only). Read-only: lab 0.8.19 mismatch was SM1 retarget of 0.8.16-era bits, not UA3; stable 0.8.17 matches real bake (`932f541e…`).
