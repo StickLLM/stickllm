@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 # Start Agent Zero when STICKLLM-DATA / host SSD can hold the docker graph.
 # ISS-076: vault lock is ephemeral-only — do not hard-gate A0 on LUKS mount.
 # 0.6.3: Agent Zero is an OS-installed docker graph at /opt/stickllm/docker
@@ -912,8 +912,11 @@ cmd_run_container() {
   # Step 6 only after the container exists (ISS-088).
   start_step health 6 "waiting for Agent Zero to answer (first start can take a few minutes)"
   # Keep unit alive; poll health; fail honestly if A0 never answers.
+  # Do not use `local` in this subshell: with set -e it exits immediately
+  # (local is only valid in functions), leaving status stuck on step 6 while
+  # :5099 already answers (seen with ISS-099 lab recovery).
   (
-    local ready=0
+    ready=0
     for _i in $(seq 1 180); do
       if curl -sf --max-time 2 http://127.0.0.1:5099/api/health >/dev/null \
         || curl -sf --max-time 2 http://127.0.0.1:5099/ >/dev/null; then

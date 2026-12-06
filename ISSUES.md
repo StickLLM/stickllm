@@ -16,6 +16,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
 ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
 
+### ISS-099 — UTF-8 BOM on stickllm-agent breaks systemd ExecCondition → A0 never starts
+| | |
+|---|---|
+| **ID** | ISS-099 |
+| **Date** | 2026-12-01 |
+| **Mode** | Agent Zero start (all) |
+| **Severity** | HIGH (A0 unit never leaves `inactive (Result: exec-condition)`; no dockerd / `:5099`) |
+| **Status** | Open — In tree + lab stick → bake v0.8.10 |
+| **Summary** | Agent Zero does not start: `stickllm-agent.service` stays dead with `Result=exec-condition` because `ExecCondition=/usr/local/bin/stickllm-agent image-ready` cannot exec. |
+| **Cause** | (1) `/usr/local/bin/stickllm-agent` began with a **UTF-8 BOM** (`EF BB BF`). Linux shebang requires `#` as byte 0; with BOM the kernel does not honor `#!/bin/bash`, so systemd’s ExecCondition fails before AZ1/AZ2/AZ3 paths run. (2) After BOM strip, health poller subshell used `local ready=0` under `set -e` → subshell exited immediately → status stuck on step 6 even when `:5099` returned 200. |
+| **Fix** | Strip BOM from overlay `stickllm-agent`; `stickllm-hotfix` strips `EF BB BF` from staged `usr/local/bin/stickllm-*` before install; health subshell must not use `local` (plain `ready=0`). |
+| **Notes** | Lab Lexar @ 10.0.0.165 (v0.8.9): vault left unlocked/mounted intact. Distinct from AZ1 (corrupt graph), AZ2 (initialize soft-fail), AZ3 (step 6 arming/timeout) — AZ3 assumed the poller runs; BOM + `local`-in-subshell prevented start / status flip. |
+
 ### ISS-098 — Vault create UI times out while setup still succeeds
 | | |
 |---|---|

@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.10)
 
+- **A0 shebang BOM + health poller (ISS-099 / AZ4).** Strip UTF-8 BOM from `stickllm-agent` (and hotfix bin installs) so systemd `ExecCondition=… image-ready` can exec; also drop invalid `local` in the step-6 health subshell so status can flip to `running` when `:5099` answers.
 - **Vault create gateway timeout (ISS-098 / VT1).** Gateway `/api/control` budgets for `vault_setup` / `vault_create_file` / `vault_grow` / `vault_unlock` / `vault_attach` / `vault_use` raised to **1800s** (was default 180s); control setup/grow **1800s** (was 600s). Stops false UI “control error timed out” / BrokenPipe after a healthy LUKS create.
 - **Vault create shrink + A0 SSD free-space (ISS-097 / VS1, AZS1).** Create size shrinks to free − reserve when under the 32 GiB default (hard refuse only when too small for a usable vault); no auto SPACE-OK past shortage. Move Agent Zero to SSD refuses up front when free space is insufficient.
 - **Delete corrupt / present-locked vault (ISS-096).** `find-vault` lists non-LUKS `stickllm-vault.img`; Settings destroy + Setup erase can wipe damaged headers without passcode; healthy LUKS still requires pass + `DELETE_VAULT` / `ERASE_VAULT`. Bake in **v0.8.10** (v0.8.9 lab ISO already cut — not in that flash without rebuild).
