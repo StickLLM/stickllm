@@ -66,4 +66,14 @@ def test_show_secrets_and_ui_format_groups():
     )
     css = (ROOT / "overlay/opt/stickllm/ui/style.css").read_text(encoding="utf-8")
     assert "#sshPassShow" in css
-    assert "font-size:22px" in css
+    # ISS-234 / DP1: restore normal Settings font (PW1 briefly used 22px).
+    assert "font-size:13px" in css
+    assert "font-size:22px" not in css
+    html = (ROOT / "ui/index.html").read_text(encoding="utf-8")
+    ov_html = (ROOT / "overlay/opt/stickllm/ui/index.html").read_text(encoding="utf-8")
+    assert html == ov_html
+    assert 'id="sshViewPass"' in html
+    # StickLink QR card before LAN / Wi-Fi pair card.
+    assert html.index('class="pairCard sticklinkPairCard"') < html.index('id="lanWifiPairCard"')
+    assert "setSshPassReveal" in ui
+    assert "sshPassRevealed" in ui

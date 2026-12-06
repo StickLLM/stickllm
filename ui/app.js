@@ -8872,9 +8872,44 @@ async function copyTextToClipboard(text) {
     }
   }
 }
-/** ISS-209 / PW1: display exact stored form — lowercase, dashes, no spaces around dashes (photo-readable). */
+/** ISS-209 / PW1: display exact stored form — lowercase, dashes, no spaces around dashes. */
 function formatSshPasswordDisplay(pass) {
   return String(pass || "").replace(/\s+/g, "").trim();
+}
+/** ISS-234 / DP1: password stays hidden until View (or F10 / Show SSH). */
+let sshPassRevealed = false;
+function setSshPassReveal(on) {
+  sshPassRevealed = !!on;
+  const passShow = $("#sshPassShow");
+  const viewBtn = $("#sshViewPass");
+  const pass = String((passShow && passShow.dataset.sshPass) || "").replace(/\s+/g, "").trim();
+  if (!passShow) return;
+  if (!pass) {
+    passShow.textContent = "";
+    passShow.classList.add("is-masked");
+    if (viewBtn) {
+      viewBtn.hidden = true;
+      viewBtn.textContent = "View";
+      viewBtn.setAttribute("aria-pressed", "false");
+    }
+    return;
+  }
+  if (viewBtn) viewBtn.hidden = false;
+  if (sshPassRevealed) {
+    passShow.textContent = formatSshPasswordDisplay(pass);
+    passShow.classList.remove("is-masked");
+    if (viewBtn) {
+      viewBtn.textContent = "Hide";
+      viewBtn.setAttribute("aria-pressed", "true");
+    }
+  } else {
+    passShow.textContent = "••••••••••••";
+    passShow.classList.add("is-masked");
+    if (viewBtn) {
+      viewBtn.textContent = "View";
+      viewBtn.setAttribute("aria-pressed", "false");
+    }
+  }
 }
 /** Bridge SSH password onto stick X11 CLIPBOARD/PRIMARY (loopback control). */
 async function bridgeSshPasswordClipboard() {
@@ -8885,7 +8920,7 @@ async function bridgeSshPasswordClipboard() {
     return false;
   }
 }
-function paintSshDetails(connect) {
+function paintSshDetails(connect, opts) {
   const box = $("#sshDetails");
   const line = $("#sshLine");
   if (!box || !line) return;
@@ -8895,14 +8930,18 @@ function paintSshDetails(connect) {
   const local = detectLocalHost();
   const passRow = $("#sshPassRow");
   const passShow = $("#sshPassShow");
+  const viewBtn = $("#sshViewPass");
   const copyBtn = $("#sshCopyPass");
   const pasteBtn = $("#sshPastePass");
   const hint = $("#sshPasteHint");
+  const forceReveal = !!(opts && opts.reveal);
   // Password only exists on loopback health; LAN never gets it.
   if (!local || !enabled) {
     box.hidden = true;
     if (passRow) passRow.hidden = true;
     if (hint) hint.hidden = true;
+    if (viewBtn) viewBtn.hidden = true;
+    sshPassRevealed = false;
     return;
   }
   const user = c.ssh_user || "stickllm";
@@ -8912,25 +8951,34 @@ function paintSshDetails(connect) {
     line.textContent = `${user}@${host}`;
     if (passRow) passRow.hidden = false;
     if (hint) hint.hidden = false;
-    if (passShow) {
-      passShow.textContent = formatSshPasswordDisplay(pass);
-      passShow.dataset.sshPass = pass; // exact stored form for copy fallback
-    }
+    if (passShow) passShow.dataset.sshPass = pass; // exact stored form for copy / reveal
+    if (forceReveal) sshPassRevealed = true;
+    setSshPassReveal(sshPassRevealed);
     if (copyBtn) copyBtn.disabled = false;
     if (pasteBtn) pasteBtn.disabled = false;
   } else {
     line.textContent = `SSH is on (${user}@${host}) — password not ready yet; press F10 or wait a moment.`;
     if (passRow) passRow.hidden = true;
     if (hint) hint.hidden = true;
-    if (passShow) { passShow.textContent = ""; delete passShow.dataset.sshPass; }
+    if (passShow) { passShow.textContent = ""; delete passShow.dataset.sshPass; passShow.classList.add("is-masked"); }
+    if (viewBtn) { viewBtn.hidden = true; viewBtn.textContent = "View"; viewBtn.setAttribute("aria-pressed", "false"); }
+    sshPassRevealed = false;
     if (copyBtn) copyBtn.disabled = true;
     if (pasteBtn) pasteBtn.disabled = true;
   }
 }
+if ($("#sshViewPass")) {
+  $("#sshViewPass").onclick = () => {
+    const el = $("#sshPassShow");
+    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
+    if (!pass) { toast("Password not ready yet"); return; }
+    setSshPassReveal(!sshPassRevealed);
+  };
+}
 if ($("#sshCopyPass")) {
   $("#sshCopyPass").onclick = async () => {
     const el = $("#sshPassShow");
-    const pass = String((el && (el.dataset.sshPass || el.textContent)) || "").replace(/\s+/g, "").trim();
+    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
     if (!pass) { toast("Password not ready yet"); return; }
     const bridged = await bridgeSshPasswordClipboard();
     const ok = bridged || await copyTextToClipboard(pass);
@@ -8942,14 +8990,14 @@ if ($("#sshCopyPass")) {
         setTimeout(() => { if (btn) btn.textContent = "Copy"; }, 1800);
       }
     } else {
-      toast("Could not copy — select the password, or use Paste into Terminal");
+      toast("Could not copy — use View then select the password, or Paste into Terminal");
     }
   };
 }
 if ($("#sshPastePass")) {
   $("#sshPastePass").onclick = async () => {
     const el = $("#sshPassShow");
-    const pass = String((el && (el.dataset.sshPass || el.textContent)) || "").replace(/\s+/g, "").trim();
+    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
     if (!pass) { toast("Password not ready yet"); return; }
     const btn = $("#sshPastePass");
     if (btn) btn.disabled = true;
@@ -8969,14 +9017,14 @@ async function issueSshHotkey() {
     const r = await fetch("/api/health", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
     const c = j.connect || {};
-    paintSshDetails(c);
+    paintSshDetails(c, { reveal: true });
     const pass = String(c.ssh_password || "").trim();
     const enabled = !!c.ssh_enabled;
     const user = c.ssh_user || "stickllm";
     // 0.6.1: real LAN IP only (never 127.0.0.1); say so while the network is not up.
     const host = c.ssh_host || c.ip || "<LAN IP not up yet - press F10 again in a moment>";
     if (enabled && pass) {
-      if (detectLocalHost()) toast("SSH details updated under Pair code in Settings");
+      if (detectLocalHost()) toast("SSH details updated under Pair code in Settings — use Hide to conceal");
       else toast("SSH password is only shown on the stick screen");
       try { pushSystemMsg(`SSH: ${user}@${host}  password: ${pass}`); } catch (_) {}
     } else if (enabled) {
@@ -14601,8 +14649,8 @@ window.stickApp = Object.freeze({
       .sshDetails{margin-top:10px;padding-top:10px;border-top:1px solid var(--line,rgba(255,255,255,.12))}
       .sshDetails .mono{font-size:13px;word-break:break-all;margin:6px 0}
       .sshPassRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 0}
-      .sshPassRow .mono{margin:0;font-size:13px;word-break:break-all}
-      .sshPassRow b{font-weight:600}
+      .sshPassShow,#sshPassShow{display:block;margin:0;font-size:13px;font-weight:600;letter-spacing:0;word-break:break-all}
+      .sshPassShow.is-masked,#sshPassShow.is-masked{color:var(--muted,#94a3b8);letter-spacing:.14em}
       .wifiList button.selected{background:rgba(58,160,255,.18)}
     `;
     document.head.appendChild(style);

@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.18)
 
+- **Devices & Pairing cleanup (ISS-234 / DP1).** StickLink QR card at the top; LAN/Wi‑Fi pair card at the bottom. SSH password hidden until **View** (Hide toggles back); Settings font restored to normal **13px** (PW1 no longer enlarges it). Lab-hotfixed kiosk UI on `10.0.0.165` 2026-12-06 (America/Toronto); restart `stickllm-ui` / hard-refresh Devices — no reboot.
 - **Vault recommend wording + capacity-aware default (ISS-233 / VS3).** Setup copy + USB Upgrade Review **v3** PDF: “Recommended Vault size to leave space for Models and Data.” **Nink:** 0.8.18 default must scale with USB capacity (not fixed 8 GiB); source deferred pending scale/picker design. Wording in tree.
 - **OS slots 6 GiB each (ISS-232 / SLOT1).** `OS_MIB = 6 * 1024` in `stickllm_layout.py` (was 10 GiB). Flash image ~24.75 GiB. Existing 10 GiB sticks stay as-is; OTA cannot repartition. Bake in next image only.
 - **ESP1 handoff for stock 0.8.17 (ISS-229).** Clean-boot proof: published 0.8.17 cannot finish Install (Errno 30 on ESP grubenv). Doc [docs/ESP1-HOTFIX-0.8.17.md](docs/ESP1-HOTFIX-0.8.17.md): one-time remount, 0.8.18 forward path, ISO/`downloads/` caveats, morning checklist. Fix in tree; **not** in published 0.8.17 tar.
