@@ -43,10 +43,10 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Date** | 2026-12-05 |
 | **Mode** | Updates / A/B trial |
 | **Status** | Open — In tree → bake v0.8.17 |
-| **Found by** | Path L “0.8.19”: `SLOT-MANIFEST` labelled **0.8.19**, but the payload is a **re-labelled 0.8.16-era OS image** (not a new bake with a wrong version string). Live `stickllm.json` **0.8.16** commit `8cb9c69`, four-group SSH passwords (pre-PH1). SM1/`--existing-tar` only rewrites SLOT-MANIFEST. Trial boot also had llama down → `/health` 503 until manual model load. |
-| **Clarification (Nink)** | Do **not** call this a “stamp bug.” The published 0.8.19 tar is **older 0.8.16-based content** re-labelled in SLOT-MANIFEST only. Path L proved install/trial/commit **mechanics**, **not** an upgrade to new OS bits. |
-| **Fix (in tree)** | (VER1) Bake real next content with `stickllm.json` + About matching the ship version (**0.8.17** this bake). (TRIAL1) `os_commit` kicks `model_activate` for baked Spark default and waits up to 480s for `/health` 200. Short ids **VER1**, **TRIAL1**. |
-| **Confirm (2026-12-05, stick `10.0.0.165`)** | After v0.8.17 flash + Path L to labelled 0.8.19: **not** rollback. Running slot **b**; OSB SLOT-MANIFEST **0.8.19**; OS is still **0.8.16-era** (four_group SSH, commit `8cb9c69`). OSA kept real **0.8.17**. |
+| **Found by** | Path L “0.8.19”: Nink **prod-signed** a tar whose OS bits are **0.8.16-era** (live `stickllm.json` **0.8.16** commit `8cb9c69`, four-group SSH) while `SLOT-MANIFEST` / outer manifest say **0.8.19**. Not a bad signature or a stamp-only glitch on new bits — that is the image he signed. Trial boot also had llama down → `/health` 503 until manual model load. |
+| **Clarification (Nink)** | Do **not** call the signed image “wrong” or a “stamp bug.” Path L proved install/trial/commit **mechanics** + hash/sig path; it did **not** prove shipping **newer** OS content under that label. Updater does **not** compare squash/`stickllm.json` version to outer manifest version. |
+| **Fix (in tree)** | (VER1) When baking a real next ship, content + `stickllm.json` must match the labelled version (**0.8.17** this bake). (TRIAL1) `os_commit` kicks Spark load and waits for `/health` 200. Short ids **VER1**, **TRIAL1**. |
+| **Confirm (2026-12-05, stick `10.0.0.165`)** | Path L to Nink’s signed labelled-0.8.19: slot **b** committed; OS content still **0.8.16-era**; OSA still real **0.8.17**. Sig/hash checks passed (prod key, tar `e1e9505f…`). |
 
 ### ISS-224 — Settings → System “Online check for updates” permanently disabled (SU1)
 
@@ -102,7 +102,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Found by** | Nink: Check for Updates unavailable; approved Path L to make shipping an update work. |
 | **Fix (in tree)** | Lab-signed `0.8.17` published to `v1/lab/` only; `scripts/ship-update.py` + `docs/UPDATE-SHIP.md`; `publish-update.py --pubkey-file`. Stick `10.0.0.165`: restored `lab-2026-12` pubkey (prod kept at `update-pubkey.prod-2026-12.keep.json` + Data copy), `update-url` → lab manifest; Check → Install → trial reboot slot B → commit after model load. Short id **UPH1L**. |
 | **Lab stick** | Hotfixed 2026-12-05 (America/Toronto): lab pubkey restored; update-url set; committed on slot `b`. Test bundle reused **0.8.16-era** live bits under a newer SLOT-MANIFEST label (not a stamp-only mismatch). |
-| **Lab stick (later same day)** | After v0.8.17 flash: restored Nink’s **prod-signed** `out/update-0.8.19-lab` on lab channel (replaced mistaken lab-resign). Stick: prod key + lab `update-url`; grubenv abort trial→boot A; check/install/trial B/Spark health/**commit b**. OS re-baked lab key → hotfix prod again. Stable untouched. **PASS on mechanics only** — “0.8.19” tar is re-labelled **0.8.16-era** OS (ISS-226), not new content. |
+| **Lab stick (later same day)** | After v0.8.17 flash: restored Nink’s **prod-signed** `out/update-0.8.19-lab` on lab channel (replaced mistaken lab-resign). Stick: prod key + lab `update-url`; check/install/trial B/Spark/**commit b**. Prod key hotfixed after OS left lab. Stable untouched. **Mechanics + hash/sig PASS**; payload is the **0.8.16-era image Nink signed** (labelled 0.8.19), not a content upgrade (ISS-226). |
 | **Needs Nink for stable** | Prod seed offline sign + `--confirm-stable PUBLISH-STABLE`; no agent holds prod seed. |
 
 **Source of truth for next bake:** [docs/NEXT-0.8.17.md](docs/NEXT-0.8.17.md) (v0.8.17). Lab v0.8.16 bake 6 inventory remains in [docs/NEXT-0.8.16.md](docs/NEXT-0.8.16.md).  
