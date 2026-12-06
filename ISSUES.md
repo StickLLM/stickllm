@@ -18,14 +18,13 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Updater `os_commit` / gateway `/health` |
-| **Status** | Open — Agreed → implement → bake **v0.8.19** |
+| **Status** | Open — awaiting Nink’s decision (do **not** implement until he chooses) |
 | **Found by** | Nink: Lexar trial slot B booted (lab allow-relabel 0.8.19); screen 0.8.18; `/health` 503 “no model” while `/api/health` 200; `os-commit` stayed activating / cannot confirm. |
-| **What the code does today** | `health_ok` requires `data_mounted`, `ui`, `gateway`, `control`. **`ui` and `gateway` both GET `http://127.0.0.1:80/health` and demand HTTP 200.** Gateway: `/health` → **503 unless `llama_ok`**; `/api/health` → always **200**. `ensure_trial_default_model` (ISS-226 / TRIAL1) one-shot activates Spark so `/health` can go 200. Wait **`wait_s=480`** (~8 min), poll every **5 s**. Timeout writes `state=trial` + `unhealthy` — does **not** clear `trial_slot` or burn tries. |
-| **tries_left** | Burned by **GRUB** (`boot/grub-ab.cfg` / `stickllm_layout.boot_choice`) **once per boot into the trial**, before the kernel: 3→2→1→0 across three trial boots; when `tries_left` is already 0 at GRUB, sets `failed_slot`, clears trial, boots committed `slot`. `os_commit` never decrements tries. |
-| **If health never greens** | Commit never runs; each reboot still enters trial until tries are exhausted, then **fallback to committed A** (automatic). Not an immediate rollback on one 503. |
-| **Design bug** | OS update commit must not depend on a chat model being Running. Cold boot / skipped load / failed activate must not block confirming a healthy OS trial. |
-| **Fix (Agreed)** | Probe OS/services only (e.g. `/api/health` 200 + `stickllm-control` active + DATA mounted — or a dedicated OS-ready signal that ignores `llama_ok`). Keep optional best-effort model kick for UX if desired, but **commit must not require it**. Short id **HC1**. |
-| **Related** | ISS-226 / TRIAL1 was a workaround for this coupling, not the right long-term gate. |
+| **Facts — what the check requires** | `health_ok` needs `data_mounted`, `ui`, `gateway`, `control`. **`ui` and `gateway` both GET `http://127.0.0.1:80/health` and demand HTTP 200.** Gateway: `/health` → **503 unless `llama_ok`**; `/api/health` → always **200**. `ensure_trial_default_model` (ISS-226 / TRIAL1) one-shot activates Spark so `/health` can go 200. |
+| **Facts — timeout** | `wait_s=480` (~8 min), poll every **5 s**. Timeout writes `state=trial` + `unhealthy` — does **not** clear `trial_slot` or burn tries. |
+| **Facts — tries_left** | Burned by **GRUB** (`boot/grub-ab.cfg` / `stickllm_layout.boot_choice`) **once per boot into the trial**, before the kernel: 3→2→1→0 across three trial boots; when `tries_left` is already 0 at GRUB, sets `failed_slot`, clears trial, boots committed `slot`. `os_commit` never decrements tries. If health never greens: commit never runs; tries eventually exhaust → **fallback to committed A**. Not an immediate rollback on one 503. |
+| **Options (Nink picks)** | **(1)** Leave as is (model required for `/health` 200; TRIAL1 kick stays). **(2)** Commit on OS/services health only (e.g. `/api/health` + control + DATA; ignore `llama_ok`). **(3)** Keep the model requirement but surface it in the UI (clear “waiting for model / load default to confirm update”). Short id **HC1**. |
+| **Related** | ISS-226 / TRIAL1 is the current workaround for option (1). |
 
 ### ISS-239 — OS update progress bar stalls mid-download then vanishes during Install (UPB1)
 
