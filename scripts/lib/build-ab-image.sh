@@ -55,12 +55,28 @@ cp -f "${REPO}/models/appagent/${MODEL_GGUF}" "$WORK/data/stickllm/models/appage
 chmod -R u=rwX,go=rX "$WORK/data" "$WORK/osa"
 
 eval "$($TOOL offsets)"
+# EXIT 127 / silent Data failure (v0.8.17 bake): Docker volume ENOSPC or daemon death
+# during the large Data mke2fs was indistinguishable under set -e + mke2fs -q. Require
+# headroom and print df; drop -q so mke2fs errors surface.
+need_bytes=$(( IMAGE_BYTES + P5_BYTES / 4 + 2 * 1024 * 1024 * 1024 ))
+avail_kb="$(df -Pk "$(dirname "$IMG")" | awk 'NR==2{print $4}')"
+avail_bytes=$(( avail_kb * 1024 ))
+echo "[ab-image] scratch $(dirname "$IMG"): avail=${avail_bytes} need~=${need_bytes}"
+df -h "$(dirname "$IMG")" "$WORK" 2>/dev/null || df -h
+if (( avail_bytes < need_bytes )); then
+  echo "ERROR: not enough free space for ${IMAGE_BYTES}-byte image + Data populate (avail=${avail_bytes})" >&2
+  exit 1
+fi
 echo "[ab-image] creating ${IMAGE_BYTES}-byte image"
 truncate -s "$IMAGE_BYTES" "$IMG"
 $TOOL sfdisk-script | sfdisk --quiet --no-reread --no-tell-kernel "$IMG"
 
 mkext4() { # label offset bytes dir
-  mke2fs -q -t ext4 -F -m 1 -L "$1" -E "offset=$2,lazy_itable_init=1" -d "$4" "$IMG" "$(( $3 / 1024 ))k"
+  local label="$1" offset="$2" bytes="$3" dir="$4"
+  echo "[ab-image] mke2fs label=${label} offset=${offset} bytes=${bytes} dir=${dir}"
+  # No -q: prior silent EXIT 127 at Data left no mke2fs diagnostics.
+  mke2fs -t ext4 -F -m 1 -L "$label" -E "offset=${offset},lazy_itable_init=1" -d "$dir" \
+    "$IMG" "$(( bytes / 1024 ))k"
 }
 echo "[ab-image] OS slot A"
 mkext4 "$P2_LABEL" "$P2_OFFSET" "$P2_BYTES" "$WORK/osa"
