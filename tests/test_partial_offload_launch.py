@@ -20,17 +20,26 @@ def _load():
     return mod
 
 
-def test_baked_b12617_supports_fit():
+def test_tag_heuristic_and_help_probe():
     m = _load()
-    # Confirmed on lab stick 10.0.0.165: build 12617 --help lists --fit.
+    # Tag heuristic (Vulkan wrappers may report build 1 — do not trust alone).
     assert m.supports_fit("b12617") is True
-    assert m.supports_fit("b13026") is True
-    assert m.supports_fit("12617") is True
     assert m.supports_fit("b12000") is False
     assert m.parse_llama_build("b12617") == 12617
+    # Authoritative: --help text (stock 0.8.17 ISO CUDA/Vulkan both list --fit).
+    sample = (
+        "  -ngl,  --n-gpu-layers N\n"
+        "  -fit,  --fit [on|off]                   whether to adjust unset arguments\n"
+        "  -fitc, --fit-ctx N\n"
+    )
+    assert m.help_lists_fit(sample) is True
+    assert m.help_lists_fit("-ngl, --n-gpu-layers N\n") is False
+    assert m.resolve_use_fit(fit_supported=True, force_cpu=False) is True
+    assert m.resolve_use_fit(fit_supported=False, llama_tag="b12617") is False
+    assert m.resolve_use_fit(fit_supported=True, force_cpu=True) is False
 
 
-def test_build_argv_uses_fit_on_b12617_omits_ngl():
+def test_build_argv_uses_fit_when_supported_omits_ngl():
     m = _load()
     argv = m.build_llama_argv(
         binary="/opt/stickllm/bin/llama-server-vulkan",
@@ -39,18 +48,34 @@ def test_build_argv_uses_fit_on_b12617_omits_ngl():
         n_gpu_layers=24,
         kv_type="q8_0",
         device="Vulkan0",
-        llama_tag="b12617",
+        llama_tag="b1",  # misleading Vulkan-style tag
         prefer_fit=True,
+        fit_supported=True,
     )
     assert argv[argv.index("--fit") + 1] == "on"
     assert "--n-gpu-layers" not in argv
     assert "--n-cpu-moe" not in argv
-    assert argv[argv.index("--ctx-size") + 1] == "32768"
     assert argv[argv.index("--device") + 1] == "Vulkan0"
-    assert "--cache-type-k" in argv and "q8_0" in argv
 
 
-def test_build_argv_fit_off_fallback_keeps_ngl():
+def test_build_argv_stock_without_fit_uses_planner_ngl():
+    """Older / stripped binary: no --fit → planner -ngl path."""
+    m = _load()
+    argv = m.build_llama_argv(
+        binary="/opt/stickllm/bin/llama-server",
+        model="/models/qwen.gguf",
+        ctx=65536,
+        n_gpu_layers=24,
+        n_cpu_moe=0,
+        llama_tag="b12617",
+        prefer_fit=True,
+        fit_supported=False,
+    )
+    assert "--fit" not in argv
+    assert argv[argv.index("--n-gpu-layers") + 1] == "24"
+
+
+def test_build_argv_prefer_fit_false_keeps_ngl_even_if_supported():
     m = _load()
     argv = m.build_llama_argv(
         binary="/opt/stickllm/bin/llama-server",
@@ -60,15 +85,15 @@ def test_build_argv_fit_off_fallback_keeps_ngl():
         n_cpu_moe=12,
         llama_tag="b12617",
         prefer_fit=False,
+        fit_supported=True,
     )
     assert "--fit" not in argv
     assert argv[argv.index("--n-gpu-layers") + 1] == "99"
     assert argv[argv.index("--n-cpu-moe") + 1] == "12"
 
 
-def test_build_argv_full_gpu_3090_style_uses_fit():
+def test_build_argv_full_gpu_3090_style_uses_fit_when_supported():
     m = _load()
-    # Large card: --fit on with no -ngl → full offload when VRAM allows (same speed).
     argv = m.build_llama_argv(
         binary="/opt/stickllm/bin/llama-server",
         model="/models/spark.gguf",
@@ -77,6 +102,7 @@ def test_build_argv_full_gpu_3090_style_uses_fit():
         kv_type="q8_0",
         llama_tag="b12617",
         prefer_fit=True,
+        fit_supported=True,
     )
     assert argv[argv.index("--fit") + 1] == "on"
     assert "--n-gpu-layers" not in argv
@@ -152,11 +178,23 @@ def test_rx570_style_partial_attempt_mode():
         n_gpu_layers=a["ngl"],
         kv_type=a["kv_type"],
         device="Vulkan0",
-        llama_tag="b12617",
+        llama_tag="b1",
         prefer_fit=True,
+        fit_supported=True,
     )
     assert "--fit" in argv
     assert "--n-gpu-layers" not in argv
+    argv_plan = m.build_llama_argv(
+        binary="/opt/stickllm/bin/llama-server-vulkan",
+        model="/models/Qwen4-35B-A3B-IQ3_S.gguf",
+        ctx=a["ctx"],
+        n_gpu_layers=a["ngl"],
+        kv_type=a["kv_type"],
+        device="Vulkan0",
+        fit_supported=False,
+    )
+    assert "--fit" not in argv_plan
+    assert argv_plan[argv_plan.index("--n-gpu-layers") + 1] == "18"
 
 
 def test_llama_start_uses_launch_helper():

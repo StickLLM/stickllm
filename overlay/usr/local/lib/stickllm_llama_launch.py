@@ -1,16 +1,21 @@
 """llama-server argv builder, load-failure retry ladder, and offload mode labels.
 
-Baked llama.cpp is b12617 (see stickllm_experimental.LLAMA_CPP_BAKED_TAG). Lab stick
-binaries at build 12617 already expose ``--fit on|off`` (confirmed via ``--help`` on
-CUDA/Vulkan/CPU). Default launch therefore omits a fixed ``-ngl`` and passes
-``--fit on`` so llama.cpp offloads what fits in VRAM and keeps the rest in RAM.
-Planner ``-ngl`` remains as a fallback when fit is unavailable or CPU-only is forced.
+Dual path (no network):
+  * Binary whose ``--help`` lists ``--fit`` → omit fixed ``-ngl``, pass ``--fit on``
+    (llama.cpp offloads what fits in VRAM; rest stays in RAM).
+  * Binary without ``--fit`` → planner ``-ngl`` / ``--n-cpu-moe`` (StickLLM plan_gpu_fit).
+
+Stock 0.8.17 ISO on lab stick 10.0.0.165 ships ``/opt/stickllm/bin/llama-server*``
+(not an Experimental update): CUDA reports build 12617 / 44c20b1 and **does** list
+``--fit``; Vulkan/CPU wrappers report odd ``build 1`` tags but also list ``--fit``.
+Do not trust the version tag alone for Vulkan — probe ``--help``.
 No network calls.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -18,13 +23,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-# Live b12617 stick binaries include ``--fit`` (verified 2026-12-06 on 10.0.0.165).
+# Tag heuristic only (Vulkan wrappers may report build 1). Prefer probe_binary_supports_fit.
 FIT_MIN_BUILD = 12617
 # Recovery floor only (product Activate floor stays 32K). Halve -c down to this.
 LOAD_CTX_RETRY_FLOOR = 8192
 MODE_FULL = "full GPU"
 MODE_PARTIAL = "partial GPU"
 MODE_CPU = "CPU"
+_FIT_HELP_RE = re.compile(r"(?m)^\s*-fit,?\s+--fit\b|^\s*--fit\s")
+_FIT_PROBE_CACHE: dict[str, bool] = {}
 
 
 def parse_llama_build(tag: str | int | None) -> int:
@@ -44,8 +51,62 @@ def parse_llama_build(tag: str | int | None) -> int:
 
 
 def supports_fit(tag: str | int | None) -> bool:
-    """True when the binary is new enough for ``--fit on`` (b13026+)."""
+    """Tag-only heuristic. Prefer ``probe_binary_supports_fit`` / ``help_lists_fit``."""
     return parse_llama_build(tag) >= FIT_MIN_BUILD
+
+
+def help_lists_fit(help_text: str) -> bool:
+    """True when llama-server -h / --help documents ``--fit``."""
+    return bool(_FIT_HELP_RE.search(help_text or ""))
+
+
+def probe_binary_supports_fit(
+    binary: str | Path,
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float = 12.0,
+) -> bool:
+    """Run ``binary -h`` and look for ``--fit``. Cached by absolute path + mtime."""
+    path = Path(binary)
+    try:
+        key = f"{path.resolve()}|{path.stat().st_mtime_ns}"
+    except OSError:
+        key = str(path)
+    if key in _FIT_PROBE_CACHE:
+        return _FIT_PROBE_CACHE[key]
+    if not path.is_file():
+        _FIT_PROBE_CACHE[key] = False
+        return False
+    try:
+        proc = subprocess.run(
+            [str(path), "-h"],
+            capture_output=True,
+            text=True,
+            timeout=max(3.0, float(timeout)),
+            env=env,
+            check=False,
+        )
+        text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    except (OSError, subprocess.SubprocessError):
+        text = ""
+    ok = help_lists_fit(text)
+    _FIT_PROBE_CACHE[key] = ok
+    return ok
+
+
+def resolve_use_fit(
+    *,
+    prefer_fit: bool = True,
+    fit_supported: bool | None = None,
+    llama_tag: str | int | None = None,
+    force_cpu: bool = False,
+) -> bool:
+    """Whether argv should use ``--fit on`` (True) or planner ``-ngl`` (False)."""
+    if force_cpu or not prefer_fit:
+        return False
+    if fit_supported is not None:
+        return bool(fit_supported)
+    return supports_fit(llama_tag)
 
 
 def offload_mode_label(
@@ -183,13 +244,14 @@ def build_llama_argv(
     flash_attn: bool | None = None,
     llama_tag: str | int | None = "b12617",
     prefer_fit: bool = True,
+    fit_supported: bool | None = None,
     extra: list[str] | None = None,
 ) -> list[str]:
     """Build a llama-server argv.
 
-    When ``supports_fit(llama_tag)`` and ``prefer_fit`` and the caller did not force
-    CPU, omit ``--n-gpu-layers`` and pass ``--fit on``. On b12617 (current bake) the
-    planner ``-ngl`` is always passed instead.
+    * ``fit_supported=True`` (or tag heuristic when None): omit ``--n-gpu-layers``,
+      pass ``--fit on`` + ``--fit-ctx``.
+    * ``fit_supported=False``: planner ``--n-gpu-layers`` / ``--n-cpu-moe``.
     """
     argv = [
         str(binary),
@@ -205,7 +267,12 @@ def build_llama_argv(
         str(max(1, int(threads))),
     ]
     force_cpu = n_gpu_layers is not None and int(n_gpu_layers) <= 0
-    use_fit = bool(prefer_fit) and supports_fit(llama_tag) and not force_cpu
+    use_fit = resolve_use_fit(
+        prefer_fit=prefer_fit,
+        fit_supported=fit_supported,
+        llama_tag=llama_tag,
+        force_cpu=force_cpu,
+    )
     if use_fit:
         # Do not pass --n-gpu-layers / --n-cpu-moe / --tensor-split: any of those
         # disables llama_params_fit. Leave allocation to --fit on.
@@ -351,6 +418,25 @@ def run_llama_with_retry(
     run = Path(run_dir)
     attempt = dict(base_attempt)
     child: subprocess.Popen[str] | None = None
+    probe_env = dict(os.environ)
+    if env:
+        probe_env.update(env)
+    if child_env:
+        probe_env.update(child_env)
+    fit_supported = probe_binary_supports_fit(binary, env=probe_env)
+    _log(
+        f"binary {binary}: --fit {'yes' if fit_supported else 'no'} "
+        f"(tag heuristic {llama_tag!r} -> {supports_fit(llama_tag)}); "
+        f"{'using --fit on' if fit_supported else 'using planner -ngl'}"
+    )
+    try:
+        (run / "llama-fit-support.txt").write_text(
+            ("yes" if fit_supported else "no") + f" tag={llama_tag}\n",
+            encoding="utf-8",
+        )
+        os.chmod(run / "llama-fit-support.txt", 0o644)
+    except OSError:
+        pass
 
     def _stop_child(signum: int, _frame: Any) -> None:
         nonlocal child
@@ -395,11 +481,18 @@ def run_llama_with_retry(
             cache_type_k=cache_type_k,
             cache_type_v=cache_type_v,
             llama_tag=llama_tag,
-            prefer_fit=supports_fit(llama_tag) and not force_cpu and int(attempt.get("ngl") or 0) > 0,
+            prefer_fit=not force_cpu,
+            fit_supported=False if force_cpu else fit_supported,
         )
         _write_json(
             run / "llama-load-attempt.json",
-            {**attempt, "mode": mode, "argv_preview": [a for a in argv if a != model]},
+            {
+                **attempt,
+                "mode": mode,
+                "fit_supported": fit_supported,
+                "used_fit": "--fit" in argv,
+                "argv_preview": [a for a in argv if a != model],
+            },
         )
         _write_runtime(
             run,

@@ -3,8 +3,8 @@
 # Backend preference: CUDA (verified) → Vulkan → CPU last resort.
 # -ngl comes from VRAM fit (stickllm-control --plan-offload). Never a hardcoded 99
 # except the MoE --n-cpu-moe path, which the planner emits itself.
-# b12617 binaries expose --fit; stickllm_llama_launch uses --fit on (no fixed
-# -ngl) and walks a load-failure ladder (halve ctx → q8_0 KV → CPU) in-process.
+# Dual path: probe llama-server -h for --fit → --fit on; else planner -ngl.
+# Load-failure ladder (halve ctx → q8_0 KV → CPU) runs in-process.
 set -euo pipefail
 
 if [[ "${1:-}" == "--capture-fail" ]]; then
