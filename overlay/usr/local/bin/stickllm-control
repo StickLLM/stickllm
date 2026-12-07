@@ -863,10 +863,14 @@ def get_preferred_models_dir() -> Path | None:
 
 
 def set_preferred_models_dir(path: str) -> dict:
-    """Set download/write target only — does not replace discovered load roots."""
+    """Set the data location (download/write target) only.
+
+    Never changes discovered model sources. Loading a model from a USB source
+    must call ``remember_discovered_models``, not this.
+    """
     p = _safe_models_dir(path)
     if p is None:
-        return {"ok": False, "error": "invalid models folder path"}
+        return {"ok": False, "error": "invalid data location path"}
     try:
         p.mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -874,9 +878,44 @@ def set_preferred_models_dir(path: str) -> dict:
     if not _path_is_dir(p):
         return {"ok": False, "error": "path is not a directory"}
     RUN.mkdir(parents=True, exist_ok=True)
-    doc = {"ok": True, "path": str(p), "updated": int(time.time())}
+    free_b = _free_bytes(p)
+    doc = {
+        "ok": True,
+        "path": str(p),
+        "role": "data_location",
+        "updated": int(time.time()),
+        "free_bytes": free_b,
+        "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
+    }
     MODELS_DIR_PATH.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    return {"ok": True, "path": str(p), "download_dir": str(p)}
+    return {
+        "ok": True,
+        "path": str(p),
+        "download_dir": str(p),
+        "data_location": str(p),
+        "free_bytes": free_b,
+        "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
+        "note": "Downloads (models, Strata/engine packs) go here. Model sources stay separate.",
+    }
+
+
+def data_location_info() -> dict:
+    """Where downloads land + free space (never a read-only model USB source)."""
+    dest = vault_download_models_dir() or get_preferred_models_dir()
+    if dest is None and _path_is_dir(MNT):
+        dest = MNT / "models"
+    if dest is None:
+        return {"ok": False, "path": "", "free_bytes": 0, "free_gb": 0}
+    free_b = _free_bytes(dest if _path_is_dir(dest) else dest.parent)
+    return {
+        "ok": True,
+        "path": str(dest),
+        "download_dir": str(dest),
+        "data_location": str(dest),
+        "free_bytes": free_b,
+        "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
+        "model_sources": [str(p) for p in get_discovered_model_dirs()],
+    }
 
 
 def get_discovered_model_dirs() -> list[Path]:
@@ -1264,6 +1303,18 @@ def _meta_int(v) -> int | None:
         return None
 
 
+def _is_ngram_ple_table(name: str = "", path: str = "", meta: dict | None = None) -> bool:
+    """Exclude n-gram / PLE side-tables from the model list and auto-selection."""
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import is_ngram_ple_table as _check
+        return bool(_check(path or name, meta))
+    except Exception:
+        low = (name or path or "").lower()
+        return "ngram" in low or "/ngram/" in low.replace("\\", "/")
+
+
 def classify_gguf_loadability(
     name: str,
     size_gb: float,
@@ -1271,10 +1322,14 @@ def classify_gguf_loadability(
     *,
     file_type: int | None = None,
     native_ctx: int = 0,
+    path: str = "",
+    meta: dict | None = None,
 ) -> dict:
     """0.6.3: flag files that cannot usefully load on this StickLLM build."""
     low = (name or "").lower()
     reasons = []
+    if _is_ngram_ple_table(name=name, path=path, meta=meta):
+        reasons.append("n-gram / PLE side-table (not a main model)")
     if (arch or "").strip().lower() == "dflash":
         reasons.append(
             "dflash architecture is not a standalone llama.cpp model "
@@ -1360,6 +1415,9 @@ def discover_local_ggufs() -> list[dict]:
                 # Skip projector / mmproj helpers as standalone "models"
                 low = name.lower()
                 if low.startswith("mmproj") or "mmproj-" in low:
+                    continue
+                # Skip n-gram / PLE side-tables (used via --ple, never as -m).
+                if _is_ngram_ple_table(name=name, path=str(p)):
                     continue
                 if low in catalog_files:
                     continue
@@ -3026,6 +3084,14 @@ def restore_last_model() -> dict:
     mid = str(last.get("id") or "").strip()
     if not mid:
         return {"ok": True, "restored": False, "note": "no last model"}
+    last_path = str(last.get("path") or last.get("name") or mid)
+    if _is_ngram_ple_table(name=str(last.get("name") or mid), path=last_path):
+        return {
+            "ok": True,
+            "restored": False,
+            "note": "last model was an n-gram / PLE table — skipped auto-restore",
+            "id": mid,
+        }
     ctx = last.get("ctx_size")
     try:
         ctx_arg = int(ctx) if ctx is not None else None
@@ -5250,16 +5316,33 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
     if not dest.is_dir():
         return {"ok": False, "error": f"install dest missing: {dest}", "engine": engine}
 
+    driver_warning = ""
+    if engine == "strata" and hasattr(mod, "strata_driver_plain_words"):
+        meta = _experimental_driver_meta()
+        drv = str(meta.get("driver_version") or "")
+        cuda = "cuda12"
+        if hasattr(mod, "strata_cuda_for_driver"):
+            cuda = mod.strata_cuda_for_driver(drv)
+        dcheck = mod.strata_driver_plain_words(drv, cuda=cuda)
+        if not dcheck.get("ok"):
+            # Soft warn — still attempt Set default so lab can see the real error,
+            # but always speak the driver gap in plain words.
+            driver_warning = str(dcheck.get("message") or "")
+
     try:
         ready = mod.ensure_engine_ready(engine, dest)
     except Exception as exc:
         return {"ok": False, "error": f"extract failed: {exc}", "engine": engine}
     if not ready.get("ok"):
+        err = ready.get("error") or "engine extract failed"
+        if driver_warning and "engine pack not found" in str(err).lower():
+            err = f"{err}. {driver_warning}"
         return {
             "ok": False,
-            "error": ready.get("error") or "engine extract failed",
+            "error": err,
             "engine": engine,
             "detail": ready,
+            "driver_warning": driver_warning,
         }
 
     model_dir = ""
@@ -5304,6 +5387,8 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
             "(Inkling-2-Mini, Ornith, Qwen3.6, …) — StickLLM bridges OpenAI onto "
             ":8080 for chat and Agent Zero."
         )
+        if driver_warning:
+            note = f"{note} Warning: {driver_warning}"
 
     doc = mod.write_active_engine(
         {
@@ -5365,7 +5450,7 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
                     mod.strata_set_download_dir(model_dir, timeout=5.0)
                     break
                 time.sleep(0.75)
-    return {
+    out = {
         "ok": True,
         "engine": engine,
         "active_engine": engine,
@@ -5381,6 +5466,9 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
         "detail": doc,
         "extract": ready,
     }
+    if driver_warning:
+        out["driver_warning"] = driver_warning
+    return out
 
 
 def _experimental_engine_id(mod, raw: str) -> str:
@@ -7735,13 +7823,16 @@ def _build_download_job(params: dict) -> dict:
     if dest_param:
         set_r = set_preferred_models_dir(dest_param)
         if not set_r.get("ok"):
-            return {"ok": False, "error": set_r.get("error") or "invalid models folder"}
+            return {"ok": False, "error": set_r.get("error") or "invalid data location"}
     dest = get_preferred_models_dir() or vault_download_models_dir()
     beside = str(params.get("beside") or "").strip()
     if beside and Path(beside).is_dir():
         dest = Path(beside)
     if dest is None:
-        return {"ok": False, "error": "choose a models folder before downloading"}
+        return {"ok": False, "error": "choose a data location (Models › Change…) before downloading"}
+    # Always show free space at the data location before enqueue.
+    free_b = _free_bytes(dest if _path_is_dir(dest) else dest.parent)
+    free_gb = round(free_b / (1024**3), 2) if free_b else 0
     sha = str(params.get("sha256") or "").strip().lower()
     try:
         nbytes = int(params.get("bytes") or 0)
@@ -7832,8 +7923,33 @@ def _build_download_job(params: dict) -> dict:
 def _enqueue_download(params: dict) -> dict:
     built = _build_download_job(params)
     if not built.get("ok"):
+        # Surface free space even on early refusal when we know the data location.
+        info = data_location_info()
+        if info.get("ok") and "free_gb" not in built:
+            built["free_gb"] = info.get("free_gb")
+            built["data_location"] = info.get("path")
         return built
     job = {k: v for k, v in built.items() if k != "ok"}
+    # Annotate free space at the data location (warn before download).
+    try:
+        dest_p = Path(str(job.get("dest") or ""))
+        free_b = _free_bytes(dest_p if _path_is_dir(dest_p) else dest_p.parent)
+        job["free_bytes"] = free_b
+        job["free_gb"] = round(free_b / (1024**3), 2) if free_b else 0
+        need = int(job.get("bytes") or 0)
+        if need > 0 and free_b > 0 and need + DOWNLOAD_SPARE_BYTES > free_b:
+            return {
+                "ok": False,
+                "error": (
+                    f"Not enough free space at the data location ({dest_p}). "
+                    f"Need about {_fmt_gb(need)} plus spare; {_fmt_gb(free_b)} is free."
+                ),
+                "free_gb": job["free_gb"],
+                "data_location": str(dest_p),
+                "need_bytes": need,
+            }
+    except OSError:
+        pass
     items = _drop_finished(_queue_load())
     items = _merge_discovered(items)
     for existing in items:
@@ -9027,6 +9143,8 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
                 str(meta.get("general.architecture") or ""),
                 file_type=_meta_int(meta.get("general.file_type")),
                 native_ctx=model_max_ctx,
+                path=str(first or m.get("local_path") or m.get("path") or ""),
+                meta=meta if isinstance(meta, dict) else None,
             )),
             "path": first,
             "vram_gb": round(vram_gb, 1),
@@ -9130,6 +9248,81 @@ def clean_load_settings(raw: dict) -> dict:
     if pin is not None:
         out["gpu_pin"] = pin
     return out
+
+
+def _override_prefs_path() -> Path:
+    return _prefs_dir() / "llama-override.json"
+
+
+def llama_override_get() -> dict:
+    """Global Advanced override box (allowlisted flags only)."""
+    dropped = read_json(RUN / "llama-override-dropped.json")
+    if dropped:
+        # Load failed with override → clear stored prefs so next Load is clean.
+        try:
+            _override_prefs_path().unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            (RUN / "llama-override-dropped.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {
+            "ok": True,
+            "raw": "",
+            "argv": [],
+            "dropped": True,
+            "drop_reason": str(dropped.get("reason") or "load_failed"),
+            "note": "Override was cleared because the model failed to load.",
+        }
+    doc = read_json(_override_prefs_path())
+    raw = str(doc.get("raw") or "").strip()
+    argv = doc.get("argv") if isinstance(doc.get("argv"), list) else []
+    return {"ok": True, "raw": raw, "argv": argv, "dropped": False}
+
+
+def llama_override_set(raw: str, *, clear: bool = False) -> dict:
+    """Save or clear the Advanced override. Rejects non-allowlisted flags."""
+    path = _override_prefs_path()
+    if clear or not str(raw or "").strip():
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            return {"ok": False, "error": f"could not clear override: {e}"}
+        try:
+            (RUN / "llama-override-dropped.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {"ok": True, "raw": "", "argv": [], "note": "Override cleared — next Load uses defaults."}
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import parse_allowlisted_override
+        parsed = parse_allowlisted_override(raw)
+    except Exception as e:
+        return {"ok": False, "error": f"override parse failed: {e}"}
+    if not parsed.get("ok"):
+        return {
+            "ok": False,
+            "error": parsed.get("error") or "override rejected",
+            "dropped": parsed.get("dropped") or [],
+        }
+    doc = {
+        "raw": " ".join(parsed.get("argv") or []),
+        "argv": list(parsed.get("argv") or []),
+        "updated": int(time.time()),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        return {"ok": False, "error": f"could not save override: {e}"}
+    note = "Saved. Applied on the next Load."
+    if parsed.get("dropped"):
+        note += f" Ignored non-allowlisted tokens: {', '.join(parsed['dropped'][:6])}."
+    return {"ok": True, "raw": doc["raw"], "argv": doc["argv"], "note": note}
 
 
 def load_settings_all() -> dict:
@@ -9389,6 +9582,29 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     path = split_first_part(m.get("path") or m.get("local_path") or "")
     if not path or not Path(path).is_file():
         return {"ok": False, "error": "model file missing"}
+    if _is_ngram_ple_table(name=str(m.get("name") or ""), path=path):
+        return {
+            "ok": False,
+            "error": (
+                "that file is an n-gram / PLE side-table, not a main model. "
+                "Load the IQ3_S (or other) weights; StickLLM attaches the table with --ple."
+            ),
+        }
+    # Incomplete -00001-of-00002 is OK when a matching n-gram table is present.
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import gguf_split_status as _split_status
+        split_info = _split_status(path)
+        if split_info.get("split") and not split_info.get("ok"):
+            miss = ", ".join(split_info.get("missing") or [])
+            return {
+                "ok": False,
+                "error": f"missing split part(s): {miss}",
+                "split": split_info,
+            }
+    except Exception:
+        split_info = {}
     # USB → RAM stage when free memory allows (avoids random USB reads during Load).
     stg = stage_model_path(path)
     if stg.get("staged") and Path(str(stg.get("path") or "")).is_file():
@@ -9521,6 +9737,20 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         env_txt += "STICKLLM_NO_MMAP=1\n"
     if load.get("mlock"):
         env_txt += "STICKLLM_MLOCK=1\n"
+    # Attach PLE path when present so model.env / health show the real pairing.
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import find_ngram_ple as _find_ple
+        ple_path = _find_ple(path)
+        if ple_path:
+            env_txt += f"STICKLLM_PLE={ple_path}\n"
+    except Exception:
+        ple_path = ""
+    # Global Advanced override (allowlisted flags only). Auto-dropped on load fail.
+    ov = llama_override_get()
+    if ov.get("raw"):
+        env_txt += f"STICKLLM_LLAMA_OVERRIDE={ov['raw']}\n"
     ot_file = RUN / "override-tensor.txt"
     try:
         if load.get("override_tensor"):
@@ -9528,6 +9758,11 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
             os.chmod(ot_file, 0o644)
         else:
             ot_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    # Drop any previous failed-override marker for this Load.
+    try:
+        (RUN / "llama-override-dropped.json").unlink(missing_ok=True)
     except OSError:
         pass
     (RUN / "model.env").write_text(env_txt, encoding="utf-8")
@@ -11589,8 +11824,25 @@ def _handle_action(action: str, params: dict) -> dict:
             "models_dirs": [str(p) for p in model_dirs()],
             "download_dir": str(dl_dir) if dl_dir else (str(preferred) if preferred else ""),
             "models_dir_preferred": str(preferred) if preferred else "",
+            "data_location": str(dl_dir) if dl_dir else (str(preferred) if preferred else ""),
+            "data_location_free_bytes": (
+                _free_bytes(dl_dir if dl_dir and _path_is_dir(dl_dir) else (preferred or MNT))
+                if (dl_dir or preferred or _path_is_dir(MNT))
+                else 0
+            ),
+            "data_location_free_gb": round(
+                (
+                    _free_bytes(dl_dir if dl_dir and _path_is_dir(dl_dir) else (preferred or MNT))
+                    if (dl_dir or preferred or _path_is_dir(MNT))
+                    else 0
+                )
+                / (1024**3),
+                2,
+            ),
             "discovered_models_dirs": [str(p) for p in get_discovered_model_dirs()],
+            "model_sources": [str(p) for p in get_discovered_model_dirs()],
             "vault_host_root": vault_host_root(),
+            "llama_override": llama_override_get(),
         }
     if action == "usb_claim":
         r = sh(["/usr/local/bin/stickllm-usb-claim", "--auto", "--yes"], timeout=180)
@@ -11651,6 +11903,28 @@ def _handle_action(action: str, params: dict) -> dict:
         return enforce_session_providers(str(params.get("mode") or "") or None)
     if action == "set_models_dir":
         return set_preferred_models_dir(str(params.get("path") or ""))
+    if action == "data_location":
+        return data_location_info()
+    if action == "add_model_source":
+        # Read-only scan root — never changes the download/data location.
+        path = str(params.get("path") or "").strip()
+        if not path:
+            return {"ok": False, "error": "path required"}
+        remembered = remember_discovered_models([{"path": path, "dir": path}])
+        return {
+            "ok": True,
+            "path": path,
+            "discovered_dirs": remembered,
+            "data_location": data_location_info(),
+            "note": "Model source remembered for Load. Downloads still use the data location.",
+        }
+    if action == "llama_override_get":
+        return llama_override_get()
+    if action == "llama_override_set":
+        return llama_override_set(
+            str(params.get("raw") or params.get("override") or ""),
+            clear=bool(params.get("clear")),
+        )
     if action == "hf_search":
         return hf_search(
             str(params.get("q") or params.get("query") or ""),

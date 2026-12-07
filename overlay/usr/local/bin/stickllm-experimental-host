@@ -171,6 +171,19 @@ if [[ "$match" == "same" || "$match" == "new" ]]; then
   restore_unlock_grub || true
 fi
 
+# Components under /root/.local/share/strata live on the live RAM overlay —
+# rebuild them from packs in the data location so Set default survives reboot.
+python3 - <<'PY' || true
+import sys
+sys.path.insert(0, "/usr/local/lib")
+try:
+    from stickllm_experimental import rebuild_strata_components_from_data
+    r = rebuild_strata_components_from_data()
+    print("strata-components-rebuild", r.get("ok"), r.get("rebuilt_from") or r.get("error") or "")
+except Exception as e:
+    print("strata-components-rebuild error", e)
+PY
+
 STICKLLM_HOST_MID="$mid" STICKLLM_HOST_LABEL="$label" STICKLLM_HOST_MATCH="$match" \
 STICKLLM_HOST_LIB="$LIB_DATA" STICKLLM_HOST_RUN="$RUN" python3 - <<'PY'
 import json, os, time

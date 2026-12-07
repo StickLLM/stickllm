@@ -109,10 +109,88 @@ def resolve_use_fit(
     return supports_fit(llama_tag)
 
 
+_SPLIT_RE = re.compile(r"^(?P<stem>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})\.gguf$", re.I)
+_NGRAM_NAME_RE = re.compile(r"(^|[^a-z0-9])(ngram|ple)([^a-z0-9]|$)", re.I)
+# GGUF metadata hints that a file is a side-table / shard, not a main model.
+_PLE_META_MARKERS = (
+    "ngram",
+    "ple",
+    "side table",
+    "sidetable",
+    "shard table",
+    "prefix lookup",
+)
+
+
+def model_family_prefix(name: str) -> str:
+    """Shared family stem for matching a main GGUF to its n-gram table.
+
+    ``Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf`` → ``qwen4-35b-a3b``.
+    """
+    base = Path(str(name or "")).name
+    low = base.lower()
+    if low.endswith(".gguf"):
+        low = low[:-5]
+    low = re.sub(r"-\d{5}-of-\d{5}$", "", low)
+    # Drop trailing quant / dtype tokens (repeat for -GSQ-RCO-IQ3_S style).
+    for _ in range(6):
+        nxt = re.sub(
+            r"-(gsq|rco|iq\d+[a-z0-9_]*|q\d+_?[a-z0-9_]*|bf16|f16|f32|fp16|fp32|gguf)$",
+            "",
+            low,
+        )
+        if nxt == low:
+            break
+        low = nxt
+    # Keep up to three leading family tokens when long (Qwen4-35B-A3B-…).
+    parts = [p for p in low.split("-") if p]
+    if len(parts) >= 3:
+        return "-".join(parts[:3])
+    return low
+
+
+def is_ngram_ple_table(
+    path_or_name: str | Path = "",
+    meta: dict | None = None,
+) -> bool:
+    """True when a GGUF is an n-gram / PLE side-table, not a loadable main model."""
+    raw = str(path_or_name or "")
+    name = Path(raw.replace("\\", "/")).name
+    low = name.lower()
+    if "ngram" in low or _NGRAM_NAME_RE.search(low):
+        return True
+    # Path segment …/ngram/foo.gguf
+    parts = [p for p in raw.replace("\\", "/").split("/") if p]
+    if any(p.lower() == "ngram" for p in parts[:-1]):
+        return True
+    if isinstance(meta, dict):
+        blob = " ".join(
+            str(meta.get(k) or "")
+            for k in (
+                "general.name",
+                "general.basename",
+                "general.description",
+                "general.type",
+                "general.architecture",
+                "tokenizer.ggml.model",
+            )
+        ).lower()
+        if any(m in blob for m in _PLE_META_MARKERS):
+            return True
+        # Some tables mark themselves as shard/PLE via custom keys.
+        for k, v in meta.items():
+            ks = str(k).lower()
+            if "ple" in ks or "ngram" in ks or "shard" in ks:
+                if str(v).strip():
+                    return True
+    return False
+
+
 def find_ngram_ple(model_path: str | Path) -> str:
     """Return path to an n-gram / PLE GGUF next to the model, or "".
 
     Looks in ``<model_dir>/ngram/*.gguf`` first, then ``<model_dir>/*ngram*.gguf``.
+    Prefers a table whose name shares the model-family prefix (Qwen4-35B-A3B…).
     Used for Qwen4-style weights that need ``--ple`` (and optional draft-MTP).
     """
     try:
@@ -120,6 +198,7 @@ def find_ngram_ple(model_path: str | Path) -> str:
     except OSError:
         model = Path(model_path)
     parent = model.parent
+    family = model_family_prefix(model.name)
     candidates: list[Path] = []
     ngram_dir = parent / "ngram"
     if ngram_dir.is_dir():
@@ -132,6 +211,7 @@ def find_ngram_ple(model_path: str | Path) -> str:
         candidates.extend(sorted(parent.glob("*ple*.gguf")))
     except OSError:
         pass
+    scored: list[tuple[int, str]] = []
     seen: set[str] = set()
     for cand in candidates:
         try:
@@ -146,9 +226,74 @@ def find_ngram_ple(model_path: str | Path) -> str:
             continue
         seen.add(key)
         low = cand.name.lower()
-        if "ngram" in low or "ple" in low or ngram_dir in cand.parents:
-            return key
-    return ""
+        in_ngram_dir = False
+        try:
+            in_ngram_dir = ngram_dir.is_dir() and ngram_dir.resolve() in cand.resolve().parents
+        except OSError:
+            in_ngram_dir = "ngram" in [p.lower() for p in cand.parts]
+        if not ("ngram" in low or "ple" in low or in_ngram_dir or is_ngram_ple_table(cand)):
+            continue
+        score = 0
+        if family and family in model_family_prefix(cand.name):
+            score += 100
+        if family and family in low:
+            score += 50
+        if in_ngram_dir:
+            score += 10
+        if "ngram" in low:
+            score += 5
+        scored.append((score, key))
+    if not scored:
+        return ""
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    return scored[0][1]
+
+
+def gguf_split_status(model_path: str | Path) -> dict[str, Any]:
+    """Describe a ``-00001-of-00002`` split set and whether a PLE table covers a gap.
+
+    A Qwen4 IQ3_S named ``…-00001-of-00002`` with no ``-00002`` but a matching
+    n-gram table loads with ``--ple`` — do not report a missing split.
+    """
+    try:
+        path = Path(model_path).resolve()
+    except OSError:
+        path = Path(model_path)
+    name = path.name
+    m = _SPLIT_RE.match(name)
+    if not m:
+        return {
+            "split": False,
+            "complete": True,
+            "missing": [],
+            "present": [str(path)] if path.is_file() else [],
+            "ple": "",
+            "ple_covers_missing": False,
+            "ok": path.is_file(),
+        }
+    total = int(m.group("total"))
+    stem = m.group("stem")
+    present: list[str] = []
+    missing: list[str] = []
+    for i in range(1, total + 1):
+        p = path.parent / f"{stem}-{i:05d}-of-{total:05d}.gguf"
+        if p.is_file():
+            present.append(str(p))
+        else:
+            missing.append(p.name)
+    ple = find_ngram_ple(path)
+    # Missing later shards are OK when a PLE/n-gram table is present (Qwen4 GSQ).
+    ple_covers = bool(ple) and bool(missing) and path.is_file()
+    complete = not missing
+    return {
+        "split": True,
+        "complete": complete,
+        "missing": missing,
+        "present": present,
+        "ple": ple,
+        "ple_covers_missing": ple_covers,
+        "ok": complete or ple_covers,
+    }
 
 
 def ngram_draft_mtp_args(ple_path: str) -> list[str]:
@@ -163,6 +308,121 @@ def ngram_draft_mtp_args(ple_path: str) -> list[str]:
         "--spec-draft-n-max",
         "3",
     ]
+
+
+# Settings > Advanced override: allowlisted flags only (no --host / free-text).
+OVERRIDE_FLAG_SPECS: dict[str, int] = {
+    "-ngl": 1,
+    "--n-gpu-layers": 1,
+    "-c": 1,
+    "--ctx-size": 1,
+    "-t": 1,
+    "--threads": 1,
+    "-ctk": 1,
+    "--cache-type-k": 1,
+    "-ctv": 1,
+    "--cache-type-v": 1,
+    "--ple": 1,
+    "--spec-type": 1,
+    "--spec-draft-n-max": 1,
+    "--flash-attn": 1,
+    "--fit": 1,
+    "--fit-ctx": 1,
+    "--n-cpu-moe": 1,
+    "--tensor-split": 1,
+    "--parallel": 1,
+}
+
+
+def parse_allowlisted_override(text: str) -> dict[str, Any]:
+    """Parse an Advanced override box into argv tokens.
+
+    Only allowlisted flags are accepted. Values that look like paths are kept
+    for ``--ple``; everything else must be a simple token (no ``--host``).
+    Returns ``{ok, argv, error, dropped}``.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return {"ok": True, "argv": [], "error": "", "dropped": []}
+    # Split on whitespace; keep quoted segments together.
+    tokens: list[str] = []
+    buf = ""
+    quote = ""
+    for ch in raw.replace("\n", " ").replace("\r", " "):
+        if quote:
+            if ch == quote:
+                quote = ""
+            else:
+                buf += ch
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            continue
+        if ch.isspace():
+            if buf:
+                tokens.append(buf)
+                buf = ""
+            continue
+        buf += ch
+    if buf:
+        tokens.append(buf)
+    if quote:
+        return {"ok": False, "argv": [], "error": "unclosed quote in override", "dropped": []}
+
+    out: list[str] = []
+    dropped: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if not tok.startswith("-"):
+            dropped.append(tok)
+            i += 1
+            continue
+        # Normalize long/short forms already in the map.
+        key = tok
+        need = OVERRIDE_FLAG_SPECS.get(key)
+        if need is None:
+            dropped.append(tok)
+            i += 1
+            continue
+        # Block dangerous values even on allowlisted flags (e.g. --ple /tmp; rm).
+        vals: list[str] = []
+        for _ in range(need):
+            i += 1
+            if i >= len(tokens) or tokens[i].startswith("-"):
+                return {
+                    "ok": False,
+                    "argv": [],
+                    "error": f"{key} needs a value",
+                    "dropped": dropped,
+                }
+            val = tokens[i]
+            if key in ("--ple",) and (".." in Path(val).parts or val.startswith("-")):
+                return {
+                    "ok": False,
+                    "argv": [],
+                    "error": f"bad value for {key}",
+                    "dropped": dropped,
+                }
+            if any(bad in val for bad in (";", "|", "&", "`", "$(", "\n")):
+                return {
+                    "ok": False,
+                    "argv": [],
+                    "error": f"unsafe value for {key}",
+                    "dropped": dropped,
+                }
+            vals.append(val)
+        out.extend([key, *vals])
+        i += 1
+    if dropped and not out:
+        return {
+            "ok": False,
+            "argv": [],
+            "error": "only allowlisted flags are accepted "
+            "(-ngl, -c, -t, -ctk/-ctv, --ple, spec decoding, --fit)",
+            "dropped": dropped,
+        }
+    return {"ok": True, "argv": out, "error": "", "dropped": dropped}
 
 
 def offload_mode_label(
@@ -481,6 +741,7 @@ def run_llama_with_retry(
     cache_type_k: str = "",
     cache_type_v: str = "",
     child_env: dict[str, str] | None = None,
+    extra: list[str] | None = None,
 ) -> int:
     """Spawn llama-server; on load failure walk the retry ladder inside one service start."""
     run = Path(run_dir)
@@ -491,6 +752,29 @@ def run_llama_with_retry(
         probe_env.update(env)
     if child_env:
         probe_env.update(child_env)
+    override_extra: list[str] = list(extra or [])
+    if not override_extra:
+        raw_ov = (child_env or env or os.environ).get("STICKLLM_LLAMA_OVERRIDE") or ""
+        if raw_ov.strip():
+            parsed = parse_allowlisted_override(raw_ov)
+            if parsed.get("ok") and parsed.get("argv"):
+                override_extra = list(parsed["argv"])
+            elif raw_ov.strip():
+                _log(f"ignoring bad Advanced override: {parsed.get('error') or 'rejected'}")
+                try:
+                    (run / "llama-override-dropped.json").write_text(
+                        json.dumps(
+                            {
+                                "reason": "invalid_override",
+                                "error": parsed.get("error") or "",
+                                "raw": raw_ov[:500],
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                except OSError:
+                    pass
     fit_supported = probe_binary_supports_fit(binary, env=probe_env)
     _log(
         f"binary {binary}: --fit {'yes' if fit_supported else 'no'} "
@@ -551,15 +835,19 @@ def run_llama_with_retry(
             llama_tag=llama_tag,
             prefer_fit=not force_cpu,
             fit_supported=False if force_cpu else fit_supported,
+            # --ple is re-resolved inside build_llama_argv every stage.
+            extra=list(override_extra) if override_extra else None,
         )
         _write_json(
             run / "llama-load-attempt.json",
             {
                 **attempt,
                 "mode": mode,
+                "model": model,
                 "fit_supported": fit_supported,
                 "used_fit": "--fit" in argv,
-                "argv_preview": [a for a in argv if a != model],
+                # Keep --model <path> so lab logs show the real weights file.
+                "argv_preview": list(argv),
             },
         )
         _write_runtime(
@@ -639,6 +927,23 @@ def run_llama_with_retry(
         nxt = next_load_attempt(attempt, fail_reason=why)
         if nxt is None:
             _log("retry ladder exhausted")
+            # Auto-drop Advanced override so the next Load uses defaults.
+            if override_extra:
+                try:
+                    (run / "llama-override-dropped.json").write_text(
+                        json.dumps(
+                            {
+                                "reason": "load_failed",
+                                "fail": why,
+                                "argv": override_extra,
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    os.chmod(run / "llama-override-dropped.json", 0o644)
+                except OSError:
+                    pass
             return int(rc)
         attempt = nxt
 
@@ -694,6 +999,7 @@ def main_from_env() -> int:
                 "CUDA_DEVICE_ORDER",
                 "STICKLLM_LLAMA_CPU",
                 "STICKLLM_LIB_CPU",
+                "STICKLLM_LLAMA_OVERRIDE",
             )
             if k in e and e[k]
         },

@@ -56,7 +56,7 @@ let dlPollToken = 0;
 let vaultBrowsePath = "";
 let vaultPickerMount = "";
 let vaultBrowseBlobPath = "";
-let pickerPurpose = "vault"; // vault | models_dir | folder | vault_move
+let pickerPurpose = "vault"; // vault | models_dir | model_source | folder | vault_move
 let hwInfo = { vram: 0, vramEach: 0, gpuCount: 0, planCount: 0, backend: "", ram: 0, gpu: "", name: "This machine" };
 // AVX / VRAM warnings from control status (v0.5.4): shown, never blocking.
 let hwWarnings = [];
@@ -4092,7 +4092,7 @@ function renderModelsList() {
   for (const m of rows) {
     const nm = String(m.name || m.id || "");
     const sz = Number(m.approx_size_gb || m.size_gb || 0);
-    if (m.cant_load || (sz > 0 && sz < 0.1) || /vocab|mtp|nextn|expert|mmproj|qwen4exp/i.test(nm)) {
+    if (m.cant_load || (sz > 0 && sz < 0.1) || /vocab|mtp|nextn|expert|mmproj|qwen4exp|ngram|(^|[^a-z0-9])ple([^a-z0-9]|$)/i.test(nm) || /\/ngram\//i.test(String(m.path || m.local_path || ""))) {
       cantIds.add(m.id || m.path || m.name);
     }
   }
@@ -4668,7 +4668,19 @@ async function refreshModelsNow(opts) {
     }
   }
   if ($("#modelDir")) {
-    $("#modelDir").textContent = st.models_dir_preferred || st.download_dir || (st.models_dirs && st.models_dirs[0]) || "…";
+    $("#modelDir").textContent = st.data_location || st.models_dir_preferred || st.download_dir || (st.models_dirs && st.models_dirs[0]) || "…";
+  }
+  if ($("#dataFree")) {
+    const freeGb = Number(st.data_location_free_gb);
+    $("#dataFree").textContent = Number.isFinite(freeGb) && freeGb >= 0
+      ? (` · ${freeGb} GB free`)
+      : "";
+  }
+  if ($("#modelSources")) {
+    const srcs = st.model_sources || st.discovered_models_dirs || [];
+    $("#modelSources").textContent = srcs.length
+      ? srcs.slice(0, 3).join(" · ") + (srcs.length > 3 ? ` (+${srcs.length - 3})` : "")
+      : "Search for models on a USB — loads in place, never moves downloads";
   }
   hfHint(st);
   applyDownloadView(st);
@@ -6505,7 +6517,9 @@ async function searchForModels({ inPicker = false } = {}) {
           $("#fpSel").textContent = r.dataset.dir;
           $("#fpOk").dataset.path = r.dataset.dir;
           $("#fpOk").dataset.kind = "folder";
-          $("#fpOk").textContent = pickerPurpose === "models_dir" ? "Use as download folder" : "Use this folder";
+          $("#fpOk").textContent = pickerPurpose === "models_dir"
+            ? "Use as data location"
+            : (pickerPurpose === "model_source" ? "Add as model source" : "Use this folder");
           $("#fpOk").disabled = false;
         };
       });
@@ -6550,9 +6564,20 @@ $("#fpOk").onclick = async () => {
   if (purpose === "models_dir" && kind !== "vault") {
     try {
       const res = await control("set_models_dir", { path });
-      if (!res.ok) throw new Error(res.error || "set models folder failed");
+      if (!res.ok) throw new Error(res.error || "set data location failed");
       if ($("#modelDir")) $("#modelDir").textContent = res.path || path;
-      toast("Models will download to " + (res.path || path));
+      const free = (res.free_gb != null) ? ` (${res.free_gb} GB free)` : "";
+      toast("Downloads go to " + (res.path || path) + free);
+      await refreshModels({ fresh: true }).catch(() => {});
+    } catch (e) { showError(e); }
+    pickerPurpose = "vault";
+    return;
+  }
+  if (purpose === "model_source" && kind !== "vault") {
+    try {
+      const res = await control("add_model_source", { path });
+      if (!res.ok) throw new Error(res.error || "add model source failed");
+      toast("Model source added for Load — downloads stay at the data location");
       await refreshModels({ fresh: true }).catch(() => {});
     } catch (e) { showError(e); }
     pickerPurpose = "vault";
@@ -6620,7 +6645,11 @@ async function openFolderPicker(purpose, title) {
   const path = (purpose === "models_dir" && start.startsWith("/") && !start.includes("stickllm-settings")) ? start
     : purpose === "vault_move" ? "" : (fallback || start);
   const applyTitle = () => {
-    if ($("#fpTitle")) $("#fpTitle").textContent = title || (purpose === "models_dir" ? "Choose models folder" : "Choose folder / vault");
+    if ($("#fpTitle")) {
+      $("#fpTitle").textContent = title
+        || (purpose === "models_dir" ? "Choose data location (downloads)"
+          : (purpose === "model_source" ? "Add model source" : "Choose folder / vault"));
+    }
   };
   if (path && path.startsWith("/") && path !== "…") {
     await openLivePicker(path);
@@ -6645,7 +6674,10 @@ $("#pickCreate").onclick = () => openFolderPicker("vault", "Choose folder for ne
 if ($("#pickModelDir")) {
   $("#pickModelDir").disabled = false;
   $("#pickModelDir").removeAttribute("title");
-  $("#pickModelDir").onclick = () => openFolderPicker("models_dir", "Choose models folder");
+  $("#pickModelDir").onclick = () => openFolderPicker("models_dir", "Choose data location (downloads)");
+}
+if ($("#addModelSource")) {
+  $("#addModelSource").onclick = () => openFolderPicker("model_source", "Add model source (read-only scan)");
 }
 
 $("#unlockForm").onsubmit = async (e) => {
@@ -10034,6 +10066,29 @@ if ($("#sec-advanced")) {
   $("#advModel").onchange = () => loadAdvModel().catch((e) => showError(e));
   $("#advLoadSave").onclick = () => saveAdvModel(false);
   $("#advLoadClear").onclick = () => saveAdvModel(true);
+  async function loadAdvOverride() {
+    try {
+      const res = await control("llama_override_get", {});
+      if ($("#advOverride")) $("#advOverride").value = res.raw || "";
+      if ($("#advOverrideMsg") && res.dropped) {
+        $("#advOverrideMsg").textContent = res.note || "Override was cleared after a failed load.";
+      }
+    } catch (_) {}
+  }
+  async function saveAdvOverride(clear) {
+    try {
+      const raw = clear ? "" : ($("#advOverride")?.value || "");
+      const res = await control("llama_override_set", { raw, clear: !!clear });
+      if (!res.ok) throw new Error(res.error || "override rejected");
+      if ($("#advOverride") && clear) $("#advOverride").value = "";
+      if ($("#advOverride") && res.raw != null && !clear) $("#advOverride").value = res.raw;
+      if ($("#advOverrideMsg")) $("#advOverrideMsg").textContent = res.note || (clear ? "Cleared." : "Saved.");
+      toast(res.note || (clear ? "Override cleared" : "Override saved"));
+    } catch (e) { showError(e); }
+  }
+  if ($("#advOverrideSave")) $("#advOverrideSave").onclick = () => saveAdvOverride(false);
+  if ($("#advOverrideReset")) $("#advOverrideReset").onclick = () => saveAdvOverride(true);
+  loadAdvOverride();
   $("#advGpuSave").onclick = async () => {
     const all = advState.gpus.map((r) => Number(r.index));
     const allowed = $$("[data-advallow]").filter((b) => b.checked).map((b) => Number(b.dataset.advallow));
