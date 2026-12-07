@@ -273,7 +273,8 @@ def test_ui_has_data_location_and_override_controls():
     assert "data_location_free_gb" in js
     assert "openDataLocationFiles" in js
     files_js = (ROOT / "ui" / "apps" / "files" / "files.js").read_text(encoding="utf-8")
-    assert "DELETE_STORAGE" in files_js
+    assert "DELETE_STORAGE" not in files_js
+    assert "window.confirm" in files_js
     assert "ssd_drive" in files_js or "Data models" in (ROOT / "ui" / "apps" / "files" / "index.html").read_text(encoding="utf-8")
 
 
@@ -306,15 +307,15 @@ def test_data_location_inventory_and_delete(tmp_path, monkeypatch):
     # Vault image must never appear as deletable under this page (protected name).
     if str(vault_img) in paths:
         assert paths[str(vault_img)]["deletable"] is False
-    bad = ctl.data_location_delete({"path": str(gguf), "confirm": "nope"})
+    bad = ctl.data_location_delete({"path": str(gguf)})
     assert bad["ok"] is False and bad.get("need_confirm")
-    gone = ctl.data_location_delete({"path": str(gguf), "confirm": "DELETE_STORAGE"})
+    gone = ctl.data_location_delete({"path": str(gguf), "confirmed": True})
     assert gone["ok"] is True
     assert not gguf.exists()
-    cleared = ctl.data_location_delete({"path": str(scratch), "confirm": "DELETE_STORAGE"})
+    cleared = ctl.data_location_delete({"path": str(scratch), "confirmed": True})
     assert cleared["ok"] is True
     assert not scratch.exists()
     # Refuse deleting models root / vault image.
-    assert ctl.data_location_delete({"path": str(models), "confirm": "DELETE_STORAGE"})["ok"] is False
-    assert ctl.data_location_delete({"path": str(vault_img), "confirm": "DELETE_STORAGE"})["ok"] is False
+    assert ctl.data_location_delete({"path": str(models), "confirmed": True})["ok"] is False
+    assert ctl.data_location_delete({"path": str(vault_img), "confirmed": True})["ok"] is False
     assert vault_img.exists()

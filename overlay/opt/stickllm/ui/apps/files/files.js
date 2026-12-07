@@ -97,7 +97,9 @@
         open.textContent = (entry.dir ? "Folder  " : "File  ") + entry.name;
         open.addEventListener("click", () => openEntry(entry));
         meta.appendChild(open);
-        const sizeTxt = entry.dir ? (entry.protected ? (entry.protected_reason || "protected") : "") : fmtSize(entry.size);
+        const sizeTxt = entry.protected
+          ? (entry.protected_reason || "protected")
+          : (fmtSize(entry.size) || (entry.dir ? "folder" : ""));
         if (sizeTxt) {
           const sz = document.createElement("span");
           sz.className = "size";
@@ -167,27 +169,18 @@
   async function remove(entry) {
     const name = entry && entry.name ? entry.name : String(entry || "");
     const isDir = !!(entry && entry.dir);
-    let confirmPhrase = "";
-    if (storageRoot && isDir) {
-      const typed = window.prompt(
-        "Delete folder \"" + name + "\" and everything inside?\nType DELETE_STORAGE to confirm.",
-        ""
-      );
-      if (typed !== "DELETE_STORAGE") {
-        say(typed == null ? "" : "Cancelled — type DELETE_STORAGE to delete a folder with files.");
-        return;
-      }
-      confirmPhrase = "DELETE_STORAGE";
-    } else if (!window.confirm("Delete " + name + "?")) {
-      return;
-    }
+    const sizeTxt = fmtSize(entry && entry.size);
+    const kind = isDir ? "folder" : "file";
+    const sizePart = sizeTxt ? " (" + sizeTxt + ")" : "";
+    const msg = isDir
+      ? "Delete " + kind + " \"" + name + "\"" + sizePart + " and everything inside?"
+      : "Delete " + kind + " \"" + name + "\"" + sizePart + "?";
+    if (!window.confirm(msg)) return;
     try {
-      const body = { root: root, path: join(name) };
-      if (confirmPhrase) body.confirm = confirmPhrase;
       await api("/api/files/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ root: root, path: join(name) }),
       });
       refresh();
     } catch (e) { say(e.message || "Could not delete that."); }

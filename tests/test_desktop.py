@@ -196,6 +196,21 @@ def test_file_api_rejects_a_path_outside_the_three_roots(tmp_path, monkeypatch):
     listed = files.list_dir("data", "", mounts_text)
     assert listed["exists"] is True
     assert listed["storage"] is True
+    # Storage roots: recursive delete with no typed phrase; vault stays protected.
+    junk = models / "junk-dir"
+    junk.mkdir()
+    (junk / "a.bin").write_bytes(b"abc")
+    assert files.remove_path("data", "junk-dir", mounts_text)["ok"] is True
+    assert not junk.exists()
+    vault_img = models.parent / "stickllm-vault.img"
+    vault_img.write_bytes(b"vault")
+    try:
+        files.remove_path("ssd_drive", "stickllm-vault.img", mounts_text)
+    except files.FilesError as exc:
+        assert exc.code == "protected"
+    else:
+        raise AssertionError("vault image was deletable")
+    assert vault_img.exists()
     files.write_text("home", "saved.txt", "hi", mounts_text)
     assert (home / "saved.txt").read_text(encoding="utf-8") == "hi"
 

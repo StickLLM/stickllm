@@ -492,9 +492,9 @@ def list_dir(root_id: str, rel: str = "", mounts_text: str | None = None) -> dic
                 )
                 continue
             is_dir = child.is_dir()
-            size = 0
-            if not is_dir:
-                size = int(child.stat().st_size)
+            size = _entry_size_bytes(child, is_dir=is_dir) if storage else (
+                int(child.stat().st_size) if not is_dir else 0
+            )
             protected, reason = path_is_protected(child)
             # Never offer Delete for protected names on the SSD / Data drive.
             deletable = (not protected) and (not link)
@@ -619,6 +619,36 @@ def make_dir(root_id: str, rel: str, mounts_text: str | None = None) -> dict:
     return {"ok": True, "root": root_id, "path": shown}
 
 
+def _entry_size_bytes(path: Path, *, is_dir: bool, file_budget: int = 40_000) -> int:
+    """Best-effort size for Files list / delete confirm (dirs: bounded walk)."""
+    try:
+        if path.is_symlink():
+            return 0
+        if not is_dir:
+            return int(path.stat().st_size)
+    except OSError:
+        return 0
+    total = 0
+    seen = 0
+    try:
+        for root, dirs, files in os.walk(path, followlinks=False):
+            dirs[:] = [d for d in dirs if d.lower() not in PROTECTED_ENTRY_NAMES]
+            for name in files:
+                seen += 1
+                if seen > file_budget:
+                    return total
+                try:
+                    fp = Path(root) / name
+                    if fp.is_symlink():
+                        continue
+                    total += int(fp.stat().st_size)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return total
+
+
 def remove_path(
     root_id: str,
     rel: str,
@@ -626,6 +656,12 @@ def remove_path(
     *,
     confirm: str = "",
 ) -> dict:
+    """Delete a path under an allowed root.
+
+    UI confirmation is Yes/No in the Files app (no typed phrase). ``confirm`` is
+    ignored; protected paths are still refused server-side.
+    """
+    del confirm  # kept for API compat; never require a typed phrase
     root = _root_path(root_id, mounts_text)
     target = resolve_inside(root, rel)
     if target == root.resolve() or not str(rel or "").strip():
@@ -646,13 +682,6 @@ def remove_path(
         if empty:
             target.rmdir()
         elif storage:
-            phrase = str(confirm or "").strip()
-            if phrase != "DELETE_STORAGE":
-                raise FilesError(
-                    "need_confirm",
-                    "Type DELETE_STORAGE to delete a folder that still has files.",
-                    400,
-                )
             # Refuse if any immediate child is a protected name (vault blob, etc.).
             try:
                 for child in target.iterdir():

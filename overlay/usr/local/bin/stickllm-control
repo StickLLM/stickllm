@@ -1201,15 +1201,20 @@ def data_location_inventory() -> dict:
 
 
 def data_location_delete(params: dict | None = None) -> dict:
-    """Delete one inventory path after the user types DELETE_STORAGE."""
+    """Delete one inventory path (Yes/No UI confirm; no typed phrase).
+
+    Accepts ``confirmed: true`` or legacy ``confirm: DELETE_STORAGE``.
+    Protected paths are still refused.
+    """
     params = params or {}
     phrase = str(params.get("confirm") or params.get("phrase") or "").strip()
-    if phrase != "DELETE_STORAGE":
+    confirmed = bool(params.get("confirmed")) or phrase in ("DELETE_STORAGE", "yes", "1", "true")
+    if not confirmed:
         return {
             "ok": False,
-            "error": "type DELETE_STORAGE to confirm",
+            "error": "confirmation required",
             "need_confirm": True,
-            "hint": "The warning box must contain DELETE_STORAGE",
+            "hint": "Confirm Delete in the dialog (no typed phrase).",
         }
     raw = str(params.get("path") or params.get("id") or "").strip()
     if not raw or raw.startswith("engine:"):
