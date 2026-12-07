@@ -14,7 +14,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-### ISS-241 — Kiosk model loading: ngram exclude, PLE, data location, Strata pack, override (ML1–ML7)
+### ISS-241 — Kiosk model loading: ngram exclude, PLE, data location, Strata pack, override (ML1–ML8)
 
 | | |
 |---|---|
@@ -31,6 +31,14 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **ML7** | Settings → Advanced override: allowlisted flags only; reset; auto-drop after failed load. |
 | **Tests** | `tests/test_kiosk_model_loading_fixes.py` (+ existing partial-offload / Strata asset tests). |
 | **Short ids** | **ML1**…**ML7** |
+| **Mode** | A/B firstboot (`stickllm_firstboot.py`) / About |
+| **Status** | Open — Agreed → implement → bake **v0.8.19** (docs queued; **no** stick hotfix until Nink asks) |
+| **Found by** | Nink on 128 GB stick (`10.0.0.165`) after reboot onto committed slot A (prod-2026-12 / 0.8.18). About falsely shows the grow-fail string. |
+| **Not a prior ISS** | ISS-186 / ISS-189 fixed grow parse / stale GPT `already_full`; they do **not** clear a sticky `grow.json` `failed` once retries are exhausted. No existing fix in tree for this About lie. |
+| **Live facts (read-only)** | DATA `/dev/sdb5` is already last and full-size (~103 GiB / `after_bytes`≈110930952704). GPT has 5 parts; DATA has highest start. `/api/agent/status`: **running**, `image_present`, `preinstalled` — Agent Zero **is** installed. `grow.json` under DATA `.stickllm/firstboot/`: `state=failed`, `step=verify`, `retries=3`, `detail=data partition is not the last partition; refusing to grow` (mtime 2026-12-06). Each boot `stickllm-firstboot` short-circuits on failed+max-retries and republishes `/run/stickllm/firstboot.json` → About. Slot B→A switch did **not** create the fail (state predated it); reboot only resurfaced it. |
+| **Cause** | (1) `Grow.execute()` returns permanently once `state=failed` and `retries >= MAX_RETRIES`, so a past verify glitch never re-checks a healthy disk. (2) `_data_geometry` identifies “last” only via `max(start)` + `node.endswith(str(partn))`, which can raise “not the last partition” even when DATA is already correct (sticky detail left in `grow.json`). |
+| **Fix (planned)** | On boot: if DATA already fills the disk (end within slack of real last LBA) or `require_ready`/size checks pass, treat grow as **verified** and clear/rewrite sticky `failed` + About status; do not leave retries-exhausted failure immortal. Harden `_data_geometry` to match the known DATA path/label, not only `endswith(partn)`. Unit tests for sticky-failed + already-full. Short id **FB1**. |
+| **Related** | ISS-181 / ISS-186 / ISS-189 (grow path). |
 
 ### ISS-240 — Trial commit requires a loaded model via `/health` 503 (HC1)
 
