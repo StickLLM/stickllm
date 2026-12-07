@@ -18,7 +18,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Updater `os_commit` / gateway `/health` |
-| **Status** | Open — awaiting Nink’s decision (do **not** implement until he chooses) |
+| **Status** | Open — awaiting Nink’s decision (do **not** implement until he chooses). Queued on [NEXT-0.8.19.md](docs/NEXT-0.8.19.md) as **HC1** (decision item, not a bake change until he picks). |
 | **Found by** | Nink: Lexar trial slot B booted (lab allow-relabel 0.8.19); screen 0.8.18; `/health` 503 “no model” while `/api/health` 200; `os-commit` stayed activating / cannot confirm. |
 | **Facts — what the check requires** | `health_ok` needs `data_mounted`, `ui`, `gateway`, `control`. **`ui` and `gateway` both GET `http://127.0.0.1:80/health` and demand HTTP 200.** Gateway: `/health` → **503 unless `llama_ok`**; `/api/health` → always **200**. `ensure_trial_default_model` (ISS-226 / TRIAL1) one-shot activates Spark so `/health` can go 200. |
 | **Facts — timeout** | `wait_s=480` (~8 min), poll every **5 s**. Timeout writes `state=trial` + `unhealthy` — does **not** clear `trial_slot` or burn tries. |
@@ -32,7 +32,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Kiosk About / Settings Updates UI + updater |
-| **Status** | Open — In tree → bake **v0.8.19** (not in flashed 0.8.18) |
+| **Status** | Open — In tree on `main` → bake **v0.8.19** (**not** in shipped v0.8.18 ISO/img `4d44e3c2…` / `859d2f47…`) |
 | **Found by** | Nink (Lexar 0.8.18 → lab 0.8.19 Install): bar ~75% then paused; then “Installing update” with **no** bar; then Restart. Same class of report earlier when Download UI was skipped / Install had no % — see ISS-229 clean-boot note + coordinator `internal/v0817-stock-selfupdate-errno30.md` (“Why no Download progress”). |
 | **Cause** | Download progress throttled and never forced to 100% before `verifying`; `installing` wrote no `progress_percent`; gateway only derived % from `done/bytes` (absent in install); UI hid `#updBarRow` unless `progress_percent != null`. |
 | **Fix (in tree)** | Updater writes `progress_percent` through download (ends at 100), verify (100), and install extract/prepare/verify (0→100). Gateway prefers that field. UI keeps the bar visible for all busy states (indeterminate if % missing). Short id **UPB1**. |
@@ -98,7 +98,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Setup wizard / product PDF |
-| **Status** | Open — wording + capacity default **In tree → bake next** (not in flashed v0.8.18 ISO; lab hotfix only until next bake) |
+| **Status** | Open — In tree on `main` → bake **v0.8.19** (**not** in shipped v0.8.18 ISO/img) |
 | **Found by** | Nink: on a **128 GB** key, setup pre-selected **8 GB** vault (old PDF Suggested Vault was **32 GiB** for 128 GB). Other sizes were offered. |
 | **Fix (in tree, wording)** | Wizard copy: “Recommended Vault size to leave space for Models and Data” (no “(recommended)” on the 8 GiB button; no “matches PDF … 8 GiB”). Review PDF **v3** drops Suggested Vault / Remaining number columns; keeps Expanded Data. Generator: `scripts/gen-usb-upgrade-review-pdf.py`. |
 | **Fix (Agreed 2026-12-06, landed 2026-12-06)** | `stickVaultDefaultGiB(capacity)`: **8** if ≤32 GiB USB, **16** if ≤64 GiB, **32** if larger (picker stays 8/16/32). Control `storage_targets` adds `total_gb` + `stick_capacity_gb` (whole live USB). Short id **VS3**. |
@@ -109,7 +109,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Layout / bake / flash image |
-| **Status** | Open — In tree → bake v0.8.18 |
+| **Status** | Closed — shipped in v0.8.18 ISO/img (new flashes only; existing 10 GiB sticks keep GPT layout) |
 | **Found by** | Nink: 0.8.17 slot uses ~2.17 GiB of 10 GiB; smaller flash image helps downloads upload (~35 GiB → ~25 GiB class). |
 | **Fix (in tree)** | `stickllm_layout.OS_MIB = 6 * 1024`; plan/sfdisk/`image_bytes`/tests follow. GRUB and updater unchanged (by label; need only inactive-slot capacity ≥ new image). |
 | **Mixed fleet** | Sticks already flashed with **10 GiB** slots keep that GPT layout forever under OTA — updater does **not** repartition. Only new flashes of the next image get 6 GiB slots. Same update tar works on both while the squash+kernel fit. |
@@ -190,7 +190,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Updates / A/B / ESP |
-| **Status** | Open — In tree → bake **next** (after published stock 0.8.17). Handoff: [docs/ESP1-HOTFIX-0.8.17.md](docs/ESP1-HOTFIX-0.8.17.md) |
+| **Status** | Closed — shipped in v0.8.18 image (updater remount). Stock 0.8.17→0.8.18 hop may still need one-time remount on sticks whose *running* updater lacks ESP1. Handoff: [docs/ESP1-HOTFIX-0.8.17.md](docs/ESP1-HOTFIX-0.8.17.md) |
 | **Found by** | Stable 0.8.17 install on `10.0.0.165`: slot A write OK, then `OSError: [Errno 30] Read-only file system` on `/run/stickllm/esp/EFI/stickllm/grubenv.tmp`. UI stuck on “Installing…”. Same class as Path L ESP RO (umount then rw). |
 | **Cause** | Boot leaves ESP mounted **ro** at `/run/stickllm/esp`. Stock `install()` did `mount -o rw` without remounting an already-mounted path → still RO for grubenv. |
 | **Fix (in tree)** | `stickllm_updater.install`: if ESP already mounted, `mount -o remount,rw`; else fresh `mount -o rw`. Tests updated. **Not** in published stable 0.8.17 tar. |

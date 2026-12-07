@@ -233,6 +233,33 @@ class R2Client:
             raise self._err(status, body)
         return hdrs
 
+    def get_object_range(self, key: str, start: int, end: int) -> bytes:
+        """GET bytes start..end inclusive (HTTP Range)."""
+        if start < 0 or end < start:
+            raise R2Error("bad byte range")
+        status, _, body = self._request(
+            "GET",
+            key,
+            headers={"range": f"bytes={start}-{end}"},
+        )
+        if status not in (200, 206):
+            raise self._err(status, body)
+        return body
+
+    def list_objects(self, prefix: str, continuation_token: str | None = None) -> dict:
+        """List object keys under prefix. Returns {keys: [...], next: token|None}."""
+        query: dict[str, str] = {"list-type": "2", "prefix": prefix}
+        if continuation_token:
+            query["continuation-token"] = continuation_token
+        status, _, body = self._request("GET", "", query=query)
+        if status != 200:
+            raise self._err(status, body)
+        root = ET.fromstring(body)
+        keys = [el.text for el in root.findall(".//{*}Contents/{*}Key") if el.text]
+        next_token = root.findtext(".//{*}NextContinuationToken")
+        truncated = (root.findtext(".//{*}IsTruncated") or "").lower() == "true"
+        return {"keys": keys, "next": next_token if truncated else None}
+
     def delete_object(self, key: str) -> None:
         status, _, body = self._request("DELETE", key)
         if status not in (200, 204):

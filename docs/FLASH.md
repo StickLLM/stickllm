@@ -7,12 +7,12 @@ node / disk number before writing.
 
 | Image | Where | Checksum |
 |---|---|---|
-| **Current** v0.8.8 | Google Drive `StickLLM-v0.8.8.iso` | [`checksums/v0.8.8.sha256`](../checksums/v0.8.8.sha256) → `c5aa2305…` |
-| **N-1** v0.8.7 | Google Drive `StickLLM-v0.8.7.iso` | [`checksums/v0.8.7.sha256`](../checksums/v0.8.7.sha256) → `5e554919…` |
+| **Current** v0.8.18 | R2 `downloads/v0.8.18/` (`StickLLM-v0.8.18-ab-source.iso` + prefer `.img` for A/B) | [`checksums/v0.8.18.sha256`](../checksums/v0.8.18.sha256) → ISO `4d44e3c2…` / img `859d2f47…` |
+| **N-1** v0.8.15 | listed in `https://updates.stickllm.com/downloads/latest.json` | [`checksums/v0.8.15.sha256`](../checksums/v0.8.15.sha256) |
 
-**Hash of record is in this repo** (`checksums/v0.8.8.sha256`). Verify the Drive download against that digest — do not treat a hash only on Drive as authoritative. Previous published ships stay under their own names — never overwrite those files with different contents. Rolling window: **N** = v0.8.8, **N-1** = v0.8.7 — see [RESTORE.md](RESTORE.md).
+**Hash of record is in this repo.** Verify the download against that digest. Listing: `https://updates.stickllm.com/downloads/latest.json`. Never overwrite shipping names with different contents. Rolling window: **N** = v0.8.18, **N-1** = v0.8.15 — see [RESTORE.md](RESTORE.md).
 
-N-1 restore: `StickLLM-v0.8.7.iso` — see [RESTORE.md](RESTORE.md).
+**Shipped v0.8.18 does not include VS3/UPB1** (queued for v0.8.19).
 
 ## v0.8.16 and later: partitioned A/B image (`StickLLM-vX.Y.Z.img`)
 

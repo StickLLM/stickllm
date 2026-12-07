@@ -1,11 +1,14 @@
 ## Unreleased (→ v0.8.19)
 
 - **Trial commit vs loaded model (ISS-240 / HC1) — open, awaiting Nink’s decision.** Facts: `os_commit` needs `/health` 200 (~8 min); gateway 503 without `llama_ok`; GRUB burns `tries_left` each trial boot then falls back to A. Options: leave as is / OS-services-only commit / keep model requirement but surface in UI. Do not implement until he chooses.
-- **OS update progress bar stays live through Install (ISS-239 / UPB1).** Download hits 100% before verify; install reports prepare/write/verify %; UI keeps the bar visible (indeterminate if % missing). Not in the already-flashed 0.8.18 image.
+- **OS update progress bar stays live through Install (ISS-239 / UPB1).** In tree on `main` after #9; **not** in shipped v0.8.18 image — bake in v0.8.19.
+- **Vault capacity-aware default (ISS-233 / VS3).** In tree on `main` after #9; **not** in shipped v0.8.18 image — bake in v0.8.19.
 
-## Unreleased (→ v0.8.18)
+## v0.8.18 — 2026-12-07
 
-- **v0.8.18 bake line.** Consolidation branch `cursor/v0.8.18-release-310e`; Nink approved build+flash 2026-12-06. No R2 publish/tag until further OK.
+Shipped bake commit **`71d8480`**. Download: `https://updates.stickllm.com/downloads/v0.8.18/StickLLM-v0.8.18-ab-source.iso` (sha **`4d44e3c2…b026`**); flash img sha **`859d2f47…`**. Tag `v0.8.18` on `71d8480`. **Not in this image:** VS3, UPB1 (later commits on `main`). Lab allow-relabel “0.8.19” was a **test only**.
+
+- **v0.8.18 bake line.** Merged PR #9 to `main` (merge `2b65a93`); R2 `downloads/v0.8.18/` + `latest.json` published.
 - **STG1 staging cleanup after Install (ISS-238).** `cleanup_staging()` removes `updates/staging/*.tar` after successful slot write.
 - **SU2 Settings Install beside Check (ISS-230).** Settings → System shows **Download and install** when available/staged (same path as About).
 - **VER2 refuse label≠squash at sign (ISS-231).** `make-update-bundle` / Update Admin / ship-update compare squash `stickllm.json` to signed version; lab `--allow-relabel` only.
