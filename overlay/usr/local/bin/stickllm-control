@@ -12474,6 +12474,21 @@ def _handle_action(action: str, params: dict) -> dict:
                         active_key=str(_adoc.get("model_key") or ""),
                         serving=_healthy,
                     )
+                    # Same catalog-driven PLE badge fields as llama.cpp rows
+                    # (Strata Compact → Qwen4-35B-A3B-PLE-Q8_0). Unmatched rows stay unflagged.
+                    try:
+                        _pm = _ple_mod()
+                        if _pm is not None and isinstance(strata_catalog, list):
+                            _comps = _ple_companions()
+                            for _row in strata_catalog:
+                                if isinstance(_row, dict):
+                                    _pm.enrich_model_ple_fields(
+                                        _row,
+                                        companions=_comps,
+                                        model_path=str(_row.get("path") or ""),
+                                    )
+                    except Exception:
+                        pass
                     if strata_status.get("state") == "ready" and strata_status.get("model"):
                         loaded = {
                             "id": str(strata_status.get("model") or ""),

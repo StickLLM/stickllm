@@ -101,6 +101,54 @@ def test_parse_catalog_model_does_not_eat_ple_table():
     assert "[[ple]]" not in last
 
 
+def test_strata_compact_custom_row_flagged():
+    """Live Strata catalog ids like qwen4-35b-a3b-custom-qwen4-compact must badge."""
+    m = _load()
+    rows = m.parse_ple_catalog(catalog_path=ROOT / "config" / "models" / "catalog.toml")
+    compact = m.match_ple_companion(
+        {
+            "id": "qwen4-35b-a3b-custom-qwen4-compact",
+            "name": "Qwen4 Compact",
+            "family": "custom",
+            "model": "qwen4-35b-a3b-custom-qwen4-compact",
+            "engine": "strata",
+            "format": "strata",
+            "source": "strata",
+        },
+        rows,
+    )
+    assert compact and compact["ple_file"].endswith("PLE-Q8_0.gguf")
+    flash = m.match_ple_companion(
+        {
+            "id": "iq3_s",
+            "name": "Qwen3.8-Flash-Next IQ3_S",
+            "family": "qwen",
+            "model": "IQ3_S",
+            "engine": "strata",
+            "format": "strata",
+        },
+        rows,
+    )
+    assert flash is None
+
+
+def test_enrich_sets_needs_ple_on_strata_compact():
+    m = _load()
+    rows = m.parse_ple_catalog(catalog_path=ROOT / "config" / "models" / "catalog.toml")
+    row = {
+        "id": "qwen4-35b-a3b-compact",
+        "name": "Qwen Qwen4-35B-A3B Compact",
+        "family": "qwen4-35b-a3b",
+        "model": "Compact",
+        "engine": "strata",
+        "format": "strata",
+        "path": "",
+    }
+    m.enrich_model_ple_fields(row, companions=rows, model_path="")
+    assert row.get("needs_ple") is True
+    assert str(row.get("ple_file") or "").endswith("PLE-Q8_0.gguf")
+
+
 def test_ple_ready_on_disk(tmp_path):
     m = _load()
     model = tmp_path / "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
