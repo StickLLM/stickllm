@@ -2,6 +2,8 @@
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 
+**Current ship:** **v0.8.18** (N) · **N-1** **v0.8.15** · next bake [docs/NEXT-0.8.19.md](docs/NEXT-0.8.19.md). Historical NEXT files remain for inventory only.
+
 **How to add an entry**
 1. Pick the next `ISS-NNN` ID.
 2. Put new open items at the top of **Open**.
@@ -255,10 +257,8 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Next (real 0.8.17 → stable)** | **Stable published** (Nink Update Admin): version **0.8.17**, prod-2026-12, tar sha `932f541e…` (Admin re-tar). Lab 0.8.19 left alone. Stick `10.0.0.165` was on **0.8.16** (four-group SSH) with lab `update-url`; **removed** override 2026-12-06 ~00:08 America/Toronto → Check resolves stable; evaluate **available**. Nink presses UI Check → Download and install; agent monitors trial/health/commit (ask post-reboot password; never print). |
 | **Needs Nink** | Update Admin Sign and publish (prod USB, stable). Agent does not hold prod seed. |
 
-**Source of truth for next bake:** [docs/NEXT-0.8.17.md](docs/NEXT-0.8.17.md) (v0.8.17). Lab v0.8.16 bake 6 inventory remains in [docs/NEXT-0.8.16.md](docs/NEXT-0.8.16.md).  
-**v0.8.15 SHIPPED** 2026-12-04 (tag `v0.8.15` on `f4f7b0e`, `StickLLM-v0.8.15.iso`, SHA-256 `2b355350…ab326b`, [checksum](checksums/v0.8.15.sha256)); inventory in [docs/NEXT-0.8.15.md](docs/NEXT-0.8.15.md). ISS-127…138 and ISS-146…172 (except ISS-159 TR1, superseded; ISS-160 TR2 backend rebind; ISS-161 PX1; ISS-165 lab StickApp; ISS-166 WF3 checklist; ISS-167 A0W1 remainder) are marked **Closed — shipped in v0.8.15 ISO** in their Status rows; the entries are not yet moved into a Closed section.  
-v0.8.9 lab ISO is **not SHIPPED**; must-bake inventory still in [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md).  
-ISS-065…073 **shipped in v0.8.8 ISO**. Older shipped ISS ids are under **Closed** below.
+**Source of truth for next bake:** [docs/NEXT-0.8.19.md](docs/NEXT-0.8.19.md) (v0.8.19). **v0.8.18 SHIPPED** (tag `v0.8.18` on bake `71d8480`; R2 `downloads/v0.8.18/`). Prior inventories: [NEXT-0.8.18.md](docs/NEXT-0.8.18.md), [NEXT-0.8.17.md](docs/NEXT-0.8.17.md), [NEXT-0.8.16.md](docs/NEXT-0.8.16.md), [NEXT-0.8.15.md](docs/NEXT-0.8.15.md).  
+**v0.8.15** remains **N-1** (SHA-256 `2b355350…ab326b`). Older shipped ISS ids are under **Closed** below.
 
 ### ISS-213 — Remove `#wp1:` zero-identity Wi‑Fi pair (keep `#sl1:` + F9) (WPX1)
 

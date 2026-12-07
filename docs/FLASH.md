@@ -31,11 +31,11 @@ short write / `WARN slow write` (USB stall). Linux: `cmp -n "$(stat -c%s IMAGE)"
 ## Verify SHA-256
 
 ```powershell
-(Get-FileHash .\StickLLM-v0.8.8.iso -Algorithm SHA256).Hash
+(Get-FileHash .\StickLLM-v0.8.18-ab-source.iso -Algorithm SHA256).Hash
 ```
 
 ```bash
-sha256sum StickLLM-v0.8.8.iso
+sha256sum StickLLM-v0.8.18-ab-source.iso
 ```
 
 ## Windows
@@ -57,24 +57,24 @@ Avoid naive PowerShell `FileStream` raw write (Access Denied even when elevated)
 lsblk -d -o NAME,SIZE,MODEL,TRAN
 # REPLACE sdX with your USB device
 sudo wipefs -a /dev/sdX
-sudo dd if=StickLLM-v0.8.8.iso \
+sudo dd if=StickLLM-v0.8.18.img \
   of=/dev/sdX bs=4M status=progress oflag=sync
 # Full readback (required for v0.8.0+)
-sudo cmp -n "$(stat -c%s StickLLM-v0.8.8.iso)" StickLLM-v0.8.8.iso /dev/sdX
+sudo cmp -n "$(stat -c%s StickLLM-v0.8.18.img)" StickLLM-v0.8.18.img /dev/sdX
 sudo eject /dev/sdX
 ```
 
-Optional helper (same `dd` path):
+Optional helper (same `dd` path; ISO name still works for hybrid restores):
 
 ```bash
-ISO=StickLLM-v0.8.8.iso ./scripts/flash-linux.sh /dev/sdX
+ISO=StickLLM-v0.8.18.img ./scripts/flash-linux.sh /dev/sdX
 ```
 
 ## macOS
 
 ```bash
 diskutil list
-ISO=StickLLM-v0.8.8.iso ./scripts/flash-macos.sh /dev/diskN
+ISO=StickLLM-v0.8.18.img ./scripts/flash-macos.sh /dev/diskN
 ```
 
 ## After flash
@@ -88,10 +88,10 @@ ISO=StickLLM-v0.8.8.iso ./scripts/flash-macos.sh /dev/diskN
    [USB-LAYOUT.md](USB-LAYOUT.md).
 4. Confirm Debian 13: `grep VERSION_ID /etc/os-release` should show `13`.
 
-## Debian 13 line — **v0.8.8**
+## Debian 13 line — **v0.8.18**
 
 NInfer-all Linux builds need **Debian 13**. Current artifact:
-`StickLLM-v0.8.8.iso` / `out/v0.8.8/` (fresh image, not an in-place dist-upgrade),
-flashed then verified with a **full readback** of the written ISO bytes. See
-[DEBIAN13-EXPERIMENTAL.md](DEBIAN13-EXPERIMENTAL.md). Never overwrite shipping ISO names
-(`v0.8.8`, `v0.8.7`, older `v0.8.x` if still published).
+`StickLLM-v0.8.18-ab-source.iso` / `.img` under R2 `downloads/v0.8.18/` (fresh image, not an in-place dist-upgrade),
+flashed then verified with a **full readback** of the written bytes. See
+[DEBIAN13-EXPERIMENTAL.md](DEBIAN13-EXPERIMENTAL.md). Never overwrite shipping names
+(`v0.8.18`, `v0.8.15`, older `v0.8.x` if still published).

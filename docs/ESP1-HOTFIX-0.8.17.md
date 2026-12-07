@@ -94,9 +94,9 @@ Stable manifest **held** for now (Nink): Drive/hybrid ISOs through 0.8.15 have *
 |------|--------|
 | Update Admin ≠ ISO publish | Admin/`ship-update` publish **OS tars** under `v1/stable\|lab/` only. |
 | ISO host | Separate: `scripts/publish-downloads.py` → `updates.stickllm.com/downloads/vX.Y.Z/`. |
-| R2 `downloads/` today | **Empty.** Not run for 0.8.17. |
+| R2 `downloads/` (at handoff) | Was empty for 0.8.17; **now** has `v0.8.18/` (see [RESTORE.md](RESTORE.md)). |
 | Earlier attempt | **v0.8.16** `publish-downloads.py` **failed** mid-upload (`ConnectionResetError` on ~35 GiB `.img`); log `out/_r2_downloads_publish.log`. Nothing left under `downloads/`. |
-| Where users get ISOs today | **Google Drive** (docs N = `StickLLM-v0.8.8.iso`). Website/GitHub links wait for Nink ISO confirm (DL1/ISS-190). |
+| Where users get ISOs (at handoff) | Was **Google Drive**; **superseded** — current ship is R2 `downloads/v0.8.18/` (see [RESTORE.md](RESTORE.md)). |
 
 Do **not** publish downloads or change Drive overnight from this handoff.
 

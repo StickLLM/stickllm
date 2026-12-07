@@ -1,7 +1,7 @@
 # Hotfix after stick swap — COMPLETE checklist
 
 > **Historical (v0.8.2 → v0.8.3 era).** Most rows here are already in later shipping ISOs
-> (through **v0.8.8**). Prefer [NEXT-0.8.9.md](NEXT-0.8.9.md) + [ISSUES.md](../ISSUES.md) for
+> (through **v0.8.8**). Prefer [NEXT-0.8.19.md](NEXT-0.8.19.md) + [ISSUES.md](../ISSUES.md) for
 > current open work. Keep this file for lab recovery when flashing an **old** restore ISO.
 
 **This file is the durable list for that era.** After flashing a clean **pre-bake** stick from

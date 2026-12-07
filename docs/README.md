@@ -22,7 +22,7 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 | Doc | Use |
 |-----|-----|
 | [BUILD.md](BUILD.md) | Host tools → `STICKLLM_VERSION=… ./scripts/build.sh` |
-| [RELEASE.md](RELEASE.md) | Cut checklist: bake → checksum → Drive → docs |
+| [RELEASE.md](RELEASE.md) | Cut checklist: bake → checksum → R2 downloads → docs |
 | [DEV-WORKFLOW.md](DEV-WORKFLOW.md) | Hotfix loop, product vs A0 fork |
 | [MAINTAINER.md](MAINTAINER.md) | Lab flash / integrity / not for end users |
 | [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md) | Stock 0.8.17 Errno 30 / ESP remount; 0.8.18 forward; morning checklist |
@@ -53,9 +53,9 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 
 | Doc | Use |
 |-----|-----|
-| [NEXT-0.8.9.md](NEXT-0.8.9.md) | Must-bake for next ISO (source of truth) |
-| [ISSUES.md](../ISSUES.md) | Open ISS ids (074–076 for v0.8.9; 065–073 shipped in 0.8.8) |
-| [NEXT-0.8.8.md](NEXT-0.8.8.md) … [NEXT-0.8.3.md](NEXT-0.8.3.md) | **SHIPPED** historical punch lists — do not treat as current |
+| [NEXT-0.8.19.md](NEXT-0.8.19.md) | Must-bake for next ISO (source of truth) |
+| [ISSUES.md](../ISSUES.md) | Open ISS ids (VS3/UPB1/HC1 for v0.8.19; older history below) |
+| [NEXT-0.8.18.md](NEXT-0.8.18.md) … [NEXT-0.8.3.md](NEXT-0.8.3.md) | **SHIPPED** historical punch lists — do not treat as current |
 | [HOTFIX-AFTER-STICK-SWAP.md](HOTFIX-AFTER-STICK-SWAP.md) | Historical live hotfix table (v0.8.2 era) |
 | [BASELINE-v0.2.md](BASELINE-v0.2.md) | Retired early baseline (not a restore slot) |
 

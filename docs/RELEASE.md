@@ -1,8 +1,8 @@
 # Release cut checklist
 
-Maintainer-only. Never overwrite a published tag, Drive ISO name, or checksum file with different contents. Rolling window: [RESTORE.md](RESTORE.md). Bake loop: [DEV-WORKFLOW.md](DEV-WORKFLOW.md) · [BUILD.md](BUILD.md).
+Maintainer-only. Never overwrite a published tag, R2 download object, or checksum file with different contents. Rolling window: [RESTORE.md](RESTORE.md). Bake loop: [DEV-WORKFLOW.md](DEV-WORKFLOW.md) · [BUILD.md](BUILD.md).
 
-Current **N** = **v0.8.8** · **N-1** = **v0.8.7** · next cut = **v0.8.9** ([NEXT-0.8.9.md](NEXT-0.8.9.md)).
+Current **N** = **v0.8.18** · **N-1** = **v0.8.15** · next cut = **v0.8.19** ([NEXT-0.8.19.md](NEXT-0.8.19.md)).
 
 ## Before bake
 
@@ -35,9 +35,9 @@ STICKLLM_VERSION=X.Y.Z ./scripts/build.sh
 ## Publish (immutable once done)
 
 - [ ] `git tag vX.Y.Z` on the bake commit; push tag + `main`.
-- [ ] GitHub Release for `vX.Y.Z` (notes; ISO stays on Drive — GitHub 2 GB limit).
-- [ ] Upload Drive `StickLLM-vX.Y.Z.iso` under that **exact** name; verify Drive file against `checksums/vX.Y.Z.sha256`.
-- [ ] Do **not** replace Drive `StickLLM-vN.iso` / `StickLLM-vN-1.iso` with a different digest.
+- [ ] GitHub Release for `vX.Y.Z` (notes + R2 download link; GitHub 2 GB asset limit).
+- [ ] Publish via `scripts/publish-downloads.py` to `downloads/vX.Y.Z/` + `downloads/latest.json`; verify against `checksums/vX.Y.Z.sha256`.
+- [ ] Do **not** replace an existing `downloads/vN/…` object with a different digest.
 
 ## Docs / tracking after ship
 
@@ -49,7 +49,7 @@ STICKLLM_VERSION=X.Y.Z ./scripts/build.sh
 
 ## Rolling window
 
-Keep recoverable **N** and **N-1** only. Older Drive/local ISOs may be removed after N advances; never reuse their names for different bits. See [RESTORE.md](RESTORE.md).
+Keep recoverable **N** and **N-1** only. Older R2/local ISOs may be removed after N advances; never reuse their names for different bits. See [RESTORE.md](RESTORE.md).
 
 ## Lab hotfix ≠ shipped
 

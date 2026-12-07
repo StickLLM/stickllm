@@ -131,9 +131,9 @@ cd stickllm
 ./scripts/verify-host.sh
 ./scripts/download-model.sh
 ./scripts/build-llama-server.sh
-STICKLLM_VERSION=0.8.11 ./scripts/build.sh
-# → out/v0.8.11/StickLLM-v0.8.11.iso  (+ SHA256SUMS; integrity-checked in-build)
-# Exact published-ship tree: git checkout v0.8.11
+STICKLLM_VERSION=0.8.18 ./scripts/build.sh
+# → out/v0.8.18/StickLLM-v0.8.18-ab-source.iso (+ A/B .img via STICKLLM_LAYOUT=ab)
+# Exact published-ship tree: git checkout v0.8.18
 ```
 
 Windows (Git Bash):
@@ -144,17 +144,17 @@ Windows (Git Bash):
 
 Docs index: [docs/README.md](docs/README.md). Cold-start: [docs/BUILD.md](docs/BUILD.md). Release cut: [docs/RELEASE.md](docs/RELEASE.md).  
 NInfer how-to: [docs/NINFER.md](docs/NINFER.md). USB layout: [docs/USB-LAYOUT.md](docs/USB-LAYOUT.md).  
-Roadmap: [FEATURES.md](FEATURES.md). Next bake: [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md). Vault: [docs/VAULT.md](docs/VAULT.md).  
+Roadmap: [FEATURES.md](FEATURES.md). Next bake: [docs/NEXT-0.8.19.md](docs/NEXT-0.8.19.md). Vault: [docs/VAULT.md](docs/VAULT.md).  
 Companion apps: [docs/APPS.md](docs/APPS.md). Troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## What’s public vs maintainer-only
 
 | Artifact | Public? |
 |---|---|
-| **v0.8.11** `StickLLM-v0.8.11.iso` + [`checksums/v0.8.11.sha256`](checksums/v0.8.11.sha256) | Hash is in git. ISO on [Google Drive](https://drive.google.com/drive/folders/1sTgvoyQi3aU-sauolWd35bKTLGynNEd-?usp=sharing) (GitHub’s 2 GB limit) |
-| **v0.8.8** `StickLLM-v0.8.8.iso` + [`checksums/v0.8.8.sha256`](checksums/v0.8.8.sha256) | N-1 restore — same Drive folder; do not overwrite |
-| Git tags `v0.8.11`, `v0.8.8`, … + checksum files in git | Yes |
-| Older `StickLLM-v0.8.x.iso` / `v0.4.2` / `v0.3.9` | Drive / checksums as published — leave names alone if kept; outside rolling window |
+| **v0.8.18** ISO + [`checksums/v0.8.18.sha256`](checksums/v0.8.18.sha256) | Hash in git. Download on [R2](https://updates.stickllm.com/downloads/v0.8.18/) (`latest.json`) |
+| **v0.8.15** (N-1 in `latest.json`) + [`checksums/v0.8.15.sha256`](checksums/v0.8.15.sha256) | Keep under its own name; do not overwrite |
+| Git tags `v0.8.18`, `v0.8.15`, … + checksum files in git | Yes |
+| Older `StickLLM-v0.8.x.iso` / Drive-era ships | Leave names alone if kept; outside rolling window |
 | `out/v0.3.0/…` apiready ISO | **No** — local/maintainer restore only |
 | Maintainer Windows Python flasher, ISO-READY gates, lab hardware notes | [docs/MAINTAINER.md](docs/MAINTAINER.md) |
 
