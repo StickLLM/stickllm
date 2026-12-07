@@ -7766,16 +7766,21 @@ class Handler(SimpleHTTPRequestHandler):
             data = b"" if method == "HEAD" else resp.read()
             data, unzipped = self._filebrowser_maybe_decompress(data, encoding)
             # Inject App-agent bridge into Quantum HTML (needs uncompressed body).
+            # Quantum's SPA shell often has no </body>; fall back to </html> / append.
             if "text/html" in ctype and method != "HEAD":
-                if b"stickllm-adapter.js" not in data and b"</body>" in data.lower():
+                if b"stickllm-adapter.js" not in data:
                     inject = (
                         b'<script src="/apps/stickllm-bridge.js"></script>'
                         b'<script src="/apps/files-legacy/stickllm-adapter.js"></script>'
                     )
                     low = data.lower()
                     idx = low.rfind(b"</body>")
+                    if idx < 0:
+                        idx = low.rfind(b"</html>")
                     if idx >= 0:
                         data = data[:idx] + inject + data[idx:]
+                    else:
+                        data = data + inject
             self.send_response(resp.status)
             for key, value in resp.getheaders():
                 low = key.lower()

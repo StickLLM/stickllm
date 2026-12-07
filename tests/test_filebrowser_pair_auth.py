@@ -42,6 +42,10 @@ def test_gateway_pair_gates_filebrowser_and_sets_forwarded_user():
     # StickApp tunnels /apps/* only — Quantum must live under /apps/files.
     assert 'FILES_LEGACY_PREFIX = "/apps/files-legacy"' in text
     assert "/apps/files-legacy/stickllm-adapter.js" in text
+    # Quantum SPA often has no </body>; inject must fall back to </html> / append.
+    proxy = text.split("def _proxy_filebrowser", 1)[1].split("def _system_status", 1)[0]
+    assert 'rfind(b"</body>")' in proxy
+    assert 'rfind(b"</html>")' in proxy
 
 
 def test_desktop_files_icon_points_at_apps_files():
