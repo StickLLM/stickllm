@@ -6,9 +6,19 @@ Unflagged models keep opportunistic find_ngram_ple behavior (no badge, no refuse
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
+
+# stickllm-download-model only accepts these dest prefixes (ISS-070/089).
+_ALLOWED_DEST_PREFIXES = (
+    "/mnt/",
+    "/var/lib/stickllm/",
+    "/tmp/stickllm/model-stage",
+    "/dev/shm/stickllm-model-stage",
+    "/run/stickllm/model-stage",
+)
 
 # Built-in fallbacks when catalog.toml has no [[ple]] rows yet (same known cases).
 _BUILTIN_PLE: list[dict[str, Any]] = [
@@ -224,47 +234,176 @@ def match_ple_companion(
     return dict(best[1]) if best else None
 
 
+def path_allowed_for_download(path: str | Path) -> bool:
+    """True when stickllm-download-model will accept this dest."""
+    try:
+        text = str(Path(path)).replace("\\", "/")
+    except Exception:
+        text = str(path or "").replace("\\", "/")
+    if not text:
+        return False
+    for prefix in _ALLOWED_DEST_PREFIXES:
+        if text == prefix.rstrip("/") or text.startswith(prefix):
+            return True
+    return False
+
+
+def _arg_value(args: list[Any] | None, flag: str) -> str:
+    if not args:
+        return ""
+    for i, raw in enumerate(args):
+        if str(raw) == flag and i + 1 < len(args):
+            return str(args[i + 1] or "").strip()
+    return ""
+
+
+def resolve_ple_anchor(model_path: str | Path) -> dict[str, str]:
+    """Map a UI/catalog path to real weights + preferred PLE land dir.
+
+    Strata custom rows expose ``configPath`` under ``/root/.local/share/strata/install``
+    (a JSON launch config). PLE must land beside the ``.strata`` / GGUF weights on the
+    data location (``/mnt/...``), never next to that root JSON.
+    """
+    raw = str(model_path or "").strip()
+    out = {
+        "config_path": "",
+        "weights_path": "",
+        "weights_dir": "",
+        "ple_hint": "",
+        "dest_dir": "",
+    }
+    if not raw:
+        return out
+    try:
+        path = Path(raw).resolve()
+    except OSError:
+        path = Path(raw)
+    suffix = path.suffix.lower()
+    if suffix in (".strata", ".gguf", ".ninfer"):
+        out["weights_path"] = str(path)
+        out["weights_dir"] = str(path.parent)
+        if path_allowed_for_download(path.parent):
+            out["dest_dir"] = str(path.parent)
+        return out
+
+    if suffix == ".json" and path.is_file():
+        out["config_path"] = str(path)
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            doc = {}
+        if isinstance(doc, dict):
+            weights = (
+                str(doc.get("custom_source") or "").strip()
+                or _arg_value(doc.get("args_written"), "--model")
+                or _arg_value(doc.get("args"), "--model")
+            )
+            ple_hint = _arg_value(doc.get("args_written"), "--ple-gguf") or _arg_value(
+                doc.get("args"), "--ple-gguf"
+            )
+            if weights:
+                try:
+                    wp = Path(weights).resolve()
+                except OSError:
+                    wp = Path(weights)
+                out["weights_path"] = str(wp)
+                out["weights_dir"] = str(wp.parent)
+                if path_allowed_for_download(wp.parent):
+                    out["dest_dir"] = str(wp.parent)
+            if ple_hint:
+                try:
+                    pp = Path(ple_hint).resolve()
+                except OSError:
+                    pp = Path(ple_hint)
+                out["ple_hint"] = str(pp)
+                if not out["dest_dir"] and path_allowed_for_download(pp.parent):
+                    out["dest_dir"] = str(pp.parent)
+                    out["weights_dir"] = out["weights_dir"] or str(pp.parent)
+        return out
+
+    # Directory or unknown file: only usable as dest when already allowed.
+    parent = path if path.is_dir() else path.parent
+    out["weights_dir"] = str(parent) if str(parent) not in (".", "") else ""
+    if out["weights_dir"] and path_allowed_for_download(out["weights_dir"]):
+        out["dest_dir"] = out["weights_dir"]
+    return out
+
+
 def find_ple_on_disk(model_path: str | Path, companion: dict[str, Any] | None = None) -> str:
     """Return path to an installed PLE/ngram next to the model, or ''."""
+    anchor = resolve_ple_anchor(model_path)
     try:
         model = Path(model_path).resolve()
     except OSError:
         model = Path(model_path)
-    if not model.is_file():
-        # Still search parent if path points at a missing expected file.
-        parent = model.parent if str(model_path) else Path()
-    else:
-        parent = model.parent
 
     want_name = Path(str((companion or {}).get("ple_file") or "")).name.lower()
+    # Explicit --ple-gguf from Strata launch JSON wins when present and large enough.
+    hint = str(anchor.get("ple_hint") or "").strip()
+    if hint:
+        try:
+            hp = Path(hint)
+            if hp.is_file() and hp.stat().st_size >= 1_000_000:
+                if not want_name or hp.name.lower() == want_name:
+                    return str(hp)
+        except OSError:
+            pass
+
+    parents: list[Path] = []
+    for key in ("weights_dir", "dest_dir"):
+        raw = str(anchor.get(key) or "").strip()
+        if raw:
+            parents.append(Path(raw))
+    if model.is_file():
+        parents.append(model.parent)
+    elif str(model_path):
+        parents.append(model.parent)
+
     # Prefer llama helper when available (family match + ngram/).
     try:
         from stickllm_llama_launch import find_ngram_ple as _find
 
-        found = _find(model if model.is_file() else parent / "dummy.gguf")
+        probe = Path(anchor["weights_path"]) if anchor.get("weights_path") else model
+        if not probe.is_file():
+            probe = (parents[0] / "dummy.gguf") if parents else (model.parent / "dummy.gguf")
+        found = _find(probe if probe.suffix.lower() == ".gguf" else parents[0] / "dummy.gguf")
         if found and Path(found).is_file():
-            if not want_name or Path(found).name.lower() == want_name or "ngram" in Path(found).name.lower() or "ple" in Path(found).name.lower():
+            if (
+                not want_name
+                or Path(found).name.lower() == want_name
+                or "ngram" in Path(found).name.lower()
+                or "ple" in Path(found).name.lower()
+            ):
                 return found
     except Exception:
         pass
 
+    seen: set[str] = set()
     cands: list[Path] = []
     try:
-        ngram_dir = parent / "ngram"
-        if ngram_dir.is_dir():
-            cands.extend(sorted(ngram_dir.glob("*.gguf")))
-        cands.extend(sorted(parent.glob("*ngram*.gguf")))
-        cands.extend(sorted(parent.glob("*ple*.gguf")))
-        if want_name:
-            direct = parent / Path(str(companion.get("ple_file"))).name
-            if direct.is_file():
-                cands.insert(0, direct)
+        for parent in parents:
+            key = str(parent)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            ngram_dir = parent / "ngram"
+            if ngram_dir.is_dir():
+                cands.extend(sorted(ngram_dir.glob("*.gguf")))
+            cands.extend(sorted(parent.glob("*ngram*.gguf")))
+            cands.extend(sorted(parent.glob("*ple*.gguf")))
+            if want_name and companion is not None:
+                direct = parent / Path(str(companion.get("ple_file"))).name
+                if direct.is_file():
+                    cands.insert(0, direct)
     except OSError:
         return ""
 
+    weights_name = Path(anchor.get("weights_path") or model).name
     for cand in cands:
         try:
-            if not cand.is_file() or cand.resolve() == model.resolve():
+            if not cand.is_file():
+                continue
+            if model.is_file() and cand.resolve() == model.resolve():
                 continue
             if cand.stat().st_size < 1_000_000:
                 continue
@@ -274,7 +413,7 @@ def find_ple_on_disk(model_path: str | Path, companion: dict[str, Any] | None = 
         if want_name and low == want_name:
             return str(cand)
         if "ngram" in low or re.search(r"(^|[^a-z0-9])ple([^a-z0-9]|$)", low):
-            if not want_name or want_name in low or _family_key(cand.name) == _family_key(model.name):
+            if not want_name or want_name in low or _family_key(cand.name) == _family_key(weights_name):
                 return str(cand)
     return ""
 

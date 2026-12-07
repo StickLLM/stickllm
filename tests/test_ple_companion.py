@@ -163,3 +163,66 @@ def test_ple_ready_on_disk(tmp_path):
     }
     assert m.ple_ready(model, comp) is True
     assert "ngram" in m.find_ple_on_disk(model, comp).replace("\\", "/")
+
+
+def test_resolve_strata_config_json_to_mnt_weights(tmp_path, monkeypatch):
+    """Strata configPath under /root must resolve dest to the .strata folder on /mnt."""
+    m = _load()
+    weights_dir = tmp_path / "mnt" / "stickllm-host" / "data" / "Strata-data" / "Qwen4"
+    weights_dir.mkdir(parents=True)
+    weights = weights_dir / "Qwen4-35B-A3B-Compact.strata"
+    weights.write_bytes(b"x" * 100)
+    ple = weights_dir / "Qwen4-35B-A3B-PLE-Q8_0.gguf"
+    ple.write_bytes(b"y" * 2_000_000)
+    cfg = tmp_path / "root" / "strata" / "install" / "strata-qwen4-compact.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(
+        __import__("json").dumps(
+            {
+                "custom_source": str(weights),
+                "args": [
+                    "--model",
+                    str(weights),
+                    "--ple-gguf",
+                    str(ple),
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    allowed_root = str(weights_dir).replace("\\", "/")
+
+    def _allow(p):
+        text = str(p).replace("\\", "/")
+        return text.startswith(allowed_root) or text.startswith("/mnt/")
+
+    monkeypatch.setattr(m, "path_allowed_for_download", _allow)
+    anchor = m.resolve_ple_anchor(cfg)
+    assert anchor["weights_path"].endswith("Compact.strata")
+    assert Path(anchor["dest_dir"]) == weights_dir
+
+    comp = {"ple_file": "Qwen4-35B-A3B-PLE-Q8_0.gguf", "ple_bytes": 2_000_000}
+    found = m.find_ple_on_disk(cfg, comp)
+    assert found.replace("\\", "/").endswith("Qwen4-35B-A3B-PLE-Q8_0.gguf")
+    assert m.ple_ready(cfg, comp) is True
+
+    row = {
+        "id": "qwen4-35b-a3b-custom-qwen4-compact",
+        "name": "Qwen4 Compact",
+        "family": "custom",
+        "model": "qwen4-35b-a3b-custom-qwen4-compact",
+        "engine": "strata",
+        "format": "strata",
+        "path": str(cfg),
+    }
+    rows = m.parse_ple_catalog(catalog_path=ROOT / "config" / "models" / "catalog.toml")
+    # Shrink catalog bytes so the tiny fixture counts as ready.
+    for c in rows:
+        if str(c.get("ple_file") or "").endswith("PLE-Q8_0.gguf"):
+            c["ple_bytes"] = 2_000_000
+            c["approx_size_gb"] = 0.002
+    m.enrich_model_ple_fields(row, companions=rows, model_path=str(cfg))
+    assert row.get("needs_ple") is True
+    assert row.get("ple_ready") is True
+    assert row.get("ple")

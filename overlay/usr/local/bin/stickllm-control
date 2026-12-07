@@ -8823,19 +8823,62 @@ def download_ple(params: dict) -> dict:
     if nbytes <= 0:
         return {"ok": False, "error": "PLE size is unknown, so it cannot be queued safely"}
 
+    # Strata rows pass configPath under /root/.../strata/install — resolve to the
+    # real .strata/.gguf weights on the data location so download-model accepts dest.
+    anchor = {}
+    if mod is not None and model_path:
+        try:
+            anchor = mod.resolve_ple_anchor(model_path) or {}
+        except Exception:
+            anchor = {}
     dest = ""
     parent_on_disk = bool(model_path and Path(model_path).is_file())
-    if parent_on_disk:
+    weights_on_disk = bool(str(anchor.get("weights_path") or "") and Path(str(anchor["weights_path"])).is_file())
+    # Already present beside weights / --ple-gguf (even when configPath is under /root).
+    if mod is not None and model_path:
+        try:
+            found = mod.find_ple_on_disk(model_path, {"ple_file": hf_file, "ple_bytes": nbytes})
+            if found and Path(found).is_file():
+                try:
+                    if Path(found).stat().st_size >= int(nbytes * 0.98):
+                        return {
+                            "ok": True,
+                            "already": True,
+                            "note": "This model's PLE file is already next to it.",
+                            "path": found,
+                        }
+                except OSError:
+                    pass
+        except Exception:
+            pass
+    dest_candidate = str(anchor.get("dest_dir") or "").strip()
+    if dest_candidate and mod is not None and not mod.path_allowed_for_download(dest_candidate):
+        dest_candidate = ""
+    if not dest_candidate and parent_on_disk:
         parent = Path(model_path).parent
-        # ngram/… HF paths → prefer <model_dir>/ngram/ so find_ngram_ple sees them.
-        if "ngram" in hf_file.lower().replace("\\", "/").split("/"):
-            dest_dir = parent / "ngram"
-        else:
-            dest_dir = parent
+        # Only keep the config/parent dir when download-model will accept it.
+        if mod is None or mod.path_allowed_for_download(parent):
+            if "ngram" in hf_file.lower().replace("\\", "/").split("/"):
+                dest_candidate = str(parent / "ngram")
+            else:
+                dest_candidate = str(parent)
+    if dest_candidate:
+        dest_dir = Path(dest_candidate)
+        # ngram/… HF paths → prefer <weights_dir>/ngram/ so find_ngram_ple sees them.
+        if "ngram" in hf_file.lower().replace("\\", "/").split("/") and dest_dir.name.lower() != "ngram":
+            dest_dir = dest_dir / "ngram"
         try:
             dest_dir.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             return {"ok": False, "error": f"cannot create PLE folder: {e}"}
+        if mod is not None and not mod.path_allowed_for_download(dest_dir):
+            return {
+                "ok": False,
+                "error": (
+                    f"PLE download target must be on the data location (/mnt/…), "
+                    f"not {dest_dir}."
+                ),
+            }
         dest = str(dest_dir)
         already = dest_dir / Path(hf_file).name
         try:
@@ -8848,29 +8891,27 @@ def download_ple(params: dict) -> dict:
                 }
         except OSError:
             pass
-        # Also accept find_ple_on_disk when the table is already paired.
-        if mod is not None:
-            try:
-                found = mod.find_ple_on_disk(model_path, {"ple_file": hf_file, "ple_bytes": nbytes})
-                if found and Path(found).is_file():
-                    return {
-                        "ok": True,
-                        "already": True,
-                        "note": "This model's PLE file is already next to it.",
-                        "path": found,
-                    }
-            except Exception:
-                pass
     else:
-        # No parent yet — land in ML4 preferred models dir (space check still runs).
+        # No allowed parent yet — land in ML4 preferred models dir (space check still runs).
         pref = get_preferred_models_dir() or vault_download_models_dir()
         if pref is None:
             return {
                 "ok": False,
                 "error": "choose a data location (Models › Change…) before downloading the PLE file",
             }
+        # Prefer …/Strata-data/<repo-name>/ when downloading a Strata PLE with no weights yet.
+        try:
+            pref_p = Path(pref)
+            if (pref_p / "Strata-data").is_dir() and "strata" in repo.lower():
+                land = pref_p / "Strata-data" / Path(repo.split("/", 1)[-1])
+                land.mkdir(parents=True, exist_ok=True)
+                dest = str(land)
+            elif pref_p.is_dir():
+                dest = str(pref_p)
+        except OSError as e:
+            return {"ok": False, "error": f"cannot create PLE folder: {e}"}
 
-    accepted = params.get("accept_unverified") is True or parent_on_disk
+    accepted = params.get("accept_unverified") is True or parent_on_disk or weights_on_disk
     try:
         gb = nbytes / (1024**3)
     except Exception:
