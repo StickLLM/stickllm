@@ -69,6 +69,7 @@ def test_quantum_config_disables_password_enables_proxy():
 
 def test_ensure_proxy_user_sets_api_admin(tmp_path, monkeypatch):
     fb = _load_fb()
+    import json
     import sqlite3
 
     db = tmp_path / "database.sqlite"
@@ -87,9 +88,28 @@ def test_ensure_proxy_user_sets_api_admin(tmp_path, monkeypatch):
     assert out["ok"] is True
     assert out["perm_api"] == 1
     con = sqlite3.connect(str(db))
-    row = con.execute("SELECT perm_api, perm_admin FROM users WHERE username='stickllm'").fetchone()
+    row = con.execute("SELECT perm_api, perm_admin, user_data FROM users WHERE username='stickllm'").fetchone()
     con.close()
-    assert row == (1, 1)
+    assert row[0] == 1 and row[1] == 1
+    ud = json.loads(row[2])
+    assert ud["settings"]["sidebarLinks"][0]["sourceName"] == "Data models"
+    assert "Data models" in ud["backendSourcePermissions"]
+
+
+def test_source_names_forbid_slash():
+    fb = _load_fb()
+    assert fb._safe_source_name("SSD / Data drive") == "SSD - Data drive"
+    assert "/" not in fb._safe_source_name("USB / host volume")
+    assert fb._source(Path("/tmp"), "SSD / Data drive")["name"] == "SSD - Data drive"
+
+
+def test_gateway_decompresses_and_short_circuits_events():
+    text = GATEWAY.read_text(encoding="utf-8")
+    assert "def _filebrowser_maybe_decompress" in text
+    assert "def _filebrowser_events_short_circuit" in text
+    assert '"Accept-Encoding": "identity"' in text
+    assert "stickllm-events-disabled" in text
+    assert 'SameSite=Lax' in text
 
 
 def test_build_sources_adds_vault_when_open(tmp_path, monkeypatch):

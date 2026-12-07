@@ -8,6 +8,7 @@ Paired LAN Chat embeds that same UI at /agent-zero/ on this origin.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import html as html_lib
@@ -7631,17 +7632,58 @@ class Handler(SimpleHTTPRequestHandler):
 
     @staticmethod
     def _filebrowser_fix_set_cookie(value: str) -> str:
-        """Drop Domain= so the cookie binds to the browser's current host."""
-        parts = [p.strip() for p in value.split(";")]
+        """Drop Domain= so the cookie binds to the browser's current host.
+
+        Also prefer SameSite=Lax — StickApp's tunneled iframe fetches are first-party
+        to stickllm.com, but Strict has been flaky across SW reloads.
+        """
+        parts = [p.strip() for p in value.split(";") if p.strip()]
         if not parts:
             return value
         kept = [parts[0]]
+        saw_samesite = False
         for part in parts[1:]:
             low = part.lower()
             if low.startswith("domain="):
                 continue
+            if low.startswith("samesite="):
+                kept.append("SameSite=Lax")
+                saw_samesite = True
+                continue
             kept.append(part)
+        if not saw_samesite:
+            kept.append("SameSite=Lax")
         return "; ".join(kept)
+
+    @staticmethod
+    def _filebrowser_maybe_decompress(data: bytes, content_encoding: str | None) -> tuple[bytes, bool]:
+        """Undo Quantum transport gzip so StickApp's mux never sees Content-Encoding."""
+        enc = (content_encoding or "").lower()
+        if "gzip" in enc and data[:2] == b"\x1f\x8b":
+            try:
+                return gzip.decompress(data), True
+            except OSError:
+                return data, False
+        return data, False
+
+    def _filebrowser_events_short_circuit(self) -> bool:
+        """StickApp blocks SSE (returns 204 locally). Quantum's /api/events hangs forever.
+
+        Answer immediately with a finished empty SSE stream so a tunneled fetch
+        (no text/event-stream Accept) cannot occupy the mux for minutes.
+        """
+        path = urllib.parse.urlparse(self._filebrowser_upstream_path()).path.rstrip("/")
+        if not path.endswith("/api/events"):
+            return False
+        body = b": stickllm-events-disabled\n\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+        return True
 
     def _proxy_filebrowser(self, method: str) -> None:
         """Reverse-proxy Quantum. Strip client X-Forwarded-User; set after pair check."""
@@ -7650,11 +7692,22 @@ class Handler(SimpleHTTPRequestHandler):
             if length:
                 self.rfile.read(min(length, 1024 * 1024))
             return
+        if self._filebrowser_events_short_circuit():
+            return
         public_host = self._filebrowser_public_host()
         proto = "https" if self._is_tls() else "http"
         # Quantum's CSP uses nonces; StickLLM's default CSP would AND-block scripts.
         self._skip_stick_headers = True
         if (self.headers.get("Upgrade") or "").lower() == "websocket":
+            # StickApp mux blocks non-socket.io websockets; kiosk/LAN still relay.
+            via = (self.headers.get("X-StickLLM-Via") or "").lower()
+            if via == "sticklink":
+                self.send_response(501)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             parsed_ws = urllib.parse.urlparse(self._filebrowser_upstream_path())
             self._relay_websocket(
                 parsed_ws.path,
@@ -7697,30 +7750,23 @@ class Handler(SimpleHTTPRequestHandler):
                 "X-Forwarded-Host": public_host,
                 "X-Forwarded-For": self._ui_client_ip(),
                 "X-Real-IP": self._ui_client_ip(),
+                # StickApp mux mishandles Content-Encoding; force plain bodies.
+                "Accept-Encoding": "identity",
             }
             if body is not None:
                 headers["Content-Length"] = str(len(body))
-            for key in ("Content-Type", "Accept", "Accept-Encoding", "Range", "If-None-Match", "If-Modified-Since", "Cookie", "Origin", "Referer"):
+            for key in ("Content-Type", "Accept", "Range", "If-None-Match", "If-Modified-Since", "Cookie", "Origin", "Referer"):
                 val = self.headers.get(key)
                 if val:
                     headers[key] = val
             conn.request(method, target, body=body, headers=headers)
             resp = conn.getresponse()
-            self.send_response(resp.status)
-            for key, value in resp.getheaders():
-                low = key.lower()
-                if low in ("transfer-encoding", "connection", "content-length") + TAB_REUSE_DROP:
-                    continue
-                if low == "set-cookie":
-                    value = self._filebrowser_fix_set_cookie(value)
-                self.send_header(key, value)
-            # Keep Quantum Cache-Control for static assets; only force no-store on HTML/API.
             ctype = (resp.getheader("Content-Type") or "").lower()
-            if "text/html" in ctype or "application/json" in ctype or "javascript" in ctype:
-                self.send_header("Cache-Control", "no-store")
-            # Buffer HTML so we can inject App-agent bridge (Quantum has no stickllmApp).
+            encoding = resp.getheader("Content-Encoding")
+            data = b"" if method == "HEAD" else resp.read()
+            data, unzipped = self._filebrowser_maybe_decompress(data, encoding)
+            # Inject App-agent bridge into Quantum HTML (needs uncompressed body).
             if "text/html" in ctype and method != "HEAD":
-                data = resp.read()
                 if b"stickllm-adapter.js" not in data and b"</body>" in data.lower():
                     inject = (
                         b'<script src="/apps/stickllm-bridge.js"></script>'
@@ -7730,30 +7776,22 @@ class Handler(SimpleHTTPRequestHandler):
                     idx = low.rfind(b"</body>")
                     if idx >= 0:
                         data = data[:idx] + inject + data[idx:]
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                if data:
-                    self.wfile.write(data)
-                return
-            size = resp.getheader("Content-Length")
-            if size and size.isdigit():
-                self.send_header("Content-Length", size)
-                self.end_headers()
-                if method == "HEAD":
-                    return
-                remaining = int(size)
-                while remaining > 0:
-                    chunk = resp.read(min(65536, remaining))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
-            else:
-                data = resp.read()
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                if method != "HEAD" and data:
-                    self.wfile.write(data)
+            self.send_response(resp.status)
+            for key, value in resp.getheaders():
+                low = key.lower()
+                if low in ("transfer-encoding", "connection", "content-length") + TAB_REUSE_DROP:
+                    continue
+                if low == "content-encoding" and unzipped:
+                    continue
+                if low == "set-cookie":
+                    value = self._filebrowser_fix_set_cookie(value)
+                self.send_header(key, value)
+            if "text/html" in ctype or "application/json" in ctype or "javascript" in ctype:
+                self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if method != "HEAD" and data:
+                self.wfile.write(data)
         except Exception:
             self._json(
                 503,

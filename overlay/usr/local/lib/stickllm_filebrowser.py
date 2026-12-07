@@ -165,6 +165,17 @@ def host_mount_points(mounts_text: str | None = None) -> list[Path]:
     return found
 
 
+def _safe_source_name(name: str) -> str:
+    """Quantum treats '/' in a source name as source/path — never put '/' in names.
+
+    A label like ``SSD / Data drive`` made the UI request ``source=SSD`` and
+    toast ``403: source name not found: SSD``.
+    """
+    cleaned = re.sub(r"\s*/\s*", " - ", str(name or "")).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned or "Source"
+
+
 def _label_for_mount(path: Path) -> str:
     base = path.name
     # Strip trailing -sdXN uniqueness suffix StickLLM adds: Name-sdc2
@@ -172,8 +183,8 @@ def _label_for_mount(path: Path) -> str:
     label = m.group("label") if m else base
     label = label.replace("_", " ").strip() or base
     if label.lower() in {"basic data partition", "basic-data-partition"}:
-        return "USB / host volume"
-    return f"USB {label}"
+        return _safe_source_name("USB host volume")
+    return _safe_source_name(f"USB {label}")
 
 
 def _rules_block() -> list[dict]:
@@ -189,7 +200,7 @@ def _rules_block() -> list[dict]:
 def _source(path: Path, name: str) -> dict:
     return {
         "path": str(path),
-        "name": name,
+        "name": _safe_source_name(name),
         "config": {
             "defaultEnabled": True,
             "defaultPermissions": dict(DEFAULT_PERMS),
@@ -237,7 +248,9 @@ def build_sources(mounts_text: str | None = None) -> list[dict]:
     if volume is not None:
         add(volume / "Strata-data", "Strata-data")
         add(volume / "experimental", "Experimental")
-        add(volume, "SSD / Data drive")
+        # No slash: Quantum splits source names on '/' (was "SSD / Data drive" →
+        # UI requested source=SSD → 403). Same volume; hard excludes stay in rules.
+        add(volume, "SSD Data drive")
     if vault_is_open(mounts_text):
         add(VAULT_MNT, "Vault", allow_vault=True)
 
@@ -265,7 +278,7 @@ def sources_fingerprint(sources: list[dict]) -> str:
     rows = [(s.get("name"), s.get("path")) for s in sources]
     return json.dumps(
         {
-            "v": 3,
+            "v": 4,  # bump: forbid '/' in source names (SSD / Data drive → SSD)
             "auth": "proxy",
             "listen": FB_LISTEN,
             "port": FB_PORT,
@@ -444,10 +457,12 @@ def ensure_proxy_user(sources: list[dict] | None = None) -> dict:
     backend = {}
     for src in sources:
         path = str(src.get("path") or "")
-        name = str(src.get("name") or path)
+        name = _safe_source_name(str(src.get("name") or path))
         if not path:
             continue
         scopes.append({"path": path, "scope": "/", "permissions": dict(perms)})
+        # Quantum keys source permissions by source name (not path).
+        backend[name] = dict(perms)
         backend[path] = dict(perms)
         links.append(
             {
