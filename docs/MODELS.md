@@ -117,6 +117,13 @@ Rule: **never load or advertise mmproj on RAM-only / failsafe paths.** Vision ca
 rows (`vision = true`) pin an `mmproj_file` companion; download the GGUF, then tap
 the grey **vision** pill for mmproj before Load.
 
+**PLE / n-gram companions (not every model):** catalog `[[ple]]` rows flag known
+cases (Qwen4 GSQ-RCO IQ3_S ngram; Strata Compact `Qwen4-35B-A3B-PLE-Q8_0.gguf`).
+Models that match show a **PLE** badge (like vision). Click downloads to the ML4
+data location / beside the weights — **no silent auto-download**. Load refuses
+with a plain message when a flagged model is missing its PLE. Unflagged models
+keep opportunistic `--ple` when a matching table is already on disk.
+
 Exact filenames and hashes: `config/models/catalog.toml`.
 
 ### Optimum picker (sketch)

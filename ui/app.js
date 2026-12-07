@@ -3683,6 +3683,22 @@ function visionTag(m, id) {
   if (qst === "active" || qst === "pending") return `<span class="pill warn" title="Downloading this model's vision projector (mmproj)">vision…</span>`;
   return `<button type="button" class="pill visionOff" data-mmproj="${esc(id)}" title="Download vision projector (mmproj) for this model — required before images work">vision</button>`;
 }
+function pleTag(m, id) {
+  // Catalog-flagged PLE companions only (Qwen4 GSQ + Strata Compact). Unflagged = no badge.
+  if (!(m.needs_ple || m.ple_file || m.ple_repo)) return "";
+  const gb = Number(m.ple_approx_size_gb || (Number(m.ple_bytes || 0) / (1024 ** 3)) || 0);
+  const sizeBit = gb >= 1 ? `~${gb.toFixed(0)} GB ` : "";
+  const ready = !!(m.ple_ready || m.ple);
+  const qst = queueState("ple:" + id);
+  if (ready) {
+    return `<span class="pill acc" title="PLE file is on disk — Load this model for faster speculative decoding">PLE</span>`;
+  }
+  if (qst === "active" || qst === "pending") {
+    return `<span class="pill warn" title="Downloading this model's ${sizeBit}PLE file">PLE…</span>`;
+  }
+  const tip = `This model uses a ${sizeBit}PLE file for faster speculative decoding. Click to download.`;
+  return `<button type="button" class="pill visionOff" data-ple="${esc(id)}" title="${esc(tip)}">PLE</button>`;
+}
 function modelSees(m) {
   if (!m) return false;
   // A stray mmproj next to a text model must not count as vision-capable.
@@ -4183,7 +4199,7 @@ function renderModelsList() {
         <div class="mcName"><b>${esc(name)}</b><small>${esc(q)} · ${have ? gbTxt + " on disk" : "~" + gbTxt}${have && !(fastDisk && where === "stick") ? " · on " + where : ""}${rec ? " · recommended" : ""}${have && fastDisk && where === "stick" ? ' <span class="pill slowUsb" title="Loads from the USB stick; a copy on the SSD loads much faster">Slow USB load</span>' : ""}</small></div>
         ${run ? '<span class="pill ok">running</span>' : ""}${loading ? '<span class="pill warn">loading</span>' : ""}${rec ? '<span class="pill acc">recommended</span>' : ""}
       </div>
-      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${verifiedPill(m)}${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
+      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${verifiedPill(m)}${visionTag(m, id)}${pleTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
       <div class="mcFoot">
         <span class="fit ${fit.cls}" title="Needs ~${fit.need.toFixed(1)} GB">${fit.label}</span>${m.ram_warning && fit.k !== "no" ? `<span class="pill warn" title="${esc(m.ram_warning)}">low RAM</span>` : ""}${m.arch_warning ? `<span class="pill warn" title="${esc(m.arch_warning)}">experimental</span>` : ""}
         <span class="grow"></span>${actions}
@@ -4325,6 +4341,7 @@ function renderModelsList() {
     $("#dlModel").click();
   }));
   $$("#modelList [data-mmproj]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); downloadMmproj(b.dataset.mmproj); }));
+  $$("#modelList [data-ple]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); downloadPle(b.dataset.ple); }));
   $$("#modelList [data-load]").forEach((b) => (b.onclick = (e) => {
     e.stopPropagation();
     const id = b.dataset.load;
@@ -4818,7 +4835,8 @@ async function refreshCatalogAfterDownload(finishedId, opts) {
   const failed = !!(opts && opts.failed);
   const raw = String(finishedId || "");
   const isMmproj = raw.startsWith("mmproj:");
-  const id = raw.replace(/^mmproj:/, "");
+  const isPle = raw.startsWith("ple:");
+  const id = raw.replace(/^mmproj:/, "").replace(/^ple:/, "");
   const attempts = failed ? 1 : 4;
   for (let i = 0; i < attempts; i++) {
     try {
@@ -4829,7 +4847,7 @@ async function refreshCatalogAfterDownload(finishedId, opts) {
       return id ? findModel(id) : null;
     }
     const m = findModel(id);
-    if (m?.installed && (!isMmproj || m.mmproj || m.mmproj_ready)) {
+    if (m?.installed && (!isMmproj || m.mmproj || m.mmproj_ready) && (!isPle || m.ple_ready || m.ple)) {
       renderModelsList();
       return m;
     }
@@ -4891,7 +4909,7 @@ function startDlPoll() {
       const itemFinished = ggufEnded || ninferEnded || strataEnded || endedQueueIds.length > 0 || !going;
       const endedFailedQ = endedQueueIds.map((qid) => curQueue.find((q) => q.id === qid)).find((q) => q && q.state === "failed");
       const didFail = curState === "failed" || curNinferState === "failed" || curStrataState === "failed" || !!endedFailedQ;
-      const doneId = (endedQueueIds[0] || curId || prevDlId || pendingMmprojModelId || "");
+      const doneId = (endedQueueIds[0] || curId || prevDlId || pendingMmprojModelId || pendingPleModelId || "");
       const wasLive = ggufWasLive || ninferWasLive || strataWasLive || endedQueueIds.length > 0;
       lastDlState = curState || lastDlState;
       lastNinferState = curNinferState || lastNinferState;
@@ -4913,6 +4931,17 @@ function startDlPoll() {
             offerLoadVisionModel(mid);
           } else {
             toast("Vision download finished — open Models and Load the vision model to use images");
+          }
+        } else if (pendingPleModelId && !going) {
+          const mid = pendingPleModelId;
+          pendingPleModelId = "";
+          const row = findModel(mid) || m;
+          if (didFail) {
+            toast("PLE download failed — check Download queue for details");
+          } else if (row && (row.ple_ready || row.ple)) {
+            toast("PLE file is ready — tap Load on the model");
+          } else {
+            toast("PLE download finished — open Models and Load the model");
           }
         } else if (didFail) {
           const label = (m && (m.name || m.id)) || endedFailedQ?.name || st?.download?.name || "Model";
@@ -5784,6 +5813,78 @@ $("#dlModel").onclick = async () => {
   await doModelDownload(m);
 };
 let pendingMmprojModelId = "";
+let pendingPleModelId = "";
+async function downloadPle(id, extra) {
+  const m = findModel(id);
+  if (!m) return;
+  if (!(m.needs_ple || m.ple_file || m.ple_repo)) {
+    toast("This model has no catalog PLE companion.");
+    return;
+  }
+  const path = m.path || m.local_path || "";
+  const trust = modelTrust(m);
+  const gb = Number(m.ple_approx_size_gb || (Number(m.ple_bytes || 0) / (1024 ** 3)) || 0);
+  const sizeBit = gb >= 1 ? `~${gb.toFixed(0)} GB ` : "";
+  if (!extra?.accept_unverified && !path && trust !== "verified") {
+    downloadPolicyConfirm({
+      trust,
+      title: "Download a PLE file that is not verified?",
+      extra: `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`,
+      cb: () => downloadPle(id, { accept_unverified: true }),
+    });
+    return;
+  }
+  try {
+    const res = await control("ple_download", {
+      id: "ple:" + id,
+      model_id: id,
+      repo: m.ple_repo || "",
+      path,
+      file: m.ple_file || "",
+      bytes: m.ple_bytes || 0,
+      name: m.name || "",
+      engine: m.engine || "",
+      format: m.format || "",
+      ...(extra || {}),
+    });
+    if (res.ok === false) {
+      if (isDownloadPolicyGate(res) && !extra?.accept_unverified) {
+        downloadPolicyConfirm({
+          trust: res.error === "blocked" ? "blocked" : trust,
+          error: res.error,
+          message: res.message || UNVERIFIED_WARNING,
+          title: "Download a PLE file that is not verified?",
+          extra: `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`,
+          cb: () => downloadPle(id, { accept_unverified: true }),
+        });
+        return;
+      }
+      throw new Error(res.message && res.error ? `${res.error}: ${res.message}` : (res.error || "Could not download PLE"));
+    }
+    applyDownloadView(res);
+    renderModelsList();
+    if (res.already) {
+      toast(res.note || "This model's PLE file is already next to it");
+      return;
+    }
+    pendingPleModelId = id;
+    startDlPoll();
+    toast(res.note || `Downloading ${sizeBit}PLE — Load the model when the download finishes`);
+  } catch (e) {
+    const msg = String((e && e.message) || e || "");
+    if (isDownloadPolicyGate(msg) && !extra?.accept_unverified) {
+      downloadPolicyConfirm({
+        trust,
+        message: msg,
+        title: "Download a PLE file that is not verified?",
+        extra: `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`,
+        cb: () => downloadPle(id, { accept_unverified: true }),
+      });
+      return;
+    }
+    showError(e);
+  }
+}
 async function downloadMmproj(id, extra) {
   const m = findModel(id);
   if (!m) return;

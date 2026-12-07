@@ -4801,6 +4801,13 @@ def parse_catalog() -> list[dict]:
                 "min_vram_gb": float(g("min_vram_gb", "0") or 0),
                 "quality_rank": int(float(g("quality_rank", "0") or 0)),
                 "vision": g("vision", "false").lower() == "true",
+                "mmproj_file": g("mmproj_file"),
+                "mmproj_bytes": int(float(g("mmproj_bytes", "0") or 0)),
+                "needs_ple": g("needs_ple", "false").lower() == "true",
+                "ple_repo": g("ple_repo"),
+                "ple_file": g("ple_file"),
+                "ple_bytes": int(float(g("ple_bytes", "0") or 0)),
+                "ple_family": g("ple_family"),
                 "pinned": bool(repo) and bool(files),
                 "hf_repo": repo,
                 "hf_files": files,
@@ -7431,6 +7438,21 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
         gguf_dir = path
     if preview.get("model_dir") and file_kind != "strata":
         gguf_dir = str(preview.get("model_dir") or gguf_dir)
+    # Flagged Strata Compact (etc.): refuse early when the PLE companion is missing.
+    ple_row = {
+        "id": mid,
+        "name": display,
+        "path": path,
+        "engine": "strata",
+        "format": "strata",
+        "family": p_fam,
+        "strata_family": p_fam,
+        "model": p_mod,
+        "strata_model": p_mod,
+    }
+    ple_gate = _require_ple_if_flagged(ple_row, path)
+    if ple_gate is not None:
+        return ple_gate
     # Scratch data_dir follows ML4 (sibling Strata-data), not a hardcoded path.
     scratch = _strata_prepare_scratch(mod)
     if not scratch.get("ok"):
@@ -8680,6 +8702,175 @@ def download_mmproj(params: dict) -> dict:
     return enqueue_download(payload)
 
 
+def _ple_mod():
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        import stickllm_ple as m  # type: ignore
+
+        return m
+    except Exception:
+        return None
+
+
+def _ple_companions() -> list:
+    mod = _ple_mod()
+    if mod is None:
+        return []
+    try:
+        return mod.parse_ple_catalog(catalog_path=CATALOG)
+    except Exception:
+        return []
+
+
+def download_ple(params: dict) -> dict:
+    """Queue the PLE / n-gram companion for a flagged model (vision/mmproj pattern).
+
+    No silent auto-download: the UI badge triggers this. Uses the ML4 preferred
+    models folder (or beside the parent weights). Space check via enqueue.
+    """
+    mod = _ple_mod()
+    mid = str(params.get("model_id") or params.get("id") or "").strip()
+    if mid.startswith("ple:"):
+        mid = mid[4:]
+    model_path = str(params.get("path") or "").strip()
+    models = enrich_models()
+    m = next((x for x in models if str(x.get("id") or "") == mid), None)
+    if m is None and model_path:
+        m = next(
+            (
+                x
+                for x in models
+                if str(x.get("path") or x.get("local_path") or "") == model_path
+            ),
+            None,
+        )
+    if m is None:
+        m = {
+            "id": mid,
+            "name": str(params.get("name") or mid),
+            "path": model_path,
+            "engine": str(params.get("engine") or ""),
+            "format": str(params.get("format") or ""),
+            "ple_repo": str(params.get("repo") or params.get("ple_repo") or ""),
+            "ple_file": str(params.get("file") or params.get("ple_file") or ""),
+            "ple_bytes": params.get("bytes") or params.get("ple_bytes") or 0,
+            "needs_ple": True,
+        }
+    else:
+        if not model_path:
+            model_path = str(m.get("path") or m.get("local_path") or "")
+    companions = _ple_companions()
+    comp = None
+    if mod is not None:
+        try:
+            comp = mod.match_ple_companion(m, companions)
+        except Exception:
+            comp = None
+    if comp is None:
+        return {
+            "ok": False,
+            "error": "This model has no catalog PLE companion. Place an ngram/PLE GGUF beside it if you have one.",
+        }
+    repo = str(params.get("repo") or params.get("ple_repo") or comp.get("ple_repo") or "").strip()
+    hf_file = str(params.get("file") or params.get("ple_file") or comp.get("ple_file") or "").strip()
+    try:
+        nbytes = int(params.get("bytes") or params.get("ple_bytes") or comp.get("ple_bytes") or 0)
+    except (TypeError, ValueError):
+        nbytes = 0
+    if nbytes <= 0:
+        try:
+            nbytes = int(float(comp.get("approx_size_gb") or 0) * (1024**3))
+        except (TypeError, ValueError):
+            nbytes = 0
+    if not repo or "/" not in repo or not hf_file:
+        return {
+            "ok": False,
+            "error": "No Hugging Face PLE file is known for this model.",
+        }
+    if nbytes <= 0:
+        return {"ok": False, "error": "PLE size is unknown, so it cannot be queued safely"}
+
+    dest = ""
+    parent_on_disk = bool(model_path and Path(model_path).is_file())
+    if parent_on_disk:
+        parent = Path(model_path).parent
+        # ngram/… HF paths → prefer <model_dir>/ngram/ so find_ngram_ple sees them.
+        if "ngram" in hf_file.lower().replace("\\", "/").split("/"):
+            dest_dir = parent / "ngram"
+        else:
+            dest_dir = parent
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return {"ok": False, "error": f"cannot create PLE folder: {e}"}
+        dest = str(dest_dir)
+        already = dest_dir / Path(hf_file).name
+        try:
+            if already.is_file() and already.stat().st_size >= int(nbytes * 0.98):
+                return {
+                    "ok": True,
+                    "already": True,
+                    "note": "This model's PLE file is already next to it.",
+                    "path": str(already),
+                }
+        except OSError:
+            pass
+    else:
+        # No parent yet — land in ML4 preferred models dir (space check still runs).
+        pref = get_preferred_models_dir() or vault_download_models_dir()
+        if pref is None:
+            return {
+                "ok": False,
+                "error": "choose a data location (Models › Change…) before downloading the PLE file",
+            }
+
+    accepted = params.get("accept_unverified") is True or parent_on_disk
+    try:
+        gb = nbytes / (1024**3)
+    except Exception:
+        gb = float(comp.get("approx_size_gb") or 0)
+    payload = {
+        "id": str(params.get("id") or "") or ("ple:" + (mid or Path(hf_file).name)),
+        "repo": repo,
+        "file": hf_file,
+        "bytes": nbytes,
+        "name": f"PLE · {Path(hf_file).name} (~{gb:.0f} GB)",
+        "accept_unverified": True if accepted else False,
+    }
+    if dest:
+        payload["beside"] = dest
+    return enqueue_download(payload)
+
+
+def _require_ple_if_flagged(m: dict, path: str = "") -> dict | None:
+    """If this model is catalog-flagged for PLE and the file is missing, refuse Load."""
+    mod = _ple_mod()
+    if mod is None:
+        return None
+    try:
+        companions = _ple_companions()
+        row = dict(m)
+        if path:
+            row["path"] = path
+        comp = mod.match_ple_companion(row, companions)
+        if not comp:
+            return None
+        target = path or str(m.get("path") or m.get("local_path") or "")
+        if target and mod.ple_ready(target, comp):
+            return None
+        return {
+            "ok": False,
+            "error": mod.missing_ple_message(comp),
+            "needs_ple": True,
+            "ple_file": str(comp.get("ple_file") or ""),
+            "ple_bytes": int(comp.get("ple_bytes") or 0),
+            "ple_approx_size_gb": float(comp.get("approx_size_gb") or 0),
+        }
+    except Exception:
+        return None
+
+
 def enqueue_download(params: dict) -> dict:
     with QUEUE_LOCK:
         return _enqueue_download(params)
@@ -9751,6 +9942,12 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
             entry["strata_only"] = True
             entry["format"] = "strata"
         m.update(entry)
+        try:
+            _pm = _ple_mod()
+            if _pm is not None:
+                _pm.enrich_model_ple_fields(m, companions=_ple_companions(), model_path=first)
+        except Exception:
+            pass
     return models
 
 
@@ -10162,6 +10359,9 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
                 "Load the IQ3_S (or other) weights; StickLLM attaches the table with --ple."
             ),
         }
+    ple_gate = _require_ple_if_flagged(m, path)
+    if ple_gate is not None:
+        return ple_gate
     # Incomplete -00001-of-00002 is OK when a matching n-gram table is present.
     try:
         if "/usr/local/lib" not in sys.path:
@@ -11785,7 +11985,7 @@ _GGUF_INVALIDATE_ACTIONS = {
     "model_delete", "set_models_dir", "set_session_mode", "vault_unlock", "vault_lock",
     "vault_use", "vault_attach", "vault_setup", "vault_move_model", "vault_find_models",
     "vault_delete", "vault_destroy", "vault_erase_setup", "vault_migrate_start",
-    "model_download", "mmproj_download",
+    "model_download", "mmproj_download", "ple_download",
     "vault_mount", "mount_host_partition",
     "data_location_delete",
 }
@@ -12510,6 +12710,8 @@ def _handle_action(action: str, params: dict) -> dict:
         return enqueue_download(params)
     if action == "mmproj_download":
         return download_mmproj(params)
+    if action == "ple_download":
+        return download_ple(params)
     if action == "queue_stop":
         r = queue_stop(str(params.get("id") or ""))
         # Soft error (missing id / not in queue) — keep HTTP 200 so UI Stop works.

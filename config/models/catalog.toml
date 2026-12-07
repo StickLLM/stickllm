@@ -250,6 +250,30 @@ vision = false
 probe_recommend = false
 notes = "Optional download only (not baked, not Open default). For weak GPU / RAM-only hosts below the 8 GB minimum."
 
+# PLE / n-gram companions (not loadable models). Matched onto weights by family +
+# match tokens. UI shows a PLE badge; click downloads (no silent auto-download).
+[[ple]]
+id = "qwen4-35b-a3b-ngram-bf16"
+family = "qwen4-35b-a3b"
+match = ["gsq-rco", "gsq", "iq3_s", "iq3_xxs", "iq2_s", "q2_k_xl"]
+engine = "llama.cpp"
+ple_repo = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+ple_file = "ngram/Qwen4-35B-A3B-ngram-BF16.gguf"
+ple_bytes = 40960917504
+approx_size_gb = 38.2
+notes = "N-gram / PLE table for Qwen4 GSQ-RCO GGUFs (llama.cpp --ple + draft-MTP)."
+
+[[ple]]
+id = "qwen4-35b-a3b-strata-ple-q8"
+family = "qwen4-35b-a3b"
+match = ["compact.strata", "compact", "qwen4-35b-a3b-strata"]
+engine = "strata"
+ple_repo = "strata-engine/Qwen4-35B-A3B-Strata"
+ple_file = "Qwen4-35B-A3B-PLE-Q8_0.gguf"
+ple_bytes = 21700000000
+approx_size_gb = 20.2
+notes = "PLE companion for Strata Compact Qwen4-35B-A3B when using --gguf-dir."
+
 [usb_data]
 label = "STICKLLM-DATA"
 auto_claim_unallocated = true

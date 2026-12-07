@@ -25,6 +25,9 @@ Source for VS3/UPB1 is already on **`main`** (merged with PR #9 tip). Do **not**
 | **ML5c** | NVIDIA driver pin ≥575.51 for Strata cuda12 (ISS-241) | In tree → bake v0.8.19 | `live-build/nvidia-driver.pin` → **575.57.08** proprietary `.run` via hook `0120-nvidia-run-pin` (not committed as a blob). Lab hot-upgrade verified on 3090. |
 | **ML6** | Partial offload ladder plain words (ISS-241 / PO1) | In tree → bake v0.8.19 | fit → ctx → q8_0 → CPU; 3090 stays full when fit |
 | **ML7** | Advanced override allowlist + reset + auto-drop (ISS-241) | In tree → bake v0.8.19 | |
+| **ML8** | PLE badge + click-to-download (no silent auto) | In tree on PR #14 → bake v0.8.19 | Catalog `[[ple]]`; vision-style UI; load gate when flagged+missing |
+| **FBQ1** | FileBrowser Quantum at `/apps/files` | In tree on PR #14 → bake v0.8.19 | Pair-auth + ML4 sources; **Quantum binary still lab-hot on DATA** (not in ISO yet — decide bake path) |
+| **STOR1** | Data location inventory + Files delete Yes/No | In tree on PR #14 → bake v0.8.19 | |
 
 ## Decision needed (do not implement until Nink chooses)
 
