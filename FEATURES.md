@@ -2,9 +2,9 @@
 
 Legend: [x] working today, [ ] planned. Priority: P0 = next, P1 = soon, P2 = later.
 
-Ship through **v0.8.8** (`StickLLM-v0.8.8.iso`, `c5aa2305…`). Next bake: [docs/NEXT-0.8.9.md](docs/NEXT-0.8.9.md) — that file is the source of truth for must-bake, not this checklist and not chat. Security architecture is parked until the working product is settled. Do not start NINO, the client-stick lockdown, zero-trust remote access, or signed multi-signer updates before then.
+Current ship: **v0.8.18** (R2 `downloads/v0.8.18/`, ISO sha `4d44e3c2…`, tag `v0.8.18` on `71d8480`). Next bake: [docs/NEXT-0.8.19.md](docs/NEXT-0.8.19.md) — that file is the source of truth for must-bake (VS3 / UPB1; HC1 decision), not this checklist and not chat. Security architecture is parked until the working product is settled. Do not start NINO, the client-stick lockdown, zero-trust remote access, or signed multi-signer updates before then.
 
-**Next (P0 / v0.8.9):** vault lock = ephemeral only so StickLLM + Agent Zero keep running without unlock (ISS-076); dual-USB settings open when DATA is on a second stick (ISS-074); corrupt A0 docker graph detect/reseed (ISS-075); optional Advanced VRAM-ceiling warn for NInfer high context (TU3 / follow-on ISS-072). Still open later: same load filters on installed models and Advanced sampling knobs that are greyed (ISS-021); AMD / Intel polish.
+**Next (P0 / v0.8.19):** VS3 capacity-aware vault default; UPB1 OS update progress bar (in tree, not in shipped 0.8.18 image). HC1 trial-commit vs model — awaiting Nink. Older backlog still open later: vault lock = ephemeral (ISS-076), dual-USB settings (ISS-074), A0 graph repair (ISS-075), model filter / Advanced knobs (ISS-021), AMD / Intel polish.
 
 ## Ideas
 
@@ -18,7 +18,7 @@ Working today:
 - Kiosk chat UI (desktop and phone browser), pair on the LAN with a one-time code
 - **StickLink** Method C phone join / Always-On peer (in the ISO; Worker/cloud and StickDroid APK are separate)
 - **Agent Zero** seeded in Docker; desk + StickLink open `/agent-zero/`; VL / phone image attach when a vision model is loaded
-- Ephemeral by default: reboot clears the session. Optional encrypted vault for durable chats/secrets (tree still hard-gates A0 on vault unlock — **planned v0.8.9**, ISS-076)
+- Ephemeral by default: reboot clears the session. Optional encrypted vault for durable chats/secrets (tree still hard-gates A0 on vault unlock — **still planned**, ISS-076)
 - About 256 MB USB settings partition: raw on first boot, formatted with the vault passcode on unlock (HF token lives here when unlocked)
 - Web mode: Internet / Tor / No internet (taskbar Web + Settings → Network)
 - Voice on/off: resident Whisper and Kitten, streaming speech, stop button, one-second silence sends after real speech
@@ -27,7 +27,7 @@ Working today:
 
 Still to build, in order. Each line points at the checklist section that owns it:
 
-1. **Next (v0.8.9).** Vault lock = ephemeral (not an A0 hard gate); dual-USB settings; A0 graph repair — Vault and security, Companion apps (ISS-076 / 074 / 075; NEXT-0.8.9)
+1. **Next (v0.8.19).** VS3 / UPB1 (and HC1 decision) — [NEXT-0.8.19.md](docs/NEXT-0.8.19.md). Then older vault/A0 items ISS-076 / 074 / 075
 2. Finish model filters on installed models, and wire the greyed Advanced section — Models, Settings (ISS-021)
 3. Stronger AMD / Intel GPU paths and broader hardware coverage — Boot and hardware
 4. **Multi-device pairing (up to 8)** on one stick / shared vault — phone, LAN browser, AIKVM, speaker/mic, etc. (LAN + StickLink). Today = one paired device at a time. Admin / per-user vaults later — Client and networking (ISS-077)

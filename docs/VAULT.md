@@ -2,7 +2,7 @@
 
 **Creates a file in a folder you choose. Never formats your drive.**
 
-Current ship: **v0.8.8** — see [RESTORE.md](RESTORE.md) / [README.md](../README.md).
+Current ship: **v0.8.18** — see [RESTORE.md](RESTORE.md) / [README.md](../README.md).
 USB layout (DATA + settings): [USB-LAYOUT.md](USB-LAYOUT.md).
 **Do not flash v0.3.5** (truncated).
 

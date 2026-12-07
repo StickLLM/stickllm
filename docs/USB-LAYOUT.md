@@ -56,4 +56,4 @@ Reflashing **erases** the target stick. Models and vault on that stick are gone 
 | Settings after unlock | `/mnt/stickllm-settings` present (not `usb_settings: absent`) |
 | Agent Zero | `/agent-zero/` HTTP 200 when vault/settings story matches product rules |
 
-Open bake items: [NEXT-0.8.9.md](NEXT-0.8.9.md) (DU1 / AZ1 / VL1).
+Open bake items: [NEXT-0.8.19.md](NEXT-0.8.19.md) (VS3 / UPB1; HC1 decision).

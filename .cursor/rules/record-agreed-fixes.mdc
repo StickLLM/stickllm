@@ -37,5 +37,5 @@ When the user and agent **agree on a fix** (user confirms, says “yes”, “do
 
 ## Current next version
 
-As of post-v0.8.8 ship: **v0.8.9** → `docs/NEXT-0.8.9.md`.
-Shipped in v0.8.8 ISO: **ISS-065 … ISS-073**.
+As of post-v0.8.18 ship: **v0.8.19** → `docs/NEXT-0.8.19.md`.
+Shipped bake for v0.8.18: tag `v0.8.18` on `71d8480` (R2 `downloads/v0.8.18/`).
