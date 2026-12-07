@@ -31,7 +31,9 @@ FB_CONFIG = Path(
 )
 FB_SERVICE = os.environ.get("STICKLLM_FILEBROWSER_SERVICE", "stickllm-filebrowser-quantum.service")
 # External path on the StickLLM gateway (pair-gated reverse proxy).
-FB_BASE_URL = os.environ.get("STICKLLM_FILEBROWSER_BASE_URL", "/fb")
+# Canonical path is /apps/files so StickApp (TUNNEL_PREFIXES=/apps only) gets Quantum
+# with no client change; /fb stays a gateway alias that rewrites to this baseURL.
+FB_BASE_URL = os.environ.get("STICKLLM_FILEBROWSER_BASE_URL", "/apps/files")
 FB_LISTEN = os.environ.get("STICKLLM_FILEBROWSER_LISTEN", "127.0.0.1")
 FB_PORT = int(os.environ.get("STICKLLM_FILEBROWSER_PORT", "8088"))
 
@@ -415,18 +417,140 @@ def restart_filebrowser() -> dict:
     return {"ok": True, "service": FB_SERVICE}
 
 
+def ensure_proxy_user(sources: list[dict] | None = None) -> dict:
+    """Grant the gateway proxy user (stickllm) API + source access.
+
+    Quantum creates ``stickllm`` on first proxy login with perm_api=0; the UI then
+    hits ``/api/access`` → 403 and shows “I don't have access to files” for every
+    paired remote session. adminUsername is stickllm — keep that user admin-capable
+    with scopes for every live source.
+    """
+    import sqlite3
+
+    sources = sources if sources is not None else build_sources()
+    db = FB_ROOT / "database.sqlite"
+    if not db.is_file():
+        return {"ok": False, "error": "no_database", "path": str(db)}
+    scopes = []
+    links = []
+    perms = {
+        "view": True,
+        "download": True,
+        "modify": True,
+        "delete": True,
+        "create": True,
+        "configured": True,
+    }
+    backend = {}
+    for src in sources:
+        path = str(src.get("path") or "")
+        name = str(src.get("name") or path)
+        if not path:
+            continue
+        scopes.append({"path": path, "scope": "/", "permissions": dict(perms)})
+        backend[path] = dict(perms)
+        links.append(
+            {
+                "name": name,
+                "category": "source",
+                "target": "/",
+                "icon": "",
+                "sourceName": name,
+            }
+        )
+    user_data = {
+        "backendScopes": scopes,
+        "loginMethod": "proxy",
+        "otpEnabled": False,
+        "version": 6,
+        "showFirstLogin": False,
+        "profile": {
+            "sidebar": {
+                "disableQuickToggles": False,
+                "hideFileActions": False,
+                "disableHideOnPreview": False,
+                "sticky": True,
+                "hideFiles": False,
+                "showTools": True,
+            },
+            "listing": {
+                "deleteWithoutConfirming": False,
+                "viewMode": "normal",
+                "showHidden": False,
+            },
+            "ui": {"darkMode": True, "locale": "en"},
+            "account": {
+                "permissions": {"api": True, "admin": True, "share": False, "realtime": True},
+                "disableSettings": True,
+            },
+        },
+        "settings": {
+            "sidebarLinks": links,
+            "deleteWithoutConfirming": False,
+        },
+        "backendSourcePermissions": backend,
+        "share": False,
+    }
+    blob = json.dumps(user_data, separators=(",", ":")).encode("utf-8")
+    try:
+        con = sqlite3.connect(str(db))
+        try:
+            row = con.execute(
+                "SELECT user_id, perm_api, perm_admin, perm_realtime FROM users WHERE username = ?",
+                ("stickllm",),
+            ).fetchone()
+            if row:
+                con.execute(
+                    "UPDATE users SET perm_api = 1, perm_admin = 1, perm_realtime = 1, user_data = ? WHERE username = ?",
+                    (blob, "stickllm"),
+                )
+                updated = True
+            else:
+                # Quantum assigns ids; use a stable non-colliding decimal string.
+                uid = "4556385227364603848"
+                con.execute(
+                    "INSERT INTO users (user_id, username, perm_api, perm_admin, perm_realtime, user_data) VALUES (?, ?, 1, 1, 1, ?)",
+                    (uid, "stickllm", blob),
+                )
+                updated = False
+            con.commit()
+        finally:
+            con.close()
+    except (OSError, sqlite3.Error) as e:
+        return {"ok": False, "error": str(e)}
+    return {
+        "ok": True,
+        "username": "stickllm",
+        "updated": updated,
+        "sources": len(scopes),
+        "perm_api": 1,
+        "perm_admin": 1,
+    }
+
+
 def sync(*, restart: bool = True, force: bool = False) -> dict:
-    """Regenerate sources and restart Quantum only when the set changed."""
+    """Regenerate sources, fix proxy user rights, restart Quantum when needed."""
     if force:
         marker = FB_ROOT / "sources.fingerprint"
         try:
             marker.unlink()
         except OSError:
             pass
-    result = write_config_if_changed()
+    sources = build_sources()
+    result = write_config_if_changed(sources)
     if not result.get("ok"):
         return result
-    if restart and result.get("changed"):
+    user = ensure_proxy_user(sources)
+    result["proxy_user"] = user
+    if not user.get("ok"):
+        result["ok"] = False
+        result["error"] = user.get("error") or "proxy_user"
+        return result
+    # Always restart after a permission/scope fix so JWT picks up new claims on next login,
+    # but skip when nothing source-related changed and user already had rights — still
+    # restart once when we had to elevate perm_api (remote "no access" fix).
+    need_restart = bool(result.get("changed")) or bool(user.get("updated")) or force
+    if restart and need_restart:
         rr = restart_filebrowser()
         result["restarted"] = bool(rr.get("ok"))
         if not rr.get("ok"):

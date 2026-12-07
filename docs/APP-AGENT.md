@@ -27,14 +27,15 @@ Server-side apps (ONLYOFFICE slides, Node-RED) use adapters under `adapters/` th
 
 ## Files (file manager)
 
-- Desktop / Open Files → `/apps/files/` (pair/session same as other apps). Human Quantum UI remains at `/fb/` when wanted; it is not the App agent path.
-- Adapter: `ui/apps/files/stickllm-adapter.js` → `/api/files` (list, read, write/text, upload via UI, download/read, rename, move, delete, search, mkdir).
-- Hard excludes unchanged: vault image, identity, settings, Docker, `/opt`. Roots follow Data location sources (`data`, `strata_data`, `experimental`, `ssd_drive`, `vault` when unlocked, `a0work`, `home`, USB).
-- Destructive delete: Files shows **Yes/No** (`window.confirm`) for both clicks and App agent / Agent Zero `delete` actions.
+- **Desktop / StickApp / Open Files / `open_app`** → FileBrowser Quantum at **`/apps/files/`** (pair/apps-session; kiosk loopback auto-trusted). StickApp hardcodes this href and only tunnels `/apps/*` (not `/fb`), so Quantum’s `baseURL` is `/apps/files`. Gateway still accepts `/fb/` as an alias rewritten to `/apps/files`.
+- **App agent bridge** → gateway injects `/apps/files-legacy/stickllm-adapter.js` (+ bridge) into Quantum HTML; adapter still uses `/api/files` hard excludes. Old static Files UI lives only under `/apps/files-legacy/`.
+- Adapter actions: list, read, write/text, upload via UI, download/read, rename, move, delete, search, mkdir.
+- Hard excludes unchanged: vault image, identity, settings, Docker, `/opt`.
+- Destructive delete: Yes/No (`window.confirm`) for adapter deletes.
 - Manual: `overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_files.md`.
 
-Example after App agent is on and Files is open:
+Example after App agent is on:
 
-- `open files`
-- `@files list the Data models folder` → `root "data"` then `list`
-- `@files delete scratch.txt` → Yes/No in the Files window
+- `open files` → Quantum `/apps/files/`
+- `@files list the Data models folder` → opens `/apps/files/` if needed, then `root "data"` / `list`
+- `@files delete scratch.txt` → Yes/No confirm via the injected adapter

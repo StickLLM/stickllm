@@ -45,9 +45,14 @@ AGENT_EMBED_PREFIX = "/agent-zero"
 # Desktop file helper. Loopback only; this gateway is the LAN entry.
 FILES_PORT = int(os.environ.get("STICKLLM_FILES_PORT", "8096"))
 # FileBrowser Quantum (pair-gated). Loopback only; password auth off.
+# Canonical URL is /apps/files (StickApp tunnels /apps/* only — not /fb).
+# /fb remains an alias rewritten to the canonical prefix before proxying.
 FILEBROWSER_PORT = int(os.environ.get("STICKLLM_FILEBROWSER_PORT", "8088"))
-FILEBROWSER_PREFIX = os.environ.get("STICKLLM_FILEBROWSER_PREFIX", "/fb").rstrip("/") or "/fb"
+FILEBROWSER_PREFIX = os.environ.get("STICKLLM_FILEBROWSER_PREFIX", "/apps/files").rstrip("/") or "/apps/files"
+FILEBROWSER_ALIAS_PREFIX = os.environ.get("STICKLLM_FILEBROWSER_ALIAS_PREFIX", "/fb").rstrip("/") or "/fb"
 FILEBROWSER_USER = os.environ.get("STICKLLM_FILEBROWSER_USER", "stickllm")
+# Old static Files UI (App agent adapter host); Quantum owns /apps/files/.
+FILES_LEGACY_PREFIX = "/apps/files-legacy"
 UA = "StickLLM/0.3 (+local privacy USB; StickLLM UI only)"
 RUN_DIR = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
 AUTH_PATH = RUN_DIR / "auth.json"
@@ -7593,7 +7598,26 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _filebrowser_requested(self) -> bool:
         path = urllib.parse.urlparse(self.path).path
-        return path == FILEBROWSER_PREFIX or path.startswith(FILEBROWSER_PREFIX + "/")
+        if path == FILEBROWSER_PREFIX or path.startswith(FILEBROWSER_PREFIX + "/"):
+            return True
+        # Desk/bookmarks still use /fb/; rewrite to canonical /apps/files for Quantum.
+        if path == FILEBROWSER_ALIAS_PREFIX or path.startswith(FILEBROWSER_ALIAS_PREFIX + "/"):
+            return True
+        return False
+
+    def _filebrowser_upstream_path(self) -> str:
+        """Map public /fb or /apps/files request path onto Quantum baseURL (/apps/files)."""
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path == FILEBROWSER_ALIAS_PREFIX or path.startswith(FILEBROWSER_ALIAS_PREFIX + "/"):
+            suffix = path[len(FILEBROWSER_ALIAS_PREFIX):] or "/"
+            if not suffix.startswith("/"):
+                suffix = "/" + suffix
+            path = FILEBROWSER_PREFIX + suffix
+        elif path == FILEBROWSER_PREFIX:
+            path = FILEBROWSER_PREFIX + "/"
+        target = path + (("?" + parsed.query) if parsed.query else "")
+        return target
 
     def _filebrowser_public_host(self) -> str:
         """Client-facing Host for Quantum (cookie domain / og:url / links).
@@ -7631,7 +7655,7 @@ class Handler(SimpleHTTPRequestHandler):
         # Quantum's CSP uses nonces; StickLLM's default CSP would AND-block scripts.
         self._skip_stick_headers = True
         if (self.headers.get("Upgrade") or "").lower() == "websocket":
-            parsed_ws = urllib.parse.urlparse(self.path)
+            parsed_ws = urllib.parse.urlparse(self._filebrowser_upstream_path())
             self._relay_websocket(
                 parsed_ws.path,
                 parsed_ws.query,
@@ -7654,8 +7678,7 @@ class Handler(SimpleHTTPRequestHandler):
                 track_agent=False,
             )
             return
-        parsed = urllib.parse.urlparse(self.path)
-        target = parsed.path + (("?" + parsed.query) if parsed.query else "")
+        target = self._filebrowser_upstream_path()
         length = int(self.headers.get("Content-Length") or 0)
         # Quantum handles large uploads; cap only to avoid unbounded memory.
         if length > 512 * 1024 * 1024:
@@ -7695,6 +7718,23 @@ class Handler(SimpleHTTPRequestHandler):
             ctype = (resp.getheader("Content-Type") or "").lower()
             if "text/html" in ctype or "application/json" in ctype or "javascript" in ctype:
                 self.send_header("Cache-Control", "no-store")
+            # Buffer HTML so we can inject App-agent bridge (Quantum has no stickllmApp).
+            if "text/html" in ctype and method != "HEAD":
+                data = resp.read()
+                if b"stickllm-adapter.js" not in data and b"</body>" in data.lower():
+                    inject = (
+                        b'<script src="/apps/stickllm-bridge.js"></script>'
+                        b'<script src="/apps/files-legacy/stickllm-adapter.js"></script>'
+                    )
+                    low = data.lower()
+                    idx = low.rfind(b"</body>")
+                    if idx >= 0:
+                        data = data[:idx] + inject + data[idx:]
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+                return
             size = resp.getheader("Content-Length")
             if size and size.isdigit():
                 self.send_header("Content-Length", size)

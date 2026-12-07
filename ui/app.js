@@ -2543,6 +2543,15 @@ async function sendToApp(app, text) {
     const body = { app, request: text, session: appAgentSession() };
     const client = APPAGENT_CLIENT.includes(app);
     const desk = APPAGENT_DESKTOP.includes(app);
+    // Files = Quantum at /apps/files/ (StickApp + desk + App agent same URL).
+    if (app === "files" && client && !appAgentOpen("files")) {
+      try {
+        if (window.stickDesk && typeof window.stickDesk.openAppWithUrl === "function") {
+          window.stickDesk.openAppWithUrl("files", "/apps/files/", "Files");
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      } catch (_) {}
+    }
     if (client) {
       const st = await appAgentCall(app, "state");
       body.state = st && st.result && typeof st.result === "object" ? st.result : {};
@@ -6091,6 +6100,11 @@ async function refreshDataLocationStorage() {
 function openDataLocationFiles() {
   try {
     const desk = window.stickDesk;
+    // Human Files = FileBrowser Quantum at /apps/files/ (StickApp-compatible path).
+    if (desk && typeof desk.openAppWithUrl === "function") {
+      desk.openAppWithUrl("files", "/apps/files/", "Files");
+      return;
+    }
     if (desk && typeof desk.openApp === "function") {
       desk.openApp("files");
       return;
@@ -13995,6 +14009,10 @@ function openAppTab(id, doc) {
   if (window.stickDesk && window.stickDesk.handles(id)) {
     if (deskDoc && window.stickDesk.openAppWithUrl) {
       return window.stickDesk.openAppWithUrl(id, docsOpenHref(doc));
+    }
+    // Desk + open_app + StickApp Files = Quantum /apps/files/.
+    if (cid0 === "files" && window.stickDesk.openAppWithUrl) {
+      return window.stickDesk.openAppWithUrl("files", "/apps/files/", "Files");
     }
     return window.stickDesk.openApp(id);
   }

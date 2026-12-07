@@ -1,4 +1,4 @@
-"""FileBrowser Quantum: pair-gated /fb proxy + dynamic sources (no Quantum login)."""
+"""FileBrowser Quantum: pair-gated /apps/files proxy + dynamic sources (no Quantum login)."""
 from __future__ import annotations
 
 import importlib.util
@@ -21,9 +21,12 @@ def _load_fb():
 def test_gateway_pair_gates_filebrowser_and_sets_forwarded_user():
     text = GATEWAY.read_text(encoding="utf-8")
     assert "FILEBROWSER_PREFIX" in text
-    assert 'FILEBROWSER_PREFIX = os.environ.get("STICKLLM_FILEBROWSER_PREFIX", "/fb")' in text
+    assert 'FILEBROWSER_PREFIX = os.environ.get("STICKLLM_FILEBROWSER_PREFIX", "/apps/files")' in text
+    assert "FILEBROWSER_ALIAS_PREFIX" in text
+    assert 'FILEBROWSER_ALIAS_PREFIX = os.environ.get("STICKLLM_FILEBROWSER_ALIAS_PREFIX", "/fb")' in text
     assert "def _proxy_filebrowser" in text
     assert "def _filebrowser_allowed" in text
+    assert "def _filebrowser_upstream_path" in text
     assert 'X-Forwarded-User' in text
     assert "FILEBROWSER_USER" in text
     # Must strip/override client identity — gateway sets the header itself.
@@ -36,12 +39,19 @@ def test_gateway_pair_gates_filebrowser_and_sets_forwarded_user():
     assert 'f"127.0.0.1:{FILEBROWSER_PORT}"' not in text.split("def _proxy_filebrowser", 1)[1].split("def _system_status", 1)[0]
     assert "_skip_stick_headers = True" in text.split("def _proxy_filebrowser", 1)[1].split("def _system_status", 1)[0]
     assert "_filebrowser_fix_set_cookie" in text
+    # StickApp tunnels /apps/* only — Quantum must live under /apps/files.
+    assert 'FILES_LEGACY_PREFIX = "/apps/files-legacy"' in text
+    assert "/apps/files-legacy/stickllm-adapter.js" in text
 
 
-def test_desktop_files_icon_points_at_fb():
+def test_desktop_files_icon_points_at_apps_files():
     index = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-    assert 'href="/fb/"' in index
-    assert 'data-starter="files"' in index
+    assert 'data-starter="files" href="/apps/files/"' in index.replace("\n", " ") or (
+        'data-starter="files"' in index and 'href="/apps/files/"' in index
+    )
+    js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+    assert 'openAppWithUrl("files", "/apps/files/"' in js
+    assert (ROOT / "ui" / "apps" / "files-legacy" / "stickllm-adapter.js").is_file()
 
 
 def test_quantum_config_disables_password_enables_proxy():
@@ -53,8 +63,33 @@ def test_quantum_config_disables_password_enables_proxy():
     assert "enabled: true" in yaml
     assert "X-Forwarded-User" in yaml
     assert "listen: 127.0.0.1" in yaml
-    assert "baseURL: /fb" in yaml
+    assert "baseURL: /apps/files" in yaml
     assert "adminUsername: stickllm" in yaml
+
+
+def test_ensure_proxy_user_sets_api_admin(tmp_path, monkeypatch):
+    fb = _load_fb()
+    import sqlite3
+
+    db = tmp_path / "database.sqlite"
+    con = sqlite3.connect(str(db))
+    con.execute(
+        "CREATE TABLE users (user_id TEXT, username TEXT, perm_api INTEGER, perm_admin INTEGER, perm_realtime INTEGER, user_data BLOB)"
+    )
+    con.execute(
+        "INSERT INTO users VALUES ('1','stickllm',0,0,0,X'')"
+    )
+    con.commit()
+    con.close()
+    monkeypatch.setattr(fb, "FB_ROOT", tmp_path)
+    monkeypatch.setattr(fb, "build_sources", lambda: [{"name": "Data models", "path": "/data/models"}])
+    out = fb.ensure_proxy_user()
+    assert out["ok"] is True
+    assert out["perm_api"] == 1
+    con = sqlite3.connect(str(db))
+    row = con.execute("SELECT perm_api, perm_admin FROM users WHERE username='stickllm'").fetchone()
+    con.close()
+    assert row == (1, 1)
 
 
 def test_build_sources_adds_vault_when_open(tmp_path, monkeypatch):
