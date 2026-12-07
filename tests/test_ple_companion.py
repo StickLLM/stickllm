@@ -66,6 +66,41 @@ def test_spark_unflagged():
     )
 
 
+def test_qwen35_not_flagged_as_qwen4_ple():
+    m = _load()
+    rows = m.parse_ple_catalog(catalog_path=ROOT / "config" / "models" / "catalog.toml")
+    assert (
+        m.match_ple_companion(
+            {
+                "id": "qwen35-4b-q4km",
+                "name": "Qwen3.5-4B Q4_K_M",
+                "engine": "llama.cpp",
+                # Leaked enrich leftovers must not force a match.
+                "needs_ple": True,
+                "ple_file": "ngram/Qwen4-35B-A3B-ngram-BF16.gguf",
+                "ple_repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+                "ple_bytes": 40960917504,
+            },
+            rows,
+        )
+        is None
+    )
+
+
+def test_parse_catalog_model_does_not_eat_ple_table():
+    import re
+
+    text = (ROOT / "config" / "models" / "catalog.toml").read_text(encoding="utf-8")
+    blocks = re.split(r"\n\[\[model\]\]\n", text)[1:]
+    assert blocks
+    # Mirror stickllm-control parse_catalog truncation before key reads.
+    last = re.split(r"\n\[\[?", blocks[-1], maxsplit=1)[0]
+    assert "id = \"qwen35-4b-q4km\"" in last or 'id = "qwen35-4b-q4km"' in last
+    assert "ple_file" not in last
+    assert "needs_ple" not in last
+    assert "[[ple]]" not in last
+
+
 def test_ple_ready_on_disk(tmp_path):
     m = _load()
     model = tmp_path / "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"

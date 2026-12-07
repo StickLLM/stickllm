@@ -4757,6 +4757,9 @@ def parse_catalog() -> list[dict]:
     text = CATALOG.read_text(encoding="utf-8")
     out = []
     for b in re.split(r"\n\[\[model\]\]\n", text)[1:]:
+        # Stop at the next TOML table so [[ple]] / [usb_data] do not leak into
+        # the last [[model]] (would falsely set needs_ple / ple_file).
+        b = re.split(r"\n\[\[?", b, maxsplit=1)[0]
         def g(key: str, default: str = "") -> str:
             m = re.search(rf"^{key}\s*=\s*(.+)$", b, re.M)
             if not m:
@@ -8761,28 +8764,57 @@ def download_ple(params: dict) -> dict:
         if not model_path:
             model_path = str(m.get("path") or m.get("local_path") or "")
     companions = _ple_companions()
+    repo = str(params.get("repo") or params.get("ple_repo") or m.get("ple_repo") or "").strip()
+    hf_file = str(params.get("file") or params.get("ple_file") or m.get("ple_file") or "").strip()
+    try:
+        nbytes = int(params.get("bytes") or params.get("ple_bytes") or m.get("ple_bytes") or 0)
+    except (TypeError, ValueError):
+        nbytes = 0
+
     comp = None
-    if mod is not None:
+    # 1) Exact companion row by repo/file from UI/enrich.
+    if repo and hf_file:
+        for c in companions:
+            if str(c.get("ple_repo") or "") == repo and str(c.get("ple_file") or "") == hf_file:
+                comp = dict(c)
+                break
+            if str(c.get("ple_file") or "") == hf_file:
+                comp = dict(c)
+                break
+    # 2) Family match from weights path / name (ignore stale enrich flags).
+    if comp is None and mod is not None:
+        probe = {
+            "id": mid or str(m.get("id") or ""),
+            "name": Path(model_path).name if model_path else str(m.get("name") or ""),
+            "path": model_path or str(m.get("path") or m.get("local_path") or ""),
+            "engine": str(m.get("engine") or params.get("engine") or ""),
+            "format": str(m.get("format") or params.get("format") or ""),
+            "family": str(m.get("family") or m.get("strata_family") or ""),
+            "strata_family": str(m.get("strata_family") or ""),
+            "model": str(m.get("model") or m.get("strata_model") or ""),
+        }
         try:
-            comp = mod.match_ple_companion(m, companions)
+            comp = mod.match_ple_companion(probe, companions)
         except Exception:
             comp = None
-    if comp is None:
+    if comp is None and not (repo and hf_file and nbytes > 0):
         return {
             "ok": False,
             "error": "This model has no catalog PLE companion. Place an ngram/PLE GGUF beside it if you have one.",
         }
-    repo = str(params.get("repo") or params.get("ple_repo") or comp.get("ple_repo") or "").strip()
-    hf_file = str(params.get("file") or params.get("ple_file") or comp.get("ple_file") or "").strip()
-    try:
-        nbytes = int(params.get("bytes") or params.get("ple_bytes") or comp.get("ple_bytes") or 0)
-    except (TypeError, ValueError):
-        nbytes = 0
-    if nbytes <= 0:
-        try:
-            nbytes = int(float(comp.get("approx_size_gb") or 0) * (1024**3))
-        except (TypeError, ValueError):
-            nbytes = 0
+    if comp is not None:
+        repo = repo or str(comp.get("ple_repo") or "").strip()
+        hf_file = hf_file or str(comp.get("ple_file") or "").strip()
+        if nbytes <= 0:
+            try:
+                nbytes = int(comp.get("ple_bytes") or 0)
+            except (TypeError, ValueError):
+                nbytes = 0
+            if nbytes <= 0:
+                try:
+                    nbytes = int(float(comp.get("approx_size_gb") or 0) * (1024**3))
+                except (TypeError, ValueError):
+                    nbytes = 0
     if not repo or "/" not in repo or not hf_file:
         return {
             "ok": False,
@@ -8816,6 +8848,19 @@ def download_ple(params: dict) -> dict:
                 }
         except OSError:
             pass
+        # Also accept find_ple_on_disk when the table is already paired.
+        if mod is not None:
+            try:
+                found = mod.find_ple_on_disk(model_path, {"ple_file": hf_file, "ple_bytes": nbytes})
+                if found and Path(found).is_file():
+                    return {
+                        "ok": True,
+                        "already": True,
+                        "note": "This model's PLE file is already next to it.",
+                        "path": found,
+                    }
+            except Exception:
+                pass
     else:
         # No parent yet — land in ML4 preferred models dir (space check still runs).
         pref = get_preferred_models_dir() or vault_download_models_dir()

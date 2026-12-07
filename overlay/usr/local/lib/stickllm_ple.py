@@ -141,59 +141,84 @@ def match_ple_companion(
     companions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """Return the catalog PLE row for this model, or None when unflagged."""
-    # Explicit catalog / enrich fields win.
-    if m.get("needs_ple") or m.get("ple_file") or m.get("ple_repo"):
-        try:
-            nbytes = int(m.get("ple_bytes") or 0)
-        except (TypeError, ValueError):
-            nbytes = 0
-        try:
-            size_gb = float(m.get("ple_approx_size_gb") or m.get("approx_size_gb") or 0)
-        except (TypeError, ValueError):
-            size_gb = 0.0
-        if nbytes <= 0 and size_gb > 0:
-            nbytes = int(size_gb * (1024**3))
-        file_name = str(m.get("ple_file") or "").strip()
-        repo = str(m.get("ple_repo") or "").strip()
-        if file_name or repo:
+    comps = companions if companions is not None else parse_ple_catalog()
+    blob = _blob(m)
+    path_name = Path(str(m.get("path") or m.get("local_path") or "")).name
+    fam = _family_key(str(m.get("name") or m.get("id") or path_name))
+    eng = _engine_of(m)
+
+    # Explicit catalog fields only when they already look like a real companion
+    # (repo + file), and still pass family/engine sanity — never trust a leaked
+    # needs_ple alone (parse_catalog used to pull [[ple]] into the last model).
+    file_name = str(m.get("ple_file") or "").strip()
+    repo = str(m.get("ple_repo") or "").strip()
+    explicit = bool(m.get("needs_ple")) and bool(file_name) and bool(repo) and "/" in repo
+    if explicit:
+        # Re-validate against companion list / family so qwen3.5 ≠ qwen4-35b.
+        ok_family = False
+        for c in comps:
+            c_fam = str(c.get("family") or "").lower()
+            if c_fam and (c_fam == fam or c_fam in fam or c_fam in blob or fam.startswith(c_fam)):
+                if str(c.get("ple_file") or "") == file_name or str(c.get("ple_repo") or "") == repo:
+                    ok_family = True
+                    break
+        if ok_family or any(
+            t and t in blob
+            for c in comps
+            for t in (c.get("match") or [])
+            if str(c.get("ple_file") or "") == file_name and len(str(t)) >= 6
+        ):
+            try:
+                nbytes = int(m.get("ple_bytes") or 0)
+            except (TypeError, ValueError):
+                nbytes = 0
+            try:
+                size_gb = float(m.get("ple_approx_size_gb") or 0)
+            except (TypeError, ValueError):
+                size_gb = 0.0
+            if nbytes <= 0 and size_gb > 0:
+                nbytes = int(size_gb * (1024**3))
+            if size_gb <= 0 and nbytes > 0:
+                size_gb = round(nbytes / (1024**3), 1)
             return {
                 "id": str(m.get("ple_id") or m.get("id") or "") + ":ple",
-                "family": str(m.get("ple_family") or _family_key(str(m.get("name") or m.get("id") or ""))),
+                "family": str(m.get("ple_family") or fam),
                 "match": [],
-                "engine": _engine_of(m),
+                "engine": eng,
                 "ple_repo": repo,
                 "ple_file": file_name,
                 "ple_bytes": nbytes,
-                "approx_size_gb": size_gb or (round(nbytes / (1024**3), 1) if nbytes else 0),
+                "approx_size_gb": size_gb,
                 "notes": str(m.get("ple_notes") or ""),
             }
 
-    comps = companions if companions is not None else parse_ple_catalog()
-    blob = _blob(m)
-    fam = _family_key(str(m.get("name") or m.get("id") or Path(str(m.get("path") or "")).name))
-    eng = _engine_of(m)
     best: tuple[int, dict[str, Any]] | None = None
     for c in comps:
         c_eng = str(c.get("engine") or "any").lower()
         if c_eng not in ("any", "", eng):
             # Allow strata Compact match even when engine not yet set on local .strata.
-            if not (c_eng == "strata" and (".strata" in blob or "strata" in blob or "compact" in blob)):
+            if not (c_eng == "strata" and (".strata" in blob or "compact.strata" in blob)):
                 if not (c_eng == "llama.cpp" and eng == "llama.cpp"):
                     continue
         c_fam = str(c.get("family") or "").lower()
         score = 0
-        if c_fam and (c_fam == fam or c_fam in blob or c_fam in fam):
+        family_hit = bool(c_fam and (c_fam == fam or c_fam in fam or fam.startswith(c_fam) or c_fam in blob))
+        if family_hit:
             score += 50
+        token_hits = 0
         for tok in c.get("match") or []:
             t = str(tok).lower()
             if t and t in blob:
-                score += 20 if len(t) > 4 else 10
-        if score < 50:
-            # Require family hit unless match tokens alone are strong (compact.strata).
-            strong = any(str(t).lower() in blob for t in (c.get("match") or []) if len(str(t)) >= 8)
-            if not strong:
-                continue
-            score += 40
+                token_hits += 1
+                score += 25 if len(t) >= 6 else 8
+        # Require family + at least one match token (or a very specific long token alone).
+        strong = any(
+            str(t).lower() in blob for t in (c.get("match") or []) if len(str(t)) >= 10
+        )
+        if not family_hit and not strong:
+            continue
+        if family_hit and token_hits < 1 and not strong:
+            continue
         if best is None or score > best[0]:
             best = (score, c)
     return dict(best[1]) if best else None
