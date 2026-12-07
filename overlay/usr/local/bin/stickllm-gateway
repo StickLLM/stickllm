@@ -7595,6 +7595,30 @@ class Handler(SimpleHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         return path == FILEBROWSER_PREFIX or path.startswith(FILEBROWSER_PREFIX + "/")
 
+    def _filebrowser_public_host(self) -> str:
+        """Client-facing Host for Quantum (cookie domain / og:url / links).
+
+        Never use 127.0.0.1:8088 — that made LAN/kiosk browsers chase localhost.
+        """
+        host = (self.headers.get("Host") or "").split(",")[0].strip()
+        if host and host.lower() not in {"", "null"}:
+            return host
+        return "127.0.0.1"
+
+    @staticmethod
+    def _filebrowser_fix_set_cookie(value: str) -> str:
+        """Drop Domain= so the cookie binds to the browser's current host."""
+        parts = [p.strip() for p in value.split(";")]
+        if not parts:
+            return value
+        kept = [parts[0]]
+        for part in parts[1:]:
+            low = part.lower()
+            if low.startswith("domain="):
+                continue
+            kept.append(part)
+        return "; ".join(kept)
+
     def _proxy_filebrowser(self, method: str) -> None:
         """Reverse-proxy Quantum. Strip client X-Forwarded-User; set after pair check."""
         if not self._filebrowser_allowed():
@@ -7602,16 +7626,21 @@ class Handler(SimpleHTTPRequestHandler):
             if length:
                 self.rfile.read(min(length, 1024 * 1024))
             return
+        public_host = self._filebrowser_public_host()
+        proto = "https" if self._is_tls() else "http"
+        # Quantum's CSP uses nonces; StickLLM's default CSP would AND-block scripts.
+        self._skip_stick_headers = True
         if (self.headers.get("Upgrade") or "").lower() == "websocket":
             parsed_ws = urllib.parse.urlparse(self.path)
             self._relay_websocket(
                 parsed_ws.path,
                 parsed_ws.query,
                 {
-                    "Host": f"127.0.0.1:{FILEBROWSER_PORT}",
+                    # Public Host so WS origin / cookies match the browser address.
+                    "Host": public_host,
                     "X-Forwarded-User": FILEBROWSER_USER,
-                    "X-Forwarded-Proto": "https" if self._is_tls() else "http",
-                    "X-Forwarded-Host": self.headers.get("Host") or "",
+                    "X-Forwarded-Proto": proto,
+                    "X-Forwarded-Host": public_host,
                     "X-Forwarded-For": self._ui_client_ip(),
                     "X-Real-IP": self._ui_client_ip(),
                     "Upgrade": "websocket",
@@ -7637,11 +7666,12 @@ class Handler(SimpleHTTPRequestHandler):
         conn = http.client.HTTPConnection("127.0.0.1", FILEBROWSER_PORT, timeout=300)
         try:
             headers = {
-                "Host": f"127.0.0.1:{FILEBROWSER_PORT}",
+                # Must be the browser-facing host (not 127.0.0.1:8088).
+                "Host": public_host,
                 # Never forward a client-supplied identity header.
                 "X-Forwarded-User": FILEBROWSER_USER,
-                "X-Forwarded-Proto": "https" if self._is_tls() else "http",
-                "X-Forwarded-Host": (self.headers.get("Host") or "").split(",")[0].strip(),
+                "X-Forwarded-Proto": proto,
+                "X-Forwarded-Host": public_host,
                 "X-Forwarded-For": self._ui_client_ip(),
                 "X-Real-IP": self._ui_client_ip(),
             }
@@ -7658,9 +7688,13 @@ class Handler(SimpleHTTPRequestHandler):
                 low = key.lower()
                 if low in ("transfer-encoding", "connection", "content-length") + TAB_REUSE_DROP:
                     continue
-                # Drop Quantum Set-Cookie path quirks only when empty — keep sessions.
+                if low == "set-cookie":
+                    value = self._filebrowser_fix_set_cookie(value)
                 self.send_header(key, value)
-            self.send_header("Cache-Control", "no-store")
+            # Keep Quantum Cache-Control for static assets; only force no-store on HTML/API.
+            ctype = (resp.getheader("Content-Type") or "").lower()
+            if "text/html" in ctype or "application/json" in ctype or "javascript" in ctype:
+                self.send_header("Cache-Control", "no-store")
             size = resp.getheader("Content-Length")
             if size and size.isdigit():
                 self.send_header("Content-Length", size)

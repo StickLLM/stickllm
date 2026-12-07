@@ -30,6 +30,12 @@ def test_gateway_pair_gates_filebrowser_and_sets_forwarded_user():
     assert '"X-Forwarded-User": FILEBROWSER_USER' in text
     assert "pair_required" in text
     assert 'Location", "/"' in text or 'Location", "/"' in text.replace("'", '"')
+    # Public Host (not 127.0.0.1:8088) so cookies/links follow the browser address.
+    assert "def _filebrowser_public_host" in text
+    assert '"Host": public_host' in text
+    assert 'f"127.0.0.1:{FILEBROWSER_PORT}"' not in text.split("def _proxy_filebrowser", 1)[1].split("def _system_status", 1)[0]
+    assert "_skip_stick_headers = True" in text.split("def _proxy_filebrowser", 1)[1].split("def _system_status", 1)[0]
+    assert "_filebrowser_fix_set_cookie" in text
 
 
 def test_desktop_files_icon_points_at_fb():
