@@ -6068,6 +6068,39 @@ function wireVaultPassEnterToSetupNext(root) {
   });
 }
 
+async function refreshDataLocationStorage() {
+  const hint = $("#dataLocHint");
+  if (!hint) return;
+  try {
+    const res = await control("data_location_inventory");
+    const path = res?.data_location || res?.volume_root || "";
+    const free = Number(res?.free_gb);
+    const base = "Open the desktop Files app, then switch drive to Data models, Strata-data, Experimental, or SSD / Data drive. Browse, check sizes, and Delete there. Vault, StickLink identity, settings, Docker, and /opt stay protected.";
+    if (res?.ok === false) {
+      hint.innerHTML = esc(res.error || "No data location yet.") + " " + base;
+      return;
+    }
+    hint.innerHTML = (path
+      ? `<span class="mono">${esc(path)}</span>` + (Number.isFinite(free) ? ` · ${free} GiB free. ` : ". ")
+      : "") + base;
+  } catch (_) {
+    /* keep static copy in HTML */
+  }
+}
+function openDataLocationFiles() {
+  try {
+    const desk = window.stickDesk;
+    if (desk && typeof desk.openApp === "function") {
+      desk.openApp("files");
+      return;
+    }
+  } catch (_) {}
+  try {
+    window.open("/apps/files/", "stickllm-files");
+  } catch (_) {
+    toast("Open Files from the stick desktop, then pick Data models / SSD / Data drive.");
+  }
+}
 async function refreshStorage() {
   if (!(await ensurePaired())) return;
   const ep = vaultEpoch;
@@ -6088,6 +6121,7 @@ async function refreshStorage() {
   if ($("#deleteVaultPanel")?.open) {
     try { await refreshDeleteVaultList(); } catch (_) {}
   }
+  try { await refreshDataLocationStorage(); } catch (_) {}
 }
 let vaultStickData = false;  // 0.6.1: user confirmed "store vault on this drive"
 /** Free GiB and filesystem info on the folder/drive last chosen for vault create (ISS-097/ISS-112). */
@@ -6613,6 +6647,9 @@ $("#fpNew").onclick = async () => {
 $("#fpBackB").onclick = null; $("#fpFwd").onclick = null;
 
 $("#refreshDrives").onclick = () => refreshDrivesLive().then(() => toast("Drives refreshed"));
+if ($("#openDataLocFiles")) {
+  $("#openDataLocFiles").onclick = () => openDataLocationFiles();
+}
 $("#actClaim").onclick = () => {
   confirmBox({
     title: "Use free space on the stick?",

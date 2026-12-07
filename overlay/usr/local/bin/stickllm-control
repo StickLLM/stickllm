@@ -929,6 +929,7 @@ _STORAGE_PROTECTED_NAMES = frozenset(
         "identity",
         "stickllm-docker",
         "lost+found",
+        "vault",
     }
 )
 _STORAGE_PROTECTED_PREFIXES = (
@@ -955,6 +956,22 @@ def _storage_volume_root(models_dir: Path | None) -> Path | None:
         return None
     if models_dir.name.lower() == "models":
         return models_dir.parent
+    # Preferred path may be the volume root itself (Models › Change… on the SSD).
+    child = models_dir / "models"
+    if _path_is_dir(child):
+        return models_dir
+    return models_dir
+
+
+def _storage_models_dir(models_dir: Path | None) -> Path | None:
+    """Folder whose children are downloadable models (never the vault blob)."""
+    if models_dir is None:
+        return None
+    if models_dir.name.lower() == "models":
+        return models_dir
+    child = models_dir / "models"
+    if _path_is_dir(child):
+        return child
     return models_dir
 
 
@@ -1007,10 +1024,8 @@ def _storage_is_protected(path: Path) -> tuple[bool, str]:
         return True, "protected (vault / identity / settings)"
     if "stickllm-vault" in name and name.endswith((".img", ".img.bak")):
         return True, "protected vault image"
-    if "/vault/" in low or low.endswith("/vault"):
-        # Only when it is the StickLLM vault mount, not a user folder named vault under models.
-        if text.startswith("/var/lib/stickllm/vault") or text.startswith(str(MNT) + "/vault"):
-            return True, "protected vault"
+    if name == "vault" or low.endswith("/vault") or "/vault/" in low:
+        return True, "protected vault"
     return False, ""
 
 
@@ -1041,22 +1056,19 @@ def _storage_classify(path: Path, models_dir: Path, volume: Path) -> str:
 
 
 def data_location_inventory() -> dict:
-    """List reclaimable downloads / Strata scratch under the ML4 data location.
-
-    Complements Models › Delete (catalog) and Experimental › Delete engine.
-    The Files desktop app does not browse this tree (a0work / vault / SSD apps only).
-    """
+    """Summary of reclaimable downloads / Strata scratch (Files app is primary UI)."""
     info = data_location_info()
     models_raw = str(info.get("path") or "")
-    models_dir = Path(models_raw) if models_raw else None
-    if models_dir is None or not _path_is_dir(models_dir):
+    preferred = Path(models_raw) if models_raw else None
+    if preferred is None or not _path_is_dir(preferred):
         return {
             "ok": False,
             "error": "No data location yet. Set Models › Change… first.",
             "items": [],
             "data_location": models_raw,
         }
-    volume = _storage_volume_root(models_dir)
+    volume = _storage_volume_root(preferred)
+    models_dir = _storage_models_dir(preferred) or preferred
     free_b = int(info.get("free_bytes") or 0)
     try:
         du = shutil.disk_usage(str(models_dir if _path_is_dir(models_dir) else volume))
@@ -1079,8 +1091,11 @@ def data_location_inventory() -> dict:
         seen.add(key)
         protected, reason = _storage_is_protected(path)
         # Never offer delete for the models root itself or the volume root.
-        if path.resolve() == models_dir.resolve() or (volume and path.resolve() == volume.resolve()):
-            protected, reason = True, "data location root"
+        try:
+            if path.resolve() == models_dir.resolve() or (volume and path.resolve() == volume.resolve()):
+                protected, reason = True, "data location root"
+        except OSError:
+            pass
         size_b = _storage_path_size(path)
         row_kind = kind or _storage_classify(path, models_dir, volume or models_dir)
         items.append(
@@ -1100,11 +1115,10 @@ def data_location_inventory() -> dict:
             }
         )
 
-    # Top-level under preferred models/
+    # Top-level under preferred models/ (not the whole SSD volume).
     try:
         for ent in sorted(models_dir.iterdir(), key=lambda p: p.name.lower()):
             if ent.name.startswith("."):
-                # Allow deleting leftover download queue / partials metadata only via explicit kinds later.
                 if ent.name in (QUEUE_DISK_NAME,):
                     continue
                 if not (ent.name.endswith(".partial") or ent.suffix.lower() in (".gguf", ".ninfer")):
@@ -1180,9 +1194,8 @@ def data_location_inventory() -> dict:
         "total_gb": round(total_b / (1024**3), 1) if total_b else 0,
         "items": items,
         "note": (
-            "Delete frees space under the Models data location. "
-            "Vault, StickLink identity, settings, Docker data, and baked /opt models stay protected. "
-            "Files app roots are separate (Agent Zero / vault / SSD apps)."
+            "Prefer the desktop Files app (Data models / Strata-data / Experimental / SSD drive). "
+            "Vault, StickLink identity, settings, Docker data, and baked /opt models stay protected."
         ),
     }
 

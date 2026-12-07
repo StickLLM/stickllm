@@ -263,7 +263,7 @@ def test_ui_has_data_location_and_override_controls():
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
     assert "Data location" in html
     assert "Data location storage" in html
-    assert "dataLocList" in html
+    assert "openDataLocFiles" in html
     assert "advOverride" in html
     assert "Model sources" in html
     js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
@@ -271,8 +271,10 @@ def test_ui_has_data_location_and_override_controls():
     assert "llama_override_set" in js
     assert "add_model_source" in js
     assert "data_location_free_gb" in js
-    assert "data_location_inventory" in js
-    assert "DELETE_STORAGE" in js
+    assert "openDataLocationFiles" in js
+    files_js = (ROOT / "ui" / "apps" / "files" / "files.js").read_text(encoding="utf-8")
+    assert "DELETE_STORAGE" in files_js
+    assert "ssd_drive" in files_js or "Data models" in (ROOT / "ui" / "apps" / "files" / "index.html").read_text(encoding="utf-8")
 
 
 def test_data_location_inventory_and_delete(tmp_path, monkeypatch):

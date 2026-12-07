@@ -24,9 +24,18 @@
   } catch (e) { /* ignore */ }
   let root = "";
   let rel = "";
+  let storageRoot = false;
   function say(text) {
     const el = $("#msg");
     if (el) el.textContent = text || "";
+  }
+  function fmtSize(n) {
+    const x = Number(n) || 0;
+    if (x <= 0) return "";
+    if (x < 1024) return x + " B";
+    if (x < 1024 * 1024) return (x / 1024).toFixed(1) + " KB";
+    if (x < 1024 * 1024 * 1024) return (x / (1024 * 1024)).toFixed(1) + " MB";
+    return (x / (1024 * 1024 * 1024)).toFixed(2) + " GB";
   }
   async function api(url, opt) {
     const r = await fetch(url, Object.assign({ cache: "no-store" }, opt || {}));
@@ -46,11 +55,14 @@
       btn.textContent = item.available ? item.label : item.label + " (not available)";
       btn.disabled = !item.available;
       if (item.id === root) btn.className = "on";
+      btn.title = item.path || item.label || "";
       btn.addEventListener("click", () => { root = item.id; rel = ""; refresh(); });
       box.appendChild(btn);
     });
     if (!root) {
-      const prefer = (doc.roots || []).find((item) => item.id === "a0work" && item.available)
+      const prefer = (doc.roots || []).find((item) => item.id === "data" && item.available)
+        || (doc.roots || []).find((item) => item.id === "ssd_drive" && item.available)
+        || (doc.roots || []).find((item) => item.id === "a0work" && item.available)
         || (doc.roots || []).find((item) => item.available);
       if (prefer) root = prefer.id;
     }
@@ -65,24 +77,42 @@
         return;
       }
       const doc = await api("/api/files/list?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(rel));
+      storageRoot = !!doc.storage;
       const crumb = $("#crumb");
       if (crumb) crumb.textContent = root + (doc.path ? " / " + doc.path : "");
       const list = $("#list");
       if (!list) return;
       list.innerHTML = "";
       if (!doc.exists) say("That folder is not on the drive yet. Upload or create a folder to make it.");
-      else say("");
+      else say(storageRoot
+        ? "Storage drive: vault, StickLink identity, settings, Docker, and /opt items stay protected."
+        : "");
       (doc.entries || []).forEach((entry) => {
         const li = document.createElement("li");
+        const meta = document.createElement("div");
+        meta.className = "meta";
         const open = document.createElement("button");
         open.type = "button";
+        open.className = "open";
         open.textContent = (entry.dir ? "Folder  " : "File  ") + entry.name;
         open.addEventListener("click", () => openEntry(entry));
+        meta.appendChild(open);
+        const sizeTxt = entry.dir ? (entry.protected ? (entry.protected_reason || "protected") : "") : fmtSize(entry.size);
+        if (sizeTxt) {
+          const sz = document.createElement("span");
+          sz.className = "size";
+          sz.textContent = sizeTxt;
+          meta.appendChild(sz);
+        }
         const del = document.createElement("button");
         del.type = "button";
+        del.className = "danger";
         del.textContent = "Delete";
-        del.addEventListener("click", () => remove(entry.name));
-        li.append(open, del);
+        const canDelete = entry.deletable !== false && !entry.protected && !entry.outside && !entry.symlink;
+        del.disabled = !canDelete;
+        if (!canDelete) del.title = entry.protected_reason || "Not deletable";
+        else del.addEventListener("click", () => remove(entry));
+        li.append(meta, del);
         list.appendChild(li);
       });
     } catch (e) {
@@ -129,19 +159,35 @@
       } else {
         href = absUrl("/api/files/read?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(path));
       }
-      // Match Browser app exactly: omit app flag so Chromium keeps the URL bar.
       desk.openBrowser(href, entry.name);
     } catch (e) {
       say(e.message || "Could not open that file.");
     }
   }
-  async function remove(name) {
-    if (!confirm("Delete " + name + "?")) return;
+  async function remove(entry) {
+    const name = entry && entry.name ? entry.name : String(entry || "");
+    const isDir = !!(entry && entry.dir);
+    let confirmPhrase = "";
+    if (storageRoot && isDir) {
+      const typed = window.prompt(
+        "Delete folder \"" + name + "\" and everything inside?\nType DELETE_STORAGE to confirm.",
+        ""
+      );
+      if (typed !== "DELETE_STORAGE") {
+        say(typed == null ? "" : "Cancelled — type DELETE_STORAGE to delete a folder with files.");
+        return;
+      }
+      confirmPhrase = "DELETE_STORAGE";
+    } else if (!window.confirm("Delete " + name + "?")) {
+      return;
+    }
     try {
+      const body = { root: root, path: join(name) };
+      if (confirmPhrase) body.confirm = confirmPhrase;
       await api("/api/files/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ root: root, path: join(name) }),
+        body: JSON.stringify(body),
       });
       refresh();
     } catch (e) { say(e.message || "Could not delete that."); }

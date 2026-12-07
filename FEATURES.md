@@ -68,7 +68,7 @@ Parked with security (do not build yet):
 - [x] Small model built into the stick
 - [x] Download models from menu to data partition
 - [x] P0 Delete models from data partition (v0.3; baked-in models protected)
-- [x] **v0.8.19** Storage › Data location storage: list sizes under Models data location (GGUF / Strata / Strata-data scratch / experimental) + Delete with `DELETE_STORAGE` confirm; vault / identity / settings / Docker / `/opt` protected; engine packs still via Experimental › Delete engine (Files app stays a0work/vault/SSD-apps only)
+- [x] **v0.8.19** Files app drive switcher: **Data models**, **Strata-data**, **Experimental**, **SSD / Data drive** (+ existing Agent Zero / Home / Vault / SSD apps); file sizes; Delete with confirm (`DELETE_STORAGE` for non-empty storage folders); vault / identity / settings / Docker / `/opt` protected. Settings › Storage keeps a thin “Open Files” pointer only.
 - [x] P0 Accurate loaded-model identity in UI/status (show what's actually loaded)
 - [x] P0 Model load progress UX — clear Loading model / progress so Term/LAN 503 isn't mistaken for broken pairing. v0.4.2: the status poll does not paint Loading until the browser is paired, and the meter starts at 1% instead of jumping to a fake 30%
 - [x] P0 Signed model catalog, pinned SHA-256, re-checked at load (v0.3: fatal sha256 on download)

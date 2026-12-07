@@ -159,7 +159,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, FILES.make_dir(root, rel))
                 return
             if path == "/delete":
-                self._json(200, FILES.remove_path(root, rel))
+                confirm = str(req.get("confirm") or req.get("phrase") or "")
+                self._json(200, FILES.remove_path(root, rel, confirm=confirm))
                 return
         except Exception as exc:
             self._error(exc)

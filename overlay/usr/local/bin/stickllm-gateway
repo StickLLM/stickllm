@@ -7499,6 +7499,33 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(413, {"ok": False, "error": "too_large", "message": "That file is over the 32 MB limit."})
             return
         body = self.rfile.read(length) if length else None
+        # Storage roots live on exFAT/NTFS host mounts owned as root. The files
+        # helper runs as stickllm and cannot unlink there — delete as root here.
+        if method == "POST" and upstream.rstrip("/") == "/delete" and body:
+            try:
+                req = json.loads(body.decode("utf-8", "replace") or "{}")
+            except Exception:
+                req = None
+            if isinstance(req, dict) and str(req.get("root") or "") in {
+                "data",
+                "strata_data",
+                "experimental",
+                "ssd_drive",
+            }:
+                try:
+                    mod = files_lib()
+                    out = mod.remove_path(
+                        str(req.get("root") or ""),
+                        str(req.get("path") or ""),
+                        confirm=str(req.get("confirm") or req.get("phrase") or ""),
+                    )
+                    self._json(200, out if isinstance(out, dict) else {"ok": True})
+                except Exception as exc:
+                    code = getattr(exc, "status", 500) or 500
+                    err = getattr(exc, "code", "files_failed")
+                    msg = getattr(exc, "message", None) or str(exc) or "That file could not be deleted."
+                    self._json(int(code), {"ok": False, "error": err, "message": msg})
+                return
         conn = http.client.HTTPConnection("127.0.0.1", FILES_PORT, timeout=120)
         try:
             headers = {"Host": f"127.0.0.1:{FILES_PORT}"}
