@@ -324,3 +324,18 @@ def test_ui_keeps_pair_code_and_new_code_on_the_kiosk():
     hot = js.split("async function issuePairHotkey()", 1)[1].split("async function issueSshHotkey", 1)[0]
     assert hot.index("if (!detectLocalHost())") < hot.index("remintPairCode()")
     assert '"/api/agent/handoff"' in js
+
+
+def test_issue_pair_hotkey_does_not_call_removed_lanpair_join_url():
+    """ISS-200 removed lanPairJoinUrl; a leftover call threw after remint (pairing still worked)."""
+    js = APP_JS.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "function lanPairJoinUrl" not in js
+    hot = js.split("async function issuePairHotkey()", 1)[1].split("async function issueSshHotkey", 1)[0]
+    assert "lanPairJoinUrl(" not in hot
+    assert "showPairCodeOnStick(code)" in hot
+    desk = (ROOT / "ui" / "desktop.js").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "pendingPairApp" in desk
+    assert "pendingPairApp = id" in desk
+    on_paired = desk.split("async function onPaired()", 1)[1].split("function openAgent()", 1)[0]
+    assert "resume" in on_paired and "openAppNow(resume)" in on_paired
+    assert "if (isLocal()) return false;" in desk.split("function needsLanPair", 1)[1].split("function openAppWithUrl", 1)[0]

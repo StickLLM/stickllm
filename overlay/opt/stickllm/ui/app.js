@@ -2247,13 +2247,13 @@ function messagesForRequestBase(voiceOn) {
 // search box + recent-apps row pick one by hand. Browser apps (Notepad,
 // Calculator, Solitaire) are read and driven over the same-origin
 // BroadcastChannel "stickllm-appbridge" (ui/apps/stickllm-bridge.js).
-const APPAGENT_NAMES = { onlyoffice: "ONLYOFFICE slides", nodered: "Node-RED", notepad: "Notepad", calculator: "Calculator", solitaire: "Solitaire", tetris: "Tetris", minesweeper: "Minesweeper", media: "Media", browser: "Browser", slides: "Test slides" };
-const APPAGENT_PREFIX = /^@(onlyoffice|office|slides|pptx|nodered|node-red|notepad|calculator|calc|solitaire|tetris|minesweeper|media|browser)\b[:,]?\s*/i;
-const APPAGENT_IN = /^(?:in|on|with|use|using)\s+(?:the\s+)?(onlyoffice|office|slides|presentation|powerpoint|pptx|node-red|nodered|node red|notepad|notes?|calculator|calc|solitaire|cards|tetris|minesweeper|media|browser)(?:\s+app)?\s*[,:]\s*/i;
+const APPAGENT_NAMES = { onlyoffice: "ONLYOFFICE slides", nodered: "Node-RED", notepad: "Notepad", calculator: "Calculator", solitaire: "Solitaire", tetris: "Tetris", minesweeper: "Minesweeper", media: "Media", files: "Files", browser: "Browser", slides: "Test slides" };
+const APPAGENT_PREFIX = /^@(onlyoffice|office|slides|pptx|nodered|node-red|notepad|calculator|calc|solitaire|tetris|minesweeper|media|files|file manager|browser)\b[:,]?\s*/i;
+const APPAGENT_IN = /^(?:in|on|with|use|using)\s+(?:the\s+)?(onlyoffice|office|slides|presentation|powerpoint|pptx|node-red|nodered|node red|notepad|notes?|calculator|calc|solitaire|cards|tetris|minesweeper|media|files|file manager|browser)(?:\s+app)?\s*[,:]\s*/i;
 const APPAGENT_ALIAS = { onlyoffice: "onlyoffice", office: "onlyoffice", pptx: "onlyoffice", slides: "onlyoffice", presentation: "onlyoffice", powerpoint: "onlyoffice",
   nodered: "nodered", "node-red": "nodered", "node red": "nodered", notepad: "notepad", note: "notepad", notes: "notepad",
   calculator: "calculator", calc: "calculator", solitaire: "solitaire", cards: "solitaire",
-  tetris: "tetris", minesweeper: "minesweeper", media: "media", browser: "browser" };
+  tetris: "tetris", minesweeper: "minesweeper", media: "media", files: "files", "file manager": "files", browser: "browser" };
 // Keyword router for requests with no app named and no app window used lately.
 const APPAGENT_KEYWORDS = {
   onlyoffice: /\b(slides?|presentation|deck|textbox|text box|rectangle|ellipse|triangle|shape)\b/i,
@@ -2264,9 +2264,10 @@ const APPAGENT_KEYWORDS = {
   tetris: /\b(tetris|hard drop|falling piece)\b/i,
   minesweeper: /\b(minesweeper|flag the square|reveal the square)\b/i,
   media: /\b(media player|the video|the song|play the (?:video|song|music))\b/i,
+  files: /\b(file manager|data models folder|list (?:the )?(?:files|folder)|delete (?:the )?(?:file|folder)|in files)\b/i,
   browser: /\b(web browser|in the browser|https?:\/\/|hello world|write a (?:page|program))\b/i,
 };
-const APPAGENT_CLIENT = ["notepad", "calculator", "solitaire", "tetris", "minesweeper", "media"];
+const APPAGENT_CLIENT = ["notepad", "calculator", "solitaire", "tetris", "minesweeper", "media", "files"];
 const APPAGENT_DESKTOP = ["browser"];
 const APPAGENT_RECENT_MS = 2 * 60 * 1000;
 let appAgentApps = [];
@@ -8936,8 +8937,8 @@ async function issuePairHotkey() {
     const code = String(j.pair_code || "").trim();
     if (code) {
       showPairCodeOnStick(code);
-      const join = lanPairJoinUrl(code);
-      if (join) paintLanPairQr(join, code);
+      // ISS-200: F9 remint only shows the LAN browser pair code. StickApp phone
+      // QR is StickLink #sl1: via the Wi‑Fi pair button — never a #lanpair hash.
       toast("New pair code " + formatPairCode(code));
     } else {
       if ($("#pairCodeShow")) $("#pairCodeShow").textContent = "(see stick screen)";
@@ -14462,6 +14463,7 @@ window.stickApp = Object.freeze({
   deskAppUrl, deskCatalog, deskAgent, control, agentFastPoll, authHeaders,
   ensurePaired, primeAppsSession, refreshStatus, startAppStatus, afterPairSuccess,
   loadVaultChats, renderConvs, newChat,
+  detectLocalHost, isLocalMode: () => !!isLocalMode,
   sessionMode: () => state.mode, webMode: () => webMode, vaultOpen: () => !!state.vaultOpen,
   setupDone: () => setupDone(), setupBlocksAgent: () => setupBlocksAgent(),
 });

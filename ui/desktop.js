@@ -1101,8 +1101,17 @@
     if (nativeCovers()) yieldNative();
     return wm.focus(wid);
   }
+  // App the user tried to open while unpaired — reopen after pair succeeds.
+  let pendingPairApp = "";
   function needsLanPair(id) {
+    // Kiosk Chromium is always http://127.0.0.1/ — never show a pair dialog
+    // for local Files / desk apps. Gateway also reports pair.local for loopback.
     if (isLocal()) return false;
+    const api = appApi();
+    try {
+      if (api && typeof api.detectLocalHost === "function" && api.detectLocalHost()) return false;
+      if (api && typeof api.isLocalMode === "function" && api.isLocalMode()) return false;
+    } catch (_) {}
     if (id === CHAT || id === "agent" || id === DIRECT_CHAT) return true;
     if (has(APPS, id)) return true;
     if (catalogApp(id)) return true;
@@ -1179,9 +1188,11 @@
       openApp._pairingById[id] = Promise.resolve(api.ensurePaired())
         .then(async (ok) => {
           if (!ok) {
-            if (api.toast) api.toast("Pair this browser with the code on the stick screen (F9), then open the app again.");
+            pendingPairApp = id;
+            if (api.toast) api.toast("Pair this browser with the code on the stick screen (F9). Files will open when pairing finishes.");
             return null;
           }
+          pendingPairApp = "";
           try { if (api.startAppStatus) api.startAppStatus(); } catch (_) {}
           // Force a fresh apps-session cookie before the iframe navigates.
           try { if (api.primeAppsSession) await api.primeAppsSession(true); } catch (_) {}
@@ -1419,13 +1430,25 @@
     } catch (_) {}
     return true;
   }
-  /** After remote pair: show desktop Chat / A0 embed without a manual refresh. */
+  /** After remote pair: resume the app that triggered pairing, else Chat / A0. */
   async function onPaired() {
     if (!on) {
       evaluate();
       await new Promise((r) => setTimeout(r, 120));
     }
-    if (!on || !wm || setupBlocksA0()) return;
+    if (!on || !wm) return;
+    const resume = pendingPairApp;
+    pendingPairApp = "";
+    if (resume) {
+      try {
+        const api = appApi();
+        try { if (api.primeAppsSession) await api.primeAppsSession(true); } catch (_) {}
+        await new Promise((r) => setTimeout(r, 50));
+        openAppNow(resume);
+      } catch (_) {}
+      return;
+    }
+    if (setupBlocksA0()) return;
     const api = appApi();
     try { if (api.refreshAgentLink) await api.refreshAgentLink(); } catch (_) {}
     const ag = api.deskAgent ? api.deskAgent() : {};

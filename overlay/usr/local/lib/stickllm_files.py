@@ -704,6 +704,110 @@ def remove_path(
     return {"ok": True, "root": root_id, "deleted": str(rel).replace("\\", "/")}
 
 
+def rename_path(
+    root_id: str,
+    rel: str,
+    new_name: str,
+    mounts_text: str | None = None,
+) -> dict:
+    """Rename a file/folder within the same parent (same hard excludes as delete)."""
+    name = str(new_name or "").strip().replace("\\", "/").split("/")[-1]
+    if not name or name in {".", ".."} or "/" in name:
+        raise FilesError("bad_path", "That new name is not allowed.")
+    root = _root_path(root_id, mounts_text)
+    src = resolve_inside(root, rel)
+    if src == root.resolve() or not str(rel or "").strip():
+        raise FilesError("bad_path", "The folder root is not renamed.")
+    protected, reason = path_is_protected(src)
+    if protected:
+        raise FilesError("protected", reason or "That item is protected.", 403)
+    if not src.exists():
+        raise FilesError("not_found", "That file is not there.", 404)
+    dest = src.parent / name
+    if dest.exists():
+        raise FilesError("exists", "That name is already there.")
+    # Keep the destination inside the allowed root.
+    resolve_inside(root, str(dest.relative_to(root.resolve())).replace("\\", "/"))
+    src.rename(dest)
+    shown = str(dest.relative_to(root.resolve())).replace("\\", "/")
+    return {"ok": True, "root": root_id, "path": shown, "from": str(rel).replace("\\", "/")}
+
+
+def move_path(
+    root_id: str,
+    rel: str,
+    dest_rel: str,
+    mounts_text: str | None = None,
+) -> dict:
+    """Move a file/folder under the same root (excludes apply to source and dest)."""
+    root = _root_path(root_id, mounts_text)
+    src = resolve_inside(root, rel)
+    if src == root.resolve() or not str(rel or "").strip():
+        raise FilesError("bad_path", "The folder root is not moved.")
+    protected, reason = path_is_protected(src)
+    if protected:
+        raise FilesError("protected", reason or "That item is protected.", 403)
+    if not src.exists():
+        raise FilesError("not_found", "That file is not there.", 404)
+    dest = resolve_inside(root, dest_rel)
+    if dest == root.resolve() and not str(dest_rel or "").strip():
+        dest = root / src.name
+    if dest.exists():
+        if dest.is_dir() and not dest.is_symlink():
+            dest = dest / src.name
+        if dest.exists():
+            raise FilesError("exists", "That destination already exists.")
+    protected_d, reason_d = path_is_protected(dest)
+    if protected_d:
+        raise FilesError("protected", reason_d or "That destination is protected.", 403)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dest))
+    shown = str(Path(dest).resolve().relative_to(root.resolve())).replace("\\", "/")
+    return {"ok": True, "root": root_id, "path": shown, "from": str(rel).replace("\\", "/")}
+
+
+def search_entries(
+    root_id: str,
+    query: str,
+    rel: str = "",
+    mounts_text: str | None = None,
+    *,
+    limit: int = 80,
+) -> dict:
+    """Case-insensitive name search under a root (skips protected names)."""
+    q = str(query or "").strip().lower()
+    if not q:
+        raise FilesError("bad_query", "Search needs a query.")
+    root = _root_path(root_id, mounts_text)
+    start = resolve_inside(root, rel) if str(rel or "").strip() else root.resolve()
+    if not start.is_dir():
+        raise FilesError("not_found", "That folder is not there.", 404)
+    hits: list[dict] = []
+    try:
+        for dirpath, dirnames, filenames in os.walk(start, followlinks=False):
+            dirnames[:] = [d for d in dirnames if d.lower() not in PROTECTED_ENTRY_NAMES]
+            base = Path(dirpath)
+            for name, is_dir in [(d, True) for d in dirnames] + [(f, False) for f in filenames]:
+                if name.lower() in PROTECTED_ENTRY_NAMES:
+                    continue
+                if q not in name.lower():
+                    continue
+                fp = base / name
+                protected, _ = path_is_protected(fp)
+                if protected:
+                    continue
+                try:
+                    shown = str(fp.resolve().relative_to(root.resolve())).replace("\\", "/")
+                except (OSError, ValueError):
+                    continue
+                hits.append({"name": name, "path": shown, "dir": is_dir})
+                if len(hits) >= max(1, min(int(limit or 80), 200)):
+                    return {"ok": True, "root": root_id, "query": query, "hits": hits, "truncated": True}
+    except OSError as exc:
+        raise FilesError("unavailable", "That folder cannot be searched.", 403) from exc
+    return {"ok": True, "root": root_id, "query": query, "hits": hits, "truncated": False}
+
+
 def grant_vault_to_user(user: str = "stickllm") -> dict:
     """Let the files helper read the unlocked vault. Refuses every other path.
 

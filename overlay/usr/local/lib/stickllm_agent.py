@@ -191,10 +191,10 @@ APPS_NOTE = (
 )
 # Apps whose page sets window.stickllmApp, so app_state and app_act work.
 # The rest open with open_app only.
-APPS_PLAYABLE_IDS = ("minesweeper", "solitaire", "tetris", "notepad", "calculator")
+APPS_PLAYABLE_IDS = ("minesweeper", "solitaire", "tetris", "notepad", "calculator", "files")
 APPS_PLAYABLE_NOTE = (
-    "app_state and app_act work for minesweeper, solitaire, tetris, notepad, and calculator. "
-    "files, media, and monitor open with open_app only. "
+    "app_state and app_act work for minesweeper, solitaire, tetris, notepad, calculator, and files. "
+    "media and monitor open with open_app only. "
     "If an app was just added, start a new Agent Zero chat so old context does not hide it."
 )
 OPEN_APP_RULE = (
@@ -3094,6 +3094,10 @@ APP_ACTIONS_TEXT = (
     "Cols are 0-9.\n"
     "Notepad: {\"set_text\":\"...\"} or {\"save_as\":\"notes.txt\"}.\n"
     "Calculator: {\"expr\":\"12+3=\"}.\n"
+    "Files: {\"root\":\"data\"}, {\"list\":true}, {\"open\":\"models\"}, {\"up\":true}, "
+    "{\"mkdir\":\"name\"}, {\"write\":{\"path\":\"a.txt\",\"text\":\"...\"}}, {\"read\":\"a.txt\"}, "
+    "{\"rename\":{\"path\":\"a.txt\",\"name\":\"b.txt\"}}, {\"move\":{\"path\":\"a.txt\",\"dest\":\"dir/a.txt\"}}, "
+    "{\"search\":\"query\"}, {\"delete\":\"a.txt\"} (Files shows Yes/No; hard excludes stay protected).\n"
 )
 
 

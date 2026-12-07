@@ -21,7 +21,7 @@ HOOK = ROOT / "live-build" / "hooks" / "normal" / "0100-stickllm-setup.hook.chro
 sys.path.insert(0, str(LIBDIR))
 
 from stickllm_appagent.adapters.browser import (  # noqa: E402
-    CLIENT_APPS, BrowserApp, CalculatorApp, MediaApp, MinesweeperApp, NotepadApp, SolitaireApp, TetrisApp,
+    CLIENT_APPS, BrowserApp, CalculatorApp, FilesApp, MediaApp, MinesweeperApp, NotepadApp, SolitaireApp, TetrisApp,
 )
 
 
@@ -107,6 +107,30 @@ def test_media_opens_only_listed_names():
     assert not a.do("play")[0]
     a.set_client_state({"kind": "video", "file": "cats.mp4", "entries": []})
     assert a.do("pause")[0] and a.actions[-1] == {"pause": True}
+
+
+def test_files_lists_roots_and_guards_delete():
+    a = FilesApp({
+        "root": "data",
+        "path": "",
+        "entries": [
+            {"name": "models", "dir": True},
+            {"name": "notes.txt", "dir": False, "deletable": True},
+            {"name": "stickllm-vault.img", "dir": False, "protected": True, "deletable": False},
+        ],
+    })
+    a.begin_request("list the Data models folder")
+    assert a.do('root "data"')[0] and a.actions[-1] == {"root": "data"}
+    assert a.do("list")[0] and a.actions[-1] == {"list": True}
+    assert a.do('open "models"')[0] and a.actions[-1] == {"open": "models"}
+    assert a.do('delete "notes.txt"')[0] and a.actions[-1] == {"delete": "notes.txt"}
+    assert not a.do('delete "stickllm-vault.img"')[0]
+    assert not a.do('delete "missing.txt"')[0]
+    assert a.do('write "hello.txt" "hi\\nthere"')[0]
+    assert a.actions[-1]["write"]["path"] == "hello.txt"
+    assert a.actions[-1]["write"]["text"] == "hi\nthere"
+    assert "FILES root=data" in a.state()
+    assert "stickllm-vault.img[protected" in a.state()
 
 
 def test_browser_writes_a_page():
@@ -273,7 +297,7 @@ def test_control_user_load_unload_and_shared_model():
     w = WRAPPER.read_text(encoding="utf-8")
     assert "STICKLLM_LLAMA_PORT:-8080" in w, "the app agent uses the chat llama-server"
     assert "--ui-url" not in w
-    for n in ("onlyoffice", "nodered", "notepad", "calculator", "solitaire", "tetris", "minesweeper", "media", "browser"):
+    for n in ("onlyoffice", "nodered", "notepad", "calculator", "solitaire", "tetris", "minesweeper", "media", "files", "browser"):
         assert n in w
     hook = HOOK.read_text(encoding="utf-8")
     assert "systemctl enable stickllm-appagent.service" not in hook

@@ -1,6 +1,6 @@
 """StickLLM's own browser apps for the app agent (0.5.6, MIT).
 
-Notepad, Calculator, Solitaire, Tetris, Minesweeper, and Media run in the user's browser.
+Notepad, Calculator, Solitaire, Tetris, Minesweeper, Media, and Files run in the user's browser.
 The Browser skill opens Chromium on the stick screen; the chat page runs those actions
 through stickllm-control (browser_open / browser_status / browser_window).
 
@@ -359,6 +359,113 @@ class MediaApp(ClientApp):
         return False, "ERROR: unknown or malformed action %r" % line
 
 
+class FilesApp(ClientApp):
+    name = "files"; description = "Files (StickLLM file manager, in your browser)"
+    verbs = ["list", "open", "up", "root", "mkdir", "write", "read", "delete", "rename", "move", "search"]
+    ACTIONS = """actions (one per line). Names and root ids come from STATE. Protected entries cannot be deleted, renamed, or moved.
+  list                 refresh / report this folder
+  open "NAME"          open a folder whose name is in STATE
+  up                   parent folder
+  root "ID"            switch to a root id printed in STATE (data, vault, ssd_drive, …)
+  mkdir "NAME"         create a folder here
+  write "PATH" "TEXT"  write a text file under this root (PATH may be NAME or nested)
+  read "NAME"          read a text file whose name is in STATE (or a relative path)
+  delete "NAME"        delete that entry after the Files window Yes/No confirm
+  rename "NAME" "NEW"  rename within this folder
+  move "PATH" "DEST"   move PATH to DEST under the same root
+  search "QUERY"       search names under this root
+  done                 finish this request"""
+    def _entry(self, name):
+        for e in self.client_state.get("entries") or []:
+            if str(e.get("name")) == name:
+                return e
+        return None
+    def _guard_write(self, name):
+        e = self._entry(name)
+        if e and (e.get("protected") or e.get("deletable") is False):
+            return False, "ERROR: %r is protected" % name
+        return True, ""
+    def state(self):
+        st = self.client_state
+        if not st:
+            return "FILES: no state (is Files open?)"
+        entries = st.get("entries") or []
+        bits = []
+        for e in entries[:50]:
+            tag = "/" if e.get("dir") else ""
+            flags = []
+            if e.get("protected"):
+                flags.append("protected")
+            if e.get("deletable") is False:
+                flags.append("no-delete")
+            bits.append("%s%s%s" % (e.get("name"), tag, ("[%s]" % ",".join(flags)) if flags else ""))
+        msg = st.get("message") or ""
+        return "FILES root=%s path=%s%s\nHERE: %s" % (
+            st.get("root", ""), st.get("path", ""),
+            ("\nNOTE: " + msg) if msg else "",
+            ", ".join(bits) or "(empty)")
+    def do(self, line):
+        tk = _toks(line.strip()); v = tk[0].lower() if tk else ""
+        if v == "list" and len(tk) == 1:
+            self.actions.append({"list": True}); return True, "OK"
+        if v == "up" and len(tk) == 1:
+            self.actions.append({"up": True}); return True, "OK"
+        if v == "root" and len(tk) == 2:
+            self.actions.append({"root": tk[1]}); return True, "OK"
+        if v == "open" and len(tk) >= 2:
+            name = " ".join(tk[1:])
+            e = self._entry(name)
+            if (self.client_state.get("entries") or []) and not e:
+                return False, "ERROR: %r is not in this folder" % name
+            if e and not e.get("dir"):
+                return False, "ERROR: %r is not a folder (use read for a file)" % name
+            self.actions.append({"open": name}); return True, "OK"
+        if v == "mkdir" and len(tk) >= 2:
+            name = " ".join(tk[1:])
+            if not name or "/" in name or name in {".", ".."}:
+                return False, "ERROR: bad folder name"
+            self.actions.append({"mkdir": name}); return True, "OK"
+        if v == "write" and len(tk) >= 3:
+            path, text = tk[1], " ".join(tk[2:])
+            path = path.replace("\\", "/").lstrip("/")
+            base = path.split("/")[-1]
+            ok, err = self._guard_write(base)
+            if not ok:
+                return False, err
+            self.actions.append({"write": {"path": path, "text": text.replace("\\n", "\n")}}); return True, "OK"
+        if v == "read" and len(tk) >= 2:
+            name = " ".join(tk[1:])
+            self.actions.append({"read": name}); return True, "OK"
+        if v == "delete" and len(tk) >= 2:
+            name = " ".join(tk[1:])
+            e = self._entry(name)
+            if e and (e.get("protected") or e.get("deletable") is False):
+                return False, "ERROR: %r is protected and cannot be deleted" % name
+            if (self.client_state.get("entries") or []) and not e:
+                return False, "ERROR: %r is not in this folder" % name
+            self.actions.append({"delete": name}); return True, "OK"
+        if v == "rename" and len(tk) == 3:
+            old, new = tk[1], tk[2]
+            e = self._entry(old)
+            if e and (e.get("protected") or e.get("deletable") is False):
+                return False, "ERROR: %r is protected" % old
+            if (self.client_state.get("entries") or []) and not e:
+                return False, "ERROR: %r is not in this folder" % old
+            if not new or "/" in new or new in {".", ".."}:
+                return False, "ERROR: bad new name"
+            self.actions.append({"rename": {"path": old, "name": new}}); return True, "OK"
+        if v == "move" and len(tk) == 3:
+            path, dest = tk[1].replace("\\", "/").lstrip("/"), tk[2].replace("\\", "/").lstrip("/")
+            base = path.split("/")[-1]
+            ok, err = self._guard_write(base)
+            if not ok:
+                return False, err
+            self.actions.append({"move": {"path": path, "dest": dest}}); return True, "OK"
+        if v == "search" and len(tk) >= 2:
+            self.actions.append({"search": " ".join(tk[1:])}); return True, "OK"
+        return False, "ERROR: unknown or malformed action %r" % line
+
+
 class BrowserApp(ClientApp):
     name = "browser"; description = "Browser: Chromium windows on the stick screen"
     verbs = ["open", "page", "focus", "close", "minimise", "restore", "maximise"]
@@ -462,5 +569,6 @@ class BrowserApp(ClientApp):
 
 CLIENT_APPS = {
     "notepad": NotepadApp, "calculator": CalculatorApp, "solitaire": SolitaireApp,
-    "tetris": TetrisApp, "minesweeper": MinesweeperApp, "media": MediaApp, "browser": BrowserApp,
+    "tetris": TetrisApp, "minesweeper": MinesweeperApp, "media": MediaApp, "files": FilesApp,
+    "browser": BrowserApp,
 }
