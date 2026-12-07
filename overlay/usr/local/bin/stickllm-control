@@ -918,6 +918,384 @@ def data_location_info() -> dict:
     }
 
 
+# Names / mount prefixes that Storage delete must never touch.
+_STORAGE_PROTECTED_NAMES = frozenset(
+    {
+        "stickllm-vault.img",
+        "stickllm-vault.img.bak",
+        "stickllm-settings",
+        "sticklink",
+        "sticklink-identity",
+        "identity",
+        "stickllm-docker",
+        "lost+found",
+    }
+)
+_STORAGE_PROTECTED_PREFIXES = (
+    "/opt/stickllm",
+    "/mnt/stickllm-settings",
+    "/var/lib/stickllm/vault",
+    "/var/lib/stickllm/sticklink",
+    "/etc",
+    "/boot",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run",
+)
+
+
+def _storage_volume_root(models_dir: Path | None) -> Path | None:
+    """Parent of the preferred ``models`` folder (ML4 / SSD / STICKLLM-DATA)."""
+    if models_dir is None:
+        return None
+    if models_dir.name.lower() == "models":
+        return models_dir.parent
+    return models_dir
+
+
+def _storage_path_size(path: Path, file_budget: int = 80_000) -> int:
+    """Best-effort recursive size; skips symlink targets outside the tree."""
+    try:
+        if path.is_symlink():
+            return 0
+        if path.is_file():
+            return int(path.stat().st_size)
+        if not path.is_dir():
+            return 0
+    except OSError:
+        return 0
+    total = 0
+    seen = 0
+    try:
+        for root, dirs, files in os.walk(path, followlinks=False):
+            # Do not descend into protected sibling dirs if nested oddly.
+            dirs[:] = [d for d in dirs if d.lower() not in _STORAGE_PROTECTED_NAMES
+                       and not d.startswith(".")]
+            for name in files:
+                seen += 1
+                if seen > file_budget:
+                    return total
+                try:
+                    fp = Path(root) / name
+                    if fp.is_symlink():
+                        continue
+                    total += int(fp.stat().st_size)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return total
+
+
+def _storage_is_protected(path: Path) -> tuple[bool, str]:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    text = str(resolved).replace("\\", "/")
+    low = text.lower()
+    for prefix in _STORAGE_PROTECTED_PREFIXES:
+        if text == prefix or text.startswith(prefix.rstrip("/") + "/"):
+            return True, "protected system path"
+    name = resolved.name.lower()
+    if name in _STORAGE_PROTECTED_NAMES:
+        return True, "protected (vault / identity / settings)"
+    if "stickllm-vault" in name and name.endswith((".img", ".img.bak")):
+        return True, "protected vault image"
+    if "/vault/" in low or low.endswith("/vault"):
+        # Only when it is the StickLLM vault mount, not a user folder named vault under models.
+        if text.startswith("/var/lib/stickllm/vault") or text.startswith(str(MNT) + "/vault"):
+            return True, "protected vault"
+    return False, ""
+
+
+def _storage_classify(path: Path, models_dir: Path, volume: Path) -> str:
+    name = path.name
+    low = name.lower()
+    try:
+        rel_models = path.resolve().relative_to(models_dir.resolve())
+        under_models = True
+    except (ValueError, OSError):
+        under_models = False
+        rel_models = None
+    if under_models:
+        if low.endswith(".partial") or low.endswith(".gguf.partial"):
+            return "partial"
+        if low.endswith(".gguf") or low.endswith(".ninfer"):
+            return "model_file"
+        if low in ("strata",) or (rel_models and rel_models.parts and rel_models.parts[0].lower() == "strata"):
+            return "strata_models"
+        if path.is_dir():
+            return "models_dir"
+        return "models_file"
+    if path == volume / "Strata-data" or path.name == "Strata-data":
+        return "strata_scratch"
+    if "experimental" in low or (path.parent.name.lower() == "experimental"):
+        return "experimental"
+    return "other"
+
+
+def data_location_inventory() -> dict:
+    """List reclaimable downloads / Strata scratch under the ML4 data location.
+
+    Complements Models › Delete (catalog) and Experimental › Delete engine.
+    The Files desktop app does not browse this tree (a0work / vault / SSD apps only).
+    """
+    info = data_location_info()
+    models_raw = str(info.get("path") or "")
+    models_dir = Path(models_raw) if models_raw else None
+    if models_dir is None or not _path_is_dir(models_dir):
+        return {
+            "ok": False,
+            "error": "No data location yet. Set Models › Change… first.",
+            "items": [],
+            "data_location": models_raw,
+        }
+    volume = _storage_volume_root(models_dir)
+    free_b = int(info.get("free_bytes") or 0)
+    try:
+        du = shutil.disk_usage(str(models_dir if _path_is_dir(models_dir) else volume))
+        total_b = int(du.total)
+        free_b = int(du.free)
+    except OSError:
+        total_b = 0
+    items: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(path: Path, *, label: str | None = None, kind: str | None = None, note: str = "") -> None:
+        try:
+            if not path.exists() and not path.is_symlink():
+                return
+        except OSError:
+            return
+        key = str(path)
+        if key in seen:
+            return
+        seen.add(key)
+        protected, reason = _storage_is_protected(path)
+        # Never offer delete for the models root itself or the volume root.
+        if path.resolve() == models_dir.resolve() or (volume and path.resolve() == volume.resolve()):
+            protected, reason = True, "data location root"
+        size_b = _storage_path_size(path)
+        row_kind = kind or _storage_classify(path, models_dir, volume or models_dir)
+        items.append(
+            {
+                "id": key,
+                "path": key,
+                "name": path.name,
+                "label": label or path.name,
+                "kind": row_kind,
+                "dir": path.is_dir() and not path.is_symlink(),
+                "size_bytes": size_b,
+                "size_gb": round(size_b / (1024**3), 2) if size_b else 0,
+                "deletable": (not protected) and size_b >= 0 and path.exists(),
+                "protected": protected,
+                "protected_reason": reason,
+                "note": note,
+            }
+        )
+
+    # Top-level under preferred models/
+    try:
+        for ent in sorted(models_dir.iterdir(), key=lambda p: p.name.lower()):
+            if ent.name.startswith("."):
+                # Allow deleting leftover download queue / partials metadata only via explicit kinds later.
+                if ent.name in (QUEUE_DISK_NAME,):
+                    continue
+                if not (ent.name.endswith(".partial") or ent.suffix.lower() in (".gguf", ".ninfer")):
+                    continue
+            note = ""
+            if ent.name.lower() == "strata":
+                note = "Strata downloaded models"
+            _add(ent, note=note)
+    except OSError:
+        pass
+
+    # Sibling Strata-data (scratch / PLE tables)
+    if volume is not None:
+        scratch = volume / "Strata-data"
+        if _path_is_dir(scratch):
+            _add(
+                scratch,
+                label="Strata-data (scratch / PLE)",
+                kind="strata_scratch",
+                note="Strata install scratch; safe to clear when Strata is idle",
+            )
+        exp = volume / "experimental"
+        if _path_is_dir(exp):
+            try:
+                for ent in sorted(exp.iterdir(), key=lambda p: p.name.lower()):
+                    _add(
+                        ent,
+                        label=f"experimental/{ent.name}",
+                        kind="experimental",
+                        note="Experimental pack / data under the data location",
+                    )
+            except OSError:
+                pass
+
+    # Engine packs live under /var/lib — list sizes, point to Experimental delete.
+    try:
+        mod = _experimental_mod()
+        if mod is not None:
+            root = Path(getattr(mod, "ENGINES_ROOT", "/var/lib/stickllm/experimental/engines"))
+            if _path_is_dir(root):
+                for ent in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+                    if not ent.is_dir():
+                        continue
+                    size_b = _storage_path_size(ent)
+                    items.append(
+                        {
+                            "id": f"engine:{ent.name}",
+                            "path": str(ent),
+                            "name": ent.name,
+                            "label": f"Engine pack: {ent.name}",
+                            "kind": "engine_pack",
+                            "dir": True,
+                            "size_bytes": size_b,
+                            "size_gb": round(size_b / (1024**3), 2) if size_b else 0,
+                            "deletable": False,
+                            "protected": True,
+                            "protected_reason": "use Settings › Experimental › Delete engine",
+                            "note": "Engine install folder (not under the data location)",
+                            "engine": ent.name,
+                        }
+                    )
+    except Exception:
+        pass
+
+    items.sort(key=lambda r: (-int(r.get("size_bytes") or 0), str(r.get("label") or "")))
+    return {
+        "ok": True,
+        "data_location": str(models_dir),
+        "volume_root": str(volume) if volume else "",
+        "free_bytes": free_b,
+        "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
+        "total_bytes": total_b,
+        "total_gb": round(total_b / (1024**3), 1) if total_b else 0,
+        "items": items,
+        "note": (
+            "Delete frees space under the Models data location. "
+            "Vault, StickLink identity, settings, Docker data, and baked /opt models stay protected. "
+            "Files app roots are separate (Agent Zero / vault / SSD apps)."
+        ),
+    }
+
+
+def data_location_delete(params: dict | None = None) -> dict:
+    """Delete one inventory path after the user types DELETE_STORAGE."""
+    params = params or {}
+    phrase = str(params.get("confirm") or params.get("phrase") or "").strip()
+    if phrase != "DELETE_STORAGE":
+        return {
+            "ok": False,
+            "error": "type DELETE_STORAGE to confirm",
+            "need_confirm": True,
+            "hint": "The warning box must contain DELETE_STORAGE",
+        }
+    raw = str(params.get("path") or params.get("id") or "").strip()
+    if not raw or raw.startswith("engine:"):
+        return {
+            "ok": False,
+            "error": "path required (engine packs: use Experimental › Delete engine)",
+        }
+    target = Path(raw)
+    try:
+        target = target.resolve()
+    except OSError as exc:
+        return {"ok": False, "error": f"bad path: {exc}"}
+
+    info = data_location_info()
+    models_dir = Path(str(info.get("path") or ""))
+    if not _path_is_dir(models_dir):
+        return {"ok": False, "error": "No data location configured"}
+    volume = _storage_volume_root(models_dir)
+    allow: list[Path] = [models_dir]
+    if volume is not None:
+        allow.append(volume / "Strata-data")
+        allow.append(volume / "experimental")
+
+    def _under_allow(p: Path) -> bool:
+        for root in allow:
+            try:
+                if not root.exists():
+                    continue
+                p.resolve().relative_to(root.resolve())
+                return True
+            except (ValueError, OSError):
+                continue
+        return False
+
+    if not _under_allow(target):
+        return {
+            "ok": False,
+            "error": "path is outside the data location allow-list",
+            "path": str(target),
+        }
+    # Refuse deleting the roots themselves.
+    try:
+        if target == models_dir.resolve():
+            return {"ok": False, "error": "refusing to delete the models folder itself"}
+        if volume is not None and target == volume.resolve():
+            return {"ok": False, "error": "refusing to delete the data volume root"}
+        if volume is not None and target == (volume / "experimental").resolve():
+            return {"ok": False, "error": "refusing to delete the experimental folder itself; delete a child instead"}
+    except OSError:
+        pass
+
+    protected, reason = _storage_is_protected(target)
+    if protected:
+        return {"ok": False, "error": reason or "protected path", "path": str(target)}
+
+    # If deleting the active GGUF, unload first (best effort).
+    try:
+        active = active_model_path()
+        unload = False
+        if active:
+            ap = Path(str(active))
+            if str(target) == str(ap) or target == ap:
+                unload = True
+            elif target.is_dir():
+                try:
+                    ap.resolve().relative_to(target)
+                    unload = True
+                except (ValueError, OSError):
+                    unload = False
+        if unload:
+            try:
+                sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    freed = _storage_path_size(target)
+    try:
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+        else:
+            return {"ok": False, "error": "path not found", "path": str(target)}
+    except OSError as exc:
+        return {"ok": False, "error": f"delete failed: {exc}", "path": str(target)}
+
+    inv = data_location_inventory()
+    return {
+        "ok": True,
+        "removed": str(target),
+        "freed_bytes": freed,
+        "freed_gb": round(freed / (1024**3), 2) if freed else 0,
+        "inventory": inv,
+        "note": f"Deleted {target.name} ({_fmt_gb(freed)}).",
+    }
+
+
 def get_discovered_model_dirs() -> list[Path]:
     """Session-remembered library roots from Search for models (load only)."""
     doc = read_json(DISCOVERED_MODELS_PATH)
@@ -11370,6 +11748,7 @@ _GGUF_INVALIDATE_ACTIONS = {
     "vault_delete", "vault_destroy", "vault_erase_setup", "vault_migrate_start",
     "model_download", "mmproj_download",
     "vault_mount", "mount_host_partition",
+    "data_location_delete",
 }
 
 
@@ -12194,6 +12573,10 @@ def _handle_action(action: str, params: dict) -> dict:
         return {"ok": True, "net": net_info()}
     if action == "storage_targets":
         return list_storage_targets()
+    if action == "data_location_inventory":
+        return data_location_inventory()
+    if action == "data_location_delete":
+        return data_location_delete(params)
     if action == "mount_host_partition":
         return mount_host_partition(str(params.get("device") or ""), str(params.get("path") or "") or None)
     if action == "list_partials":

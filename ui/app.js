@@ -6068,6 +6068,77 @@ function wireVaultPassEnterToSetupNext(root) {
   });
 }
 
+async function refreshDataLocationStorage() {
+  const box = $("#dataLocList");
+  const hint = $("#dataLocHint");
+  if (!box) return;
+  try {
+    const res = await control("data_location_inventory");
+    if (res?.ok === false) {
+      box.innerHTML = `<div class="row"><small class="muted">${esc(res.error || "No data location")}</small></div>`;
+      return;
+    }
+    const free = Number(res.free_gb);
+    const total = Number(res.total_gb);
+    const path = res.data_location || "";
+    if (hint) {
+      hint.textContent = path
+        ? `Data location ${path}` + (Number.isFinite(free) ? ` · ${free} GiB free` + (Number.isFinite(total) && total > 0 ? ` of ${total} GiB` : "") : "") + ". Vault / identity / settings / Docker stay protected. Engine packs: Experimental › Delete engine."
+        : "Set Models › Change… to pick a data location, then Refresh.";
+    }
+    const items = Array.isArray(res.items) ? res.items : [];
+    if (!items.length) {
+      box.innerHTML = '<div class="row"><small class="muted">Nothing large under the data location yet.</small></div>';
+      return;
+    }
+    box.innerHTML = items.map((it) => {
+      const size = it.size_gb != null && Number(it.size_gb) > 0
+        ? `${Number(it.size_gb).toFixed(it.size_gb >= 10 ? 1 : 2)} GB`
+        : (it.size_bytes ? fmtBytes(it.size_bytes) : "—");
+      const kind = it.kind ? `<span class="pill">${esc(it.kind)}</span>` : "";
+      const note = it.protected
+        ? `<small class="muted">${esc(it.protected_reason || it.note || "protected")}</small>`
+        : (it.note ? `<small class="muted">${esc(it.note)}</small>` : "");
+      const del = it.deletable
+        ? `<button class="btn sm danger ghost" type="button" data-storage-del="${esc(it.path)}">Delete</button>`
+        : "";
+      return `<div class="row card" style="align-items:flex-start">
+        <div><b>${esc(it.label || it.name || it.path)}</b>
+          <small class="mono">${esc(it.path || "")}</small>
+          <div>${kind} <small>${esc(size)}</small></div>
+          ${note}
+        </div>
+        <div>${del}</div>
+      </div>`;
+    }).join("");
+    $$("#dataLocList [data-storage-del]").forEach((b) => {
+      b.onclick = () => askDeleteDataLocation(b.dataset.storageDel || b.getAttribute("data-storage-del"));
+    });
+  } catch (e) {
+    box.innerHTML = `<div class="row"><small class="muted">${esc(e.message || "Could not scan data location")}</small></div>`;
+  }
+}
+function askDeleteDataLocation(path) {
+  const label = String(path || "").split(/[/\\]/).filter(Boolean).pop() || path;
+  confirmBox({
+    title: "Delete from data location?",
+    text: `Permanently delete ${label}? This frees disk space and cannot be undone.`,
+    extra: "Type DELETE_STORAGE to confirm. Vault, StickLink identity, settings, and Docker data are never deleted from this page.",
+    typeWord: "DELETE_STORAGE",
+    ok: "Delete",
+    cb: async () => {
+      try {
+        const res = await control("data_location_delete", { path, confirm: "DELETE_STORAGE" });
+        if (res?.ok === false) throw new Error(res.error || res.hint || "delete failed");
+        toast(res.note || `Deleted ${label}`);
+        await refreshDataLocationStorage();
+        refreshModels({ fresh: true }).catch(() => {});
+      } catch (e) {
+        showError(e, "Data location");
+      }
+    },
+  });
+}
 async function refreshStorage() {
   if (!(await ensurePaired())) return;
   const ep = vaultEpoch;
@@ -6088,6 +6159,7 @@ async function refreshStorage() {
   if ($("#deleteVaultPanel")?.open) {
     try { await refreshDeleteVaultList(); } catch (_) {}
   }
+  try { await refreshDataLocationStorage(); } catch (_) {}
 }
 let vaultStickData = false;  // 0.6.1: user confirmed "store vault on this drive"
 /** Free GiB and filesystem info on the folder/drive last chosen for vault create (ISS-097/ISS-112). */
@@ -6613,6 +6685,9 @@ $("#fpNew").onclick = async () => {
 $("#fpBackB").onclick = null; $("#fpFwd").onclick = null;
 
 $("#refreshDrives").onclick = () => refreshDrivesLive().then(() => toast("Drives refreshed"));
+if ($("#refreshDataLoc")) {
+  $("#refreshDataLoc").onclick = () => refreshDataLocationStorage().then(() => toast("Data location refreshed"));
+}
 $("#actClaim").onclick = () => {
   confirmBox({
     title: "Use free space on the stick?",

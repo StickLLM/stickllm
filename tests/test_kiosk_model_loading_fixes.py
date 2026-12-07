@@ -262,6 +262,8 @@ def test_strata_scratch_follows_ml4_data_location(tmp_path, monkeypatch):
 def test_ui_has_data_location_and_override_controls():
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
     assert "Data location" in html
+    assert "Data location storage" in html
+    assert "dataLocList" in html
     assert "advOverride" in html
     assert "Model sources" in html
     js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
@@ -269,3 +271,48 @@ def test_ui_has_data_location_and_override_controls():
     assert "llama_override_set" in js
     assert "add_model_source" in js
     assert "data_location_free_gb" in js
+    assert "data_location_inventory" in js
+    assert "DELETE_STORAGE" in js
+
+
+def test_data_location_inventory_and_delete(tmp_path, monkeypatch):
+    ctl = _load_control(monkeypatch, tmp_path)
+    vol = tmp_path / "bigdisk"
+    models = vol / "models"
+    models.mkdir(parents=True)
+    gguf = models / "orphan.gguf"
+    gguf.write_bytes(b"x" * 2048)
+    scratch = vol / "Strata-data"
+    scratch.mkdir()
+    (scratch / "ple.bin").write_bytes(b"y" * 4096)
+    vault_img = vol / "stickllm-vault.img"
+    vault_img.write_bytes(b"z" * 128)
+    monkeypatch.setattr(ctl, "_safe_models_dir", lambda p: Path(p) if p else None)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: Path(p).is_dir())
+    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 40 * (1024**3))
+    monkeypatch.setattr(ctl, "_experimental_mod", lambda: None)
+    assert ctl.set_preferred_models_dir(str(models))["ok"]
+    inv = ctl.data_location_inventory()
+    assert inv["ok"] is True
+    assert inv["data_location"] == str(models)
+    paths = {row["path"]: row for row in inv["items"]}
+    assert str(gguf) in paths
+    assert paths[str(gguf)]["deletable"] is True
+    assert str(scratch) in paths
+    assert paths[str(scratch)]["kind"] == "strata_scratch"
+    assert paths[str(scratch)]["deletable"] is True
+    # Vault image must never appear as deletable under this page (protected name).
+    if str(vault_img) in paths:
+        assert paths[str(vault_img)]["deletable"] is False
+    bad = ctl.data_location_delete({"path": str(gguf), "confirm": "nope"})
+    assert bad["ok"] is False and bad.get("need_confirm")
+    gone = ctl.data_location_delete({"path": str(gguf), "confirm": "DELETE_STORAGE"})
+    assert gone["ok"] is True
+    assert not gguf.exists()
+    cleared = ctl.data_location_delete({"path": str(scratch), "confirm": "DELETE_STORAGE"})
+    assert cleared["ok"] is True
+    assert not scratch.exists()
+    # Refuse deleting models root / vault image.
+    assert ctl.data_location_delete({"path": str(models), "confirm": "DELETE_STORAGE"})["ok"] is False
+    assert ctl.data_location_delete({"path": str(vault_img), "confirm": "DELETE_STORAGE"})["ok"] is False
+    assert vault_img.exists()
