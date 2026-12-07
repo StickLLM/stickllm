@@ -51,16 +51,17 @@ firmware-atheros
 firmware-mediatek
 wpasupplicant
 wireless-tools
-# 0.8.0: proprietary nvidia-kernel-dkms for a reliable live-build chroot bake.
-# nvidia-open-kernel-dkms DKMS failed to compile against 6.12.117+deb13 in lb
-# (module build exit 2) — reopen when a working open-DKMS chroot recipe exists.
-# Do not bake NVIDIA .run / firmware blobs into the public tree.
-nvidia-driver
-nvidia-driver-libs
-nvidia-kernel-dkms
-nvidia-smi
-libcuda1
-nvidia-persistenced
+# v0.8.19+: NVIDIA comes from live-build/nvidia-driver.pin via
+# hooks/normal/0120-nvidia-run-pin.hook.chroot (currently 575.57.08 proprietary).
+# Do not commit the .run blob into the public tree — the hook downloads it at bake.
+# Debian trixie apt still only ships 550.x; that is below Strata cuda12 min 575.51.
+# Keep build tools + dkms here so the hook can compile the pin without re-adding
+# the 550 metapackages. nvidia-smi/libcuda come from the .run.
+build-essential
+dkms
+linux-headers-amd64
+# Optional: firmware helpers used by stickllm-nvidia-prep / persistenced path.
+# (nvidia-persistenced ships inside the .run; no apt package required.)
 # 0.5.6 on-stick desktop: stock Debian Xfce (GPL/LGPL, unmodified, configured
 # only through settings) on Xorg (MIT). No application menu / file manager;
 # Recommends stay off. 0.5.7: Xfce is the only desktop (no sway/cage/weston).

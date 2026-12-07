@@ -6848,8 +6848,34 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
     pres = mod.strata_host_request(
         "POST", "/api/native/local/preview", {"path": path}, timeout=15.0
     )
-    preview = pres.get("data") if isinstance(pres, dict) and isinstance(pres.get("data"), dict) else {}
-    usable = bool(isinstance(pres, dict) and pres.get("ok") and preview.get("usable"))
+    data = (
+        pres.get("data")
+        if isinstance(pres, dict) and isinstance(pres.get("data"), dict)
+        else {}
+    )
+    # Strata host nests details under data.preview (v0.2.28+); older builds used data.
+    preview = data.get("preview") if isinstance(data.get("preview"), dict) else data
+    if not isinstance(preview, dict):
+        preview = {}
+    cand = preview.get("candidate_selection") if isinstance(preview.get("candidate_selection"), dict) else {}
+    file_kind = str(preview.get("file_kind") or cand.get("file_kind") or "").strip().lower()
+    file_status = str(preview.get("file_set_status") or "").strip().lower()
+    issues = preview.get("plain_issues") or preview.get("issues") or []
+    usable = bool(
+        isinstance(pres, dict)
+        and pres.get("ok")
+        and (
+            preview.get("usable")
+            or data.get("usable")
+            or (
+                file_kind == "strata"
+                and str(cand.get("family") or "").strip()
+                and str(cand.get("model") or "").strip()
+                and file_status in ("", "plausible", "ok", "ready", "complete")
+                and not issues
+            )
+        )
+    )
     if not usable:
         reason = ""
         if isinstance(preview, dict):
@@ -6871,10 +6897,52 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
                 "llama.cpp in Settings → Experimental to load this GGUF."
             ),
             "path": path,
+            "preview": {
+                "file_kind": file_kind,
+                "file_set_status": file_status,
+                "family": cand.get("family"),
+                "model": cand.get("model"),
+            },
         }
-    p_fam = str(preview.get("family") or "").strip()
-    p_mod = str(preview.get("model") or preview.get("quant") or "").strip()
+    p_fam = str(cand.get("family") or preview.get("family") or "").strip()
+    p_mod = str(
+        cand.get("model") or preview.get("model") or preview.get("quant") or ""
+    ).strip()
+    # Official .strata packs pass --gguf-dir as the file itself (setup_args_hint).
     gguf_dir = str(Path(path).parent)
+    hint = cand.get("setup_args_hint") if isinstance(cand.get("setup_args_hint"), list) else []
+    hinted = False
+    for i, tok in enumerate(hint):
+        if str(tok) in ("--gguf-dir", "--gguf_dir") and i + 1 < len(hint):
+            gguf_dir = str(hint[i + 1])
+            hinted = True
+            break
+    if not hinted and file_kind == "strata" and Path(path).suffix.lower() == ".strata":
+        gguf_dir = path
+    if preview.get("model_dir") and file_kind != "strata":
+        gguf_dir = str(preview.get("model_dir") or gguf_dir)
+    # Strata requires a dedicated data folder whose name contains "Strata"
+    # (e.g. Strata-data). Prefer STICKLLM-DATA over any model-USB path that
+    # may already be in app-settings (those often lack free space).
+    strata_data = Path("/mnt/stickllm-data/Strata-data")
+    try:
+        strata_data.mkdir(parents=True, exist_ok=True)
+        settings_path = Path("/root/.local/share/strata/app-settings.json")
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        cur = {}
+        if settings_path.is_file():
+            try:
+                cur = json.loads(settings_path.read_text(encoding="utf-8") or "{}")
+            except Exception:
+                cur = {}
+        if not isinstance(cur, dict):
+            cur = {}
+        if str(cur.get("data_dir") or "") != str(strata_data):
+            cur["data_dir"] = str(strata_data)
+            cur["data_dir_at"] = time.time()
+            settings_path.write_text(json.dumps(cur, indent=1) + "\n", encoding="utf-8")
+    except Exception:
+        pass
     res2 = mod.strata_host_request(
         "POST",
         "/api/native/operations",
@@ -6884,7 +6952,8 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
                 "family": p_fam,
                 "model": p_mod,
                 "gguf_dir": gguf_dir,
-                "custom_label": display,
+                "data_dir": str(strata_data),
+                "custom_label": display or str(cand.get("suggested_label") or Path(path).stem),
                 "context": ctx_size,
                 "loadAfter": True,
             },

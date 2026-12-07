@@ -197,6 +197,20 @@ def test_strata_driver_ok_on_new_enough():
     assert ok["ok"] is True
     soft = m.strata_driver_plain_words("575.51.00", cuda="cuda12")
     assert soft["ok"] is True
+    # Lab bake pin
+    pin = m.strata_driver_plain_words("575.57.08", cuda="cuda12")
+    assert pin["ok"] is True
+
+
+def test_nvidia_driver_pin_file_present():
+    pin = ROOT / "live-build" / "nvidia-driver.pin"
+    text = pin.read_text(encoding="utf-8")
+    assert "VERSION=575.57.08" in text
+    assert "SHA256=2aa701dac180a7b20a6e578cccd901ded8d44e57d60580f08f9d28dd1fffc6f2" in text
+    assert "MODULE_TYPE=proprietary" in text
+    hook = ROOT / "live-build" / "hooks" / "normal" / "0120-nvidia-run-pin.hook.chroot"
+    assert hook.is_file()
+    assert "nvidia-driver.pin" in hook.read_text(encoding="utf-8")
 
 
 def test_data_location_not_changed_by_model_source(tmp_path, monkeypatch):

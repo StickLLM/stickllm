@@ -1,33 +1,25 @@
-# Strata fork choice: Niko1221 vs alesha-pro (decision for Nink)
+# Strata fork choice: Niko1221 vs alesha-pro
 
-**Status:** Evaluation only — **do not ship a swap** without Nink’s decision.  
-**Date:** 2026-12-07 · Lab: RTX 3090 / driver 550.163 / Qwen4-35B-A3B GSQ IQ3_S + ngram.
+**Status:** **DECLINED** — stay on bundled **Niko1221/Strata** (official compatible ISOs/packs).  
+**Decision:** Nink, 2026-12-07. Do **not** switch to alesha-pro/Strata or any limited fork.  
+**Lab:** RTX 3090 / driver **575.57.08** (hot-upgraded from 550.163) / official HF `strata-engine/Qwen4-35B-A3B-Strata` Compact.
 
-## What broke on the bundled Niko1221/Strata
+## Shipping pin
 
-- StickLLM Experimental downloads the AppImage + checksum, but until this tree’s fix it **missed** the CUDA engine pack because release assets renamed from `strata-engine-*` to `strata-q4-lite-*-cuda-cuda12.tar.gz`.
-- After the pack lands, Set default still needs driver ≥ **575.51** (cuda12) / **580.65** (cuda13). Lab 550.163 is below that — plain-words warning is now in-tree.
-- With a local Qwen4 GSQ IQ3_S + IQ4_NL ngram table, bundled Strata rejected the file (“unsupported model variant” / looking for part 2). That is a **variant/support** gap, not just download plumbing.
+- Repo: **Niko1221/Strata** (`STRATA_REPO` in `stickllm_experimental.py`).
+- Download AppImage + `strata-q4-lite-*-linux-x86_64-cuda-cuda12.tar.gz` (+ checksum).
+- Driver: bake/hot pin **≥ 575.51** (lab verified **575.57.08**, CUDA 12.9). Plain-words warning if below.
+- Models: official Strata builds (e.g. Compact `.strata` from Hugging Face), not a fork swap.
 
-## alesha-pro/Strata
+## Why alesha-pro was evaluated (historical)
 
-- Public fork: [alesha-pro/Strata](https://github.com/alesha-pro/Strata) — “Optimized CUDA sm_86 Strata fork for Qwen4-35B-A3B on 1x/2x RTX 3090”.
-- Claims: GSQ-RCO IQ2/IQ3 kernels, high tok/s on 3090-class cards, large context recipes.
-- Lab observation (Nink): ~**155 tok/s** decode up to ~250K ctx on one 3090 with Qwen4 GSQ IQ3_S + IQ4_NL ngram, vs ~**69 tok/s** on llama.cpp b13026 for a comparable path.
-- Shipping alesha-pro means: pin a release/commit, re-verify AppImage + engine pack names/checksums, re-test Set default + Models Load, and decide license/support posture vs upstream Niko1221.
+- Public fork claimed Qwen4 GSQ / 3090 tok/s gains vs stock.
+- Lab once saw ~155 tok/s on a GSQ IQ3_S + ngram path with that fork vs ~69 tok/s llama.cpp.
+- **Product choice:** keep upstream Niko1221 packs/ISOs; do not pin alesha-pro.
 
-## Option B — keep Niko1221, allow local GGUF + PLE
+## Option B / C (also not the ship path)
 
-- Teach Strata Load to accept a local GGUF path plus an explicit `--ple` / ngram path (same pairing StickLLM already does for llama.cpp).
-- Avoids a fork swap; needs Strata host API support (or a StickLLM bridge that passes the pair).
-- Still requires a working CUDA engine pack + adequate NVIDIA driver.
+- Local llama.cpp GGUF + `--ple` remains available under the llama.cpp engine.
+- Strata stays on official compatible packs for Strata-format weights.
 
-## Recommendation for Nink
-
-| Choice | When |
-|--------|------|
-| **A. Ship alesha-pro/Strata** | Qwen4 GSQ on 3090 is a primary product path and 155 tok/s matters more than staying on upstream. |
-| **B. Keep Niko1221 + local GGUF/PLE** | Prefer upstream releases; accept engineering to pass local weights + ngram. |
-| **C. Stay llama.cpp for Qwen4** | Already works with `--ple` / `--fit` on b13026 (~112 tok/s gen in Nink’s hand check with q8_0 KV). Strata remains for Ornith/Inkling catalog models. |
-
-**No bake / no default-engine swap in this change.** Code in this PR only fixes pack download, driver plain-words, and boot rebuild of components from the data location under the **current** Niko1221 pin.
+**No bake in the decision PR** — bake list is `docs/NEXT-0.8.19.md` (NVIDIA pin + ML1–ML7).

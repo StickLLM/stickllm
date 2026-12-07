@@ -1,0 +1,104 @@
+#!/bin/bash
+# Install the pinned NVIDIA .run driver (see live-build/nvidia-driver.pin).
+# Replaces Debian trixie 550.x packages so the baked image meets Strata's
+# cuda12 minimum (575.51). The .run is downloaded at bake time — never
+# committed to the public tree.
+set -euo pipefail
+
+PIN_SRC="/stickllm/live-build/nvidia-driver.pin"
+if [[ ! -f "$PIN_SRC" ]]; then
+  echo "STICKLLM: missing $PIN_SRC — leaving apt nvidia packages as-is" >&2
+  exit 0
+fi
+
+# shellcheck disable=SC1090
+VERSION=""; URL=""; SHA256=""; MODULE_TYPE=proprietary
+while IFS= read -r line || [[ -n "$line" ]]; do
+  case "$line" in
+    ''|\#*) continue ;;
+    VERSION=*) VERSION="${line#VERSION=}" ;;
+    URL=*) URL="${line#URL=}" ;;
+    SHA256=*) SHA256="${line#SHA256=}" ;;
+    MODULE_TYPE=*) MODULE_TYPE="${line#MODULE_TYPE=}" ;;
+  esac
+done < "$PIN_SRC"
+
+if [[ -z "$VERSION" || -z "$URL" || -z "$SHA256" ]]; then
+  echo "STICKLLM ERROR: incomplete nvidia-driver.pin" >&2
+  exit 1
+fi
+
+echo "STICKLLM: installing NVIDIA $VERSION ($MODULE_TYPE) from pin…"
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get install -y build-essential dkms "linux-headers-amd64" curl ca-certificates
+
+# Drop Debian packaged driver so the .run owns userspace + kernel modules.
+apt-get remove -y --purge \
+  'nvidia-driver*' 'nvidia-kernel-*' 'nvidia-smi' 'nvidia-persistenced' \
+  'libnvidia-*' 'libcuda1' 'xserver-xorg-video-nvidia' 'nvidia-egl-*' \
+  'nvidia-vulkan-*' 'nvidia-vdpau-driver' 'nvidia-alternative' \
+  'nvidia-modprobe' 'nvidia-settings' 'firmware-nvidia-gsp' 2>/dev/null || true
+apt-get autoremove -y || true
+# Keep dkms for the .run registration
+apt-get install -y dkms build-essential "linux-headers-amd64" || true
+
+WORKDIR=/tmp/stickllm-nvidia-pin
+mkdir -p "$WORKDIR"
+cd "$WORKDIR"
+RUN_FILE="NVIDIA-Linux-x86_64-${VERSION}.run"
+curl -fL --retry 3 -o "${RUN_FILE}.partial" "$URL"
+mv "${RUN_FILE}.partial" "$RUN_FILE"
+echo "${SHA256}  ${RUN_FILE}" | sha256sum -c -
+
+chmod +x "$RUN_FILE"
+./"$RUN_FILE" \
+  --silent \
+  --accept-license \
+  --no-questions \
+  --ui=none \
+  --no-x-check \
+  --no-nouveau-check \
+  --dkms \
+  --install-libglvnd \
+  --no-cc-version-check \
+  --disable-nouveau \
+  --kernel-module-type="${MODULE_TYPE}" \
+  --tmpdir="$WORKDIR/tmp" \
+  || {
+    # In chroot, module load often fails (no GPU). Accept if files installed.
+    if [[ -x /usr/bin/nvidia-smi ]] || [[ -e /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]]; then
+      echo "STICKLLM: nvidia-installer reported load failure in chroot (expected); userspace present"
+    else
+      echo "STICKLLM ERROR: NVIDIA pin install failed" >&2
+      tail -n 80 /var/log/nvidia-installer.log || true
+      exit 1
+    fi
+  }
+
+# Alias Debian DKMS names → .run modules for stickllm-nvidia-prep.
+cat >/etc/modprobe.d/stickllm-nvidia-run-aliases.conf <<'EOF'
+# NVIDIA .run pin: modules are nvidia.ko (not debian nvidia-current).
+alias nvidia_current nvidia
+alias nvidia_current_modeset nvidia_modeset
+alias nvidia_current_drm nvidia_drm
+alias nvidia_current_uvm nvidia_uvm
+install nvidia_current /sbin/modprobe nvidia
+install nvidia_current_modeset /sbin/modprobe nvidia_modeset
+install nvidia_current_drm /sbin/modprobe nvidia_drm
+install nvidia_current_uvm /sbin/modprobe nvidia_uvm
+EOF
+
+# Record pin on the image for Support / About.
+mkdir -p /usr/share/stickllm
+{
+  echo "nvidia_driver_version=${VERSION}"
+  echo "nvidia_driver_module_type=${MODULE_TYPE}"
+  echo "nvidia_driver_sha256=${SHA256}"
+  echo "nvidia_driver_url=${URL}"
+  echo "strata_cuda12_min_driver=575.51"
+} >/usr/share/stickllm/nvidia-driver.pin.env
+
+depmod -a || true
+rm -rf "$WORKDIR"
+echo "STICKLLM: NVIDIA $VERSION pin installed"

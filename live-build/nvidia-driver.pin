@@ -1,0 +1,15 @@
+# StickLLM NVIDIA driver pin for bake (v0.8.19+)
+# Do NOT commit the .run blob into git — the live-build hook downloads it.
+#
+# Lab hot-upgrade verified 2026-12-07 on RTX 3090 (10.0.0.165):
+#   nvidia-smi 575.57.08 · CUDA 12.9 · llama.cpp full offload · kiosk OK
+#
+VERSION=575.57.08
+MODULE_TYPE=proprietary
+URL=https://download.nvidia.com/XFree86/Linux-x86_64/575.57.08/NVIDIA-Linux-x86_64-575.57.08.run
+SHA256=2aa701dac180a7b20a6e578cccd901ded8d44e57d60580f08f9d28dd1fffc6f2
+SIZE_BYTES=389558524
+# Strata cuda12 engine pack min (plain-words warning)
+STRATA_CUDA12_MIN=575.51
+# Notes: open/MIT kernel modules fail to build on Debian 13 linux 6.12.118
+# (pci_resize_resource arity). Always use proprietary for this pin.

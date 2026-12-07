@@ -26,7 +26,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **ML2** | Auto `--ple` on every load stage; `-00001-of-00002` without `-00002` OK when matching ngram present. |
 | **ML3** | `/api/health` + `model.env` show the weights actually loaded; `argv_preview` keeps `--model` path. |
 | **ML4** | Separate **data location** (downloads) from **model sources** (read-only scan). Free-space warn before download. |
-| **ML5** | Strata download includes `strata-q4-lite`/`strata-engine` CUDA pack + checksum; plain-words driver min (575.51); rebuild components from data location at boot. Eval doc: [docs/STRATA-ALESHA-VS-NIKO.md](docs/STRATA-ALESHA-VS-NIKO.md) — **Nink decides** fork swap vs local GGUF+PLE. |
+| **ML5** | Strata download includes `strata-q4-lite`/`strata-engine` CUDA pack + checksum; plain-words driver min (575.51); rebuild components from data location at boot; bake pin **575.57.08** (`.run` via `live-build/nvidia-driver.pin`). **ML5b alesha-pro swap DECLINED** — stay Niko1221/Strata ([docs/STRATA-ALESHA-VS-NIKO.md](docs/STRATA-ALESHA-VS-NIKO.md)). |
 | **ML6** | Partial offload via `--fit` then smaller ctx → q8_0 KV → CPU; plain-words mode (builds on ISS-236 / PO1). Keep 3090 full offload when it fits. |
 | **ML7** | Settings → Advanced override: allowlisted flags only; reset; auto-drop after failed load. |
 | **Tests** | `tests/test_kiosk_model_loading_fixes.py` (+ existing partial-offload / Strata asset tests). |
