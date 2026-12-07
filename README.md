@@ -9,8 +9,8 @@ to the USB or internal disks unless you explicitly approve a write.
 | | |
 |---|---|
 | Repo | [github.com/StickLLM/stickllm](https://github.com/StickLLM/stickllm) |
-| Current image | **v0.8.11** — `StickLLM-v0.8.11.iso`, hash in [`checksums/v0.8.11.sha256`](checksums/v0.8.11.sha256) (`ca22585b…`) |
-| GitHub Release | [v0.8.11](https://github.com/StickLLM/stickllm/releases/tag/v0.8.11) (ISO on Drive; checksum in git) |
+| Current image | **v0.8.18** — `StickLLM-v0.8.18-ab-source.iso` (+ flash `.img`), hash in [`checksums/v0.8.18.sha256`](checksums/v0.8.18.sha256) (`4d44e3c2…` ISO / `859d2f47…` img) |
+| GitHub Release | [v0.8.18](https://github.com/StickLLM/stickllm/releases/tag/v0.8.18) (download on R2; checksum in git) |
 | Minimum hardware | **16 GB** system RAM · **8 GB** GPU |
 | GPU backends | **AMD:** ROCm and Vulkan · **NVIDIA:** CUDA · **Intel GPU:** Vulkan |
 | Tested hardware | NVIDIA: single / dual RTX 3090 · AMD: single RX 570 / RX 580 — [HARDWARE.md](docs/HARDWARE.md) |
@@ -20,74 +20,65 @@ to the USB or internal disks unless you explicitly approve a write.
 
 ---
 
-## Get StickLLM (v0.8.11)
+## Get StickLLM (v0.8.18)
 
 ### 1. Download
 
-ISO is on **Google Drive** (GitHub’s 2 GB asset limit). Same folder as the older ships:
+Current ship is on **R2** (not Google Drive):
 
-https://drive.google.com/drive/folders/1sTgvoyQi3aU-sauolWd35bKTLGynNEd-?usp=sharing
+- Listing: https://updates.stickllm.com/downloads/latest.json  
+- ISO: https://updates.stickllm.com/downloads/v0.8.18/StickLLM-v0.8.18-ab-source.iso  
+- SHA256SUMS: https://updates.stickllm.com/downloads/v0.8.18/SHA256SUMS  
 
-File: `StickLLM-v0.8.11.iso`
+From **v0.8.16** the flashable product is also a partitioned **`.img`** (`StickLLM-v0.8.18.img`, sha `859d2f47…` in [`checksums/v0.8.18.sha256`](checksums/v0.8.18.sha256)). Prefer the **`.img`** for A/B sticks (64 GB+ USB); see [docs/FLASH.md](docs/FLASH.md).
 
-Release notes: [GitHub Release v0.8.11](https://github.com/StickLLM/stickllm/releases/tag/v0.8.11).  
-The hash of record is in this repo. Check the file you download against it.
+Release notes: [GitHub Release v0.8.18](https://github.com/StickLLM/stickllm/releases/tag/v0.8.18).  
+Hash of record is in this repo. Verify the file you download against it.
 
-Previous published ships stay under their own names (`StickLLM-v0.8.8.iso`, older `StickLLM-v0.8.x.iso`). Do not overwrite those names. Rolling window: **N** = v0.8.11, **N-1** = v0.8.8 — see [docs/RESTORE.md](docs/RESTORE.md).
+**Shipped image does not include** VS3 (capacity-aware vault default) or UPB1 (update progress bar) — those are in git on `main` for **v0.8.19**. The lab “0.8.19” relabel was a **test only**, not a public update.
+
+Rolling window: **N** = v0.8.18, **N-1** = v0.8.15 (listed in `latest.json`) — see [docs/RESTORE.md](docs/RESTORE.md).
 
 ### 2. Verify checksum
 
-**Hash of record is in this repo** — verify the Drive download against it (do not rely on a hash stored only on Drive):
-
-[`checksums/v0.8.11.sha256`](checksums/v0.8.11.sha256)
+[`checksums/v0.8.18.sha256`](checksums/v0.8.18.sha256) — ISO `4d44e3c2…b026`.
 
 ```powershell
-(Get-FileHash .\StickLLM-v0.8.11.iso -Algorithm SHA256).Hash
+(Get-FileHash .\StickLLM-v0.8.18-ab-source.iso -Algorithm SHA256).Hash
 ```
 
 ```bash
-sha256sum StickLLM-v0.8.11.iso
+sha256sum StickLLM-v0.8.18-ab-source.iso
 ```
 
 ### 3. Flash to USB
 
-Flashing **erases** the stick. Pick the correct disk.
+Flashing **erases** the stick. Pick the correct disk. **64 GB or larger** for A/B images.
 
-**Windows:** [Rufus](https://rufus.ie/) → select the ISO → **DD Image** mode → write → **full readback**.
+**Windows:** [Rufus](https://rufus.ie/) → select the **`.img`** (or ISO) → **DD Image** mode → write → **full readback**.
 
 **Linux:**
 
 ```bash
-sudo dd if=StickLLM-v0.8.11.iso of=/dev/sdX bs=4M status=progress oflag=sync
-sudo cmp -n "$(stat -c%s StickLLM-v0.8.11.iso)" StickLLM-v0.8.11.iso /dev/sdX
+sudo dd if=StickLLM-v0.8.18.img of=/dev/sdX bs=4M status=progress oflag=sync
+sudo cmp -n "$(stat -c%s StickLLM-v0.8.18.img)" StickLLM-v0.8.18.img /dev/sdX
 ```
 
-After flash, Windows often shows **no drive letter** — that is normal for this
-isohybrid image. Confirm the disk with disk number / size (e.g. Get-Disk), not Explorer.
+After an isohybrid flash, Windows often shows **no drive letter** — confirm with disk number / size (Get-Disk), not Explorer.
 
 Full flash notes: [docs/FLASH.md](docs/FLASH.md). Then boot: [docs/BOOT.md](docs/BOOT.md).
 
 ---
 
-## What's in v0.8.11
+## What's in v0.8.18
 
-About and `stickllm.json` say **v0.8.11**. Base OS is **Debian 13 (trixie)**. Default engine remains **llama.cpp**; baked model is **Qwen2.5-7B Instruct Q4_K_M** through v0.8.15 and **Spark X2.6 4B Q8_0** (Verified) from v0.8.16. Experimental **NInfer** / Strata can be set as default on `:8080` (Confirm; switch back to llama.cpp). StickLink Method C phone join / Always-On peer remains in the shipping ISO (built from **private** StickLink sources). StickLink rendezvous/signalling remains **closed source / commercial** — see [docs/sticklink/README.md](docs/sticklink/README.md).
+About / `stickllm.json` say **0.8.18** (bake commit `71d8480`). A/B partitioned image, **prod** update key `prod-2026-12`, 6 GiB OS slots on **new** flashes, ESP remount on Install (ESP1), VER2/STG1/SU2, llama.cpp **b13026**, Spark X2.6 default, StickLink production pairing. Full list: [CHANGELOG.md](CHANGELOG.md) §0.8.18.
 
-Highlights in this ship (hardware-confirmed: first-run setup completed, Agent Zero opened):
+**Not in this ship:** VS3, UPB1 (queued for v0.8.19). Lab allow-relabel “0.8.19” was mechanism test only.
 
-- **5 bug fixes** — Models list correctness + faster llama start (Strata/Ornith hidden under llama.cpp, VRAM fit, KV defaults); stale load-error cleared on new Activate; Models auto-refreshes when a download completes; System monitor stays responsive during downloads; Wi‑Fi/vault/network fixes (Docker bridge no longer looks like a LAN cable, Enter continues from Wi‑Fi fields, vault create deadlines + exFAT size choice, HF token never echoed)
-- **Public / Vault / Ephemeral selector** — single tray selector, backend-confirmed mode; Public starts a fresh chat; cloud key controls only in Public (keys preserved across switches)
-- **Production pairing QR** — kiosk QR now opens the StickApp URL (`https://stickllm.com/app/`) for production pairing instead of the legacy browser join page
-- **Remote mode switching (stick side)** — paired phones can read/switch session mode via the mux and receive a Noise `session_mode` event when the mode changes
-- **Monitor live tok/s** — System monitor shows live generation rates on llama.cpp b12617+ (slot-delta based, no bogus `0 tok/s` while idle)
+## What's in v0.8.15 (N-1)
 
-Carry from recent ships still in the ISO: NInfer status/queue + RAM land + async USB + context guard, USB→RAM stage before Load, Agent Zero offline first-start, vault erase-in-setup, StickLink keepalive / A0 sync over phone, vision image shrink. Full list: [CHANGELOG.md](CHANGELOG.md) §0.8.11 (and §0.8.8).
-
-**Not in the ISO:** StickDroid keep-pins APK; StickLink Worker cloud. Full CMP unlock still needs nvidia-open (this bake keeps proprietary `nvidia-kernel-dkms`).
-
-## What's in v0.8.8 (N-1)
-
-NInfer status/queue + RAM land + async USB + context guard. Artifact `StickLLM-v0.8.8.iso` — do not overwrite. Restore: [docs/RESTORE.md](docs/RESTORE.md).
+Previous downloads N-1 in `latest.json`. Artifact `StickLLM-v0.8.15.iso` — do not overwrite. Restore: [docs/RESTORE.md](docs/RESTORE.md).
 
 ## What’s older
 

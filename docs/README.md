@@ -1,7 +1,7 @@
 # StickLLM docs
 
-**Current ship:** **v0.8.15** (`StickLLM-v0.8.15.iso`, [`checksums/v0.8.15.sha256`](../checksums/v0.8.15.sha256) → `2b355350…`, tag `v0.8.15` on `f4f7b0e`)  
-**N-1 restore:** **v0.8.11** (`ca22585b…`) · **Next:** [NEXT-0.8.16.md](NEXT-0.8.16.md) · **Plan:** [../plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md)  
+**Current ship:** **v0.8.18** ([`checksums/v0.8.18.sha256`](../checksums/v0.8.18.sha256) → ISO `4d44e3c2…`, img `859d2f47…`, tag `v0.8.18` on `71d8480`) · R2 `https://updates.stickllm.com/downloads/v0.8.18/`  
+**N-1:** **v0.8.15** (in `downloads/latest.json`) · **Next:** [NEXT-0.8.19.md](NEXT-0.8.19.md) (VS3 / UPB1 / HC1 decision)  
 Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md) · Changelog: [CHANGELOG.md](../CHANGELOG.md)
 
 ## Start here
@@ -26,7 +26,8 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 | [DEV-WORKFLOW.md](DEV-WORKFLOW.md) | Hotfix loop, product vs A0 fork |
 | [MAINTAINER.md](MAINTAINER.md) | Lab flash / integrity / not for end users |
 | [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md) | Stock 0.8.17 Errno 30 / ESP remount; 0.8.18 forward; morning checklist |
-| [NEXT-0.8.18.md](NEXT-0.8.18.md) | Next bake: SLOT1 6 GiB OS slots, ESP1, VS3, follow-ups |
+| [NEXT-0.8.18.md](NEXT-0.8.18.md) | **SHIPPED** v0.8.18 |
+| [NEXT-0.8.19.md](NEXT-0.8.19.md) | Next bake: VS3, UPB1; HC1 decision |
 | [StickLLM-USB-Upgrade-Review-v3.pdf](StickLLM-USB-Upgrade-Review-v3.pdf) | Engineering review deck (v3: vault wording; regenerate via `scripts/gen-usb-upgrade-review-pdf.py`) |
 | [UPDATE-SHIP.md](UPDATE-SHIP.md) | Lab/stable OS update ship (tars, not ISO downloads) |
 | [MODELS.md](MODELS.md) | Baked vs catalog models |

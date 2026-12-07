@@ -1,34 +1,17 @@
-# v0.8.18 — NEXT (Nink approved bake 2026-12-06)
+# v0.8.18 — SHIPPED
 
-Follows published stable **0.8.17** (sha `932f541e…`).
+**SHIPPED** 2026-12-07 (America/Toronto).
 
-**Gate:** Nink **explicitly approved** building and flashing **0.8.18**. Do **not** publish to R2 or tag without a further OK. StickApp remains read-only.
+| Artefact | Value |
+|----------|--------|
+| Bake commit | `71d8480` |
+| Tag | `v0.8.18` |
+| Merge | PR #9 → `main` (`2b65a93`) |
+| ISO | `StickLLM-v0.8.18-ab-source.iso` sha `4d44e3c29faf5df7c9f267fe366f19b12d49189bc72f73a75490f47a552fb026` |
+| Img | `StickLLM-v0.8.18.img` sha `859d2f470e6fcd8ea1a746b688de552094553b37b68326e869167ca05ee859d7` |
+| R2 | `https://updates.stickllm.com/downloads/v0.8.18/` + `downloads/latest.json` |
+| Update key in image | **prod-2026-12** |
 
-## Truth
+**Not in the shipped image** (later commits on `main`; bake in [NEXT-0.8.19.md](NEXT-0.8.19.md)): **VS3**, **UPB1**. Lab “0.8.19” relabel was test-only.
 
-| Where | Notes |
-|-------|-------|
-| **Release branch** | `cursor/v0.8.18-release-310e` (r2-multipart + DP1 + PO1/PLE1; other open PR tips already ancestors of r2). GitHub PR merge unavailable (no `gh` auth) — consolidated locally. |
-| **Layout** | Flash image: **6 GiB** OSA/OSB (~24.75 GiB img). |
-| **Flash target** | Lexar USB Disk 1 (~116 GB, UniqueId …4926). Lab stick `10.0.0.165` separate. |
-
-## Must bake (consolidated)
-
-| # | Item | Status | Notes |
-|---|------|--------|-------|
-| **ESP1** | ESP remount rw (ISS-229) | In tree → bake | |
-| **SLOT1** | 6 GiB OS slots (ISS-232) | In tree → bake | |
-| **VER2** | Refuse label≠squash (ISS-231) | In tree → bake | `--allow-relabel` lab only |
-| **STG1** | Staging cleanup (ISS-238) | In tree → bake | |
-| **SU2** | Settings Install beside Check (ISS-230) | In tree → bake | |
-| **VS3** | Vault wording + capacity default (ISS-233) | In tree → bake **v0.8.19** (not in flashed 0.8.18) | Scale 8/16/32 by USB ≤32/≤64/>64; see [NEXT-0.8.19.md](NEXT-0.8.19.md) |
-| **UPB1** | OS update progress bar (ISS-239) | Tracked on **v0.8.19** | Reported on Lexar Install; fix in tree for next bake — [NEXT-0.8.19.md](NEXT-0.8.19.md) |
-| **DL1r** | Large img upload resume | Partial; no publish this bake | SLOT1 shrink helps |
-| **DP1** | Devices pairing cleanup (ISS-234) | In tree → bake | |
-| **LC2** | Experimental Update no-op (ISS-235) | Open (non-blocking) | |
-| **PO1** / **PLE1** | Partial offload + `--ple` (ISS-236) | In tree → bake | |
-| **LLAMA1** | Bake llama.cpp **b13026** (ISS-237) | Overlay baked → ISO bake | CUDA+Vulkan+CPU binaries in overlay; SONAME NTFS fix |
-
-## Rules
-
-No R2 publish / git tag without Nink OK. Do not overwrite shipping artefacts.
+Historical must-bake table (all in bake except VS3/UPB1 deferred): ESP1, SLOT1, VER2, STG1, SU2, DP1, PO1/PLE1, LLAMA1.
