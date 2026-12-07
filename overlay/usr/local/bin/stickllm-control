@@ -862,6 +862,26 @@ def get_preferred_models_dir() -> Path | None:
     return None
 
 
+def _sync_filebrowser_sources() -> None:
+    """Best-effort: refresh Quantum sources after data location / vault / USB changes."""
+    try:
+        lib = Path(__file__).resolve().parent.parent / "lib" / "stickllm_filebrowser.py"
+        if not lib.is_file():
+            return
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("stickllm_filebrowser", str(lib))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        if spec is None:
+            return
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        mod.sync(restart=True)
+    except Exception:
+        pass
+
+
 def set_preferred_models_dir(path: str) -> dict:
     """Set the data location (download/write target) only.
 
@@ -888,6 +908,7 @@ def set_preferred_models_dir(path: str) -> dict:
         "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
     }
     MODELS_DIR_PATH.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    _sync_filebrowser_sources()
     return {
         "ok": True,
         "path": str(p),
@@ -12101,6 +12122,7 @@ def mount_host_partition(device: str, mountpoint: str | None = None) -> dict:
             last = {"ok": False, "error": str(e)}
             continue
         if p.returncode == 0 and os.path.ismount(mp):
+            _sync_filebrowser_sources()
             return {"ok": True, "path": mp, "device": dev, "note": f"Mounted {dev} at {mp}"}
         last = {"ok": False, "error": (p.stderr or p.stdout or "mount failed")[-400:]}
     return last
@@ -12709,9 +12731,13 @@ def _handle_action(action: str, params: dict) -> dict:
                 "vault_path": str(params.get("path") or ""),
                 "blob": str(res.get("blob") or res.get("container") or ""),
             })
+            _sync_filebrowser_sources()
         return res
     if action == "vault_lock":
-        return vault_action("lock", params)
+        res = vault_action("lock", params)
+        if res.get("ok"):
+            _sync_filebrowser_sources()
+        return res
     if action == "vault_delete" or action == "vault_destroy":
         return vault_action("destroy", params)
     if action == "vault_erase_setup":

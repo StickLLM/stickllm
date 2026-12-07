@@ -6096,7 +6096,7 @@ function openDataLocationFiles() {
     }
   } catch (_) {}
   try {
-    window.open("/apps/files/", "stickllm-files");
+    window.open("/fb/", "stickllm-files");
   } catch (_) {
     toast("Open Files from the stick desktop, then pick Data models / SSD / Data drive.");
   }
