@@ -3,6 +3,8 @@
 # Backend preference: CUDA (verified) → Vulkan → CPU last resort.
 # -ngl comes from VRAM fit (stickllm-control --plan-offload). Never a hardcoded 99
 # except the MoE --n-cpu-moe path, which the planner emits itself.
+# Dual path: probe llama-server -h for --fit → --fit on; else planner -ngl.
+# Load-failure ladder (halve ctx → q8_0 KV → CPU) runs in-process.
 set -euo pipefail
 
 if [[ "${1:-}" == "--capture-fail" ]]; then
@@ -198,7 +200,7 @@ if [[ ! "$CTX" =~ ^[0-9]+$ ]] || (( CTX < 256 )); then
 fi
 CTX_MAX="${STICKLLM_PLAN_CTX_MAX:-0}"
 if [[ "$CTX_MAX" =~ ^[0-9]+$ ]] && (( CTX_MAX >= 256 && CTX > CTX_MAX )); then
-  echo "stickllm-llama-start: capping ctx-size ${CTX} to model limit ${CTX_MAX}" >&2
+  echo "stickllm-llama-start: capping ctx-size ${CTX} to ${CTX_MAX} (GPU memory fit or model limit)" >&2
   CTX="$CTX_MAX"
 fi
 
@@ -254,6 +256,31 @@ if [[ -n "${STICKLLM_MMPROJ:-}" && -f "${STICKLLM_MMPROJ}" ]]; then
   mm_extra+=(--mmproj "$STICKLLM_MMPROJ")
 fi
 
+# Shared launcher: --fit on when supported; in-process retry ladder on load fail.
+launch_with_retry() {
+  local backend="$1"
+  local bin="$2"
+  local device="${3:-}"
+  export STICKLLM_LAUNCH_BACKEND="$backend"
+  export STICKLLM_LAUNCH_BIN="$bin"
+  export STICKLLM_LAUNCH_CTX="$CTX"
+  export STICKLLM_LAUNCH_KV="${STICKLLM_KV_TYPE:-q8_0}"
+  export STICKLLM_LAUNCH_NGL="$NGL"
+  export STICKLLM_LAUNCH_FIT="${PLAN_FIT:-}"
+  export STICKLLM_LAUNCH_N_CPU_MOE="${N_CPU_MOE:-0}"
+  export STICKLLM_LAUNCH_N_LAYER="${STICKLLM_PLAN_N_LAYER:-0}"
+  export STICKLLM_LAUNCH_THREADS="$THREADS"
+  export STICKLLM_LAUNCH_DEVICE="$device"
+  export STICKLLM_LAUNCH_TENSOR_SPLIT="${TENSOR_SPLIT:-}"
+  export STICKLLM_LLAMA_TAG="${STICKLLM_LLAMA_TAG:-b12617}"
+  if [[ -s "$RUN/override-tensor.txt" ]]; then
+    IFS= read -r ot_val <"$RUN/override-tensor.txt" || true
+    export STICKLLM_LAUNCH_OVERRIDE_TENSOR="${ot_val:-}"
+  fi
+  write_runtime_env "$backend"
+  exec python3 -c 'import sys; sys.path.insert(0, "/usr/local/lib"); from stickllm_llama_launch import main_from_env; raise SystemExit(main_from_env())'
+}
+
 # 1) CUDA — only if pick-gpus said so AND list-devices still sees CUDA.
 if [[ "$BACKEND" == "cuda" ]] && [[ -x "$CUDA_BIN" ]]; then
   if [[ -f "$REGISTER_SO" ]]; then
@@ -261,20 +288,7 @@ if [[ "$BACKEND" == "cuda" ]] && [[ -x "$CUDA_BIN" ]]; then
   fi
   if cuda_devices_ok; then
     echo "stickllm-llama-start: STICKLLM_BACKEND=cuda (-ngl $NGL fit=${PLAN_FIT:-?} gpus=${GPU_COUNT:-?} split=${TENSOR_SPLIT:-none}) threads=$THREADS host=$HOST:$PORT ${PLAN_CAP}" >&2
-    write_runtime_env cuda
-    exec "$CUDA_BIN" \
-      --model "$MODEL" \
-      --host "$HOST" \
-      --port "$PORT" \
-      --ctx-size "$CTX" \
-      --n-gpu-layers "$NGL" \
-      --threads "$THREADS" \
-      "${gpu_extra[@]}" \
-      "${mm_extra[@]}" \
-      "${kv_extra[@]}" \
-      "${ot_extra[@]}" \
-      --jinja \
-      --metrics
+    launch_with_retry cuda "$CUDA_BIN" ""
   fi
   echo "stickllm-llama-start: CUDA claimed but list-devices has no CUDA — not starting fake-cuda" >&2
   unset LD_PRELOAD || true
@@ -293,24 +307,11 @@ if [[ "$BACKEND" == "vulkan" || "$BACKEND" == "fallback" ]]; then
     if [[ ! "$vk_dev" =~ ^Vulkan[0-9]+$ ]]; then
       vk_dev="${STICKLLM_VULKAN_DEVICE:-}"
     fi
-    if [[ "$vk_dev" =~ ^Vulkan[0-9]+$ ]] && [[ "$NGL" =~ ^[0-9]+$ ]] && (( NGL > 0 )); then
-      gpu_extra+=(--device "$vk_dev")
+    if [[ ! "$vk_dev" =~ ^Vulkan[0-9]+$ ]]; then
+      vk_dev=""
     fi
     echo "stickllm-llama-start: STICKLLM_BACKEND=vulkan (-ngl $NGL device=${vk_dev:-default} fit=${PLAN_FIT:-?} vram_free=${STICKLLM_VRAM_FREE_MIB:-?}MiB) threads=$THREADS host=$HOST:$PORT ctx=$CTX model=$MODEL" >&2
-    write_runtime_env vulkan
-    exec "$VULKAN_BIN" \
-      --model "$MODEL" \
-      --host "$HOST" \
-      --port "$PORT" \
-      --ctx-size "$CTX" \
-      --n-gpu-layers "$NGL" \
-      --threads "$THREADS" \
-      "${gpu_extra[@]}" \
-      "${mm_extra[@]}" \
-      "${kv_extra[@]}" \
-      "${ot_extra[@]}" \
-      --jinja \
-      --metrics
+    launch_with_retry vulkan "$VULKAN_BIN" "$vk_dev"
   fi
   if [[ "$BACKEND" == "vulkan" ]]; then
     echo "stickllm-llama-start: Vulkan requested but $VULKAN_BIN missing — falling back to CPU" >&2
@@ -325,6 +326,7 @@ BIN="$CPU_BIN"
 CPU_LIB="${STICKLLM_LIB_CPU:-/opt/stickllm/lib-cpu}"
 if [[ -x "$BIN" && -d "$CPU_LIB" ]]; then
   export LD_LIBRARY_PATH="${CPU_LIB}:${LD_LIBRARY_PATH}"
+  export GGML_BACKEND_DIR="${CPU_LIB}"
 elif [[ ! -x "$BIN" ]]; then
   BIN="$CUDA_BIN"
 fi
@@ -334,14 +336,8 @@ if [[ ! -x "$BIN" ]]; then
 fi
 
 echo "stickllm-llama-start: STICKLLM_BACKEND=cpu (-ngl 0) threads=$THREADS host=$HOST:$PORT model=$MODEL bin=$BIN ctx=$CTX kv=${STICKLLM_KV_TYPE:-f16}" >&2
-write_runtime_env cpu
-exec "$BIN" \
-  --model "$MODEL" \
-  --host "$HOST" \
-  --port "$PORT" \
-  --ctx-size "$CTX" \
-  --n-gpu-layers 0 \
-  --threads "$THREADS" \
-  "${kv_extra[@]}" \
-  --jinja \
-  --metrics
+# Force the ladder's first attempt onto CPU.
+NGL=0
+N_CPU_MOE=0
+PLAN_FIT=cpu
+launch_with_retry cpu "$BIN" ""

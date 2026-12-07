@@ -1,0 +1,29 @@
+#!/bin/bash
+# Stick-local grant for the StickLink peer (ISS-135 / EN1; replaces stickllm-sticklink-lab-grant).
+#
+# The Method C peer runs as root on the stick and talks to the gateway on loopback. To
+# open Agent Zero for a phone that just completed the owner-scanned pairing it needs a
+# gateway Bearer; this helper writes a short-lived one-shot grant that only the loopback
+# redeem route (`/api/pair/sticklink-grant`) accepts. No environment flag unlocks it:
+# it refuses non-root callers and never prints anything but the grant to its caller.
+set -euo pipefail
+if [[ "$(id -u)" != "0" ]]; then
+  echo "REFUSE: root only (stick-local grant)" >&2
+  exit 2
+fi
+RUN=/run/stickllm
+mkdir -p "$RUN"
+chmod 755 "$RUN"
+touch "$RUN/sticklink-grant.enabled"
+chmod 644 "$RUN/sticklink-grant.enabled"
+GRANT="$(python3 - <<'PY'
+import secrets
+print(secrets.token_urlsafe(32))
+PY
+)"
+# The peer redeems this immediately; keep the window short.
+EXP="$(( $(date +%s) + 120 ))"
+umask 077
+printf '%s\n' "{\"grant\":\"${GRANT}\",\"exp\":${EXP}}" >"$RUN/sticklink-grant"
+chmod 600 "$RUN/sticklink-grant"
+printf '%s\n' "$GRANT"

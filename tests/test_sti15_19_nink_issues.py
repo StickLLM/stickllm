@@ -225,9 +225,9 @@ def test_status_never_returns_hf_token_value():
     assert '"hf_token_saved": bool(read_hf_token())' in src
 
 
-def test_models_box_is_not_prefilled_from_status():
+def test_models_box_has_no_token_field_and_never_prefills():
     for p in (APP, OV_APP):
         a = p.read_text(encoding="utf-8")
         assert "tok.value = st.hf_token" not in a
-        assert 'tok.value = "";' in a
-        assert "Saved — type a new token to replace" in a
+        assert '$("#hfToken")' not in a and "hf_token_value" not in a
+        assert '$("#hfOpenKeys")' in a

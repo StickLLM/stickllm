@@ -254,9 +254,9 @@ else
   bad "stickllm-agent.service missing from squashfs"
 fi
 if [[ -L "$A0W" || -f "$A0W" ]]; then
-  pass "stickllm-agent.service enabled in multi-user.target.wants"
+  bad "stickllm-agent.service enabled at boot (ISS-170: start after unlock only)"
 else
-  bad "stickllm-agent.service NOT enabled in multi-user.target.wants"
+  pass "stickllm-agent.service not enabled at boot (ISS-170)"
 fi
 if [[ -f "$work/sq/opt/stickllm/docker/stickllm-docker.json" ]]; then
   pass "baked Agent Zero docker seed (/opt/stickllm/docker/stickllm-docker.json)"

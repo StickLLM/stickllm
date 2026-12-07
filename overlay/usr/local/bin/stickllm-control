@@ -34,11 +34,10 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("STICKLLM_CONTROL_PORT", "8091"))
 BAKED_3B = Path("/opt/stickllm/models/qwen2.5-3b-instruct-q4_k_m.gguf")
 BAKED_7B = Path("/opt/stickllm/models/qwen2.5-7b-instruct-q5_k_m-00001-of-00002.gguf")
-# 0.6.7 baked default (chat + app agent). Catalog row qwen25-7b-q4km; never deletable.
-BAKED_BASE = Path(
-    "/opt/stickllm/models/appagent/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
-)
-BAKED_BASE_ID = "qwen25-7b-q4km"
+# 0.8.16 baked default (chat + app agent). Catalog row spark-x26-4b-q8; never deletable.
+# Changing it: docs/CHANGE-DEFAULT-MODEL.md (must be verified in the catalog manifest).
+BAKED_BASE = Path("/opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf")
+BAKED_BASE_ID = "spark-x26-4b-q8"
 # Legacy limp path (may be absent; 0.6.7 no longer bakes the 4B).
 BAKED_4B = Path("/opt/stickllm/models/appagent/Qwen3.5-4B-Q4_K_M.gguf")
 BAKED_4B_ID = "qwen35-4b-q4km"
@@ -67,6 +66,8 @@ def _data_mounted() -> bool:
 
 _NONSPARSE_FSTYPES = frozenset({"exfat", "vfat", "msdos", "fat", "fat32", "fuse.exfat", "fuse.vfat"})
 VAULT_SETUP_PROGRESS_FILE = RUN / "vault-setup-progress.json"
+# ISS-197: one-shot recovery phrase for UI if vault_setup HTTP loses the race.
+VAULT_RECOVERY_ONCE_FILE = RUN / "vault-recovery-once"
 
 
 def _fstype_is_sparse(fstype: str) -> bool:
@@ -130,13 +131,15 @@ def _vault_setup_progress() -> dict:
     elapsed_sec = max(0, now - started) if started > 0 else 0
     written_bytes = None
     percent = None
+    # ISS-216 / VP1: keygen visible; 100% only on done (never pin 100 early).
     stage_pct = {
-        "preparing": 3.0,
-        "encrypting": 8.0,
-        "keys": 15.0,
-        "formatting": 55.0 if sparse else 18.0,
-        "mounting": 97.0,
-        "syncing": 99.0,
+        "preparing": 4.0,
+        "keygen": 12.0,
+        "encrypting": 22.0,
+        "keys": 30.0,
+        "formatting": 55.0 if sparse else 35.0,
+        "mounting": 88.0,
+        "syncing": 95.0,
         "done": 100.0,
     }
     percent = stage_pct.get(stage)
@@ -253,6 +256,16 @@ def setup_status() -> dict:
     elif unlocked and source == "none":
         source = "unlocked"
 
+    # ISS-197: hand the recovery phrase to the UI exactly once if the create
+    # RPC raced ahead of the HTTP response.
+    recovery_once = ""
+    try:
+        if VAULT_RECOVERY_ONCE_FILE.is_file():
+            recovery_once = VAULT_RECOVERY_ONCE_FILE.read_text(encoding="utf-8").strip()
+            VAULT_RECOVERY_ONCE_FILE.unlink(missing_ok=True)
+    except OSError:
+        recovery_once = ""
+
     return {
         "ok": True,
         "setup_complete": configured,
@@ -261,6 +274,7 @@ def setup_status() -> dict:
         "vault_skipped": vault_skipped,
         "vault_path": vault_path,
         "vault_setup_progress": setup_prog,
+        "recovery_phrase_once": recovery_once,
         "blob": blob if blob_exists else "",
         "blob_exists": blob_exists,
         "data_mounted": _data_mounted(),
@@ -420,6 +434,15 @@ def _is_cloud_provider(name: str) -> bool:
 
 
 def enforce_session_providers(mode: str | None = None) -> dict:
+    """ISS-091 + ISS-127: local providers outside Public; hosted keys reach A0 only in Public."""
+    res = _enforce_session_providers_impl(mode)
+    push = keys_push_runtime(mode)
+    if isinstance(res, dict):
+        res["keys_synced"] = bool(push.get("ok"))
+    return res
+
+
+def _enforce_session_providers_impl(mode: str | None = None) -> dict:
     """ISS-091: Vault/Ephemeral force local A0 providers; Public may use BYO cloud.
 
     Saved cloud keys are preserved in a sidecar and restored when entering Public.
@@ -589,17 +612,38 @@ def _cloud_config_blocked() -> dict | None:
     }
 
 
+def _cloud_key_store():
+    try:
+        return central_keystore()
+    except Exception:
+        return None
+
+
+def _migrate_cloud_cfg_key(cfg: dict, store) -> bool:
+    """Move a legacy plaintext ``api_key`` out of cloud-config.json into the key store."""
+    legacy = cfg.pop("api_key", None)
+    if not legacy:
+        return False
+    prov = str(cfg.get("provider") or "").strip().lower()
+    if store is not None and prov and store.available and not store.is_set(prov):
+        store.set(prov, str(legacy))
+    return True
+
+
 def cloud_config_get() -> dict:
     """Provider / model / key_present for the Public panel. Never returns the key."""
     mode = session_mode()
     cfg = read_json(_cloud_config_path())
+    store = _cloud_key_store()
+    prov = str(cfg.get("provider") or "").strip().lower()
+    present = bool(cfg.get("api_key")) or bool(store is not None and prov and store.is_set(prov))
     return {
         "ok": True,
         "mode": mode,
         "allowed": mode == "public",
-        "provider": str(cfg.get("provider") or "") if mode == "public" else "",
+        "provider": prov if mode == "public" else "",
         "model": str(cfg.get("model") or "") if mode == "public" else "",
-        "key_present": bool(cfg.get("api_key")),
+        "key_present": present,
         "providers_supported": list(CLOUD_CONFIG_PROVIDERS),
     }
 
@@ -610,15 +654,21 @@ def cloud_config_set(params: dict) -> dict:
         return blocked
     path = _cloud_config_path()
     cfg = read_json(path)
+    store = _cloud_key_store()
+    _migrate_cloud_cfg_key(cfg, store)
     provider = str(params.get("provider") or cfg.get("provider") or "").strip().lower()
     if provider and provider not in CLOUD_CONFIG_PROVIDERS:
         return {"ok": False, "error": "unknown_provider", "providers_supported": list(CLOUD_CONFIG_PROVIDERS)}
     model = str(params.get("model") if params.get("model") is not None else cfg.get("model") or "").strip()[:200]
     key = params.get("api_key")
-    if isinstance(key, str) and key.strip():
-        cfg["api_key"] = key.strip()
-    elif params.get("clear_key"):
-        cfg.pop("api_key", None)
+    if provider and isinstance(key, str) and key.strip():
+        if store is None:
+            return {"ok": False, "error": "locked", "message": "Unlock the vault to save keys."}
+        res = store.set(provider, key)
+        if not res.get("ok"):
+            return res
+    elif provider and params.get("clear_key") and store is not None:
+        store.set(provider, "")
     cfg["provider"] = provider
     cfg["model"] = model
     cfg["updated"] = int(time.time())
@@ -633,7 +683,9 @@ def cloud_config_set(params: dict) -> dict:
             pass
     except OSError as exc:
         return {"ok": False, "error": f"write_failed:{exc.__class__.__name__}"}
-    return {"ok": True, "mode": "public", "provider": provider, "model": model, "key_present": bool(cfg.get("api_key"))}
+    keys_push_runtime()
+    present = bool(store is not None and provider and store.is_set(provider))
+    return {"ok": True, "mode": "public", "provider": provider, "model": model, "key_present": present}
 
 
 def cloud_config_validate() -> dict:
@@ -643,13 +695,104 @@ def cloud_config_validate() -> dict:
         return blocked
     cfg = read_json(_cloud_config_path())
     provider = str(cfg.get("provider") or "")
+    store = _cloud_key_store()
     key = str(cfg.get("api_key") or "")
+    if store is not None and provider:
+        key = store.get(provider) or key
     problems = []
     if provider not in CLOUD_CONFIG_PROVIDERS:
         problems.append("provider")
     if len(key) < 8:
         problems.append("api_key")
     return {"ok": not problems, "mode": "public", "provider": provider, "problems": problems, "network_checked": False}
+
+
+# ---- Settings > API keys (central key store; ISS-127) -----------------------------------
+#
+# Remote clients (paired LAN browser, StickApp over StickLink) are WRITE-ONLY:
+# set / replace / delete + masked status. Only the stick's own kiosk may reveal
+# a full value (``keys_reveal``, gated again in the gateway). Hook for a future
+# passphrase prompt: flip KEYS_REQUIRE_PASSPHRASE and implement keys_gate().
+KEYS_REQUIRE_PASSPHRASE = False
+
+
+def keys_gate(action: str, params: dict) -> dict | None:
+    """Return an error dict to refuse a keys_* action, else None (allowed).
+
+    Future: when KEYS_REQUIRE_PASSPHRASE is True, verify a short-lived unlock
+    token (issued after checking the vault passphrase) here. Never store or log
+    the passphrase.
+    """
+    if KEYS_REQUIRE_PASSPHRASE:
+        return {"ok": False, "error": "keys_locked", "message": "Enter the vault passphrase to open API keys."}
+    return None
+
+
+def keys_status() -> dict:
+    """Masked status per provider (set + last 4). Safe for every paired client."""
+    try:
+        store = central_keystore()
+    except Exception:
+        return {"ok": False, "error": "keystore_unavailable"}
+    mod = _keystore_mod()
+    mode = session_mode()
+    rows = store.status() if store.available else [
+        {"id": r["id"], "label": r["label"], "kind": r["kind"], "hint": r["hint"], "set": False, "masked": ""}
+        for r in mod.catalog()
+    ]
+    return {
+        "ok": True,
+        "unlocked": bool(store.available),
+        "mode": mode,
+        "cloud_allowed": mode == "public",
+        "providers": rows,
+    }
+
+
+def keys_set(params: dict) -> dict:
+    gate = keys_gate("keys_set", params)
+    if gate:
+        return gate
+    pid = str(params.get("id") or "").strip().lower()
+    value = params.get("value")
+    if params.get("delete"):
+        value = ""
+    try:
+        res = central_keystore().set(pid, str(value if value is not None else ""))
+    except Exception:
+        return {"ok": False, "error": "keystore_unavailable"}
+    if not res.get("ok"):
+        return res
+    push = keys_push_runtime()
+    out = {"ok": True, "id": pid, "action": res.get("action"), "set": bool(res.get("set"))}
+    out["agent_synced"] = bool(push.get("ok"))
+    return out
+
+
+def keys_reveal(params: dict) -> dict:
+    """Full value of one key. Kiosk-only: the gateway refuses this for every remote client."""
+    gate = keys_gate("keys_reveal", params)
+    if gate:
+        return gate
+    pid = str(params.get("id") or "").strip().lower()
+    try:
+        store = central_keystore()
+        if pid not in _keystore_mod().PROVIDERS:
+            return {"ok": False, "error": "unknown_provider"}
+        return {"ok": True, "id": pid, "value": store.get(pid)}
+    except Exception:
+        return {"ok": False, "error": "keystore_unavailable"}
+
+
+def keys_push_runtime(mode: str | None = None) -> dict:
+    """Push hosted-provider keys and tool tokens into Agent Zero's .env for the mode."""
+    try:
+        import stickllm_agent as ag  # type: ignore
+
+        return ag.sync_hosted_keys_env(str(mode or session_mode()))
+    except Exception as exc:
+        return {"ok": False, "error": exc.__class__.__name__}
+
 
 def vault_host_root() -> str:
     """Vault setup folder on the host SSD (may hold stickllm-vault.img)."""
@@ -849,9 +992,9 @@ def vault_download_models_dir() -> Path | None:
     return best
 
 
-def sh(cmd: list[str], timeout: int = 600) -> dict:
+def sh(cmd: list[str], timeout: int = 600, input_text: str | None = None) -> dict:
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False, input=input_text)
         return {
             "ok": p.returncode == 0,
             "code": p.returncode,
@@ -1475,6 +1618,9 @@ def split_first_part(path: str) -> str:
     return first if Path(first).is_file() else path
 
 
+SWA_FULL_LAYER_DIVISOR = {"spark2_5": 3}
+
+
 def gguf_arch_dims(meta: dict) -> dict:
     """Pull architecture dims used for KV-cache sizing from GGUF metadata."""
     arch = str(meta.get("general.architecture") or "").strip()
@@ -1507,6 +1653,13 @@ def gguf_arch_dims(meta: dict) -> dict:
     n_kv_layer = n_layer
     if interval > 1 and n_layer > 0:
         n_kv_layer = max(1, n_layer // interval)
+    elif n_layer > 0 and num(f"{arch}.attention.sliding_window") > 0:
+        # Sliding-window archs only keep ~window tokens of KV on most layers.
+        # Measured per arch (never guessed): spark2_5 uses ~20.7 KB/token at
+        # q8_0 on 36 layers, about 1 full-KV layer in 3.6; 1 in 3 stays safe.
+        swa_div = SWA_FULL_LAYER_DIVISOR.get(arch, 0)
+        if swa_div > 1:
+            n_kv_layer = max(1, -(-n_layer // swa_div))
     return {
         "architecture": arch,
         "n_layer": n_layer,
@@ -1527,6 +1680,23 @@ GPU_SUITABLE_MIB = 16000
 GPU_BUFFER_BYTES = int(1.5 * (1024**3))
 # Product floor for Agent Zero / tools. Never Load below this.
 LLAMA_CTX_FLOOR = 32768
+# Default context when the caller does not choose one (0.8.16, DM1/ISS-177). The planner
+# still caps it to what fits the card (4/6 GB cards land on the floor). CPU-only stays on
+# the floor: 64K of prompt on CPU is unusably slow even though it would fit in RAM.
+LLAMA_CTX_DEFAULT = 65536
+LLAMA_CTX_DEFAULT_CPU = LLAMA_CTX_FLOOR
+
+
+def default_ctx_for(m: dict | None = None) -> int:
+    """Default context for a Load with no explicit choice: 64K on a GPU, the 32K floor on CPU."""
+    try:
+        if (m or {}).get("backend") == "cpu" or not planning_gpu_rows():
+            return LLAMA_CTX_DEFAULT_CPU
+    except Exception:
+        return LLAMA_CTX_DEFAULT_CPU
+    return LLAMA_CTX_DEFAULT
+
+
 # KV cache byte multiplier vs f16 (llama.cpp --cache-type-k/v).
 _KV_BYTE_MUL = {
     "f16": 1.0,
@@ -1695,6 +1865,24 @@ def vk_display_name(idx: int, pci: str, width: int, total_mib: int) -> str:
 
 def _vk_link(g: dict) -> int:
     return int(g.get("link_width") or 0) * int(g.get("link_mts") or 0)
+
+
+def planning_gpu_rows() -> list[dict]:
+    """GPU rows for the capacity plan (Activate, slider max and the launcher).
+
+    NVIDIA rows, or the Vulkan card(s) when nvidia-smi has none (AMD/Intel),
+    with free VRAM taken as the card total: the outgoing model still holds
+    VRAM during a reload, so live free would false-shrink the context (ISS-179).
+    """
+    rows = nvidia_gpu_rows() or vulkan_gpu_rows()
+    out: list[dict] = []
+    for row in rows:
+        r = dict(row)
+        tot = int(r.get("total_mib") or 0)
+        if tot > 0:
+            r["free_mib"] = tot
+        out.append(r)
+    return out
 
 
 def suitable_gpus(rows: list[dict] | None = None, need_bytes: int | None = None) -> list[dict]:
@@ -2123,13 +2311,7 @@ def build_offload_plan(*, honor_override: bool = True) -> dict:
         kv = "f16"
     # Capacity plan: assume the card is empty (outgoing weights may still hold
     # free_mib near zero while we are restarting into the new ctx).
-    rows = []
-    for row in nvidia_gpu_rows():
-        r = dict(row)
-        tot = int(r.get("total_mib") or 0)
-        if tot > 0:
-            r["free_mib"] = tot
-        rows.append(r)
+    rows = planning_gpu_rows()
     plan = plan_gpu_fit(
         file_bytes=file_bytes,
         ctx=max(LLAMA_CTX_FLOOR, int(ctx or LLAMA_CTX_FLOOR)),
@@ -2150,6 +2332,21 @@ def write_offload_plan(plan: dict) -> dict:
     except OSError:
         pass
     ngl = int(plan.get("n_gpu_layers") or 0)
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import offload_mode_label as _mode_label
+        mode = _mode_label(
+            fit=str(plan.get("fit") or ""),
+            n_gpu_layers=ngl,
+            n_layer=int(plan.get("n_layer") or 0),
+            n_cpu_moe=int(plan.get("n_cpu_moe") or 0),
+        )
+    except Exception:
+        mode = ""
+    if mode:
+        plan["mode"] = mode
+        plan["offload_mode"] = mode
     lines = [
         f"STICKLLM_PLAN_NGL={ngl}",
         f"STICKLLM_PLAN_N_LAYER={int(plan.get('n_layer') or 0)}",
@@ -2162,6 +2359,7 @@ def write_offload_plan(plan: dict) -> dict:
         f"STICKLLM_PLAN_TOK_S={int(plan.get('tok_s') or 0)}",
         f"STICKLLM_PLAN_EXPECTED_GPU_MIB={int(plan.get('expected_gpu_mib') or 0)}",
         f"STICKLLM_PLAN_CTX_MAX={int(plan.get('ctx_max') or 0)}",
+        "STICKLLM_PLAN_MODE=" + _shell_quote(str(mode or "")),
     ]
     text = "\n".join(lines) + "\n"
     for dest in (RUN / "llama-plan.env",):
@@ -2393,6 +2591,50 @@ def llama_service_snapshot(*, stop_loop: bool = True) -> dict:
         snap["gpu_count"] = fit.get("gpu_count")
         snap["tok_s"] = fit.get("tok_s")
         snap["devices"] = fit.get("devices") or ""
+    # Plain-words offload mode for the kiosk status chip (ISS-234 / PO1).
+    mode = ""
+    try:
+        mode = _read_run_text("llama-mode.txt")
+    except Exception:
+        mode = ""
+    if not mode:
+        try:
+            ok_doc = read_json(RUN / "llama-load-ok.json") or {}
+            mode = str(ok_doc.get("mode") or "")
+        except Exception:
+            mode = ""
+    if not mode:
+        try:
+            if "/usr/local/lib" not in sys.path:
+                sys.path.insert(0, "/usr/local/lib")
+            from stickllm_llama_launch import offload_mode_label as _mode_label
+            runtime = {}
+            try:
+                for line in _read_run_text("llama-runtime.env").splitlines():
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        runtime[k.strip()] = v.strip()
+            except Exception:
+                runtime = {}
+            mode = _mode_label(
+                fit=str((fit or {}).get("fit") or runtime.get("backend") or ""),
+                n_gpu_layers=int(
+                    (fit or {}).get("n_gpu_layers")
+                    if fit and fit.get("n_gpu_layers") is not None
+                    else runtime.get("n_gpu_layers") or 0
+                ),
+                n_layer=int((fit or {}).get("n_layer") or 0),
+                n_cpu_moe=int((fit or {}).get("n_cpu_moe") or 0),
+                force_cpu=str(runtime.get("backend") or "").lower() == "cpu",
+            )
+        except Exception:
+            mode = ""
+    if mode:
+        snap["mode"] = mode
+        snap["offload_mode"] = mode
+        if snap.get("caption") and mode not in str(snap.get("caption") or ""):
+            # Keep planner caption; UI prefers the short mode words.
+            pass
     expected = int(fit.get("expected_gpu_mib") or 0) if fit else 0
     if alive and expected > 0:
         devices = set()
@@ -2789,7 +3031,7 @@ def restore_last_model() -> dict:
         ctx_arg = int(ctx) if ctx is not None else None
     except (TypeError, ValueError):
         ctx_arg = None
-    # Stale ships remembered 8192; re-pick via activate defaults (32K when fit).
+    # Stale ships remembered 8192; re-pick via activate defaults (64K on a GPU, 32K on CPU; capped to what fits).
     if ctx_arg is not None and ctx_arg < LLAMA_CTX_FLOOR:
         ctx_arg = None
     kv = last.get("kv_type")
@@ -2845,7 +3087,7 @@ def appagent_status() -> dict:
 
 def appagent_set(on: bool, autoload: bool = False) -> dict:
     """0.5.9 / 0.8.0: with autoload, turning the agent on with no model loaded
-    loads the baked Qwen2.5-7B Instruct (qwen25-7b-q4km) as the chat model when
+    loads the baked default (BAKED_BASE_ID, Spark X2.6 4B Q8_0) as the chat model when
     that GGUF is on the stick — never the optional Qwen3.5-4B catalog download."""
     loaded_now = None
     if on and autoload:
@@ -2859,7 +3101,7 @@ def appagent_set(on: bool, autoload: bool = False) -> dict:
             else:
                 loaded_now = {
                     "ok": False,
-                    "error": "no model loaded — open Models and pick one (baked Qwen2.5-7B missing)",
+                    "error": "no model loaded — open Models and pick one (baked default model missing)",
                 }
     r = sh(["systemctl", "start" if on else "stop", APPAGENT_UNIT], timeout=60)
     if on:
@@ -3012,6 +3254,13 @@ def net_info() -> dict:
     except Exception:
         pass
     ethernet_ok = bool(eth.get("ok"))
+    wifi_vault_saved = None
+    try:
+        for line in (RUN / "wifi-vault.state").read_text(encoding="utf-8").splitlines():
+            if line.startswith("saved="):
+                wifi_vault_saved = line.split("=", 1)[1].strip() == "1"
+    except Exception:
+        pass
     return {
         "iface": iface,
         "type": kind,
@@ -3022,7 +3271,207 @@ def net_info() -> dict:
         "wifi_optional": ethernet_ok,
         "ethernet_iface": eth.get("iface", "") if ethernet_ok else "",
         "ethernet_carrier": bool(eth.get("carrier")),
+        "wifi_vault_saved": wifi_vault_saved,
     }
+
+
+_NV_DRIVER_RE = re.compile(r"^\d+(?:\.\d+){1,3}(?:\.\d+)?$")
+
+
+def _looks_like_driver_version(raw: str) -> bool:
+    """True for '560.35.03'; false for nvidia-smi failure text."""
+    s = " ".join(str(raw or "").split()).strip()
+    if not s or len(s) > 40:
+        return False
+    low = s.lower()
+    if "nvidia-smi" in low or "failed" in low or "error" in low or "couldn" in low:
+        return False
+    return bool(_NV_DRIVER_RE.fullmatch(s))
+
+
+def _pci_display_vendors() -> set[str]:
+    """PCI vendor ids for VGA/3D cards from sysfs ('0x1002', '0x10de', …)."""
+    out: set[str] = set()
+    try:
+        for v in Path("/sys/class/drm").glob("card[0-9]*/device/vendor"):
+            if "-" in v.parent.parent.name:
+                continue
+            try:
+                out.add(v.read_text(encoding="utf-8").strip().lower())
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return out
+
+
+def _amd_driver_label() -> str:
+    """amdgpu / ROCm driver string for Settings > System (never nvidia-smi)."""
+    if shutil.which("rocm-smi"):
+        r = sh(["rocm-smi", "--showdriverversion"], timeout=5)
+        if r.get("ok"):
+            for line in (r.get("stdout") or "").splitlines():
+                bits = line.strip()
+                if not bits or bits.lower().startswith("====") or "driver" in bits.lower() and ":" not in bits:
+                    continue
+                if ":" in bits:
+                    bits = bits.split(":", 1)[1].strip()
+                if bits and "failed" not in bits.lower():
+                    return f"amdgpu {bits}" if not bits.lower().startswith("amd") else bits
+    # Kernel module version (often empty on Debian); fall back to vermagic / loaded name.
+    ver = ""
+    try:
+        ver = Path("/sys/module/amdgpu/version").read_text(encoding="utf-8").strip()
+    except OSError:
+        ver = ""
+    if not ver and shutil.which("modinfo"):
+        r = sh(["modinfo", "-F", "version", "amdgpu"], timeout=4)
+        ver = ((r.get("stdout") or "").splitlines() or [""])[0].strip() if r.get("ok") else ""
+    if ver and _looks_like_driver_version(ver):
+        return f"amdgpu {ver}"
+    if Path("/sys/module/amdgpu").is_dir():
+        return "amdgpu"
+    return ""
+
+
+def _nvidia_driver_label() -> str:
+    """NVIDIA driver version only when nvidia-smi actually talks to a GPU."""
+    if not nvidia_gpu_rows():
+        return ""
+    if not shutil.which("nvidia-smi"):
+        return ""
+    r = sh(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], timeout=8)
+    if not r.get("ok"):
+        return ""
+    first = ((r.get("stdout") or "").splitlines() or [""])[0].strip()
+    return first if _looks_like_driver_version(first) else ""
+
+
+def system_driver_label() -> str:
+    """Settings > System GPU driver field. Vendor-aware; never raw nvidia-smi errors (ISS-202)."""
+    vendors = _pci_display_vendors()
+    has_amd = "0x1002" in vendors
+    has_nvidia = "0x10de" in vendors or bool(nvidia_gpu_rows())
+    if has_nvidia and not has_amd:
+        return _nvidia_driver_label() or "NVIDIA driver not available"
+    if has_amd and not has_nvidia:
+        return _amd_driver_label() or "amdgpu"
+    if has_amd and has_nvidia:
+        # Hybrid: prefer the inventory backend.
+        try:
+            backend = str((gpu_inventory() or {}).get("backend") or "")
+        except Exception:
+            backend = ""
+        if backend == "vulkan":
+            return _amd_driver_label() or "amdgpu"
+        nv = _nvidia_driver_label()
+        if nv:
+            return nv
+        return _amd_driver_label() or "amdgpu"
+    if has_nvidia:
+        return _nvidia_driver_label() or "NVIDIA driver not available"
+    return ""
+
+
+def _env_file_vals(path: Path) -> dict[str, str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip("'\"")
+    return out
+
+
+def _llama_runtime_backend() -> str:
+    """CUDA / Vulkan / CPU from the running llama breadcrumb."""
+    vals = _env_file_vals(RUN / "llama-runtime.env")
+    backend = (vals.get("backend") or "").strip().lower()
+    if backend in ("cuda", "vulkan", "cpu", "rocm", "metal"):
+        return backend
+    b = (_env_file_vals(RUN / "cuda.env").get("STICKLLM_BACKEND") or "").strip().lower()
+    if b in ("cuda", "vulkan", "cpu", "rocm", "metal"):
+        return b
+    return ""
+
+
+def _probe_running_llama_version() -> str:
+    """Best-effort tag/commit from the live llama-server binary (ISS-203)."""
+    exe = ""
+    try:
+        pid_txt = sh(
+            ["systemctl", "show", "stickllm-llama.service", "-p", "MainPID", "--value"],
+            timeout=3,
+        ).get("stdout") or ""
+        pid = int((pid_txt.strip().splitlines() or ["0"])[0] or 0)
+        if pid > 0:
+            exe = os.path.realpath(f"/proc/{pid}/exe")
+    except Exception:
+        exe = ""
+    if not exe or not os.path.isfile(exe):
+        backend = _llama_runtime_backend()
+        cand = {
+            "vulkan": "/opt/stickllm/bin/llama-server-vulkan",
+            "cuda": "/opt/stickllm/bin/llama-server",
+            "cpu": "/opt/stickllm/bin/llama-server-cpu",
+        }.get(backend, "")
+        exe = cand if cand and os.path.isfile(cand) else ""
+    if not exe:
+        return ""
+    lib = "/opt/stickllm/lib-vulkan" if "vulkan" in exe else "/opt/stickllm/lib"
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = ":".join(
+        [lib, os.path.dirname(exe)] + ([env["LD_LIBRARY_PATH"]] if env.get("LD_LIBRARY_PATH") else [])
+    )
+    env["GGML_BACKEND_DIR"] = lib
+    env.pop("LD_PRELOAD", None)
+    try:
+        proc = subprocess.run(
+            [exe, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    m = re.search(r"version:\s*(\d+)\s*\(([0-9a-f]{6,40})\)", text, re.I)
+    if m:
+        return f"b{m.group(1)} ({m.group(2)[:7].lower()})"
+    m = re.search(r"build\s+(\d+).*?commit\s+([0-9a-f]{6,40})", text, re.I | re.S)
+    if m:
+        return f"b{m.group(1)} ({m.group(2)[:7].lower()})"
+    m = re.search(r"version:\s*(\d+)", text, re.I)
+    return f"b{m.group(1)}" if m else ""
+
+
+def system_llama_version_label() -> str:
+    """About / System llama.cpp build: tag (+commit) and backend (ISS-176/203)."""
+    label = ""
+    mod = _experimental_mod()
+    if mod is not None and hasattr(mod, "llama_cpp_version_label"):
+        try:
+            label = str(mod.llama_cpp_version_label() or "").strip()
+        except Exception:
+            label = ""
+    if not label:
+        label = _probe_running_llama_version()
+    backend = _llama_runtime_backend()
+    pretty = {"cuda": "CUDA", "vulkan": "Vulkan", "cpu": "CPU", "rocm": "ROCm", "metal": "Metal"}.get(
+        backend, ""
+    )
+    if label and pretty and pretty.lower() not in label.lower():
+        return f"{label} · {pretty}"
+    if label:
+        return label
+    if pretty:
+        return pretty
+    return ""
 
 
 def system_info() -> dict:
@@ -3034,10 +3483,7 @@ def system_info() -> dict:
                 total = float(line.split()[1]) / (1024.0 * 1024.0)
     except Exception:
         pass
-    driver = ""
-    if shutil.which("nvidia-smi"):
-        r = sh(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], timeout=8)
-        driver = ((r.get("stdout") or "").splitlines() or [""])[0].strip()
+    driver = system_driver_label()
     free_gb = None
     try:
         if MNT.is_dir():
@@ -3045,19 +3491,11 @@ def system_info() -> dict:
             free_gb = round(du.free / (1024 ** 3), 1)
     except OSError:
         pass
-    llama = ""
-    for exe in ("/opt/stickllm/bin/llama-server-cpu", "/opt/stickllm/bin/llama-server"):
-        if os.path.isfile(exe):
-            r = sh([exe, "--version"], timeout=8)
-            txt = (r.get("stdout") or "") + (r.get("stderr") or "")
-            m = re.search(r"version:\s*(\d+)\s*\(([0-9a-f]+)\)", txt)
-            if m:
-                llama = f"b{m.group(1)} ({m.group(2)})"
-            break
+    llama = system_llama_version_label()
     active_engine = "llama.cpp"
     try:
-        _emod = __import__("stickllm_experimental")
-        if hasattr(_emod, "read_active_engine"):
+        _emod = _experimental_mod()
+        if _emod is not None and hasattr(_emod, "read_active_engine"):
             active_engine = str(
                 (_emod.read_active_engine() or {}).get("engine") or "llama.cpp"
             )
@@ -3850,6 +4288,21 @@ def parse_catalog() -> list[dict]:
         files = re.findall(r'"([^"]*)"', fm.group(1)) if fm else []
         sm = re.search(r"^sha256\s*=\s*\[(.*?)\]", b, re.M | re.S)
         hashes = [h.lower() for h in re.findall(r'"([0-9a-fA-F]{64})"', sm.group(1))] if sm else []
+
+        def glist(key: str) -> list[str]:
+            lm = re.search(rf"^{key}\s*=\s*\[(.*?)\]", b, re.M | re.S)
+            return re.findall(r'"([^"]*)"', lm.group(1)) if lm else []
+
+        verified: dict = {}
+        if g("verified", "false").lower() == "true":
+            verified = {
+                "verified": True,
+                "date": g("verified_date"),
+                "tester": g("verified_tester"),
+                "hardware": glist("verified_hardware"),
+                "checks": glist("verified_checks"),
+                "evidence": g("verified_evidence"),
+            }
         # Baked 7B may have no need to re-download but is installed
         if mid == "qwen25-7b-q5km" and not files:
             files = [
@@ -3870,6 +4323,8 @@ def parse_catalog() -> list[dict]:
                 "hf_files": files,
                 "sha256": hashes,
                 "notes": g("notes"),
+                "license": g("license"),
+                "verified": verified,
             }
         )
     out.sort(key=lambda m: -m["quality_rank"])
@@ -6613,111 +7068,72 @@ def _write_token_file(path: Path, token: str) -> None:
     os.chmod(path, 0o600)
 
 
-def _vault_token_path() -> Path | None:
-    d = vault_settings_dir()
-    if d is None:
-        return None
-    return d / HF_TOKEN_NAME
+def _keystore_mod():
+    cached = getattr(_keystore_mod, "_mod", None)
+    if cached is not None:
+        return cached
+    import importlib.util
+
+    cands = []
+    env = os.environ.get("STICKLLM_LIB_DIR", "").strip()
+    if env:
+        cands.append(Path(env))
+    cands.append(Path("/usr/local/lib"))
+    cands.append(Path(__file__).resolve().parent.parent / "lib")
+    for d in cands:
+        lib = d / "stickllm_keystore.py"
+        if not lib.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location("stickllm_keystore", lib)
+        if spec is None or spec.loader is None:
+            continue
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("stickllm_keystore", mod)
+        spec.loader.exec_module(mod)
+        _keystore_mod._mod = mod
+        return mod
+    raise RuntimeError("stickllm_keystore.py missing")
+
+
+def central_keystore():
+    """The one key/token store (LUKS USB settings + vault mirror). See stickllm_keystore."""
+    return _keystore_mod().store_for(portable_secrets_dir(), vault_settings_dir())
 
 
 def read_hf_token() -> str:
-    secrets = portable_secrets_dir()
-    if secrets is not None:
-        current = _read_token_file(secrets / HF_TOKEN_NAME)
-        legacy_path = _vault_token_path()
-        legacy = _read_token_file(legacy_path) if legacy_path is not None else ""
-        if current:
-            if legacy_path is not None and legacy:
-                try:
-                    legacy_path.unlink()
-                except OSError:
-                    pass
-            return current
-        if legacy:
-            try:
-                _write_token_file(secrets / HF_TOKEN_NAME, legacy)
-                if legacy_path is not None:
-                    legacy_path.unlink()
-            except OSError:
-                return legacy
-            return legacy
+    """Hugging Face token from the central store (downloads, Strata, NInfer)."""
+    try:
+        return central_keystore().get("huggingface")
+    except Exception:
         return ""
-    legacy_path = _vault_token_path()
-    if legacy_path is None:
-        return ""
-    return _read_token_file(legacy_path)
 
 
 def write_hf_token(token: str) -> dict:
+    """Compatibility wrapper: the HF token now lives in the central key store."""
     token = _clean_token(token)
-    secrets = portable_secrets_dir()
-    settings_open = secrets is not None
-    if secrets is None:
-        d = vault_settings_dir()
-        if d is None:
-            return {
-                "ok": False,
-                "saved": False,
-                "settings_mounted": False,
-                "error": "Unlock the vault to save the Hugging Face token",
-            }
-        path = d / HF_TOKEN_NAME
-        if not token:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-            return {
-                "ok": True,
-                "saved": False,
-                "settings_mounted": False,
-                "note": "Hugging Face token removed from the vault",
-            }
-        if not token.startswith("hf_") or len(token) < 10:
-            return {"ok": False, "saved": False, "settings_mounted": False, "error": "Token should look like hf_…"}
-        _write_token_file(path, token)
+    store = central_keystore()
+    settings_open = portable_secrets_dir() is not None
+    if not store.available:
         return {
-            "ok": True,
-            "saved": True,
-            "settings_mounted": False,
-            "note": "USB settings partition is not open; token saved in the vault until that partition is available",
-        }
-    path = secrets / HF_TOKEN_NAME
-    legacy = _vault_token_path()
-    if not token:
-        try:
-            path.unlink()
-        except OSError:
-            pass
-        if legacy is not None:
-            try:
-                legacy.unlink()
-            except OSError:
-                pass
-        return {
-            "ok": True,
+            "ok": False,
             "saved": False,
-            "settings_mounted": True,
-            "note": "Hugging Face token removed from USB stick settings",
+            "settings_mounted": False,
+            "error": "Unlock the vault to save the Hugging Face token",
         }
-    if not token.startswith("hf_") or len(token) < 10:
-        return {"ok": False, "saved": False, "settings_mounted": True, "error": "Token should look like hf_…"}
-    mod = _settings_api()
-    if mod is not None:
-        ok, why = mod.validate_secret_name(HF_TOKEN_NAME)
-        if not ok:
-            return {"ok": False, "saved": False, "settings_mounted": True, "error": why}
-    _write_token_file(path, token)
-    if legacy is not None:
-        try:
-            legacy.unlink()
-        except OSError:
-            pass
+    res = store.set("huggingface", token)
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "saved": False,
+            "settings_mounted": settings_open,
+            "error": res.get("message") or res.get("error") or "Could not save the token",
+        }
+    saved = bool(res.get("set"))
     return {
         "ok": True,
-        "saved": True,
+        "saved": saved,
         "settings_mounted": settings_open,
-        "note": "Hugging Face token saved on the USB stick settings partition",
+        "note": "Hugging Face token saved in the encrypted vault" if saved else "Hugging Face token removed",
     }
 
 
@@ -8263,7 +8679,7 @@ def _hf_local_row(model_id: str) -> dict | None:
     """Map a Hugging Face search id (hf:<repo>:<file>) to the GGUF already on disk.
 
     hf_search marks a hit "installed" when its filename exists in any model_dirs()
-    root, including baked /opt/stickllm/models/** (e.g. appagent/7B Q4). Those
+    root, including baked /opt/stickllm/models/** (e.g. appagent/Spark X2.6 4B). Those
     files are not in parse_catalog()/discover_local_ggufs(), so Load used to fail
     with "unknown model". Build a one-off row for the matching file instead.
     """
@@ -8478,7 +8894,7 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
                 is_active = Path(active).resolve() == Path(first).resolve()
             except Exception:
                 is_active = os.path.basename(active) == os.path.basename(first)
-        elif active and m["id"] == BAKED_BASE_ID and "qwen2.5-7b" in active.lower() and "q4_k_m" in active.lower():
+        elif active and m["id"] == BAKED_BASE_ID and os.path.basename(active).lower() == BAKED_BASE.name.lower():
             is_active = True
         elif active and m["id"] == "qwen25-7b-q5km" and "qwen2.5-7b" in active.lower() and "q5_k_m" in active.lower():
             is_active = True
@@ -8578,6 +8994,19 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
                 # Dense weights larger than VRAM: GPU+RAM partial offload at the floor.
                 budget["ctx_fits_floor"] = True
                 budget["ctx_max"] = max(int(budget.get("ctx_max") or 0), LLAMA_CTX_FLOOR)
+            # Slider max = what the launcher will actually load (same planner),
+            # so the UI never offers a context the planner would cut (ISS-179).
+            if gpu and preview_rows and int(budget.get("ctx_max") or 0) > LLAMA_CTX_FLOOR:
+                top = plan_gpu_fit(
+                    file_bytes=nbytes,
+                    ctx=int(budget["ctx_max"]),
+                    meta=meta if first else {},
+                    gpus=preview_rows,
+                    extra_gpu_bytes=mmproj_preview,
+                    kv_type="q8_0",
+                )
+                if top.get("ok", True) and int(top.get("ctx_shrunk_from") or 0):
+                    budget["ctx_max"] = max(LLAMA_CTX_FLOOR, int(top.get("ctx") or LLAMA_CTX_FLOOR))
         entry = {
             "installed": installed,
             "runnable": runnable,
@@ -8604,6 +9033,7 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
             "ram_gb": round(ram_gb, 1),
             "backend": backend,
             "deletable": deletable,
+            "is_default": m["id"] == BAKED_BASE_ID,
             "max_context": budget["ctx_model_max"],
             "ctx_min": budget["ctx_min"],
             "ctx_max": budget["ctx_max"],
@@ -8982,7 +9412,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         }
     ctx_hi = int(m.get("ctx_max") or LLAMA_CTX_FLOOR)
     if ctx_size is None:
-        ctx = LLAMA_CTX_FLOOR
+        ctx = default_ctx_for(m)
     else:
         try:
             ctx = int(ctx_size)
@@ -9002,6 +9432,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
                 f"need more VRAM or a smaller model (largest fit estimate was {ctx_hi})"
             ),
         }
+    ctx_asked = ctx
     if ctx_hi >= LLAMA_CTX_FLOOR:
         ctx = min(ctx, ctx_hi)
     # Product default is q8_0 (Minimum preset) — smaller KV helps hit the 32K floor.
@@ -9029,12 +9460,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     # still holds VRAM until restart, which would false-refuse a valid 32K load.
     fit_gpus: list[dict] = []
     if m.get("backend") != "cpu":
-        for row in nvidia_gpu_rows():
-            r = dict(row)
-            tot = int(r.get("total_mib") or 0)
-            if tot > 0:
-                r["free_mib"] = tot
-            fit_gpus.append(r)
+        fit_gpus = planning_gpu_rows()
     plan = plan_gpu_fit(
         file_bytes=nbytes,
         ctx=ctx,
@@ -9149,7 +9575,13 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     r["id"] = model_id
     r["name"] = m.get("name") or model_id
     r["ctx_size"] = ctx
-    r["ctx_requested"] = ctx
+    r["ctx_requested"] = ctx_asked
+    r["ctx_applied"] = ctx
+    if ctx != ctx_asked:
+        r["ctx_note"] = (
+            f"Context reduced from {ctx_asked // 1024}K to {ctx // 1024}K "
+            "to fit this GPU's memory"
+        )
     r["kv_type"] = kv
     r["load_settings"] = load
     r["running"] = healthy
@@ -9357,10 +9789,15 @@ def wifi_connect(ssid: str, password: str, hidden: bool = False) -> dict:
     ssid = (ssid or "").strip()
     if not ssid:
         return {"ok": False, "error": "ssid required"}
-    cmd = ["/usr/local/bin/stickllm-wifi-apply", ssid, password or ""]
+    # The password goes over stdin, never on the command line (ps / sudo journal).
+    cmd = ["/usr/local/bin/stickllm-wifi-apply", ssid]
+    stdin_text = None
+    if password:
+        cmd.append("--pass-stdin")
+        stdin_text = str(password).replace("\r", "").replace("\n", "") + "\n"
     if hidden:
         cmd.append("--hidden")
-    r = sh(cmd, timeout=120)
+    r = sh(cmd, timeout=120, input_text=stdin_text)
     online = False
     try:
         p = subprocess.run(
@@ -10540,8 +10977,9 @@ def browser_focus(params: dict) -> dict:
 _GGUF_INVALIDATE_ACTIONS = {
     "model_delete", "set_models_dir", "set_session_mode", "vault_unlock", "vault_lock",
     "vault_use", "vault_attach", "vault_setup", "vault_move_model", "vault_find_models",
-    "vault_delete", "vault_destroy", "vault_erase_setup",
+    "vault_delete", "vault_destroy", "vault_erase_setup", "vault_migrate_start",
     "model_download", "mmproj_download",
+    "vault_mount", "mount_host_partition",
 }
 
 
@@ -10642,6 +11080,35 @@ def _boot_live_disk_name() -> str:
     return ""
 
 
+def _boot_stick_capacity_gb() -> float | None:
+    """Whole-disk capacity of the live StickLLM USB (GiB), for VS3 vault default."""
+    name = _boot_live_disk_name()
+    if not name:
+        return None
+    raw = _lsblk_field(f"/dev/{name}", "SIZE")
+    try:
+        # Prefer bytes: lsblk -b via dedicated call when SIZE is human.
+        p = subprocess.run(
+            ["lsblk", "-nb", "-o", "SIZE", f"/dev/{name}"],
+            capture_output=True, text=True, timeout=4, check=False,
+        )
+        b = int((p.stdout or "").strip().splitlines()[0].strip())
+        if b > 0:
+            return round(b / (1024**3), 1)
+    except Exception:
+        pass
+    # Fallback parse human SIZE (e.g. "116.1G")
+    try:
+        s = str(raw or "").strip().upper().replace(",", "")
+        if s.endswith("G"):
+            return float(s[:-1])
+        if s.endswith("T"):
+            return float(s[:-1]) * 1024.0
+    except Exception:
+        pass
+    return None
+
+
 def _mount_source_kind(mount_path: str) -> str:
     """Classify a mounted host path as ssd or usb (never the boot stick)."""
     try:
@@ -10675,6 +11142,14 @@ def list_storage_targets() -> dict:
     # Stick DATA first-class
     if _path_is_dir(MNT):
         ft_data = _mount_fstype(MNT)
+        try:
+            du = shutil.disk_usage(str(MNT))
+            data_total_gb = round(du.total / (1024**3), 1)
+            data_free_gb = round(du.free / (1024**3), 1)
+        except OSError:
+            data_total_gb = None
+            data_free_gb = round(_free_bytes(MNT) / (1024**3), 1)
+        stick_cap = _boot_stick_capacity_gb()
         drives.append({
             "id": "stick-data",
             "label": "StickLLM stick",
@@ -10683,7 +11158,10 @@ def list_storage_targets() -> dict:
             "mounted": True,
             "fstype": ft_data,
             "sparse": _fstype_is_sparse(ft_data),
-            "free_gb": round(_free_bytes(MNT) / (1024**3), 1),
+            "free_gb": data_free_gb,
+            "total_gb": data_total_gb,
+            # Whole USB size when known (VS3); else DATA filesystem total.
+            "stick_capacity_gb": stick_cap if stick_cap is not None else data_total_gb,
             "writable": os.access(str(MNT), os.W_OK),
             "suggested_vault": str(MNT / "vault"),
             "suggested_models": str(MNT / "models"),
@@ -10842,8 +11320,22 @@ def mount_host_partition(device: str, mountpoint: str | None = None) -> dict:
 
 
 def handle(action: str, params: dict) -> dict:
-    if action in _GGUF_INVALIDATE_ACTIONS:
+    """ISS-148: drop the GGUF index before AND after storage-changing actions.
+
+    A status poll that lands while unlock / mount / mode switch is still running
+    re-fills the 20 s index from the old mounts; invalidating only at the start
+    left the models list empty until a manual Refresh.
+    """
+    if action not in _GGUF_INVALIDATE_ACTIONS:
+        return _handle_action(action, params)
+    gguf_index_invalidate()
+    try:
+        return _handle_action(action, params)
+    finally:
         gguf_index_invalidate()
+
+
+def _handle_action(action: str, params: dict) -> dict:
     if action == "status_light":
         params = dict(params)
         params["light"] = True
@@ -11141,6 +11633,14 @@ def handle(action: str, params: dict) -> dict:
         return {"ok": True, "mode": session_mode(), "modes": sorted(SESSION_MODES)}
     if action == "set_session_mode":
         return set_session_mode(str(params.get("mode") or ""))
+    if action == "keys_status":
+        return keys_status()
+    if action == "keys_set":
+        return keys_set(params)
+    if action == "keys_reveal":
+        return keys_reveal(params)
+    if action == "keys_sync":
+        return keys_push_runtime()
     if action == "cloud_config_get":
         return cloud_config_get()
     if action == "cloud_config_set":
@@ -11394,6 +11894,14 @@ def handle(action: str, params: dict) -> dict:
         return vault_action("set-wipe-after", params)
     if action == "vault_grow":
         return vault_action("grow", params)
+    if action == "vault_migrate_preflight":
+        return vault_action("migrate-preflight", params)
+    if action == "vault_migrate_start":
+        return vault_action("migrate-start", params)
+    if action == "vault_migrate_status":
+        return vault_action("migrate-status", params)
+    if action == "vault_migrate_cancel":
+        return vault_action("migrate-cancel", params)
     return {"ok": False, "error": f"unknown action: {action}"}
 
 
@@ -11487,9 +11995,92 @@ def _run_vault_setup_bounded(cmd: list, env: dict, timeout: int) -> "subprocess.
     return subprocess.CompletedProcess(cmd, proc.returncode, out or "", err or "")
 
 
+_MIGRATE_INVALIDATED_JOB = {"id": ""}
+
+
+def vault_migrate_action(cmd: str, params: dict) -> dict:
+    """Vault move between USB and SSD. Passcode goes to the helper on stdin only."""
+    script = "/usr/local/bin/stickllm-vault"
+    kind = str(params.get("kind") or "").strip().lower()
+    dst = str(params.get("dst") or params.get("path") or "").strip()
+    if dst and _looks_like_block_device(dst):
+        return {"ok": False, "error": "refusing block device path"}
+
+    def _args() -> list[str]:
+        out = ["--kind", kind]
+        if dst:
+            out += ["--dst", dst]
+        try:
+            size = int(params.get("size_gb") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if size > 0:
+            out += ["--size", str(size)]
+        return out
+
+    if cmd == "migrate-preflight":
+        if kind not in ("ssd", "usb"):
+            return {"ok": False, "error": "kind must be ssd or usb"}
+        return parse_vault_json(
+            [script, "migrate-preflight", *_args()],
+            timeout=120,
+            parse_error="migrate-preflight parse failed",
+        )
+    if cmd == "migrate-status":
+        data = parse_vault_json(
+            [script, "migrate-status"], timeout=60, parse_error="migrate-status parse failed"
+        )
+        job = str(data.get("job_id") or "")
+        if data.get("state") == "done" and job and _MIGRATE_INVALIDATED_JOB["id"] != job:
+            _MIGRATE_INVALIDATED_JOB["id"] = job
+            gguf_index_invalidate()
+        return data
+    if cmd == "migrate-cancel":
+        return parse_vault_json(
+            [script, "migrate-cancel"], timeout=60, parse_error="migrate-cancel parse failed"
+        )
+    if cmd == "migrate-start":
+        if kind not in ("ssd", "usb"):
+            return {"ok": False, "error": "kind must be ssd or usb"}
+        if str(params.get("confirm") or "") != "MOVE-VAULT":
+            return {"ok": False, "error": "typed confirm must be MOVE-VAULT"}
+        passcode = str(params.get("passcode") or "")
+        if not passcode:
+            return {"ok": False, "error": "Enter the vault passcode.", "error_code": "no_passcode"}
+        argv = [script, "migrate-start", *_args()]
+        if params.get("replace"):
+            argv.append("--replace")
+        try:
+            p = subprocess.run(
+                argv,
+                input=passcode,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        lines = [ln for ln in (p.stdout or "").strip().splitlines() if ln.strip()]
+        try:
+            data = json.loads(lines[-1]) if lines else {}
+        except Exception:
+            data = {}
+        if not isinstance(data, dict) or not data:
+            err_txt = (p.stderr or "").strip().splitlines()
+            return {
+                "ok": False,
+                "error": err_txt[-1] if err_txt else f"vault move failed to start (exit {p.returncode})",
+            }
+        return data
+    return {"ok": False, "error": f"unknown migrate command: {cmd}"}
+
+
 def vault_action(cmd: str, params: dict) -> dict:
     """Drive stickllm-vault; fail-closed — never invent destructive defaults."""
     script = "/usr/local/bin/stickllm-vault"
+    if cmd.startswith("migrate-"):
+        return vault_migrate_action(cmd, params)
     if cmd == "status":
         r = sh([script, "status"], timeout=30)
         st = read_json(RUN / "vault.json")
@@ -11623,7 +12214,10 @@ def vault_action(cmd: str, params: dict) -> dict:
             pass
         # 0.5.6: Office alone can take ~60-150s to flush and stop (TimeoutStopSec=150),
         # then Agent Zero, add-ons and dockerd stop; 120s killed the lock midway.
-        r = sh([script, "lock"], timeout=360)
+        lock_cmd = [script, "lock"]
+        if params.get("keep_dockerd"):
+            lock_cmd.append("--keep-dockerd")
+        r = sh(lock_cmd, timeout=360)
         return merge_vault_run(r)
     if cmd in ("destroy", "erase-setup"):
         # destroy: Settings → Delete vault (DELETE_VAULT + passcode).
@@ -11940,6 +12534,13 @@ def vault_action(cmd: str, params: dict) -> dict:
                 elif line.startswith("TARGET_SPARSE:"):
                     val = line.split(":", 1)[1].strip()
                     target_sparse = (val == "1")
+            if p.returncode == 0 and recovery:
+                try:
+                    VAULT_RECOVERY_ONCE_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    VAULT_RECOVERY_ONCE_FILE.write_text(recovery + "\n", encoding="utf-8")
+                    os.chmod(VAULT_RECOVERY_ONCE_FILE, 0o600)
+                except OSError:
+                    pass
             r = {
                 "ok": p.returncode == 0,
                 "code": p.returncode,
@@ -12067,11 +12668,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code: int, obj: dict) -> None:
         body = json.dumps(obj).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # Client (gateway) already gone — e.g. Activate took long enough that the
+            # upstream dropped while llama was still starting. Action already ran.
+            return
 
     def do_POST(self) -> None:  # noqa: N802
         if self.path not in ("/", "/action"):

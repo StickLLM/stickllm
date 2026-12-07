@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "manifest_url": "https://updates.stickllm.com/v1/{channel}/manifest.json",
+  "host_status": "planned, not live (no DNS or server as of 2026-12-04)",
+  "note": "Default update host. Override without a rebuild: STICKLLM_UPDATE_URL or the one-line file stickllm/update-url on the Data partition. Until the host exists, About > Updates says No update server is available yet."
+}

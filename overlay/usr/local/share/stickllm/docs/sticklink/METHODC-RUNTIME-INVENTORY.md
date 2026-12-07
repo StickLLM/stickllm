@@ -19,7 +19,7 @@ Evidence date: **2026-11-08**. Running stick probed at `192.168.72.50` (USB alre
 | Method C peer | `kiosk_agent_session.py` (aiortc + Noise) | Stick runtime service |
 | App-mux bridge | `app_mux_bridge.py` → stick LAN HTTPS | Same bridge → **localhost** A0 on stick |
 | QR publisher | lab writes JSON → `stickllm-sticklink-join-publish` | Stick peer writes `/run/stickllm/sticklink-join.json` directly |
-| Dev authorization | SSH `stickllm-sticklink-lab-grant` + `/api/pair/sticklink-lab` | Same grant class, **local** mint on stick (Milestone A only) |
+| Gateway Bearer for the peer | SSH lab grant | Root-only `stickllm-sticklink-grant` + loopback `/api/pair/sticklink-grant` (120 s one-shot; no dev env switches) |
 
 ## Already on stick image / live USB
 
@@ -30,8 +30,8 @@ Evidence date: **2026-11-08**. Running stick probed at `192.168.72.50` (USB alre
 | `python3-websockets` 10.4 | `dpkg` ii + import OK |
 | `sticklink` library (`overlay/usr/local/lib/sticklink`) | present (`noise`, `pair_qr`, `crypto`, …) |
 | `stickllm-sticklink-join-publish` | `/usr/local/bin/…` |
-| `stickllm-sticklink-lab-grant` | on live USB (`GRANT_ON_STICK`); **not** yet in all ISO package paths — bake into next TEST image |
-| Gateway StickLink join APIs | `/api/pair/sticklink-join`, remint, `sticklink-lab` |
+| `stickllm-sticklink-grant` | `/usr/local/bin/…` (root only) |
+| Gateway StickLink join APIs | `/api/pair/sticklink-join`, remint, `sticklink-enroll`, `sticklink-grant` |
 | Agent Zero | `stickllm-agent.service` active (loopback UI) |
 | StickLink apt pins in image list | `stickllm.list.chroot` lines 93–97 |
 
@@ -62,7 +62,7 @@ Add to next **new** TEST ISO (name ≠ `v0.7.2`):
    Do **not** pip-install into system site-packages: Debian `python3-cryptography` is **38.x**; aiortc 1.16 wants **≥44**.
 2. Apt runtime libs for PyAV/aiortc (record exact `dpkg -l` after chroot): expect `ffmpeg`/`libav*`/`libopus`/`libsrtp` family as required by the pinned wheels.
 3. Overlay already started: `sticklink/methodc_peer.py`, `sticklink/app_mux_bridge.py`, `stickllm-methodc-peer.service`.
-4. `stickllm-sticklink-lab-grant` in overlay + `sudo -n` for the peer unit (isolated A auth).
+4. `stickllm-sticklink-grant` in overlay (the peer unit runs as root; no sudo, no dev switches).
 5. Peer publishes join JSON to `/run/stickllm/` (no lab publisher).
 6. Join static assets on public HTTPS host (`SL_JOIN_PUBLIC_BASE`); stick only emits `sl1:` + that URL.
 

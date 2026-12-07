@@ -52,10 +52,10 @@ def test_wizard_open_model_and_recovery_no_cancel():
     assert "STEP_MODEL" in app
     assert "STEP_WELCOME" not in app
     assert "rescueStuckVaultWizard" in app
-    assert "Our default installed model is" in app
+    assert "Load the default model?" in app  # 0.8.16 DM1 (was: Our default installed model is)
     assert "STARTER_MODEL_ID" in app
-    assert "qwen25-7b-q4km" in app
-    assert 'STARTER_MODEL_ID = "qwen25-7b-q4km"' in app
+    assert "spark-x26-4b-q8" in app
+    assert 'STARTER_MODEL_ID = "spark-x26-4b-q8"' in app
     assert "showRecoveryPhraseOnce" in app
     assert "noCancel: true" in app or "noCancel=true" in app
     assert "probeBootVault" in app

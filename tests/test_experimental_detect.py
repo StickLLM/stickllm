@@ -826,6 +826,28 @@ def test_strata_flat_v0224_tarball_extract_and_set_default(tmp_path, monkeypatch
     assert (Path(again["components"]["path"]) / "strata-vision").is_file()
 
 
+def test_find_strata_engine_pack_supports_flat_and_nested_layouts(tmp_path):
+    """Strata v0.2.24+/engine 0.1.72 unpacks flat; older packs nest under strata-engine-*/."""
+    m = _load()
+
+    flat = tmp_path / "flat"
+    (flat / "extracted" / "squashfs-root").mkdir(parents=True)
+    (flat / "extracted" / "squashfs-root" / "strata").write_bytes(b"wrong")
+    (flat / "extracted" / "strata").write_bytes(b"\x7fELF")
+    assert m.find_strata_engine_pack(flat) == flat / "extracted"
+    assert m.find_strata_engine_pack(flat / "extracted") == flat / "extracted"
+
+    nested = tmp_path / "nested"
+    pack = nested / "extracted" / "strata-engine-experimental-noavx2-linux-x86_64-cuda12"
+    pack.mkdir(parents=True)
+    (pack / "strata").write_bytes(b"\x7fELF")
+    assert m.find_strata_engine_pack(nested) == pack
+
+    empty = tmp_path / "empty"
+    (empty / "extracted").mkdir(parents=True)
+    assert m.find_strata_engine_pack(empty) is None
+
+
 def test_strata_flat_pack_without_upstream_manifest_normalizes_archs(tmp_path):
     """Flat pack with only BUILD.json normalizes bare numeric archs and copies strata-* helpers."""
     m = _load()

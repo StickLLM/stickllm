@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StickLLM Update Admin</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <h1>StickLLM Update Admin</h1>
+    <p class="sub">One page · USB key stays on the stick · localhost only</p>
+  </header>
+
+  <section class="panel" id="key-panel">
+    <h2>1. Key</h2>
+    <div id="key-banner" class="banner muted">Looking for your USB key…</div>
+    <button type="button" id="btn-retry-key">Retry</button>
+  </section>
+
+  <section class="panel" id="file-panel">
+    <h2>2. Update file</h2>
+    <div id="file-banner" class="banner muted">Looking for an OS update file…</div>
+  </section>
+
+  <section class="panel" id="ver-panel">
+    <h2>3. Version</h2>
+    <p id="published-line" class="hint">Currently published: …</p>
+    <label class="block">New version
+      <input type="text" id="version" placeholder="0.8.19" autocomplete="off" spellcheck="false" />
+    </label>
+    <div id="version-hint" class="hint"></div>
+  </section>
+
+  <section class="panel" id="go-panel">
+    <button type="button" id="btn-ship" class="primary big">Sign and publish</button>
+    <div id="ship-result" class="box"></div>
+  </section>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog" id="confirm-form">
+      <h2>Confirm publish</h2>
+      <p id="confirm-text" class="confirm-body"></p>
+      <div class="row">
+        <button type="submit" value="cancel">Cancel</button>
+        <button type="submit" value="yes" class="primary" id="btn-confirm-yes">Yes, publish</button>
+      </div>
+    </form>
+  </dialog>
+
+  <details class="panel advanced" id="advanced">
+    <summary>Advanced (lab / paths)</summary>
+    <p class="hint">Default channel is <strong>stable</strong> (what shipped sticks check). Use <strong>lab</strong> only for stick tests while the lab stick still has an <code>update-url</code> override. Do not change the stick without asking.</p>
+    <label class="block">Channel
+      <select id="channel">
+        <option value="stable" selected>stable (shipping)</option>
+        <option value="lab">lab (test only)</option>
+      </select>
+    </label>
+    <label class="block">Notes (optional)
+      <input type="text" id="notes" value="" />
+    </label>
+    <label class="block">Override update file path
+      <input type="text" id="existing-tar" spellcheck="false" placeholder="(auto)" />
+    </label>
+    <label class="block">Min version sticks may update from
+      <input type="text" id="min-from" value="" placeholder="(auto = currently published)" />
+    </label>
+    <label class="block">Output folder
+      <input type="text" id="out-dir" spellcheck="false" placeholder="(auto)" />
+    </label>
+  </details>
+
+  <footer>
+    <p>Never overwrites a published file. Seed bytes never leave the USB.</p>
+  </footer>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -71,7 +71,7 @@ Full flash notes: [docs/FLASH.md](docs/FLASH.md). Then boot: [docs/BOOT.md](docs
 
 ## What's in v0.8.11
 
-About and `stickllm.json` say **v0.8.11**. Base OS is **Debian 13 (trixie)**. Default engine remains **llama.cpp** with baked **Qwen2.5-7B Instruct Q4_K_M**. Experimental **NInfer** / Strata can be set as default on `:8080` (Confirm; switch back to llama.cpp). StickLink Method C phone join / Always-On peer remains in the shipping ISO (built from **private** StickLink sources). StickLink rendezvous/signalling remains **closed source / commercial** — see [docs/sticklink/README.md](docs/sticklink/README.md).
+About and `stickllm.json` say **v0.8.11**. Base OS is **Debian 13 (trixie)**. Default engine remains **llama.cpp**; baked model is **Qwen2.5-7B Instruct Q4_K_M** through v0.8.15 and **Spark X2.6 4B Q8_0** (Verified) from v0.8.16. Experimental **NInfer** / Strata can be set as default on `:8080` (Confirm; switch back to llama.cpp). StickLink Method C phone join / Always-On peer remains in the shipping ISO (built from **private** StickLink sources). StickLink rendezvous/signalling remains **closed source / commercial** — see [docs/sticklink/README.md](docs/sticklink/README.md).
 
 Highlights in this ship (hardware-confirmed: first-run setup completed, Agent Zero opened):
 
@@ -202,6 +202,9 @@ GitHub: [github.com/StickLLM](https://github.com/StickLLM).
 
 Bundled and downloaded third-party components (Debian/Linux, llama.cpp, Agent Zero,
 NVIDIA drivers, model weights, companion apps, etc.) remain under their own licenses.
+The baked default model, Spark X2.6 4B Q8_0 by XHToken / SparkLLM Team, is Apache-2.0
+(Copyright 2026 XHToken), shipped unmodified with its licence text; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [licenses/](licenses/).
 
 ## StickLink
 

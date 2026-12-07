@@ -2645,8 +2645,8 @@ def find_gguf_for_strata(models_dirs: list[str | Path] | None = None) -> str:
 # baked build is never modified, so removing the env file is a full rollback.
 LLAMA_CPP_REPO = "ggml-org/llama.cpp"
 LLAMA_CPP_API = f"https://api.github.com/repos/{LLAMA_CPP_REPO}/releases/latest"
-LLAMA_CPP_BAKED_TAG = "b12617"
-LLAMA_CPP_BAKED_COMMIT = "44c20b1c0"
+LLAMA_CPP_BAKED_TAG = "b13026"
+LLAMA_CPP_BAKED_COMMIT = "4f96610ea"
 LLAMA_CPP_BAKED_DATE = "2026-11-21"
 LLAMA_CPP_BACKENDS = ("cuda", "vulkan", "cpu")
 LLAMA_ENGINE_ENV_PATH = Path(
@@ -2891,6 +2891,22 @@ def llama_cpp_current_tag(marker: str | Path | None = None) -> str:
     st = read_llama_cpp_state(marker)
     tag = normalize_llama_tag(str(st.get("tag") or ""))
     return tag or LLAMA_CPP_BAKED_TAG
+
+
+def llama_cpp_version_label(marker: str | Path | None = None) -> str:
+    """ISS-176/203: About llama.cpp build — tag + commit (baked or update marker)."""
+    st = read_llama_cpp_state(marker)
+    tag = llama_cpp_current_tag(marker)
+    commit = str(st.get("commit") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{6,40}", commit):
+        # No update marker commit: show the baked commit when still on the baked tag.
+        if tag == LLAMA_CPP_BAKED_TAG and re.fullmatch(r"[0-9a-f]{6,40}", LLAMA_CPP_BAKED_COMMIT):
+            commit = LLAMA_CPP_BAKED_COMMIT.lower()
+        else:
+            commit = ""
+    if commit:
+        return f"{tag} ({commit[:7]})"
+    return tag
 
 
 def write_llama_engine_env(

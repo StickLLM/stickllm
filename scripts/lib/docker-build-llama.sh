@@ -73,32 +73,60 @@ cp -aL /usr/local/cuda/lib64/libnccl.so* "$OUT_LIB/" 2>/dev/null || true
 # Drop broken absolute symlinks that point outside the stick
 find "$OUT_LIB" -type l ! -exec test -e {} \; -delete 2>/dev/null || true
 
-# b12617 may ship lib*.so.1.0.0 without SONAME symlinks; without .so.1 the CUDA
-# llama-server fails to load and pick-gpus falls back to Vulkan.
-link_soname() {
-  local ver="$1" link="$2"
-  if [[ -f "$OUT_LIB/$ver" ]]; then
-    ln -sfn "$ver" "$OUT_LIB/$link"
-  fi
+# Ship real SONAME files (not symlinks): Docker→NTFS bind mounts turn ln -s into
+# empty 0-byte files. Also pick the newest versioned .so (b13026 ships .1.1.1 /
+# .1.2.0; hardcoding .1.0.0 left stale Nov libs that need GLIBC_2.38).
+newest_so() {
+  local prefix="$1"
+  local best=""
+  local f base
+  # Only three-part versions (e.g. .1.1.1 / .1.2.0), never .so.1 soname stubs.
+  while IFS= read -r f; do
+    [[ -f "$f" && ! -L "$f" && -s "$f" ]] || continue
+    base="$(basename "$f")"
+    [[ "$base" =~ ^${prefix}\.so\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    best="$f"
+  done < <(ls -1 "$OUT_LIB/${prefix}".so.[0-9]*.[0-9]*.[0-9]* 2>/dev/null | sort -V)
+  [[ -n "$best" ]] && basename "$best"
 }
-link_soname libllama.so.1.0.0 libllama.so.1
-link_soname libllama-common.so.1.0.0 libllama-common.so.1
-link_soname libggml.so.1.0.0 libggml.so.1
-link_soname libggml-base.so.1.0.0 libggml-base.so.1
-link_soname libmtmd.so.1.0.0 libmtmd.so.1
-link_soname libllama.so.1.0.0 libllama.so
-link_soname libllama-common.so.1.0.0 libllama-common.so
-link_soname libggml.so.1.0.0 libggml.so
-link_soname libggml-base.so.1.0.0 libggml-base.so
-link_soname libmtmd.so.1.0.0 libmtmd.so
+# Drop stale older versioned libs so the loader cannot pick a mismatched ABI.
+for prefix in libllama libllama-common libggml libggml-base libmtmd; do
+  newest="$(newest_so "$prefix" || true)"
+  [[ -n "$newest" ]] || continue
+  for f in "$OUT_LIB/${prefix}".so.[0-9]*.[0-9]*.[0-9]*; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    [[ "$(basename "$f")" == "$newest" ]] && continue
+    rm -f "$f"
+  done
+done
+link_soname_prefix() {
+  local prefix="$1"
+  local ver
+  ver="$(newest_so "$prefix" || true)"
+  [[ -n "$ver" ]] || return 0
+  rm -f "$OUT_LIB/${prefix}.so" "$OUT_LIB/${prefix}.so.1"
+  cp -f "$OUT_LIB/$ver" "$OUT_LIB/${prefix}.so.1"
+  cp -f "$OUT_LIB/$ver" "$OUT_LIB/${prefix}.so"
+}
+link_soname_prefix libllama
+link_soname_prefix libllama-common
+link_soname_prefix libggml
+link_soname_prefix libggml-base
+link_soname_prefix libmtmd
 # register.so / dynamic loader often want libggml-cuda.so.0; tree may ship only .so
 if [[ -f "$OUT_LIB/libggml-cuda.so" && ! -e "$OUT_LIB/libggml-cuda.so.0" ]]; then
-  ln -sfn libggml-cuda.so "$OUT_LIB/libggml-cuda.so.0"
+  rm -f "$OUT_LIB/libggml-cuda.so.0"
+  cp -f "$OUT_LIB/libggml-cuda.so" "$OUT_LIB/libggml-cuda.so.0"
+elif [[ -f "$OUT_LIB/libggml-cuda.so.1.2.0" && ! -s "$OUT_LIB/libggml-cuda.so.0" ]]; then
+  rm -f "$OUT_LIB/libggml-cuda.so.0" "$OUT_LIB/libggml-cuda.so"
+  cp -f "$OUT_LIB/libggml-cuda.so.1.2.0" "$OUT_LIB/libggml-cuda.so.0"
+  cp -f "$OUT_LIB/libggml-cuda.so.1.2.0" "$OUT_LIB/libggml-cuda.so"
 fi
-if [[ ! -e "$OUT_LIB/libggml-cpu.so" ]]; then
+if [[ ! -e "$OUT_LIB/libggml-cpu.so" ]] || [[ ! -s "$OUT_LIB/libggml-cpu.so" ]]; then
   for cand in libggml-cpu-x64.so libggml-cpu-haswell.so libggml-cpu-zen4.so libggml-cpu-sse42.so; do
     if [[ -f "$OUT_LIB/$cand" ]]; then
-      ln -sfn "$cand" "$OUT_LIB/libggml-cpu.so"
+      rm -f "$OUT_LIB/libggml-cpu.so"
+      cp -f "$OUT_LIB/$cand" "$OUT_LIB/libggml-cpu.so"
       break
     fi
   done

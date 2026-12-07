@@ -7,10 +7,24 @@ if ! findmnt -n "$DATA" >/dev/null 2>&1; then
   exit 0
 fi
 mkdir -p "$DEST" || exit 0
+# STICKLLM-DATA is not encrypted: never let a Wi-Fi password or its command line
+# reach it (ISS-166). The apply helper now reads the password from stdin, so this
+# is defence in depth against older callers and NetworkManager/sudo log lines.
+# ISS-172: the same goes for API keys / tokens that a service might print.
+redact() {
+  sed -E \
+    -e 's/(stickllm-wifi-(apply|setup))[^|]*$/\1 [args redacted]/' \
+    -e 's/(psk|password|passphrase|wpa-psk)([= ]+)[^[:space:]]+/\1\2[redacted]/Ig' \
+    -e 's/([A-Za-z0-9_]*(api[_-]?key|token|secret)[A-Za-z0-9_]*)([\x22\x27]?[ ]*[:=][ ]*[\x22\x27]?)[^[:space:]\x22\x27,;}]+/\1\3[redacted]/Ig' \
+    -e 's/(Authorization:?[ ]+(Bearer|Basic)?[ ]*)[^[:space:]]+/\1[redacted]/Ig' \
+    -e 's/Bearer[ ]+[A-Za-z0-9._~+\/=-]{12,}/Bearer [redacted]/g' \
+    -e 's/\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}/[redacted-key]/g' \
+    -e 's/\b(hf|ghp|gho|ghs|github_pat|xox[bap])[-_][A-Za-z0-9_-]{16,}/[redacted-key]/g'
+}
 # Snapshot current journal (best-effort; ignore permission noise)
-journalctl -b -n 5000 --no-pager >"$DEST/journal-current.txt" 2>/dev/null || true
+journalctl -b -n 5000 --no-pager 2>/dev/null | redact >"$DEST/journal-current.txt" || true
 # Keep last boot too if available
-journalctl -b -1 -n 5000 --no-pager >"$DEST/journal-previous.txt" 2>/dev/null || true
+journalctl -b -1 -n 5000 --no-pager 2>/dev/null | redact >"$DEST/journal-previous.txt" || true
 # Kernel ring specifically (amdgpu failures show here)
 dmesg -T >"$DEST/dmesg-current.txt" 2>/dev/null || true
 # Rotate lightly

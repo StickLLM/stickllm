@@ -3,28 +3,28 @@
 Phone wire protocol unchanged (methodc-lte-accept-20261108.1 / APP-MUX-V1).
 Upstream Agent Zero is **loopback only** — never a lab-PC address.
 
-Development authorization (`stickllm-sticklink-lab-grant`) is used only when
-METHODC_DEV_AUTH=1. It is not production trusted-device approval (Milestone B).
+The peer mints its gateway Bearer through the root-only, loopback-only stick-local
+grant (`stickllm-sticklink-grant` -> `/api/pair/sticklink-grant`). Release images set no
+STICKLINK_TESTING / STICKLINK_LAB / STICKLINK_FAST_KDF / METHODC_DEV_AUTH (ISS-135 / EN1).
 """
 from __future__ import annotations
 
 import asyncio
+import collections
 import hashlib
 import http.cookiejar
 import json
 import os
+import re
 import ssl
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
-
-os.environ.setdefault("STICKLINK_TESTING", "1")
-os.environ.setdefault("STICKLINK_LAB", "1")
-os.environ.setdefault("STICKLINK_FAST_KDF", "1")
 
 import websockets
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -35,12 +35,30 @@ from sticklink.util import b64u, unb64u
 
 RUN = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
 ROOT = Path(os.environ.get("STICKLINK_ROOT", "/var/lib/sticklink"))
-WS_URL = os.environ.get("SL_WS", "wss://link.stickllm.com/v1/ws")
-# Optional public join host (Worker/Pages). Empty → peer stays up and waits.
-JOIN_PUBLIC_BASE = os.environ.get("SL_JOIN_PUBLIC_BASE", "").rstrip("/")
+try:
+    import stickllm_sticklink_endpoint as _endpoint
+except ImportError:  # pragma: no cover - peer started with only sticklink/ on the path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import stickllm_sticklink_endpoint as _endpoint
+
+
+def resolve_endpoints() -> tuple[str, str]:
+    """(WSS url, public join base): SL_WS / SL_JOIN_PUBLIC_BASE win, else the configured service
+    (stickllm_sticklink_endpoint: env, /etc/stickllm/sticklink-endpoint, data partition), else production."""
+    ws = (os.environ.get("SL_WS") or "").strip() or _endpoint.ws_url()
+    base = (os.environ.get("SL_JOIN_PUBLIC_BASE") or "").strip() or _endpoint.join_public_base()
+    return ws, base.rstrip("/")
+
+
+WS_URL, JOIN_PUBLIC_BASE = resolve_endpoints()
 # ISS-124: camera QR opens StickApp directly; relay/origin stays on JOIN_PUBLIC_BASE.
 APP_JOIN_URL = (os.environ.get("SL_APP_JOIN_URL") or "https://stickllm.com/app/").strip()
-DEV_AUTH = os.environ.get("METHODC_DEV_AUTH", "0") == "1"
+# ISS-151 / QR2 kiosk QR format: fragment (default, `#sl1:…`), query (legacy long
+# `?ws=&qr=`) or short (`#p=<token>`, needs StickApp redeem + worker CORS; falls back to
+# fragment when the service refuses the offer).
+JOIN_QR_FORMAT = (os.environ.get("SL_JOIN_QR_FORMAT") or "fragment").strip().lower()
+if JOIN_QR_FORMAT not in ("fragment", "query", "short"):
+    JOIN_QR_FORMAT = "fragment"
 SESSION_RETRY_SEC = int(os.environ.get("METHODC_RETRY_SEC", "5"))
 # Remint-only: cap sess.revoke / resume.clear waits before minting a new join.
 # Idle Always-On keepalive never calls durable_sess_close on this path.
@@ -166,12 +184,32 @@ def sess_resume_prologue(home: bytes, token: str, phone_pub: bytes, stick_pub: b
     return b"sl1/sess" + bytes([SESS_VER]) + home + tid + phone_pub + stick_pub
 
 
+_PERSIST_WAITED = False
+
+
 def persist_available() -> bool:
-    """True when the USB data partition is mounted and writable."""
-    try:
-        return PERSIST_ROOT.parent.is_dir() and os.access(PERSIST_ROOT.parent, os.W_OK)
-    except Exception:
-        return False
+    """True when the USB data partition is a real mounted, writable directory.
+
+    A plain directory under the RAM overlay would be silently lost at reboot, so the mirrored
+    pairing would look safe and not be. When the partition exists, wait once for its mount.
+    """
+    global _PERSIST_WAITED
+    parent = PERSIST_ROOT.parent
+    forced = "STICKLINK_PERSIST_ROOT" in os.environ
+    wait = 0.0
+    if not forced and not _PERSIST_WAITED and Path("/dev/disk/by-label/STICKLLM-DATA").exists():
+        wait = float(os.environ.get("STICKLINK_PERSIST_WAIT_SEC", "20"))
+        _PERSIST_WAITED = True
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            if parent.is_dir() and os.access(parent, os.W_OK) and (forced or os.path.ismount(parent)):
+                return True
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
 
 
 def persist_mirror(path: Path) -> None:
@@ -371,12 +409,14 @@ class ReplyQueue:
 
 
 class SessionModeWatcher:
-    """ISS-125: turn session-mode.json changes into Noise `stick_event` frames."""
+    """ISS-125 / ISS-132: turn session-mode.json changes into Noise `stick_event` frames."""
 
     def __init__(self, path: Path | None = None) -> None:
         run = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
         self.path = path or Path(os.environ.get("STICKLLM_SESSION_MODE_PATH", str(run / "session-mode.json")))
         self._sig: tuple | None = None
+        self._last_vault_unlocked: bool | None = None
+        self._last_vault_lock_seq: object = None
 
     def _read(self) -> dict | None:
         try:
@@ -384,6 +424,19 @@ class SessionModeWatcher:
         except (OSError, ValueError):
             return None
         return doc if isinstance(doc, dict) else None
+
+    @staticmethod
+    def _allowed_transitions(mode: str, vault_unlocked: bool) -> list[str]:
+        out: list[str] = []
+        for target in ("ephemeral", "vault", "public"):
+            if target == mode:
+                if target == "ephemeral" and vault_unlocked:
+                    out.append(target)
+                continue
+            if target == "vault" and not vault_unlocked:
+                continue
+            out.append(target)
+        return out
 
     def poll(self) -> dict | None:
         doc = self._read()
@@ -404,17 +457,135 @@ class SessionModeWatcher:
             "chat_id": str(doc.get("chat_id") or ""),
             "cloud_allowed": mode == "public",
             "provider": str(doc.get("provider") or ""),
+            "vault_unlocked": bool(doc.get("vault_unlocked")),
+            "source": str(doc.get("source") or "")[:16],
         }
 
+    def poll_events(self) -> list[dict]:
+        """Emit enriched `session_mode` and `vault_locked` stick_event frames."""
+        doc = self._read()
+        if doc is None:
+            return []
+        mode = str(doc.get("mode") or "").strip().lower()
+        if mode not in ("ephemeral", "vault", "public"):
+            return []
+        vault_open = bool(doc.get("vault_unlocked"))
+        lock_seq = doc.get("vault_locked_at") or doc.get("vault_locked_event")
+        sig = (mode, doc.get("updated"), vault_open, lock_seq)
+        prev, self._sig = self._sig, sig
+        prev_v, self._last_vault_unlocked = self._last_vault_unlocked, vault_open
+        prev_l, self._last_vault_lock_seq = self._last_vault_lock_seq, lock_seq
+        if prev is None or prev == sig:
+            return []
+        events: list[dict] = []
+        state = str(doc.get("state") or "confirmed").strip().lower()
+        if state not in ("pending", "confirmed"):
+            state = "confirmed"
+        allowed = doc.get("allowed_transitions")
+        if not isinstance(allowed, list):
+            allowed = self._allowed_transitions(mode, vault_open)
+        mode_evt = {
+            "t": "stick_event",
+            "event": "session_mode",
+            "mode": mode,
+            "state": state,
+            "fresh_chat": bool(doc.get("fresh_chat")),
+            "chat_id": str(doc.get("chat_id") or ""),
+            "cloud_allowed": mode == "public",
+            "provider": str(doc.get("provider") or ""),
+            "vault_unlocked": vault_open,
+            "allowed_transitions": allowed,
+            "can_request_vault_unlock": not vault_open,
+            "clear_private_state": bool(doc.get("clear_private_state")),
+            "source": str(doc.get("source") or "")[:16],
+        }
+        events.append(mode_evt)
+        vault_just_locked = (prev_v is True and not vault_open) or (
+            bool(lock_seq) and lock_seq != prev_l and not vault_open
+        )
+        if vault_just_locked:
+            events.append(
+                {
+                    "t": "stick_event",
+                    "event": "vault_locked",
+                    "mode": mode,
+                    "vault_unlocked": False,
+                    "clear_private_chat": True,
+                    "clear_attachments": True,
+                    "source": str(doc.get("source") or "")[:16],
+                }
+            )
+        return events
 
-def kiosk_join_url(qr: str) -> str:
-    """URL encoded into the kiosk pairing QR (opens StickApp; payload intact)."""
+
+def kiosk_join_url_long(qr: str) -> str:
+    """Legacy long join URL (`?ws=…&qr=…`, percent-encoded). Every StickApp build parses it."""
     base = APP_JOIN_URL or "https://stickllm.com/app/"
     sep = "&" if "?" in base else "?"
     return (
         f"{base}{sep}ws={urllib.parse.quote(WS_URL, safe='')}"
         f"&qr={urllib.parse.quote(qr, safe='')}"
     )
+
+
+def kiosk_join_url(qr: str, fmt: str | None = None) -> str:
+    """URL encoded into the kiosk pairing QR (opens StickApp; payload intact).
+
+    ISS-151 / QR2: default `fragment` is `<app>#sl1:M=…&K=…&P=…&E=…`: no `ws=` (StickApp
+    defaults to the production relay), no percent-encoding, and the secret stays out of the
+    request line sent to the web host. `query` keeps the legacy long form. `short` is minted
+    by `offer_short_join`; here it degrades to `fragment`.
+    """
+    fmt = (fmt or JOIN_QR_FORMAT or "fragment").strip().lower()
+    base = APP_JOIN_URL or "https://stickllm.com/app/"
+    if fmt == "query" or "#" in base or WS_URL != "wss://link.stickllm.com/v1/ws":
+        return kiosk_join_url_long(qr)
+    return f"{base}#{qr}"
+
+
+def short_join_url(token: str) -> str:
+    """`<app>#p=<token>`: the ~50 char QR payload for the sealed short-link path."""
+    base = (APP_JOIN_URL or "https://stickllm.com/app/").split("#", 1)[0]
+    return f"{base}#p={token}"
+
+
+class UpdateStatusWatcher:
+    """Read-only update-status.json -> Noise `stick_event` (`update_status`)."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        run = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
+        self.path = path or Path(os.environ.get("STICKLLM_UPDATE_STATUS_PATH", str(run / "update-status.json")))
+        baseline = self._read()
+        self._sig: str = json.dumps(baseline, sort_keys=True, default=str) if baseline is not None else ""
+
+    def _read(self) -> dict | None:
+        try:
+            doc = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def poll(self) -> dict | None:
+        doc = self._read()
+        if doc is None:
+            return None
+        raw_sig = json.dumps(doc, sort_keys=True, default=str)
+        prev, self._sig = self._sig, raw_sig
+        if prev is None or prev == raw_sig:
+            return None
+        return {
+            "t": "stick_event",
+            "event": "update_status",
+            "read_only": True,
+            "running_version": str(doc.get("running_version") or ""),
+            "update_in_progress": bool(doc.get("update_in_progress")),
+            "state": str(doc.get("state") or "idle"),
+            "phase": str(doc.get("phase") or "idle"),
+            "progress_percent": doc.get("progress_percent"),
+            "last_trial_boot": doc.get("last_trial_boot"),
+            "last_rollback": doc.get("last_rollback"),
+            "last_result": doc.get("last_result"),
+        }
 
 
 def sess_resume_join_url() -> str:
@@ -449,7 +620,7 @@ async def try_sess_open(
     if rotate_from:
         body["rotate_from"] = rotate_from
     try:
-        await sw.req(body, "sess.ok")
+        await sw.req(body, "sess.ok", timeout=15.0)
         log(f"sess.open ok token={token_hint(token)}")
         return True
     except RuntimeError as e:
@@ -611,12 +782,67 @@ def load_identity() -> tuple[dict, bytes]:
     return ids, seed
 
 
+def identity_present() -> bool:
+    try:
+        if not (ROOT / "device-auth-seed").is_file():
+            return False
+        return (ROOT / "device.ids.json").is_file() or any(ROOT.glob("*.ids.json"))
+    except OSError:
+        return False
+
+
+IDENTITY_WAIT_POLL_SEC = 5.0
+NO_IDENTITY_MESSAGE = (
+    "StickLink identity is not registered yet — connect this PC to the internet "
+    "(registration retries automatically), then try Generate again."
+)
+NEEDS_ENROLLMENT_MESSAGE = (
+    "This stick is not enrolled for StickLink yet. Enter the one-time enrollment "
+    "code from the owner to register it."
+)
+ENROLL_STATUS = RUN / "sticklink-enroll.json"
+ENROLL_INPUT_STATES = ("needs_enrollment", "bad_code", "code_expired", "code_used")
+
+
+def enroll_state() -> str:
+    """State published by stickllm-sticklink-ensure-identity (EN1); never contains the code."""
+    try:
+        doc = json.loads(ENROLL_STATUS.read_text(encoding="utf-8"))
+        return str(doc.get("state") or "") if isinstance(doc, dict) else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def no_identity_blob() -> dict:
+    """ISS-149 keeps the "connect to the internet" message for network errors only; a stick
+    waiting for the owner's code says so (EN1, ISS-135)."""
+    state = enroll_state() or "needs_enrollment"
+    needs = state in ENROLL_INPUT_STATES
+    if state in ("needs_enrollment", "enrolling") or needs:
+        message = NEEDS_ENROLLMENT_MESSAGE if needs else "Enrolling this stick…"
+    else:
+        message = NO_IDENTITY_MESSAGE
+    return {"no_identity": True, "needs_enrollment": needs, "enroll_state": state, "message": message}
+
+
+async def wait_for_identity() -> None:
+    """ISS-149: park (no crash-loop) until enrollment writes the identity (EN1: owner code)."""
+    if identity_present():
+        return
+    log("no StickLink identity yet — waiting for enrollment (stickllm-sticklink-ensure-identity)")
+    while not identity_present():
+        publish_remint_status("idle", **no_identity_blob())
+        await asyncio.sleep(IDENTITY_WAIT_POLL_SEC)
+    publish_remint_status("idle")
+    log("StickLink identity registered — continuing")
+
+
 # Boot-scoped Bearer (tmpfs /run). Survives Method C remints / new QRs; cleared on reboot.
 BOOT_BEARER = RUN / "sticklink-methodc-bearer"
 
 
 def _bearer_alive(token: str) -> bool:
-    """True if gateway still accepts this StickLink lab Bearer."""
+    """True if gateway still accepts this StickLink Bearer."""
     ctx = ssl._create_unverified_context()
     req = urllib.request.Request(
         f"{A0_HTTPS}/api/pair/status",
@@ -638,17 +864,14 @@ def _bearer_alive(token: str) -> bool:
         return False
 
 
-def mint_dev_token(*, force: bool = False) -> str:
-    """Isolated development grant only — not production authorization.
+def mint_local_bearer(*, force: bool = False) -> str:
+    """Gateway Bearer for this peer via the root-only stick-local grant (loopback redeem).
 
     Reuse one Bearer for the whole stick boot so a live phone session is not
     invalidated when the kiosk remints a QR or the peer starts another mailbox.
     """
-    if not DEV_AUTH:
-        raise RuntimeError(
-            "METHODC_DEV_AUTH=1 required for temporary lab grant "
-            "(Milestone A development testing only; not production auth)"
-        )
+    if os.geteuid() != 0:
+        raise RuntimeError("stick-local grant needs root (peer runs as root)")
     RUN.mkdir(parents=True, exist_ok=True)
     if not force and BOOT_BEARER.is_file():
         try:
@@ -659,12 +882,7 @@ def mint_dev_token(*, force: bool = False) -> str:
             log(f"reusing boot Bearer …{existing[-6:]}")
             return existing
 
-    env = os.environ.copy()
-    env["METHODC_DEV_AUTH"] = "1"
-    grant_bin = "/usr/local/bin/stickllm-sticklink-lab-grant"
-    # Peer unit runs as root; avoid depending on sudoers for the DEV grant helper.
-    cmd = [grant_bin] if os.geteuid() == 0 else ["sudo", "-n", grant_bin]
-    out = subprocess.check_output(cmd, text=True, timeout=30, env=env)
+    out = subprocess.check_output(["/usr/local/bin/stickllm-sticklink-grant"], text=True, timeout=30)
     grant = ""
     for line in out.splitlines():
         s = line.strip()
@@ -672,10 +890,10 @@ def mint_dev_token(*, force: bool = False) -> str:
             grant = s
             break
     if not grant:
-        raise RuntimeError("dev grant mint failed: " + out[-400:])
+        raise RuntimeError("grant mint failed")
     ctx = ssl._create_unverified_context()
     req = urllib.request.Request(
-        f"{A0_HTTPS}/api/pair/sticklink-lab",
+        f"{A0_HTTPS}/api/pair/sticklink-grant",
         data=json.dumps({"grant": grant}).encode(),
         method="POST",
         headers={
@@ -687,7 +905,7 @@ def mint_dev_token(*, force: bool = False) -> str:
     with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
         doc = json.loads(r.read().decode())
     if not doc.get("ok") or not doc.get("token"):
-        raise RuntimeError(f"sticklink-lab redeem failed: {doc}")
+        raise RuntimeError("sticklink grant redeem failed")
     token = str(doc["token"])
     try:
         BOOT_BEARER.write_text(token + "\n", encoding="utf-8")
@@ -712,7 +930,13 @@ class LocalA0Bridge:
     def cookie_header(self) -> str:
         return "; ".join(f"{c.name}={c.value}" for c in self.jar)
 
-    def request(self, method: str, path: str, headers: dict | None = None, body: bytes | None = None) -> dict:
+    def _build_request(
+        self,
+        method: str,
+        path: str,
+        headers: dict | None = None,
+        body: bytes | None = None,
+    ) -> urllib.request.Request:
         # Defense in depth: never leave loopback.
         if urlparse(self.origin).hostname not in ("127.0.0.1", "localhost", "::1"):
             raise RuntimeError("A0 bridge origin escaped loopback")
@@ -745,21 +969,67 @@ class LocalA0Bridge:
         cookie = self.cookie_header()
         if cookie:
             hdrs["Cookie"] = cookie
-        req = urllib.request.Request(url, data=body, method=method.upper(), headers=hdrs)
+        return urllib.request.Request(url, data=body, method=method.upper(), headers=hdrs)
+
+    @staticmethod
+    def _timeout_for(path: str) -> int:
+        # Downloads and Direct Chat generations need a longer read timeout.
+        path_l = str(path or "").lower()
+        path_only = path_l.split("?", 1)[0]
+        if (
+            "download_work_dir_file" in path_l
+            or "/api/files/read" in path_l
+            or path_only == "/api/chat"
+        ):
+            return 300
+        return 60
+
+    def request(self, method: str, path: str, headers: dict | None = None, body: bytes | None = None) -> dict:
+        req = self._build_request(method, path, headers, body)
         try:
-            # Downloads (A0 work-dir + StickLLM /api/files/read) need a longer read timeout.
-            path_l = str(path or "").lower()
-            timeout = (
-                300
-                if ("download_work_dir_file" in path_l or "/api/files/read" in path_l)
-                else 60
-            )
-            with self.opener.open(req, timeout=timeout) as r:
+            with self.opener.open(req, timeout=self._timeout_for(path)) as r:
                 raw, status, resp_headers = r.read(), r.status, r.headers
         except urllib.error.HTTPError as e:
             raw, status, resp_headers = e.read(), e.code, e.headers
         out_headers = {k.lower(): v for k, v in resp_headers.items()}
         return {"status": status, "headers": out_headers, "body_b64": b64u(raw), "cookies": self.cookie_header()}
+
+    def open_stream(
+        self,
+        method: str,
+        path: str,
+        headers: dict | None = None,
+        body: bytes | None = None,
+        timeout: int = 300,
+    ) -> dict:
+        """Open an upstream HTTP request without buffering text/event-stream responses.
+
+        Returns {"status", "headers", "stream": response | None, "body": bytes}.
+        When "stream" is not None, the caller owns closing it.
+        """
+        req = self._build_request(method, path, headers, body)
+        try:
+            r = self.opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            out_headers = {k.lower(): v for k, v in e.headers.items()}
+            try:
+                e.close()
+            except Exception:
+                pass
+            return {"status": int(e.code), "headers": out_headers, "stream": None, "body": raw}
+        out_headers = {k.lower(): v for k, v in r.headers.items()}
+        ct = str(out_headers.get("content-type") or "").lower()
+        if int(r.status) == 200 and "text/event-stream" in ct:
+            return {"status": int(r.status), "headers": out_headers, "stream": r, "body": b""}
+        try:
+            raw = r.read()
+        finally:
+            try:
+                r.close()
+            except Exception:
+                pass
+        return {"status": int(r.status), "headers": out_headers, "stream": None, "body": raw}
 
 
 def publish_remint_status(status: str, **extra) -> None:
@@ -777,17 +1047,18 @@ def clear_remint_req() -> None:
             remint_req.unlink()
 
 
-def publish_join(qr: str, join_url: str, mbx_b: str, home: str, exp_abs: int) -> None:
+def publish_join(qr: str, join_url: str, mbx_b: str, home: str, exp_abs: int, *, url_long: str = "") -> None:
     RUN.mkdir(parents=True, exist_ok=True)
     doc = {
         "qr": qr,
         "url": join_url,
+        "url_long": url_long or kiosk_join_url_long(qr),
+        "qr_format": "short" if "#p=" in join_url else ("fragment" if "#sl1:" in join_url else "query"),
         "mbx": mbx_b,
         "home": home,
         "exp": exp_abs,
         "at": time.time(),
         "via": "methodc-peer",
-        "dev_auth": DEV_AUTH,
         "connected": False,
     }
     (RUN / "sticklink-join.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -813,7 +1084,6 @@ def publish_joining(*, conn: str = "") -> None:
         "qr": "",
         "at": time.time(),
         "via": "methodc-peer",
-        "dev_auth": DEV_AUTH,
         "conn": conn or None,
         "reason": "handshake",
     }
@@ -841,7 +1111,6 @@ def publish_connected(*, conn: str = "") -> None:
         "qr": "",
         "at": time.time(),
         "via": "methodc-peer",
-        "dev_auth": DEV_AUTH,
         "conn": conn or None,
     }
     (RUN / "sticklink-join.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -926,6 +1195,46 @@ def publish_reconnecting(*, reason: str = "transport-lost") -> None:
         reason=reason,
     )
     log(f"published reconnecting reason={reason}")
+
+
+VOLATILE_STATE_FILES = (
+    "sticklink-resume.token",
+    "sticklink-methodc-bearer",
+    "sticklink-join.json",
+    "sticklink-join-remint.json",
+)
+VOLATILE_OWNER_FILE = "sticklink-state.owner"
+
+
+def reconcile_volatile_state(dev_id: str, run: Path | None = None) -> list[str]:
+    """ISS-174: drop /run state that belongs to another device identity.
+
+    The resume token, bearer and join docs live in /run and survive an identity
+    switch (lab to production, new enrollment). They are keyed to the device id:
+    a missing or different owner marker means the state is not ours, so it is
+    removed before the peer mints (a stale token publishes "reconnecting" with
+    no QR).
+    """
+    base = Path(run) if run is not None else RUN
+    owner = base / VOLATILE_OWNER_FILE
+    try:
+        current = owner.read_text(encoding="utf-8").strip()
+    except OSError:
+        current = ""
+    removed: list[str] = []
+    if current != str(dev_id):
+        for name in VOLATILE_STATE_FILES:
+            try:
+                (base / name).unlink()
+                removed.append(name)
+            except OSError:
+                pass
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            owner.write_text(str(dev_id) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    return removed
 
 
 def resume_token_path() -> Path:
@@ -1176,6 +1485,115 @@ def parse_rate_retry(err: BaseException | dict | str) -> int | None:
     return None
 
 
+TRIAL_EXPIRED_RECHECK_SEC = 3600
+TRIAL_EXPIRED_MESSAGE = "The free trial for this stick has ended."
+TRIAL_EXPIRED_FLAG = RUN / "sticklink-trial.json"
+
+
+def is_trial_expired(err: object) -> bool:
+    """Server refused remote access because the free trial ended (err trial_expired / close 4402)."""
+    blob = str(err)
+    return "trial_expired" in blob or bool(re.search(r"(?:received|code)\D{0,4}4402\b", blob))
+
+
+def enter_trial_expired() -> None:
+    """Stop reconnecting: flag it for the kiosk and park the peer (re-checked rarely)."""
+    clear_remint_req()
+    try:
+        RUN.mkdir(parents=True, exist_ok=True)
+        TRIAL_EXPIRED_FLAG.write_text(
+            json.dumps({"state": "expired", "at": int(time.time())}) + "\n", encoding="utf-8"
+        )
+    except OSError:
+        pass
+    publish_remint_status("idle", message=TRIAL_EXPIRED_MESSAGE, trial_expired=True)
+    log("free trial ended (trial_expired) — not reconnecting")
+
+
+RELAY_CAP_RECHECK_MAX_SEC = 3600
+KEY_REPLACED_RECHECK_SEC = 600
+KEY_REPLACED_MESSAGE = "This stick's free trial was moved to another device."
+
+
+def is_relay_cap(err: object) -> bool:
+    """Server relay allowance for a trial is used up (err relay_cap / close 4413)."""
+    blob = str(err)
+    return "relay_cap" in blob or bool(re.search(r"(?:received|code)\D{0,4}4413\b", blob))
+
+
+def is_key_replaced(err: object) -> bool:
+    """This stick's key was replaced by another device (err key_replaced / close 4410)."""
+    blob = str(err)
+    return "key_replaced" in blob or bool(re.search(r"(?:received|code)\D{0,4}4410\b", blob))
+
+
+def _write_trial_flag(doc: dict) -> None:
+    try:
+        RUN.mkdir(parents=True, exist_ok=True)
+        tmp = TRIAL_EXPIRED_FLAG.with_name(TRIAL_EXPIRED_FLAG.name + ".tmp")
+        tmp.write_text(json.dumps({**doc, "at": int(time.time())}) + "\n", encoding="utf-8")
+        os.replace(tmp, TRIAL_EXPIRED_FLAG)
+    except OSError:
+        pass
+
+
+def read_trial_flag() -> dict:
+    try:
+        doc = json.loads(TRIAL_EXPIRED_FLAG.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def note_relay_cap(scope: object = None, resets_at: object = None) -> int:
+    """Record the relay cap for the kiosk. Identity, pairing and direct paths are left alone.
+
+    Returns the bounded number of seconds to wait before the cap is worth re-checking.
+    """
+    scope = "total" if str(scope) == "total" else "day"
+    try:
+        resets = int(resets_at or 0)
+    except (TypeError, ValueError):
+        resets = 0
+    _write_trial_flag({"state": "relay_cap", "scope": scope, "resets_at": resets})
+    log(f"trial relay cap reached scope={scope} resets_at={resets or 'n/a'} - direct connections unaffected")
+    if resets > 0:
+        return max(60, min(RELAY_CAP_RECHECK_MAX_SEC, resets - int(time.time())))
+    return RELAY_CAP_RECHECK_MAX_SEC
+
+
+def clear_relay_cap_if_reset() -> None:
+    flag = read_trial_flag()
+    if flag.get("state") != "relay_cap":
+        return
+    try:
+        resets = int(flag.get("resets_at") or 0)
+    except (TypeError, ValueError):
+        resets = 0
+    if resets and time.time() >= resets:
+        try:
+            TRIAL_EXPIRED_FLAG.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def enter_key_replaced() -> None:
+    """Old key after a replacement: stop reconnecting and tell the kiosk. Local files stay for the owner's choice."""
+    clear_remint_req()
+    _write_trial_flag({"state": "key_replaced"})
+    publish_remint_status("idle", message=KEY_REPLACED_MESSAGE, key_replaced=True)
+    log("this stick's key was replaced (key_replaced) - not reconnecting")
+
+
+async def sleep_until_trial_flag_cleared(max_sec: float) -> None:
+    """Park for `max_sec`, waking early once the kiosk / ensure-identity clears the runtime flag."""
+    end = time.monotonic() + max_sec
+    while time.monotonic() < end:
+        if not TRIAL_EXPIRED_FLAG.is_file():
+            return
+        await asyncio.sleep(5)
+
+
 class RateLimited(RuntimeError):
     def __init__(self, retry: int, detail: str = ""):
         self.retry = retry
@@ -1290,15 +1708,36 @@ class StickWS:
         # hello / pair.open, whose id-matching loops used to drop the join on the
         # floor — the stick then waited for a peer that had already arrived.
         self.pending_joins: list[dict] = []
+        # ISS-153: resolve id-keyed RPC replies directly in reader() so sw.req()
+        # never consumes or drops live sess.frame / sess.have / sess.peer frames
+        # from self.q while awaiting a Worker reply (e.g. sess.open during
+        # rotate_resume_token_after_noise).
+        self._waiters: dict[object, asyncio.Future] = {}
+        self._deferred: collections.deque[dict] = collections.deque()
 
     async def reader(self):
         try:
             async for raw in self.ws:
-                await self.q.put(json.loads(raw))
+                msg = json.loads(raw)
+                mid = msg.get("id") if isinstance(msg, dict) else None
+                if mid is not None and mid in self._waiters:
+                    fut = self._waiters.pop(mid)
+                    if not fut.done():
+                        fut.set_result(msg)
+                    continue
+                await self.q.put(msg)
         except Exception as e:  # noqa: BLE001 — recorded, surfaced via dead()
             self.close_exc = e
+            for fut in list(self._waiters.values()):
+                if not fut.done():
+                    fut.set_exception(e)
+            self._waiters.clear()
         finally:
             self.closed.set()
+            for fut in list(self._waiters.values()):
+                if not fut.done():
+                    fut.set_exception(ConnectionError("signalling websocket closed"))
+            self._waiters.clear()
 
     def dead(self) -> bool:
         """True once the signalling socket is gone.
@@ -1315,6 +1754,8 @@ class StickWS:
         return getattr(state, "name", "") in ("CLOSING", "CLOSED")
 
     async def next(self, timeout=60.0):
+        if self._deferred:
+            return self._deferred.popleft()
         return await asyncio.wait_for(self.q.get(), timeout)
 
     def _stash_join(self, m) -> None:
@@ -1333,32 +1774,75 @@ class StickWS:
                 raise RuntimeError(f"err while waiting {t}: {m}")
             self._stash_join(m)
 
-    async def req(self, obj, want=None):
-        await self.ws.send(json.dumps(obj))
+    async def req(self, obj, want=None, *, timeout=60.0):
         want_id = obj.get("id")
-        while True:
-            m = await self.next()
-            if want_id is not None and m.get("id") != want_id:
-                self._stash_join(m)
-                continue
-            if isinstance(m, dict) and m.get("t") == "err":
-                retry = parse_rate_retry(m)
-                if retry is not None:
-                    raise RateLimited(retry, f"err {m}")
-                raise RuntimeError(f"err while waiting {want or 'response'}: {m}")
-            if want and m.get("t") != want:
-                retry = parse_rate_retry(m) if isinstance(m, dict) else None
-                if retry is not None:
-                    raise RateLimited(retry, f"want {want} got {m}")
-                raise RuntimeError(f"want {want} got {m}")
-            return m
+        if want_id is not None and self.reader_task is not None and not self.reader_task.done():
+            if self.dead():
+                raise ConnectionError("signalling websocket closed")
+            fut = asyncio.get_running_loop().create_future()
+            self._waiters[want_id] = fut
+            try:
+                await self.ws.send(json.dumps(obj))
+                m = await asyncio.wait_for(fut, timeout=timeout)
+            finally:
+                if self._waiters.get(want_id) is fut:
+                    self._waiters.pop(want_id, None)
+        else:
+            await self.ws.send(json.dumps(obj))
+            while True:
+                m = await asyncio.wait_for(self.q.get(), timeout)
+                if want_id is not None and m.get("id") != want_id:
+                    if isinstance(m, dict) and m.get("state") == "join" and m.get("t") in ("peer", "sess.peer"):
+                        self._stash_join(m)
+                    else:
+                        self._deferred.append(m)
+                    continue
+                break
+        if isinstance(m, dict) and m.get("t") == "err":
+            retry = parse_rate_retry(m)
+            if retry is not None:
+                raise RateLimited(retry, f"err {m}")
+            raise RuntimeError(f"err while waiting {want or 'response'}: {m}")
+        if want and m.get("t") != want:
+            retry = parse_rate_retry(m) if isinstance(m, dict) else None
+            if retry is not None:
+                raise RateLimited(retry, f"want {want} got {m}")
+            raise RuntimeError(f"want {want} got {m}")
+        return m
+
+
+async def offer_short_join(sw, *, mbx: bytes, stick_pub: bytes, invite: bytes, exp_abs: int) -> str | None:
+    """ISS-151 / QR2: park the sealed sl1 payload on the signalling service, return `#p=` URL.
+
+    Reuses `resume.put` (token -> https join string, 10 min) with a derived lookup id and a
+    sealed blob, so the service never holds M/K/P/E in clear. Returns None on any failure
+    and the caller keeps the `#sl1:` QR, so a refused offer never leaves a dead QR.
+    """
+    try:
+        token = pair_qr.short_token_new()
+        tid, _ = pair_qr.short_derive(token)
+        sealed = pair_qr.short_seal(
+            token, mailbox_id=mbx, stick_static_pub=stick_pub, invite_secret=invite, exp=exp_abs
+        )
+        base = (APP_JOIN_URL or "https://stickllm.com/app/").split("#", 1)[0]
+        join = f"{base}#{pair_qr.SHORT_SEALED_PREFIX}{sealed}"
+        await sw.req({"t": "resume.put", "id": 17, "token": tid, "join": join}, "ok")
+    except RateLimited:
+        raise
+    except Exception as e:  # noqa: BLE001
+        log(f"short join offer failed ({type(e).__name__}); keeping #sl1 QR")
+        return None
+    log("short join offered (QR carries #p= token only)")
+    return short_join_url(token)
 
 
 async def run_one_session(a0_https: str) -> None:
     from aiortc import RTCPeerConnection, RTCSessionDescription
 
-    global A0_HTTPS
+    global A0_HTTPS, WS_URL, JOIN_PUBLIC_BASE
     A0_HTTPS = a0_https
+    WS_URL, JOIN_PUBLIC_BASE = resolve_endpoints()
+    clear_relay_cap_if_reset()
 
     if not JOIN_PUBLIC_BASE.startswith("https://"):
         raise RuntimeError(
@@ -1366,7 +1850,11 @@ async def run_one_session(a0_https: str) -> None:
             "(Worker/Pages; not lab PC; CF must not proxy A0)"
         )
 
+    await wait_for_identity()
     ids, seed = load_identity()
+    gone = reconcile_volatile_state(str(ids.get("dev") or ""))
+    if gone:
+        log(f"identity changed: cleared stale /run state {gone}")
     dev = unb64u(ids["dev"], 16)
     home = unb64u(ids["home"], 16)
     stick_priv, stick_pub = load_or_create_stick_noise()
@@ -1407,6 +1895,10 @@ async def run_one_session(a0_https: str) -> None:
             "ready",
         )
         log("signalling ready")
+        try:
+            TRIAL_EXPIRED_FLAG.unlink(missing_ok=True)
+        except OSError:
+            pass
         mint_mode = await wait_for_mint_needed(sw)
         resume_mint = mint_mode == "resume"
         # Remint used to unlink the sess static after load_or_create; rewrite now
@@ -1444,6 +1936,12 @@ async def run_one_session(a0_https: str) -> None:
         boot = pair_qr.boot_psk(invite, th)
 
         join_url = kiosk_join_url(qr)
+        if JOIN_QR_FORMAT == "short" and not resume_mint:
+            short_url = await offer_short_join(
+                sw, mbx=mbx, stick_pub=stick_pub, invite=invite, exp_abs=exp_abs
+            )
+            if short_url:
+                join_url = short_url
         legacy_join_url = (
             f"{JOIN_PUBLIC_BASE}/browser/agent_join.html"
             f"?ws={urllib.parse.quote(WS_URL, safe='')}"
@@ -1547,12 +2045,12 @@ async def run_one_session(a0_https: str) -> None:
                 timeout=45.0,
             )
             save_resume_token(resume_token)
-            token = mint_dev_token()
+            token = mint_local_bearer()
             bridge = LocalA0Bridge(token, a0_https)
 
             def _remint_token() -> str:
-                t = mint_dev_token(force=True)
-                log(f"lab Bearer reminted …{t[-6:]}")
+                t = mint_local_bearer(force=True)
+                log(f"Bearer reminted …{t[-6:]}")
                 return t
 
             def _not_ready(obj: dict) -> None:
@@ -1689,13 +2187,13 @@ async def run_one_session(a0_https: str) -> None:
             phone_pub_pinned = rs
             pair_psk_pinned = psk
 
-            token = mint_dev_token()
+            token = mint_local_bearer()
             bridge = LocalA0Bridge(token, a0_https)
             log(f"agent bridge ready (loopback; Bearer …{token[-6:]})")
 
             def _remint_token() -> str:
-                t = mint_dev_token(force=True)
-                log(f"lab Bearer reminted …{t[-6:]}")
+                t = mint_local_bearer(force=True)
+                log(f"Bearer reminted …{t[-6:]}")
                 return t
 
             mux = AppMuxBridge(
@@ -1711,7 +2209,7 @@ async def run_one_session(a0_https: str) -> None:
             dc_send_pt(
                 {
                     "t": "agent_ready",
-                    "via": "sticklink-lab",
+                    "via": "sticklink",
                     "resume": {
                         "token": resume_token,
                         "origin": JOIN_PUBLIC_BASE.rstrip("/"),
@@ -2056,6 +2554,15 @@ async def run_one_session(a0_https: str) -> None:
                     code = str(m.get("code") or "")
                     why = str(m.get("why") or m.get("reason") or "")
                     log(f"signalling err code={code} why={why or 'unspecified'}")
+                    if code == "trial_expired":
+                        raise RuntimeError("trial_expired")
+                    if code == "key_replaced":
+                        raise RuntimeError("key_replaced")
+                    if code == "relay_cap":
+                        note_relay_cap(m.get("scope"), m.get("resets_at"))
+                        # Only the relay path is capped: a live direct DataChannel and the
+                        # signalling socket (sig slots) stay up, and nothing is revoked.
+                        continue
                     # 4001 is the Worker's stick-offline close: transport only,
                     # pairing stays so the phone can resume.
                     if code in ("4001", "stick-offline"):
@@ -2086,17 +2593,25 @@ async def run_one_session(a0_https: str) -> None:
         dc_task = asyncio.create_task(_dc_to_mux())
         sig_task = asyncio.create_task(_signalling_mux())
         mode_watch = SessionModeWatcher()
-        mode_watch.poll()
+        mode_watch.poll_events()
+        update_watch = UpdateStatusWatcher()
+        update_watch.poll()
         try:
             while True:
                 if phone_live and (wss_mux or dc.readyState == "open"):
-                    mode_evt = mode_watch.poll()
-                    if mode_evt:
+                    for mode_evt in mode_watch.poll_events():
                         try:
                             send_pt(mode_evt)
-                            log(f"stick_event session_mode={mode_evt['mode']}")
+                            log(f"stick_event {mode_evt.get('event')} mode={mode_evt.get('mode')}")
                         except Exception as e:
                             log(f"stick_event send failed: {e}")
+                    upd_evt = update_watch.poll()
+                    if upd_evt:
+                        try:
+                            send_pt(upd_evt)
+                            log(f"stick_event update_status={upd_evt.get('state')}")
+                        except Exception as e:
+                            log(f"stick_event update_status send failed: {e}")
                 if remint_requested():
                     force_remint = True
                     publish_remint_status(
@@ -2132,9 +2647,9 @@ async def run_one_session(a0_https: str) -> None:
                         and (now - last_bearer_refresh) >= bearer_refresh_sec
                     ):
                         try:
-                            bridge.token = mint_dev_token(force=True)
+                            bridge.token = mint_local_bearer(force=True)
                             last_bearer_refresh = now
-                            log(f"proactive lab Bearer refresh …{bridge.token[-6:]}")
+                            log(f"proactive Bearer refresh …{bridge.token[-6:]}")
                         except Exception as e:
                             log(f"proactive Bearer refresh failed (keeping session): {e}")
                             last_bearer_refresh = now
@@ -2228,6 +2743,10 @@ async def run_one_session(a0_https: str) -> None:
                             }
                         )
         finally:
+            try:
+                mux.close()
+            except Exception:
+                pass
             dc_task.cancel()
             sig_task.cancel()
             for task in (dc_task, sig_task):
@@ -2265,7 +2784,7 @@ async def main() -> None:
     log(
         f"build={build_stamp} transport={METHODC_TRANSPORT} keepalive_dc={keepalive_sec}s "
         f"(foreground; background keepalive is phone-side) "
-        f"A0 upstream={a0} DEV_AUTH={int(DEV_AUTH)} pair_exp={PAIR_OPEN_EXP_SEC} "
+        f"A0 upstream={a0} pair_exp={PAIR_OPEN_EXP_SEC} "
         f"join_base={JOIN_PUBLIC_BASE or '(unset)'}"
     )
     # Stay running: systemd Restart= + this loop recover from session failures.
@@ -2293,6 +2812,26 @@ async def main() -> None:
             publish_idle(reason="rate-limit-clear")
             resume_fail_streak = 0
         except Exception as e:
+            if is_trial_expired(e):
+                enter_trial_expired()
+                # ISS-200: honour kiosk "Pair phone (Wi‑Fi only)" / Generate remint so
+                # StickApp can still mint a #sl1: QR for same-network (direct) pairing
+                # after the free trial ends. Do not ignore remint.req for an hour.
+                await sleep_interruptible(TRIAL_EXPIRED_RECHECK_SEC, check_remint=True)
+                resume_fail_streak = 0
+                continue
+            if is_key_replaced(e):
+                enter_key_replaced()
+                await sleep_until_trial_flag_cleared(KEY_REPLACED_RECHECK_SEC)
+                resume_fail_streak = 0
+                continue
+            if is_relay_cap(e):
+                m_scope = re.search(r"scope\W+(day|total)", str(e))
+                wait = note_relay_cap(m_scope.group(1) if m_scope else None, None)
+                await sleep_interruptible(wait, check_remint=False)
+                clear_relay_cap_if_reset()
+                resume_fail_streak = 0
+                continue
             retry = parse_rate_retry(e)
             if retry is not None:
                 retry = enter_rate_limit_backoff(

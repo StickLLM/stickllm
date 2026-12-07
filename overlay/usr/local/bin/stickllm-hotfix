@@ -415,7 +415,6 @@ if [[ -f "$SRC/etc/sudoers.d/stickllm-ssh" ]]; then
 fi
 
 # Method C peer env (join base / build stamp). No secrets.
-# sticklink-factory.env carries lab provision token (mode 600) when staged.
 if [[ -d "$SRC/etc/stickllm" ]]; then
   mkdir -p /etc/stickllm
   shopt -s nullglob
@@ -426,12 +425,6 @@ if [[ -d "$SRC/etc/stickllm" ]]; then
     echo "installed /etc/stickllm/$(basename "$f")"
     installed=1
   done
-  if [[ -f "$SRC/etc/stickllm/sticklink-factory.env" ]]; then
-    sed -i 's/\r$//' "$SRC/etc/stickllm/sticklink-factory.env" 2>/dev/null || true
-    install -m 600 "$SRC/etc/stickllm/sticklink-factory.env" /etc/stickllm/sticklink-factory.env
-    echo "installed /etc/stickllm/sticklink-factory.env"
-    installed=1
-  fi
   shopt -u nullglob
 fi
 

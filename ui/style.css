@@ -397,8 +397,11 @@ input[type=range]:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .sshDetails{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);width:100%}
 .sshDetails .mono{font-size:13px;word-break:break-all;margin:6px 0}
 .sshPassRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 0}
-.sshPassRow .mono{margin:0;font-size:13px;word-break:break-all}
-.sshPassRow b{font-weight:600;letter-spacing:0;font-size:13px}
+.sshPassBlock{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.sshPassBlock small{color:var(--muted);font-size:12px}
+/* ISS-234 / DP1: restore normal 13px mono (PW1 had enlarged to 22px); keep exact hyphenated form. */
+.sshPassShow,#sshPassShow{display:block;margin:0;font-size:13px;line-height:1.35;font-weight:600;letter-spacing:0;word-break:break-all;color:var(--ink)}
+.sshPassShow.is-masked,#sshPassShow.is-masked{color:var(--muted);letter-spacing:.14em;font-weight:600}
 .sticklinkPairCard{align-items:flex-start}
 .pairQrBlock{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:200px}
 .pairQr{display:inline-block;padding:10px;background:#fff;border-radius:8px;line-height:0;min-height:200px;min-width:200px;box-sizing:border-box}
@@ -424,6 +427,17 @@ input[type=range]:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .pairQrBlock .muted{max-width:280px;margin:0}
 #pairQrUrl{max-width:280px;word-break:break-all;font-size:11px;color:var(--accent);margin:0}
 #pairQrRefresh:disabled{opacity:.55;cursor:wait}
+.pairEnrollForm{display:flex;flex-direction:column;gap:6px;max-width:280px}
+.pairEnrollForm[hidden]{display:none}
+.pairEnrollInput{padding:8px 10px;border-radius:8px;border:1px solid var(--line,#35557a);background:transparent;color:inherit;font-size:16px;letter-spacing:.08em;text-transform:uppercase}
+.pairEnrollForm p{margin:0}
+.pairTrialPanel{display:flex;flex-direction:column;gap:8px;max-width:280px}
+.pairTrialPanel[hidden],.pairTrialStage[hidden],.pairTrialBanner[hidden]{display:none}
+.pairTrialStage{display:flex;flex-direction:column;gap:6px}
+.pairTrialPanel p{margin:0}
+.pairTrialInput{padding:8px 10px;border-radius:8px;border:1px solid var(--line,#35557a);background:transparent;color:inherit;font-size:16px}
+.pairTrialOtp{letter-spacing:.3em;text-align:center;font-size:20px}
+.pairTrialBanner{max-width:280px;margin:0;padding:8px 10px;border-radius:8px;border:1px solid var(--line,#35557a);background:rgba(255,193,7,.08)}
 #pairIn{width:140px;letter-spacing:.2em}
 .err{color:var(--danger);font-size:13px}
 .about{max-width:520px;text-align:center;margin:10px auto}
@@ -827,3 +841,15 @@ body.setup-active #setupWizard.show {
 .cloudForm select,.cloudForm input{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:13px;min-width:0}
 .cloudForm input{width:150px}
 .cloudForm[data-off="1"]{opacity:.55}
+
+/* ---- Settings > API keys (ISS-127) ---- */
+.keysList h3{margin:18px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.keyRow{border:1px solid var(--line);border-radius:var(--r);background:var(--bg2);padding:10px 12px;margin-bottom:8px;display:flex;flex-direction:column;gap:6px}
+.keyRow .keyHead{display:flex;align-items:center;gap:10px}
+.keyRow .keyHead b{flex:1}
+.keyRow .keyAct{display:flex;gap:6px;flex-wrap:wrap}
+.keyRow .keyAct input{flex:1;min-width:160px}
+.keyRow .keyMasked{font-family:var(--mono,monospace);font-size:12.5px;color:var(--muted)}
+.keyRow .keyShown{font-family:var(--mono,monospace);font-size:12.5px;word-break:break-all}
+.keyRow small{font-size:12px}
+.keysList[data-locked="1"] .keyAct input,.keysList[data-locked="1"] .keyAct button{opacity:.5;pointer-events:none}

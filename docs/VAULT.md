@@ -69,7 +69,11 @@ Encoded from product docs and shipping rules:
 5. **Never** rewrite partition tables for any reason in v0.3.6.
 6. Disk listing is a **read-only** probe. Raw devices are never vault targets.
 7. Existing files in a selected `models/` folder are **kept**; move into vault only via explicit `MOVE-MODEL`.
-8. Blob create (wizard default **32 GiB**) shrinks to free − reserve when the target has less room; hard refuse only when free is too small for a usable vault (ISS-097 / VS1). Blob growth also checks free space and keeps a reserve. Wipe-after-N destroys **only** the blob’s LUKS header when user enabled it (default off).
+8. Blob create: wizard default **8 GiB on StickLLM DATA** (CLI `stickllm-vault setup`; size picker 8/16/32 — copy says “Recommended Vault size to leave space for Models and Data,” not a hard 8 GiB recommendation; ISS-233 / VS3), **32 GiB on a host SSD**; shrinks to free − reserve when the target has less room; hard refuse only when free is too small for a usable vault (ISS-097 / VS1, ISS-196). Blob growth also checks free space and keeps a reserve. Wipe-after-N destroys **only** the blob’s LUKS header when user enabled it (default off).
+
+## Wi-Fi credentials
+
+The Wi-Fi name and password are not stored on the USB data partition. They live in RAM while the stick is powered (and stay up when the vault is locked: Nink 2026-12-04) and in the vault at `settings/network/` once it is unlocked; one profile per network name; a failed connect never overwrites a saved profile (ISS-168, ISS-169). See [ARCHITECTURE-AGENTZERO.md](ARCHITECTURE-AGENTZERO.md) (Wi-Fi credentials) and ISS-166.
 
 ## Layout
 
@@ -166,6 +170,9 @@ Host disks are unchanged: `stickllm-vault create-partition` stays disabled, and
 the settings script refuses any partition that is not the ~256 MB slot on the
 boot USB.
 
+## Agent Zero API keys (v0.8.15, ISS-172)
+
+Keys typed into Agent Zero (Settings > Models > API keys, Secrets) are stored in `.env` / `secrets.env` on the encrypted settings partition or vault, or in RAM while locked, never on the plain data partition. StickLLM Settings > API KEYS stay in the same encrypted keystore; they reach A0 only in Public mode. See [ARCHITECTURE-AGENTZERO.md](ARCHITECTURE-AGENTZERO.md).
 ## Workflow
 
 SSH-test on a running stick first when iterating. Do not touch older `out/v0.3.*/`

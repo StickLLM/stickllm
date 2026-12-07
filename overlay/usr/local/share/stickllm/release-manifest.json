@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "layout": "ab",
+  "agent_zero_loaded_bytes": 8601000000,
+  "model_copy_bytes": 0,
+  "data_format": 1,
+  "note": "Docker-reported size of the loaded Agent Zero image (stickllm-agent-zero). The first-boot free-space gate uses it; update this when agent-zero.pin changes."
+}

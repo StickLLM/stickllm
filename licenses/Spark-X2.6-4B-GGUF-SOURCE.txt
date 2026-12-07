@@ -1,0 +1,23 @@
+Spark-X2.6-4B-Q8_0.gguf (the default StickLLM model)
+
+Source:     https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF
+            file Spark-X2.6-4B-Q8_0.gguf, SHA-256
+            145c2aa606820663f26ad530b8fc141ed885e2e9ca29f9be7c3bfe8931d58b81
+Base model: https://huggingface.co/XHToken/Spark-X2.6-4B
+Authors:    XHToken / SparkLLM Team (model card citation: "SparkLLM Team, 2026")
+Copyright:  Copyright 2026 XHToken (as stated in the upstream LICENSE)
+License:    Apache License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0
+            Full text next to this file in LICENSE-Spark-X2.6-4B-GGUF.txt
+            (a verbatim copy of the LICENSE file in the source repository;
+            the repository has no NOTICE file).
+
+Changes:    None. StickLLM ships the GGUF file exactly as published in the
+            source repository (same SHA-256). StickLLM does not modify, retrain,
+            requantise or fine-tune it.
+
+Not endorsed: XHToken / SparkLLM have not endorsed StickLLM. "Spark" is the
+            model's name and is used only to identify it (Apache-2.0, section 6).
+
+The model is provided "AS IS", without warranties of any kind (Apache-2.0,
+sections 7 and 8). StickLLM's own code is under a different licence (see the
+LICENSE file of StickLLM and THIRD_PARTY_NOTICES.md).

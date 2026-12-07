@@ -275,15 +275,9 @@ mount_existing_data() {
       if ! mount "$existing" "$MNT" 2>/tmp/stickllm-mount.err; then
         local disk=""
         disk="$(lsblk -no PKNAME "$existing" 2>/dev/null | head -1)"
-        if [[ "$AUTO" -eq 1 && "$YES" -eq 1 ]]; then
-          echo "Recreating corrupt $LABEL on $existing (was never mountable)…"
-          mkfs.ext4 -F -L "$LABEL" "$existing"
-          if ! mount "$existing" "$MNT" 2>/tmp/stickllm-mount.err; then
-            soft_exit "Existing $LABEL corrupt and remount failed after mkfs" "${disk:-unknown}"
-          fi
-        else
-          soft_exit "Existing $LABEL present but unmountable (corrupt journal — re-run with --auto --yes)" "${disk:-unknown}"
-        fi
+        # ISS-171: never mkfs an existing DATA. This runs on every boot with --auto --yes;
+        # reformatting here would erase models and the vault pointer. Leave it for a person.
+        soft_exit "Existing $LABEL present but unmountable after e2fsck; not reformatting (back up, then repair or re-flash)" "${disk:-unknown}"
       fi
     fi
   fi

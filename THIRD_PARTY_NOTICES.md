@@ -7,9 +7,30 @@ is the index. The build copies this file into the image as
 `/opt/stickllm/ui/THIRD_PARTY_NOTICES.md`, and the web UI serves it at
 `/THIRD_PARTY_NOTICES.md`.
 
-Debian/Linux packages, llama.cpp, Agent Zero, drivers, model weights and the
-optional companion apps installed from the Apps catalog are covered by their own
-packages and are not listed here.
+Debian/Linux packages, llama.cpp, Agent Zero, drivers, optional model weights
+downloaded from the catalog and the optional companion apps installed from the
+Apps catalog are covered by their own packages and are not listed here. The one
+model baked into the ISO is listed below.
+
+## Spark X2.6 4B (baked default model, from 0.8.16)
+
+- Used for: the default chat / agent model, file `Spark-X2.6-4B-Q8_0.gguf`
+  (`/opt/stickllm/models/appagent/`)
+- Upstream: https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF (base model
+  https://huggingface.co/XHToken/Spark-X2.6-4B)
+- Authors: XHToken / SparkLLM Team
+- Copyright: Copyright 2026 XHToken (from the upstream `LICENSE`)
+- Licence: Apache License 2.0. The verbatim upstream licence text ships next to
+  the model (`/opt/stickllm/models/appagent/LICENSE-Spark-X2.6-4B-GGUF.txt`), in
+  the UI (`/opt/stickllm/ui/licenses/`) and in this repo
+  (`licenses/Spark-X2.6-4B-GGUF-LICENSE.txt`, SHA-256
+  `525c465ab952779d2d360a9ff36f7f49ae018a23d80302ff839a850a77784c36`).
+- Modifications: none. The GGUF is the file published upstream, byte for byte
+  (SHA-256 `145c2aa606820663f26ad530b8fc141ed885e2e9ca29f9be7c3bfe8931d58b81`,
+  checked at build time). The upstream repository has no NOTICE file.
+- Source/attribution text shipped with the model: `SOURCE-Spark-X2.6-4B-GGUF.txt`
+  (same folder; `licenses/Spark-X2.6-4B-GGUF-SOURCE.txt` in the repo).
+- Not endorsed by the authors; "AS IS", no warranty (Apache-2.0 sections 7 and 8).
 
 ## Agent Zero logo
 

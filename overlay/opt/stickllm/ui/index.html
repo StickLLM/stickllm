@@ -67,6 +67,7 @@
             <dt>Model</dt><dd id="popModel">—</dd>
             <dt>Context</dt><dd id="popCtx">—</dd>
             <dt>Backend</dt><dd id="popBackend">—</dd>
+            <dt>GPU mode</dt><dd id="popOffload">—</dd>
             <dt>Uplink</dt><dd id="popUplink">—</dd>
             <dt>Vault</dt><dd id="popVault">Locked</dd>
           </dl>
@@ -104,8 +105,8 @@
             <svg viewBox="0 0 24 24"><path d="M21.4 11l-9.2 9.2a6 6 0 01-8.5-8.5l9.2-9.2a4 4 0 015.7 5.7l-9.2 9.2a2 2 0 01-2.8-2.8l8.5-8.5"/></svg>
           </button>
           <input type="file" id="attachPick" multiple hidden>
-          <button type="button" class="toggleChip" id="webToggle" aria-pressed="true" title="Allow live web lookup when needed (needs internet)">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>Web
+          <button type="button" class="toggleChip" id="webToggle" aria-pressed="true" data-web="auto" title="Web: Auto. Searches the web only for questions that need live info (news, prices, weather, links). Click to always search.">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg><span id="webLabel">Web: Auto</span>
           </button>
           <button type="button" class="toggleChip" id="a0Toggle" aria-pressed="false" title="Send the message to Agent Zero (multi-step tasks: files, code, web)">
             <svg viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="11" rx="2"/><path d="M12 3v4M9 12h.01M15 12h.01"/></svg>Agent Zero
@@ -250,6 +251,7 @@
         <button type="button" data-sec="general">General</button>
         <button type="button" data-sec="models">Models</button>
         <button type="button" data-sec="downloads">Downloads</button>
+        <button type="button" data-sec="keys">API keys</button>
         <button type="button" data-sec="storage">Storage &amp; Vault</button>
         <button type="button" data-sec="chats">Chats</button>
         <button type="button" data-sec="devices">Devices &amp; Pairing</button>
@@ -275,17 +277,16 @@
   <div class="group">
     <div class="row"><div><b>Theme</b><small>Dark is the default on the kiosk.</small></div>
       <div class="seg" id="themeSeg"><button data-theme="dark" class="on">Dark</button><button data-theme="light">Light</button></div></div>
-    <div class="row"><div><b>Session mode</b><small id="modeNowHint">Switch Public / Vault / Ephemeral from the status bar. Vault and Ephemeral stay local-only.</small></div>
+    <div class="row"><div><b>Session mode</b><small id="modeNowHint">Pick the mode from the status bar (one popup). Only Public may reach cloud models; Vault and Ephemeral stay local-only.</small></div>
       <span class="modeNow" id="modeNow" aria-live="polite">Ephemeral</span></div>
-    <div class="row" id="cloudRow"><div><b>Cloud provider &amp; key</b><small id="cloudHint">Available in Public mode only. Your key is stored on this stick and is never shown again after saving.</small></div>
+    <div class="row" id="cloudRow"><div><b>Cloud provider &amp; key</b><small id="cloudHint">Available in Public mode only. Keys are kept under Settings &rarr; API keys.</small></div>
       <div class="cloudForm" id="cloudForm">
         <select id="cloudProvider" aria-label="Cloud provider" disabled></select>
         <input id="cloudModel" type="text" placeholder="Model (optional)" autocomplete="off" spellcheck="false" aria-label="Cloud model" disabled>
-        <input id="cloudKey" type="text" class="secret" placeholder="API key" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" aria-label="Cloud API key" disabled>
         <button class="btn sm" id="cloudSave" type="button" disabled>Save</button>
       </div></div>
-    <div class="row"><div><b>Web lookup by default</b><small>Same as the Web toggle in the composer. Sources are listed only when used.</small></div>
-      <label class="switch"><input type="checkbox" checked id="webDefault"><span></span></label></div>
+    <div class="row"><div><b>Web lookup by default</b><small>Same as the Web chip in the composer. Auto searches only when a question needs live info; On searches every message; Off never searches. Sources are listed only when used.</small></div>
+      <select id="webDefault" aria-label="Web lookup default"><option value="auto" selected>Auto</option><option value="on">On</option><option value="off">Off</option></select></div>
     <div class="row" id="layoutRow"><div><b>Layout</b><small>Desktop puts apps in movable windows with a taskbar. Auto uses Desktop on a computer with a mouse and a window at least 1024&times;600; smaller or touch screens keep a simple single-page layout. Desktop is the default. Saved for this browser only. <span id="layoutNow"></span></small></div>
       <div class="seg" id="layoutSeg"><button data-layout="auto">Auto</button><button data-layout="desktop" class="on">Desktop</button></div></div>
   </div>
@@ -355,13 +356,8 @@
       <button class="link" id="mfReset" type="button">Reset filters</button>
     </aside>
     <div class="mbMain">
-      <div class="hfToken" id="hfTokenBox" hidden>
-        <div class="hfRow"><label for="hfToken"><b>Hugging Face token</b></label>
-          <input type="text" id="hfToken" class="mono secret" placeholder="hf_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore aria-describedby="hfHint">
-          <button class="iconBtn sm" id="hfShow" type="button" aria-label="Show token" title="Show/hide"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
-          <button class="btn sm" id="hfTest" type="button">Test</button>
-          <span class="hfState" id="hfState"></span></div>
-        <small class="muted" id="hfHint">Strongly recommended: downloads are <b>much faster</b> with a token, and gated/uncensored repos need one. Use a <b>read-only</b> token. <span id="hfWhere">Unlock the vault to keep this token on the encrypted USB settings partition.</span></small>
+      <div class="hfToken" id="hfTokenNote" hidden>
+        <small class="muted">Hugging Face token (faster downloads, gated repos): <button class="link" id="hfOpenKeys" type="button">Settings &rarr; API keys</button>. <span id="hfWhere"></span></small>
       </div>
       <div class="mbTools">
         <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="mfSearch" placeholder="Search Hugging Face (GGUF)" aria-label="Search Hugging Face GGUF models"></div>
@@ -385,7 +381,7 @@
     <summary>Advanced</summary>
     <div class="advBody">
       <label class="field"><span>Context size <b id="ctxVal">8,192</b> tokens</span>
-        <input type="range" id="ctx" min="32768" max="131072" step="1024" value="32768"></label>
+        <input type="range" id="ctx" min="32768" max="131072" step="1024" value="65536"></label>
       <p class="muted small" id="ctxNote">StickLLM requires at least 32,768 tokens of context. Models that cannot fit that are refused.</p>
       <div class="vram">
         <div class="vramBar" aria-label="VRAM usage"><i class="w" id="vW"></i><i class="kv" id="vKV"></i><i class="free" id="vFree"></i></div>
@@ -415,6 +411,13 @@
     <button class="btn primary" id="activate" type="button">Load model</button>
   </div>
   </div>
+</section>
+
+<!-- API KEYS (ISS-127) -->
+<section class="sec" id="sec-keys" data-title="API keys" hidden>
+  <p class="muted" id="keysIntro">Every key and token lives here, encrypted in the vault. Hosted AI keys are used only in Public mode; other engines and tools read the same store.</p>
+  <p class="muted small" id="keysNote" hidden></p>
+  <div id="keysList" class="keysList"></div>
 </section>
 
 <!-- DOWNLOADS -->
@@ -486,6 +489,39 @@
     </div>
   </details>
 
+  <details class="adv" id="moveVaultPanel">
+    <summary>Move vault</summary>
+    <div class="advBody">
+      <p class="muted small" id="mvWhere">Move your whole vault between the StickLLM USB and a folder on your SSD. Chats, files and add-on data all move together. Your passcode stays the same.</p>
+      <div class="row" id="mvChoose" style="gap:8px">
+        <button class="btn sm" id="mvSsdBtn" type="button">Move vault to SSD…</button>
+        <button class="btn sm" id="mvUsbBtn" type="button">Move vault to USB…</button>
+      </div>
+      <div id="mvPlan" hidden>
+        <p class="note" id="mvSummary"></p>
+        <ul class="muted small" id="mvNotes"></ul>
+        <label class="field" id="mvReplaceRow" hidden><span><input type="checkbox" id="mvReplaceOk"> Keep the vault already there as a backup and replace it with this one.</span></label>
+        <div class="row2">
+          <label class="field"><span>Vault passcode</span><input type="text" id="mvPass" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly aria-label="Vault passcode for move"></label>
+          <label class="field"><span>Type <span class="mono">MOVE-VAULT</span></span><input type="text" id="mvType" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="MOVE-VAULT" aria-label="Type MOVE-VAULT to confirm"></label>
+        </div>
+        <div class="row" style="gap:8px;margin-top:8px">
+          <button class="btn primary" id="mvGo" type="button" disabled>Start move</button>
+          <button class="btn" id="mvAbort" type="button">Back</button>
+        </div>
+      </div>
+      <div id="mvRun" hidden>
+        <div class="progress" id="mvBar"><div id="mvPct" style="width:0%"></div></div>
+        <p class="note" id="mvMsg">Starting…</p>
+        <div class="row" style="gap:8px;margin-top:8px">
+          <button class="btn" id="mvCancel" type="button">Cancel move</button>
+          <button class="btn primary" id="mvDone" type="button" hidden>Done</button>
+        </div>
+      </div>
+      <small class="muted" id="mvError" role="alert" hidden></small>
+    </div>
+  </details>
+
   <details class="adv" id="deleteVaultPanel">
     <summary>Delete vault</summary>
     <div class="advBody">
@@ -534,30 +570,79 @@
 <section class="sec" id="sec-devices" data-title="Devices &amp; Pairing" hidden>
   <div class="pairCard sticklinkPairCard">
     <div class="pairQrBlock" id="pairQrBlock">
-      <small>StickLink — phone (cellular OK)</small>
+      <small>Internet pair (StickLink) — needs trial or enrollment</small>
       <div id="pairQr" class="pairQr" role="img" aria-label="Scan with phone to open Agent Zero over StickLink"></div>
       <p class="muted small" id="pairQrHint">Waiting for StickLink join…</p>
+      <p class="pairTrialBanner small" id="pairTrialBanner" role="status" hidden></p>
+      <button type="button" class="btn sm" id="pairTrialReset" hidden>Start over on this stick</button>
+      <div class="pairTrialPanel" id="pairTrialPanel" hidden>
+        <div class="pairTrialStage" id="pairTrialEmailStage">
+          <label class="small" for="pairTrialEmail">Email address for your free 30-day trial</label>
+          <input id="pairTrialEmail" class="pairTrialInput" type="email" inputmode="email" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="254" placeholder="you@example.com" aria-label="Email address for the free trial">
+          <button type="button" class="btn sm" id="pairTrialStart">Email me a code</button>
+          <p class="muted small">We email a 6-digit code to confirm it is you. This stick keeps only a masked hint of your address.</p>
+        </div>
+        <div class="pairTrialStage" id="pairTrialCodeStage" hidden>
+          <p class="small" id="pairTrialSentTo" role="status"></p>
+          <p class="muted small" id="pairTrialJunkHint">Check your spam or junk folder if you don't see it within a minute, then mark the email &ldquo;Not junk&rdquo;. It comes from <span class="mono">no-reply@mail.stickllm.com</span>.</p>
+          <label class="small" for="pairTrialOtp">6-digit code</label>
+          <input id="pairTrialOtp" class="mono pairTrialInput pairTrialOtp" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" autocorrect="off" spellcheck="false" maxlength="7" placeholder="123456" aria-label="6-digit email code">
+          <button type="button" class="btn sm" id="pairTrialVerify">Verify code</button>
+          <button type="button" class="btn sm ghost" id="pairTrialResend">Send a new code</button>
+          <button type="button" class="btn sm ghost" id="pairTrialChange">Use a different email</button>
+        </div>
+        <div class="pairTrialStage" id="pairTrialReplaceStage" hidden>
+          <p class="small" id="pairTrialReplaceText"></p>
+          <p class="muted small" id="pairTrialReplaceTimer" role="status"></p>
+          <button type="button" class="btn sm danger" id="pairTrialReplace">Move trial to this stick</button>
+          <button type="button" class="btn sm ghost" id="pairTrialReplaceCancel">Cancel</button>
+        </div>
+        <p class="muted small" id="pairTrialMsg" role="status"></p>
+        <p class="muted small" id="pairTrialService" hidden></p>
+      </div>
+      <form class="pairEnrollForm" id="pairEnrollForm" hidden autocomplete="off">
+        <p class="muted small" id="pairTrialOr">or enter an enrollment code</p>
+        <label class="small" for="pairEnrollCode">Enrollment code</label>
+        <input id="pairEnrollCode" class="mono pairEnrollInput" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="24" placeholder="XXXXX-XXXXX-XXXXX" aria-label="StickLink enrollment code">
+        <button type="submit" class="btn sm" id="pairEnrollSubmit">Enroll this stick</button>
+        <p class="muted small" id="pairEnrollMsg" role="status"></p>
+      </form>
       <p class="mono small" id="pairQrUrl" hidden></p>
       <button type="button" class="btn sm" id="pairQrRefresh">Refresh StickLink QR</button>
     </div>
     <div>
       <small>StickLink join</small>
-      <p>Turn Wi‑Fi off on your phone. Scan the QR — it opens Agent Zero through StickLink (not your LAN address).</p>
+      <p>Encrypted internet link. Needs a free trial or owner enrollment code. Works on cellular; on the same Wi‑Fi StickApp still uses this <code>#sl1:</code> QR (direct). Same-Wi‑Fi browser / remote desktop pairing uses the F9 LAN code below.</p>
+      <button type="button" class="btn sm" id="lanPairQrBtn" title="Remint StickApp #sl1: join for same-Wi‑Fi after trial / when Generate is hidden">Remint StickLink Wi‑Fi QR</button>
     </div>
   </div>
-  <div class="pairCard">
-    <div><small>LAN pair (same Wi‑Fi)</small><p>On the new device, open the address below and enter the code shown <b>on the stick's screen</b>.</p>
-      <div class="mono big" id="lanUrl2">http://…/</div></div>
-    <div class="code"><small>Pair code (press F9 on the kiosk)</small><b class="mono" id="pairCodeShow">······</b><button class="btn sm" id="remint">New code</button></div>
-    <div class="sshDetails" id="sshDetails" hidden>
-      <small>SSH (GRUB Test / Terminal boots only — stick screen)</small>
-      <p class="mono" id="sshLine"></p>
-      <div class="sshPassRow" id="sshPassRow" hidden>
-        <span class="mono">password: <b id="sshPassShow"></b></span>
-        <button type="button" class="btn sm" id="sshCopyPass" title="Copy password to the stick clipboard (Terminal: Ctrl+Shift+V)">Copy</button>
-        <button type="button" class="btn sm" id="sshPastePass" title="Copy password, paste into StickLLM Terminal (Ctrl+Shift+V), and press Enter">Paste into Terminal</button>
+  <div class="pairCard" id="lanWifiPairCard">
+    <div class="pairQrBlock" id="lanPairQrBlock">
+      <small>Same Wi‑Fi — browser / remote desktop</small>
+      <p class="mono small" id="lanDeviceIdLine" hidden>Device <b id="lanDeviceId">…</b> · <span id="lanDeviceAddr">http://…/</span></p>
+      <div id="lanPairQr" class="pairQr" hidden aria-hidden="true"></div>
+      <p class="muted small" id="lanPairQrHint">Pair a browser or remote desktop on this Wi‑Fi with the F9 code on the right. StickApp over the internet uses <b>Internet pair (StickLink)</b> above (<code>#sl1:</code>).</p>
+      <p class="mono small" id="lanPairQrUrl" hidden></p>
+    </div>
+    <div>
+      <small>LAN pair (same Wi‑Fi)</small>
+      <p>Open the address below on a phone or laptop on this Wi‑Fi and enter the code shown <b>on the stick's screen</b> (or press F9).</p>
+      <div class="mono big" id="lanUrl2">http://…/</div>
+      <div class="code"><small>Pair code (press F9 on the kiosk)</small><b class="mono" id="pairCodeShow">······</b><button class="btn sm" id="remint">New code</button></div>
+      <div class="sshDetails" id="sshDetails" hidden>
+        <small>SSH (GRUB Test / Terminal boots only — stick screen)</small>
+        <p class="mono" id="sshLine"></p>
+        <div class="sshPassRow" id="sshPassRow" hidden>
+          <div class="sshPassBlock">
+            <small>password (Test / Terminal boot only)</small>
+            <b class="mono sshPassShow is-masked" id="sshPassShow" aria-live="polite"></b>
+          </div>
+          <button type="button" class="btn sm" id="sshViewPass" hidden aria-pressed="false" title="Show or hide the SSH password on this stick screen">View</button>
+          <button type="button" class="btn sm" id="sshCopyPass" title="Copy password to the stick clipboard (Terminal: Ctrl+Shift+V)">Copy</button>
+          <button type="button" class="btn sm" id="sshPastePass" title="Copy password, paste into StickLLM Terminal (Ctrl+Shift+V), and press Enter">Paste into Terminal</button>
+        </div>
+        <p class="muted small" id="sshPasteHint" hidden>One click: puts the password on the stick clipboard, focuses Terminal, pastes with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>, and presses Enter (works at a <b>sudo</b> prompt). Or use <b>Copy</b> then paste yourself. Use <b>View</b> only when you need to read the password.</p>
       </div>
-      <p class="muted small" id="sshPasteHint" hidden>One click: puts the password on the stick clipboard, focuses Terminal, pastes with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>, and presses Enter (works at a <b>sudo</b> prompt). Or use <b>Copy</b> then paste yourself.</p>
     </div>
   </div>
   <div class="secTools"><h3>Enter a code</h3></div>
@@ -630,7 +715,12 @@
   </div>
   <h3>Updates</h3>
   <div class="group">
-    <div class="row"><div><b>StickLLM (live)</b><small>Updates come as a new stick image. Online updates are not available yet.</small></div><button class="btn sm" id="checkUpd" disabled title="Coming soon">Check for updates</button></div>
+    <div class="row"><div><b>Online updates</b><small id="sysUpdMsg">Checks the update server for a newer StickLLM OS. When one is ready, Install appears here too.</small></div>
+      <div class="actions" style="gap:8px;flex-wrap:wrap">
+        <button class="btn sm" id="checkUpd" type="button">Check for updates</button>
+        <button class="btn sm primary" id="sysUpdInstall" type="button" hidden>Download and install</button>
+      </div>
+    </div>
   </div>
   <h3>Help</h3>
   <div class="group">
@@ -651,6 +741,7 @@
   <div class="actions"><button class="btn sm" id="advGpuSave" type="button">Save GPU choices</button><span class="muted small" id="advGpuMsg"></span></div>
   <p class="muted small">Power presets use the card's own limits (eco, long job, default, boost). Limits reset when the stick reboots.</p>
   <h3>Model load settings</h3>
+  <div class="row"><span>Default model</span><span id="advDefaultModel">—</span></div>
   <div class="row2">
     <label class="field"><span>Model</span><select id="advModel"></select></label>
     <label class="field"><span>Context (tokens)</span><input id="advCtx" inputmode="numeric" placeholder="auto"></label>
@@ -675,7 +766,7 @@
   <p class="muted small">Saved settings apply the next time this model loads (Reload on the Models page).</p>
   <h3>App agent</h3>
   <div class="group">
-    <div class="row"><div><b>App agent</b><small>Lets chat work inside your open apps. Off by default. Turning it on with no model loaded loads the baked Qwen2.5-7B Instruct from the stick (or prompts you to pick a model if that file is missing).</small></div><label class="switch"><input type="checkbox" id="advAppAgent"><span></span></label></div>
+    <div class="row"><div><b>App agent</b><small>Lets chat work inside your open apps. Off by default. Turning it on with no model loaded loads the baked default model from the stick (or prompts you to pick a model if that file is missing).</small></div><label class="switch"><input type="checkbox" id="advAppAgent"><span></span></label></div>
   </div>
 </section>
 
@@ -706,11 +797,26 @@
     <h3>StickLLM</h3>
     <p class="muted">Private AI on a bootable USB stick. Models run locally. Nothing leaves this machine unless you turn on web lookup.</p>
     <div class="group">
-      <div class="row"><span>Version</span><span class="mono" id="aboutVer">StickLLM v0.7.0</span></div>
+      <div class="row"><span>Version</span><span class="mono" id="aboutVer">StickLLM v0.8.17</span></div>
+      <div class="row"><span>Default model</span><span id="aboutModel">—</span></div>
       <div class="row"><span>Default engine</span><span class="mono" id="aboutEngine">—</span></div>
       <div class="row"><span>llama.cpp build</span><span class="mono" id="aboutLlama">—</span></div>
       <div class="row"><span>License</span><span>PolyForm-Noncommercial-1.0.0</span></div>
+      <div class="row"><span>Third-party licences</span><a href="/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Notices (incl. default model, Apache-2.0)</a></div>
       <div class="row"><span>Website</span><a href="http://stickllm.com" target="_blank" rel="noopener noreferrer">stickllm.com</a></div>
+    </div>
+    <div class="group" id="aboutUpdates" hidden>
+      <div class="row"><span>Updates</span><span id="updMsg" class="muted">Not checked yet.</span></div>
+      <div class="row" id="updStorageRow" hidden><span>Storage setup</span><span id="updStorage"></span></div>
+      <div class="row" id="updBarRow" hidden><span>Progress</span><progress id="updBar" max="100" value="0" style="width:60%"></progress></div>
+      <div class="row">
+        <span></span>
+        <span>
+          <button class="btn sm" id="updCheck" type="button">Check for updates</button>
+          <button class="btn sm primary" id="updInstall" type="button" hidden>Download and install</button>
+        </span>
+      </div>
+      <p class="muted small" id="updHint">Checking sends only the update channel and this version. Nothing is installed until you restart.</p>
     </div>
     <h3 style="margin-top:16px">Keyboard (stick screen)</h3>
     <div class="group kbd">
@@ -868,8 +974,8 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </div>
 <script src="vendor/qrcode/qrcode.min.js"></script>
-<script src="app.js?v=v0810vs1"></script>
+<script src="app.js?v=v0813"></script>
 <script src="desktop-core.js?v=v081a0lan"></script>
-<script src="desktop.js?v=v087ninfer"></script>
+<script src="desktop.js?v=v0813"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 [Unit]
 Description=StickLLM Agent Zero (host SSD image, loopback UI only)
-After=local-fs.target
+After=local-fs.target stickllm-usb.service
 # ISS-076: vault lock is ephemeral-only — do not skip this unit when LUKS is
 # closed. ExecCondition / stickllm-agent still require DATA or host SSD for the
 # docker graph. Settings are required only while the vault is unlocked.
@@ -16,10 +16,17 @@ Type=simple
 ExecCondition=/usr/local/bin/stickllm-agent image-ready
 ExecStart=/usr/local/bin/stickllm-agent run
 ExecStop=/usr/local/bin/stickllm-agent stop
-Restart=always
+# on-failure, not always: every deliberate early exit (settings_missing,
+# needs_install, no_ssd, smoke/run error) is `exit 0` with the reason in
+# agent-status.json. Restart=always turned each of those into a 5 s respawn
+# loop that burned the start limit and parked the unit in start-limit-hit.
+# A real crash (exit != 0) still restarts; unlock and Retry reset-failed + start.
+Restart=on-failure
 RestartSec=5
 # Host mount namespace so the vault, settings, and host SSD mounts are visible.
 # Docker data-root is a folder on the host SSD. The daemon is not started by docker.service.
 
-[Install]
-WantedBy=multi-user.target
+# ISS-170 (A0W1 interim): deliberately not enabled at boot. Booting must not
+# create the container on the unencrypted USB data partition before the unlock.
+# stickllm-vault start_agent_addon (unlock), the Retry button and the Ephemeral
+# choice start this unit on demand.

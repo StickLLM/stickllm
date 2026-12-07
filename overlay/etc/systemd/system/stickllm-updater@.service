@@ -1,0 +1,9 @@
+[Unit]
+Description=StickLLM updater: %i (check for updates / install a verified update)
+ConditionKernelCommandLine=stickllm.layout=ab
+
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+ExecStart=/usr/local/bin/stickllm-updater %i
+SuccessExitStatus=0 1 2

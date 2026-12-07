@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 LIB = Path(os.environ.get("STICKLLM_EXPERIMENTAL_LIB", "/usr/local/lib/stickllm_experimental.py"))
+EX_NO_MODEL = 78
 
 
 def _load():
@@ -79,6 +80,7 @@ def _plan(mod) -> dict:
             if not model_key:
                 return {
                     "ok": False,
+                    "no_model": True,
                     "error": (
                         "No NInfer model selected. Open Models, download a compatible "
                         "NInfer model, then Load."
@@ -91,6 +93,7 @@ def _plan(mod) -> dict:
             if art is None:
                 return {
                     "ok": False,
+                    "no_model": True,
                     "error": (
                         f"NInfer model {model_key!r} is not downloaded yet. "
                         "Open Models → Download, then Load."
@@ -253,7 +256,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if plan.get("ok") else 2
     if not plan.get("ok"):
         print(plan.get("error") or "engine plan failed", file=sys.stderr)
-        return 1
+        # Nothing to serve yet: EX_CONFIG, which the unit treats as a clean stop.
+        return EX_NO_MODEL if plan.get("no_model") else 1
     env = os.environ.copy()
     for k, v in (plan.get("env") or {}).items():
         env[str(k)] = str(v)

@@ -28,11 +28,14 @@
     monitor: { title: "System monitor", w: 760, h: 540 },
   };
   const CHAT = "chat";
+  const DIRECT_CHAT = "directchat";
   // StickLLM's own apps (0.5.6). Settings, Models and the App Store mount the
   // existing panels from index.html; Agent and catalog apps are iframes.
   const SYS = {
     // 0.6.5: one Agent Zero window (legacy StickLLM Chat chrome + icon retired).
     chat: { title: "Agent Zero", w: 1180, h: 800 },
+    // ISS-078 / CW1: plain local-model chat separate from Agent Zero / Work mode.
+    directchat: { title: "Direct Chat", w: 960, h: 720 },
     browser: { title: "Browser", w: 1180, h: 780 },
     // 0.8.3: real Linux terminal on the stick screen; tracked on the StickLLM
     // taskbar like Browser (minimise / restore via stickllm-control).
@@ -44,6 +47,7 @@
   };
   const GLYPH = {
     // agent: use agent-zero.png via iconFor() — not this SVG robot.
+    directchat: '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 01-8.5 8.5 8.6 8.6 0 01-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 1116.1-3.8z"/></svg>',
     browser: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>',
     terminal: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>',
     store: '<svg viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 016 0v2"/></svg>',
@@ -71,7 +75,8 @@
   }
   function appOrder() {
     const front = isLocal() ? FRONT : FRONT.filter((id) => id !== "terminal");
-    return front.concat(Object.keys(APPS), catalog.map((a) => a.id), BACK);
+    const withDirect = front.slice(0, 1).concat([DIRECT_CHAT], front.slice(1));
+    return withDirect.concat(Object.keys(APPS), catalog.map((a) => a.id), BACK);
   }
   function hideTerminalOffStick() {
     document.querySelectorAll('a.deskIcon[data-starter="terminal"]').forEach((a) => {
@@ -432,25 +437,16 @@
   }
   function buildTray() {
     const tray = ui.tray;
-    // Ephemeral | Vault switch. app.js's setSessionMode keeps every 0.5.5
-    // guard (vault must be unlocked, stale-response epoch, lock clears chat).
+    // ONE mode control (ISS-127): shows the active mode; clicking opens the single
+    // mode popup (#vaultPop) with Ephemeral / Vault / Public. app.js's
+    // setSessionMode keeps every guard (vault unlocked, stale-response epoch).
     const mode = el("div", "trayMode");
     mode.id = "trayMode";
-    mode.setAttribute("role", "radiogroup");
-    mode.setAttribute("aria-label", "Storage mode");
     mode.innerHTML =
-      '<button type="button" role="radio" data-tmode="ephemeral"><svg viewBox="0 0 24 24"><path d="M12 3c3 4 6 7 6 11a6 6 0 01-12 0c0-4 3-7 6-11z"/></svg><span>Ephemeral</span></button>' +
-      '<button type="button" role="radio" data-tmode="vault"><span class="tmLock"></span><span>Vault</span></button>';
-    mode.addEventListener("click", (e) => {
-      const b = e.target.closest("[data-tmode]");
-      if (!b) return;
-      e.stopPropagation();
-      const want = b.dataset.tmode;
-      if (want === "vault" && vaultState() !== "open") { toggleVaultPop(true); return; }
-      if (want === curMode()) { if (want === "vault") toggleVaultPop(); return; }
-      toggleVaultPop(false);
-      if (appApi().setSessionMode) appApi().setSessionMode(want);
-    });
+      '<button type="button" class="tmCur" aria-haspopup="dialog" aria-expanded="false" aria-label="Session mode">' +
+      '<span class="tmIcon"></span><span class="tmLabel"></span>' +
+      '<svg class="tmChev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>';
+    mode.addEventListener("click", (e) => { e.stopPropagation(); toggleVaultPop(); });
     mode.addEventListener("mousedown", (e) => e.stopPropagation());
     // Model button: the model name opens the Models window.
     const model = el("button", "trayModel");
@@ -484,10 +480,6 @@
     web.id = "trayWeb";
     web.innerHTML = SVG.web;
     web.addEventListener("click", (e) => { e.stopPropagation(); toggleWebPop(); });
-    const vault = el("button", "trayBtn trayVault");
-    vault.type = "button";
-    vault.id = "trayVault";
-    vault.addEventListener("click", (e) => { e.stopPropagation(); toggleVaultPop(); });
     const theme = el("button", "trayBtn trayTheme", '<svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg>');
     theme.type = "button";
     theme.title = "Toggle theme";
@@ -497,7 +489,7 @@
     clock.id = "trayClock";
     tray.append(mode, el("span", "traySep"), model, el("span", "traySep"));
     if (pair) tray.appendChild(pair);
-    tray.append(net, web, vault, theme, clock);
+    tray.append(net, web, theme, clock);
     buildVaultPop();
     buildWebPop();
     syncTray();
@@ -516,7 +508,7 @@
   // ---------- vault popover (taskbar) ----------
   function curMode() {
     const api = appApi();
-    if (api.sessionMode) return api.sessionMode() === "vault" ? "vault" : "ephemeral";
+    if (api.sessionMode) { const sm = api.sessionMode(); return sm === "vault" || sm === "public" ? sm : "ephemeral"; }
     const b = $(".modeSeg [data-mode].on");
     return b ? b.dataset.mode : "ephemeral";
   }
@@ -616,18 +608,27 @@
     const go = api.refreshWebMode ? api.refreshWebMode() : Promise.resolve(null);
     Promise.resolve(go).then((j) => { if (j) syncWebMode(j); }).catch(() => {});
   }
+  const MODE_ICON = {
+    ephemeral: '<svg viewBox="0 0 24 24"><path d="M12 3c3 4 6 7 6 11a6 6 0 01-12 0c0-4 3-7 6-11z"/></svg>',
+    public: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>',
+  };
+  const MODE_LABEL = { ephemeral: "Ephemeral", vault: "Vault", public: "Public" };
   function buildVaultPop() {
     const pop = el("div", "vaultPop");
     pop.id = "vaultPop";
     pop.hidden = true;
     pop.setAttribute("role", "dialog");
-    pop.setAttribute("aria-label", "Vault");
+    pop.setAttribute("aria-label", "Session mode");
     pop.innerHTML =
-      '<div class="vpHead"><span class="vpIcon"></span><div><b class="vpTitle"></b><small class="vpSub"></small></div></div>' +
+      '<div class="mpOpts" role="radiogroup" aria-label="Session mode">' +
+      '<button type="button" role="radio" class="mpOpt" data-tmode="ephemeral"><span class="mpIcon">' + MODE_ICON.ephemeral + '</span><span class="mpText"><b>Ephemeral</b><small>Nothing is saved. Locks the vault. Local models only.</small></span></button>' +
+      '<button type="button" role="radio" class="mpOpt" data-tmode="vault"><span class="mpIcon tmLock"></span><span class="mpText"><b>Vault</b><small class="mpVaultSub"></small></span></button>' +
+      '<button type="button" role="radio" class="mpOpt" data-tmode="public"><span class="mpIcon">' + MODE_ICON.public + '</span><span class="mpText"><b>Public</b><small>Your own cloud keys may be used. Cloud providers may see messages.</small></span></button>' +
+      '</div>' +
       '<form class="vpUnlock" autocomplete="off"><input type="text" class="secret vpPass" placeholder="Vault passcode" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly aria-label="Vault passcode"><button class="btn primary sm">Unlock</button></form>' +
       '<small class="vpMsg" role="alert" hidden></small>' +
-      '<div class="vpActs"><button type="button" class="btn sm vpLock">Lock vault</button><button type="button" class="btn sm ghost vpEph">Use Ephemeral</button><button type="button" class="btn sm ghost vpSet">Storage &amp; Vault settings\u2026</button></div>' +
-      '<small class="vpKeys">Ctrl+Shift+L locks the vault and clears the chat.</small>';
+      '<div class="vpActs"><button type="button" class="btn sm ghost vpSet">Storage &amp; Vault settings\u2026</button></div>' +
+      '<small class="vpKeys">Outside Public there is no cloud model access. Ctrl+Shift+L locks the vault and clears the chat.</small>';
     pop.addEventListener("mousedown", (e) => e.stopPropagation());
     const vpPass = pop.querySelector(".vpPass");
     if (vpPass) {
@@ -636,6 +637,12 @@
       vpPass.addEventListener("touchstart", unlock, { passive: true });
       vpPass.addEventListener("focus", unlock);
     }
+    pop.querySelector(".mpOpts").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-tmode]");
+      if (!b) return;
+      e.stopPropagation();
+      chooseMode(b.dataset.tmode);
+    });
     pop.querySelector(".vpUnlock").addEventListener("submit", (e) => {
       e.preventDefault();
       const v = pop.querySelector(".vpPass");
@@ -653,11 +660,35 @@
       else form.dispatchEvent(new Event("submit", { cancelable: true }));
       setTimeout(done, 800);
     });
-    pop.querySelector(".vpLock").addEventListener("click", () => { toggleVaultPop(false); if (appApi().lockVault) appApi().lockVault(); });
-    pop.querySelector(".vpEph").addEventListener("click", () => { toggleVaultPop(false); if (appApi().setSessionMode) appApi().setSessionMode("ephemeral"); });
     pop.querySelector(".vpSet").addEventListener("click", () => { toggleVaultPop(false); openSettings("storage"); });
     document.body.appendChild(pop);
     ui.vaultPop = pop;
+  }
+  // One popup, all choices (ISS-127).
+  //   Ephemeral: lock the vault (if open) and go Ephemeral.
+  //   Vault: locked -> ask for the passcode, then enter Vault; unlocked and
+  //          already in Vault -> lock it (toggle); unlocked elsewhere -> enter Vault.
+  //   Public: cloud keys allowed; everything else is blocked in code.
+  function chooseMode(want) {
+    const api = appApi();
+    const v = vaultState();
+    const m = curMode();
+    if (want === "ephemeral") {
+      toggleVaultPop(false);
+      if (api.chooseEphemeral) api.chooseEphemeral();
+      else if (api.setSessionMode) api.setSessionMode("ephemeral");
+      return;
+    }
+    if (want === "vault") {
+      if (v === "none") { toggleVaultPop(false); openSettings("storage"); return; }
+      if (v !== "open") { ui.wantVault = true; syncTray(); const p = ui.vaultPop.querySelector(".vpPass"); if (p) setTimeout(() => p.focus(), 0); return; }
+      if (m === "vault") { toggleVaultPop(false); if (api.lockVault) api.lockVault(); return; }
+      toggleVaultPop(false);
+      if (api.setSessionMode) api.setSessionMode("vault");
+      return;
+    }
+    toggleVaultPop(false);
+    if (want !== m && api.setSessionMode) api.setSessionMode("public");
   }
   function showVpMsg(t, info) {
     const m = ui && ui.vaultPop && ui.vaultPop.querySelector(".vpMsg");
@@ -666,11 +697,14 @@
     m.hidden = !t;
     m.classList.toggle("info", !!info);
   }
-  function toggleVaultPop(force) {
+  function toggleVaultPop(force, wantVault) {
     if (!ui || !ui.vaultPop) return false;
     const pop = ui.vaultPop;
     const open = force == null ? pop.hidden : !!force;
     pop.hidden = !open;
+    ui.wantVault = open ? !!wantVault : false;
+    const cur = $("#trayMode .tmCur");
+    if (cur) cur.setAttribute("aria-expanded", String(open));
     if (open) {
       toggleWebPop(false);
       toggleLauncher(false);
@@ -678,7 +712,7 @@
       const um = $("#unlockMsg");
       if (um) { um.hidden = true; um.textContent = ""; }
       syncTray();
-      if (vaultState() === "locked") setTimeout(() => pop.querySelector(".vpPass").focus(), 0);
+      if (vaultState() === "locked" && ui.wantVault) setTimeout(() => pop.querySelector(".vpPass").focus(), 0);
     }
     return true;
   }
@@ -728,16 +762,15 @@
     if (tm) {
       tm.dataset.mode = m;
       tm.dataset.vault = v;
-      tm.querySelectorAll("[data-tmode]").forEach((b) => {
-        const sel = b.dataset.tmode === m;
-        b.classList.toggle("on", sel);
-        b.setAttribute("aria-checked", String(sel));
-      });
-      const vb = tm.querySelector('[data-tmode="vault"]');
-      vb.querySelector(".tmLock").innerHTML = v === "open" ? SVG.lockOpen : SVG.lockShut;
-      vb.title = v === "open" ? (m === "vault" ? "Vault mode: chats are saved encrypted (click to lock or manage)" : "Vault unlocked \u2014 click to save chats in the vault")
-        : v === "none" ? "No vault yet \u2014 click to set one up" : "Vault locked \u2014 click to unlock";
-      tm.querySelector('[data-tmode="ephemeral"]').title = "Ephemeral: nothing is written to disk; chats are gone at reboot";
+      const lock = v === "open" ? SVG.lockOpen : SVG.lockShut;
+      tm.querySelector(".tmIcon").innerHTML = m === "vault" ? lock : (MODE_ICON[m] || "");
+      tm.querySelector(".tmLabel").textContent = MODE_LABEL[m] || "Ephemeral";
+      const tip = m === "public" ? "Public: cloud providers may receive messages you send"
+        : m === "vault" ? "Vault: chats are saved encrypted; local models only"
+        : "Ephemeral: nothing is saved; local models only";
+      const cur = tm.querySelector(".tmCur");
+      cur.title = tip + " \u2014 click to change mode";
+      cur.setAttribute("aria-label", "Session mode: " + (MODE_LABEL[m] || "Ephemeral") + ". Click to change.");
     }
     const tb = $("#trayModel");
     if (tb) {
@@ -760,20 +793,32 @@
     const pop = ui && ui.vaultPop;
     if (pop) {
       pop.dataset.vault = v;
-      pop.querySelector(".vpIcon").innerHTML = v === "open" ? SVG.lockOpen : SVG.lockShut;
-      pop.querySelector(".vpTitle").textContent = v === "open" ? "Vault unlocked" : v === "none" ? "No vault set up" : "Vault locked";
-      pop.querySelector(".vpSub").textContent = v === "open"
-        ? (m === "vault" ? "Vault mode \u2014 chats are saved encrypted." : "Ephemeral mode \u2014 nothing is saved.")
-        : v === "none" ? "Create or attach a vault in Storage & Vault." : "Ephemeral works while locked. Unlock to save chats and use apps.";
-      pop.querySelector(".vpUnlock").hidden = v !== "locked";
-      pop.querySelector(".vpLock").hidden = v !== "open";
-      pop.querySelector(".vpEph").hidden = !(v === "open" && m === "vault");
+      pop.dataset.mode = m;
+      pop.querySelectorAll("[data-tmode]").forEach((b) => {
+        const sel = b.dataset.tmode === m;
+        b.classList.toggle("on", sel);
+        b.setAttribute("aria-checked", String(sel));
+      });
+      const vb = pop.querySelector('[data-tmode="vault"] .tmLock');
+      if (vb) vb.innerHTML = v === "open" ? SVG.lockOpen : SVG.lockShut;
+      const vsub = pop.querySelector(".mpVaultSub");
+      if (vsub) {
+        vsub.textContent = v === "none" ? "No vault yet \u2014 click to set one up."
+          : v !== "open" ? "Locked \u2014 click to unlock with your passcode."
+          : m === "vault" ? "Unlocked \u2014 chats saved encrypted. Click to lock."
+          : "Unlocked \u2014 click to save chats in the vault.";
+      }
+      pop.querySelector(".vpUnlock").hidden = !(v === "locked" && ui.wantVault);
       pop.querySelector(".vpSet").textContent = v === "none" ? "Set up a vault\u2026" : "Storage & Vault settings\u2026";
       const um = $("#unlockMsg");
       const msg = um && !um.hidden ? (um.textContent || "").trim() : "";
-      const cur = pop.querySelector(".vpMsg").textContent;
+      const curMsg = pop.querySelector(".vpMsg").textContent;
       if (msg && !pop.hidden) showVpMsg(msg);
-      else if (v === "open" && !pop.hidden && /Unlocking/.test(cur)) toggleVaultPop(false);
+      else if (v === "open" && !pop.hidden && ui.wantVault) {
+        ui.wantVault = false;
+        toggleVaultPop(false);
+        if (m !== "vault" && appApi().setSessionMode) appApi().setSessionMode("vault", { quiet: false });
+      } else if (v === "open" && !pop.hidden && /Unlocking/.test(curMsg)) toggleVaultPop(false);
     }
   }
 
@@ -1058,10 +1103,65 @@
   }
   function needsLanPair(id) {
     if (isLocal()) return false;
-    if (id === CHAT || id === "agent") return true;
+    if (id === CHAT || id === "agent" || id === DIRECT_CHAT) return true;
     if (has(APPS, id)) return true;
     if (catalogApp(id)) return true;
     return false;
+  }
+  function openAppWithUrl(id, url, titleOpt) {
+    // Open (or reuse) a desk WinBox pointed at a same-origin URL
+    // (e.g. OnlyOffice /apps/docs/?open=…). Lives inside the kiosk shell
+    // with the normal title / taskbar toggle — never window.open / Chromium.
+    if (!on || !wm) return null;
+    if (nativeCovers()) yieldNative();
+    const wid = winIdFor(id);
+    const href = String(url || "");
+    if (!href) return openApp(id);
+    if (wm.has(wid)) {
+      try {
+        const w = wm.get(wid);
+        const frame = w && w.body && w.body.querySelector && w.body.querySelector("iframe");
+        if (frame) frame.src = href;
+      } catch (_) {}
+      return wm.focus(wid);
+    }
+    const title = String(titleOpt || "").trim()
+      || (id === "onlyoffice" || id === "docs" ? "Office" : appTitle(id));
+    const size = (has(SYS, id) && SYS[id]) || (has(APPS, id) && APPS[id]) || { w: 1100, h: 760 };
+    return wm.open({
+      id: wid,
+      title: title,
+      w: size.w || 1100,
+      h: size.h || 760,
+      url: href,
+      popOut: () => openOutside(id),
+    });
+  }
+  /** Files app: open a preview WinBox inside the kiosk desk (ISS-214 / FW1). */
+  function openFileWindow(url, title) {
+    if (!on || !wm) return null;
+    if (nativeCovers()) yieldNative();
+    const href = String(url || "");
+    if (!href) return null;
+    const label = String(title || "File").slice(0, 80) || "File";
+    const safe = label.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "file";
+    const wid = "file-" + safe;
+    if (wm.has(wid)) {
+      try {
+        const w = wm.get(wid);
+        const frame = w && w.body && w.body.querySelector && w.body.querySelector("iframe");
+        if (frame) frame.src = href;
+        if (w && typeof w.setTitle === "function") w.setTitle(label);
+      } catch (_) {}
+      return wm.focus(wid);
+    }
+    return wm.open({
+      id: wid,
+      title: label,
+      w: 1100,
+      h: 760,
+      url: href,
+    });
   }
   function openApp(id) {
     if (!on || !wm) return null;
@@ -1110,26 +1210,8 @@
         }
         return null;
       }
-      // Vault locked / mid-lock: show Unlock panel only — never start A0 or
-      // focus a leftover embed that would paint 127.0.0.1 refused.
-      const vaultOpen = !!(api.vaultOpen && api.vaultOpen());
-      if (!vaultOpen) {
-        const curLocked = wm.get(CHAT);
-        if (curLocked && !curLocked.agentPanel) {
-          try {
-            const frame = curLocked.body && curLocked.body.querySelector
-              ? curLocked.body.querySelector("iframe") : null;
-            if (frame) { try { frame.src = "about:blank"; } catch (_) {} }
-          } catch (_) {}
-          try { wm.close(CHAT, true); } catch (_) {}
-        }
-        const w = wm.open(chatSpec({ installed: false, running: false }, { httpReady: false }));
-        if (w) {
-          w.agentPanel = true;
-          renderAgentPanel(api.deskAgent ? Object.assign({}, api.deskAgent(), { vaultUnlocked: false }) : { vaultUnlocked: false });
-        }
-        return w;
-      }
+      // ISS-076: a locked vault is not a gate. A0 runs ephemeral (RAM-only)
+      // until unlock moves it onto the vault profile.
       try { if (api.ensureAgentZeroStarted) api.ensureAgentZeroStarted(); } catch (e) {}
       const cur = wm.get(CHAT);
       // Already showing the embed — just raise it (no reload thrash).
@@ -1157,6 +1239,23 @@
           else renderAgentPanel(ag);
         })
         .catch(() => {});
+      return w;
+    }
+    if (id === DIRECT_CHAT) {
+      // ISS-078 / CW1: plain local-model chat — independent of Agent Zero and
+      // works even when the vault is locked (Ephemeral/Public) or A0 is stopped.
+      const appEl = $("#app");
+      if (!appEl) return null;
+      if (!ui.sideObs) chatSidebar();
+      const w = wm.open(mountSpec(DIRECT_CHAT, appEl));
+      try {
+        if (api.sessionMode && api.sessionMode() === "vault" && api.vaultOpen && api.vaultOpen() && api.loadVaultChats) {
+          api.loadVaultChats().catch(() => {});
+        } else if (api.renderConvs) {
+          api.renderConvs();
+        }
+      } catch (_) {}
+      setTimeout(() => { try { const box = $("#input"); if (box) box.focus(); } catch (_) {} }, 20);
       return w;
     }
     if (id === "settings") {
@@ -1249,10 +1348,6 @@
     const tick = () => {
       if (!wm || !wm.has(CHAT) || !chatWinIsPanel()) { stopChatAgentPoll(); return; }
       if (setupBlocksA0()) { stopChatAgentPoll(); return; }
-      // Intentional vault lock: never restart A0 or thrash the panel.
-      try {
-        if (api.vaultOpen && !api.vaultOpen()) { stopChatAgentPoll(); return; }
-      } catch (_) {}
       ticks += 1;
       const kick = () => {
         // Reboot unlock: keep asking A0 to start while the panel is up.
@@ -1365,24 +1460,23 @@
     const api = appApi();
     const vaultOpen = !!(api.vaultOpen && api.vaultOpen()) || !!ag.vaultUnlocked;
     const st = String(ag.status || "");
-    // Prefer live vault chrome over a stale agent status after create/unlock.
-    // ISS-076: vault lock does not block A0. ISS-074: settings_missing is honest.
-    const settingsGap = st === "settings_missing" || (vaultOpen && !ag.settingsMounted && ag.settingsMounted !== undefined);
-    const working = !settingsGap && (st === "installing" || st === "starting"
+    // ISS-076: only an open vault needs settings; locked is ephemeral A0, not a gate.
+    const settingsGap = vaultOpen && st === "settings_missing";
+    const working = !settingsGap && (st === "installing" || st === "starting" || st === "locked"
       || (ag.installed && !ag.running && st !== "error" && st !== "pull_failed" && st !== "stopped")
       || openA0Busy);
     const pct = Number.isFinite(Number(ag.progress)) && ag.progress !== null && ag.progress !== "" ? Math.max(0, Math.min(99, Math.round(Number(ag.progress)))) : null;
     let line;
-    if (settingsGap) line = ag.message || "USB settings still locked — unlock the vault again (settings may be on the DATA stick).";
+    if (settingsGap) line = ag.message || "USB settings still locked — unlock the vault again.";
     else if (openA0Busy) {
       line = ag.running
         ? "Agent Zero is running — opening…"
         : (ag.message || (ag.step ? "Starting… step " + ag.step + " of " + (ag.steps || 6) : "Starting Agent Zero…"));
     }
-    else if (working) line = ag.message || (ag.step ? "Starting… step " + ag.step + " of " + (ag.steps || 6) : "Starting Agent Zero…");
+    else if (st === "locked" || working) line = ag.message || (ag.step ? "Starting… step " + ag.step + " of " + (ag.steps || 6) : "Starting Agent Zero…");
     else if (st === "error" || st === "pull_failed") line = ag.message || "Agent Zero did not start.";
     else if (!ag.installed && !ag.preinstalled) line = ag.state && ag.state !== "Not installed" ? ag.state : "Agent Zero is not installed yet.";
-    else if (ag.running) line = vaultOpen ? "Agent Zero is ready." : "Agent Zero is ready (ephemeral — vault locked).";
+    else if (ag.running) line = "Agent Zero is ready.";
     else line = ag.message || ag.state || "Agent Zero is installed — open to start.";
     p.querySelector(".apState").textContent = line;
     const bar = p.querySelector(".apBar");
@@ -1397,12 +1491,13 @@
     const store = p.querySelector(".apStore");
     if (inst) {
       if (settingsGap) {
+        // 0.6.7: stale Install/Open/Retry while locked confused first-boot.
         openA0Busy = false;
         inst.hidden = false;
         inst.disabled = false;
         inst.classList.remove("busy");
         inst.dataset.mode = "unlock";
-        inst.textContent = "Unlock settings";
+        inst.textContent = "Unlock vault";
       } else if (openA0Busy) {
         // Keep Starting… while Open is in flight — status polls must not
         // re-enable the button (that caused mash-click restarts).
@@ -1440,11 +1535,11 @@
     if (retry) {
       // Hide Retry while locked, starting, or already running — reboot unlock
       // must not leave Open/Retry/Store looking like a failed install.
-      retry.hidden = needsUnlock || settingsGap || working || openA0Busy || !!ag.busy || !ag.installed
+      retry.hidden = settingsGap || working || openA0Busy || !!ag.busy || !ag.installed
         || !!ag.needsInstall || !!ag.running || st === "installing" || st === "starting";
       retry.disabled = st === "installing" || st === "starting" || working || openA0Busy;
     }
-    if (store) store.hidden = needsUnlock || settingsGap || working || openA0Busy || !!ag.busy || !!ag.running;
+    if (store) store.hidden = settingsGap || working || openA0Busy || !!ag.busy || !!ag.running;
   }
   // The Browser is a real Chrome window on the stick's screen (kiosk),
   // placed over the desktop like the other windows (stickllm-control). On a
@@ -1915,7 +2010,7 @@
   }, true);
   document.addEventListener("pointerdown", (e) => {
     if (ui && ui.webPop && !ui.webPop.hidden && !ui.webPop.contains(e.target) && !e.target.closest("#trayWeb")) toggleWebPop(false);
-    if (ui && ui.vaultPop && !ui.vaultPop.hidden && !ui.vaultPop.contains(e.target) && !e.target.closest("#trayMode,#trayVault")) toggleVaultPop(false);
+    if (ui && ui.vaultPop && !ui.vaultPop.hidden && !ui.vaultPop.contains(e.target) && !e.target.closest("#trayMode")) toggleVaultPop(false);
     if (!ui || ui.launcher.hidden) return;
     if (!ui.launcher.contains(e.target) && !ui.start.contains(e.target)) toggleLauncher(false);
   }, true);
@@ -1979,11 +2074,13 @@
       }
     },
     onSettingsClose: () => { if (wm && wm.has("settings")) wm.close("settings"); },
-    vaultPrompt: () => on && toggleVaultPop(true),
+    vaultPrompt: () => on && toggleVaultPop(true, true),
     syncWebMode: (j) => { if (on) syncWebMode(j); },
     refreshCatalog: scheduleCatalog,
     openApp: (id) => openApp(id),
-    openBrowser: (url, title) => openBrowser(url, title),
+    openAppWithUrl: (id, url, title) => openAppWithUrl(id, url, title),
+    openFileWindow: (url, title) => openFileWindow(url, title),
+    openBrowser: (url, title, app) => openBrowser(url, title, app),
     openTerminal: () => openTerminal(),
     onPaired: () => onPaired(),
     closeAll: () => { if (wm) wm.closeAll(false); toggleLauncher(false); },

@@ -17,6 +17,11 @@ fi
 MNT="${STICKLLM_VAULT_MNT:-/var/lib/stickllm/vault}"
 
 mkdir -p "$RUN"
+# A vault move cut short by power loss or an unplugged drive is finished or
+# undone here. No passcode is needed and a failure never blocks boot.
+if [[ -f "$META/migration-journal.json" && -x /usr/local/bin/stickllm-vault ]]; then
+  timeout 120 /usr/local/bin/stickllm-vault migrate-reconcile >/dev/null 2>&1 || true
+fi
 if findmnt -n "$MNT" >/dev/null 2>&1; then
   echo "unlocked" >"$RUN/vault-boot.txt"
   exit 0

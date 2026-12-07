@@ -14,6 +14,20 @@ node / disk number before writing.
 
 N-1 restore: `StickLLM-v0.8.7.iso` — see [RESTORE.md](RESTORE.md).
 
+## v0.8.16 and later: partitioned A/B image (`StickLLM-vX.Y.Z.img`)
+
+From v0.8.16 the product is a raw partitioned disk image, not a hybrid ISO. Write the **whole** image to a
+**64 GB or larger** USB stick (32 GB sticks are unsupported by design). On first boot the Data partition grows
+to the end of the stick, then Agent Zero is loaded; if the stick is too small the screen says so and nothing is
+half-loaded. Windows: Rufus **DD Image** mode, or the maintainer tool `scripts/flash-image-win.py`. Linux: `dd`.
+UEFI only (no legacy BIOS, no Secure Boot). A v0.8.15 stick is reflashed once (re-pair the phone); after that
+updates are in place from About > Updates.
+
+**Required after every lab flash (ISS-193):** full SHA-256 read-back of the **written image byte range** against
+the source `.img` (not partition layout alone). `scripts/flash-image-win.py` always does this and refuses
+`--no-verify`. Layout-only checks missed a corrupt OSA on Drive F. Watch the log for mid-stream `FAIL WriteFile` /
+short write / `WARN slow write` (USB stall). Linux: `cmp -n "$(stat -c%s IMAGE)" IMAGE /dev/sdX` after `dd`.
+
 ## Verify SHA-256
 
 ```powershell

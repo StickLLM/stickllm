@@ -40,17 +40,18 @@ def test_parse_wifi_scan_dedupes_sorts_and_unescapes(monkeypatch):
 def test_wifi_connect_passes_hidden_and_returns_net(monkeypatch):
     ctl = _load(monkeypatch)
     seen = {}
-    monkeypatch.setattr(ctl, "sh", lambda cmd, timeout=600: seen.setdefault("cmd", cmd) and {"ok": True, "code": 0})
+    monkeypatch.setattr(ctl, "sh", lambda cmd, timeout=600, input_text=None: seen.setdefault("cmd", cmd) and {"ok": True, "code": 0})
     monkeypatch.setattr(ctl, "net_info", lambda: {"ip": "192.168.1.20", "type": "WiFi"})
     monkeypatch.setattr(ctl.subprocess, "run", lambda *a, **k: type("P", (), {"returncode": 1})())
     r = ctl.wifi_connect("Secret", "pw", True)
     assert seen["cmd"][-1] == "--hidden"
+    assert "pw" not in seen["cmd"] and "--pass-stdin" in seen["cmd"]
     assert r["net"]["ip"] == "192.168.1.20"
 
 
 def test_wifi_apply_writes_hidden_flag():
     s = (ROOT / "overlay/usr/local/bin/stickllm-wifi-apply").read_text(encoding="utf-8")
-    assert '[[ "${3:-}" == "--hidden" ]] && HIDDEN=1' in s
+    assert "--hidden) HIDDEN=1" in s
     assert 'echo "hidden=true"' in s
 
 

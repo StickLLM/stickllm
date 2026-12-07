@@ -15,32 +15,43 @@ mkdir -p overlay/opt/stickllm/bin "$OUT_LIB" "$OUT_LIB_VK"
 # v0.8.3 bake skipped rebuild (binaries already present) and never ran
 # docker-build-llama.sh link_soname → shipping ISO missing .so.1 / .so.0 → Vulkan on RTX.
 ensure_overlay_cuda_sonames() {
+  # Mirror docker-build-llama.sh: newest versioned .so → real .so / .so.1 files
+  # (not symlinks — NTFS bind mounts break ln -s).
   local lib="$OUT_LIB"
   [[ -d "$lib" ]] || return 0
-  _link() {
-    local ver="$1" link="$2"
-    if [[ -f "$lib/$ver" ]]; then
-      ln -sfn "$ver" "$lib/$link"
-    fi
+  _newest() {
+    local prefix="$1" best="" f base
+    while IFS= read -r f; do
+      [[ -f "$f" && ! -L "$f" && -s "$f" ]] || continue
+      base="$(basename "$f")"
+      [[ "$base" =~ ^${prefix}\.so\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+      best="$f"
+    done < <(ls -1 "$lib/${prefix}".so.[0-9]*.[0-9]*.[0-9]* 2>/dev/null | sort -V)
+    [[ -n "$best" ]] && basename "$best"
   }
-  _link libllama.so.1.0.0 libllama.so.1
-  _link libllama-common.so.1.0.0 libllama-common.so.1
-  _link libggml.so.1.0.0 libggml.so.1
-  _link libggml-base.so.1.0.0 libggml-base.so.1
-  _link libmtmd.so.1.0.0 libmtmd.so.1
-  _link libllama.so.1.0.0 libllama.so
-  _link libllama-common.so.1.0.0 libllama-common.so
-  _link libggml.so.1.0.0 libggml.so
-  _link libggml-base.so.1.0.0 libggml-base.so
-  _link libmtmd.so.1.0.0 libmtmd.so
-  if [[ -f "$lib/libggml-cuda.so" && ! -e "$lib/libggml-cuda.so.0" ]]; then
-    ln -sfn libggml-cuda.so "$lib/libggml-cuda.so.0"
+  _link_prefix() {
+    local prefix="$1" ver
+    ver="$(_newest "$prefix" || true)"
+    [[ -n "$ver" ]] || return 0
+    rm -f "$lib/${prefix}.so" "$lib/${prefix}.so.1"
+    cp -f "$lib/$ver" "$lib/${prefix}.so.1"
+    cp -f "$lib/$ver" "$lib/${prefix}.so"
+  }
+  _link_prefix libllama
+  _link_prefix libllama-common
+  _link_prefix libggml
+  _link_prefix libggml-base
+  _link_prefix libmtmd
+  if [[ -f "$lib/libggml-cuda.so" && ! -s "$lib/libggml-cuda.so.0" ]]; then
+    rm -f "$lib/libggml-cuda.so.0"
+    cp -f "$lib/libggml-cuda.so" "$lib/libggml-cuda.so.0"
   fi
-  if [[ ! -e "$lib/libggml-cpu.so" ]]; then
+  if [[ ! -s "$lib/libggml-cpu.so" ]]; then
     local cand
     for cand in libggml-cpu-x64.so libggml-cpu-haswell.so libggml-cpu-zen4.so libggml-cpu-sse42.so; do
       if [[ -f "$lib/$cand" ]]; then
-        ln -sfn "$cand" "$lib/libggml-cpu.so"
+        rm -f "$lib/libggml-cpu.so"
+        cp -f "$lib/$cand" "$lib/libggml-cpu.so"
         break
       fi
     done

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import re
 import struct
 from urllib.parse import parse_qs, urlencode
@@ -128,6 +129,62 @@ def encode_qr(*, mailbox_id: bytes, stick_static_pub: bytes, invite_secret: byte
         "E": str(int(exp)),
     }, safe="-_")
     return QR_PREFIX + q
+
+
+# ISS-151 / QR2: short join link. The QR carries only `#p=<token>`; the sl1 payload is
+# sealed with a key derived from that token and parked on the signalling service under an
+# id derived from it, so the service never sees M/K/P/E in clear. See
+# docs/sticklink/SHORT-JOIN-LINK.md.
+SHORT_TOKEN_BYTES = 16
+SHORT_SEALED_VER = 1
+SHORT_SEALED_PREFIX = "sq1."
+_SHORT_ID_INFO = b"sl1/short/id"
+_SHORT_KEY_INFO = b"sl1/short/key"
+_SHORT_AD = b"sl1/short/v1"
+
+
+def short_token_new() -> str:
+    """22-char base64url token (128 bits). Goes in the QR fragment only."""
+    from .util import b64u
+    return b64u(os.urandom(SHORT_TOKEN_BYTES))
+
+
+def short_derive(token: str) -> tuple[str, bytes]:
+    """token -> (lookup id for the service, 32-byte sealing key)."""
+    from .util import b64u, unb64u
+    raw = unb64u(token, SHORT_TOKEN_BYTES)
+    return b64u(crypto.hkdf(raw, _SHORT_ID_INFO, 24)), crypto.hkdf(raw, _SHORT_KEY_INFO)
+
+
+def short_seal(token: str, *, mailbox_id: bytes, stick_static_pub: bytes, invite_secret: bytes, exp: int) -> str:
+    """Sealed join blob: b64u(nonce(12) || ChaCha20-Poly1305(ver|M(8)|K(32)|P(32)|E(u32 BE)))."""
+    if len(mailbox_id) != 8 or len(stick_static_pub) != 32 or len(invite_secret) != 32:
+        raise ValueError("bad QR field length")
+    if not 0 < int(exp) <= 0xFFFFFFFF:
+        raise ValueError("exp out of u32 range")
+    from .util import b64u, unb64u
+    tid, key = short_derive(token)
+    pt = bytes([SHORT_SEALED_VER]) + mailbox_id + stick_static_pub + invite_secret + struct.pack(">I", int(exp))
+    nonce, ct = crypto.seal(key, pt, _SHORT_AD + unb64u(tid, 24))
+    return b64u(nonce + ct)
+
+
+def short_open(token: str, sealed: str) -> dict:
+    """Inverse of short_seal; returns the same dict shape as decode_qr."""
+    from .util import unb64u
+    tid, key = short_derive(token)
+    blob = unb64u(sealed)
+    if len(blob) != crypto.NONCE_LEN + 1 + 8 + 32 + 32 + 4 + crypto.TAG_LEN:
+        raise ValueError("bad sealed length")
+    pt = crypto.open_(key, blob[:crypto.NONCE_LEN], blob[crypto.NONCE_LEN:], _SHORT_AD + unb64u(tid, 24))
+    if pt[0] != SHORT_SEALED_VER:
+        raise ValueError("unknown sealed version")
+    return {
+        "mailbox_id": pt[1:9],
+        "stick_static_pub": pt[9:41],
+        "invite_secret": pt[41:73],
+        "exp": struct.unpack(">I", pt[73:77])[0],
+    }
 
 
 def decode_qr(payload: str) -> dict:

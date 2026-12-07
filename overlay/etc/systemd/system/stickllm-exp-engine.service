@@ -8,6 +8,9 @@ ConditionPathExists=/var/lib/stickllm/experimental/exp-engine.enabled
 Conflicts=stickllm-llama.service
 # Strata desktop serves OpenAI on a private port; bridge publishes :8080 for A0.
 Wants=stickllm-strata-openai.service
+# Must live in [Unit]; in [Service] systemd ignores them (unknown key).
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -24,8 +27,10 @@ ExecStartPre=+/bin/bash -c 'mkdir -p /run/stickllm /mnt/stickllm-data/models /mn
 ExecStart=/usr/local/bin/stickllm-experimental-serve
 Restart=on-failure
 RestartSec=5
-StartLimitIntervalSec=600
-StartLimitBurst=5
+# 78 = no NInfer model selected / downloaded yet: stop cleanly, do not respawn
+# (Models → Load starts the unit once a model exists).
+SuccessExitStatus=78
+RestartPreventExitStatus=78
 # First NInfer model download can take a long time.
 TimeoutStartSec=0
 

@@ -34,7 +34,7 @@ chmod 755 /usr/local/bin/stickllm-status \
           /usr/local/bin/stickllm-appagent \
           /usr/local/bin/stickllm-appagent-llm \
           /usr/local/bin/stickllm-methodc-peer \
-          /usr/local/bin/stickllm-sticklink-lab-grant \
+          /usr/local/bin/stickllm-sticklink-grant \
           /usr/local/bin/stickllm-sticklink-join-publish || true
 
 # Force LF — CRLF in sudoers breaks ALL rules on the stick
@@ -130,6 +130,8 @@ systemctl enable stickllm-exp-engine.service || true
 systemctl enable stickllm-ui.service || true
 systemctl enable stickllm-control.service || true
 systemctl enable stickllm-usb.service || true
+systemctl enable stickllm-firstboot.service || true
+systemctl enable stickllm-os-commit.service || true
 systemctl enable stickllm-experimental-host.service || true
 systemctl enable stickllm-bootstatus.service || true
 systemctl enable stickllm-local.service || true
@@ -149,7 +151,8 @@ systemctl mask docker.socket 2>/dev/null || true
 # Tor only while Web mode is Tor (stickllm-web-mode starts/stops it).
 systemctl disable tor.service 2>/dev/null || true
 systemctl disable tor@default.service 2>/dev/null || true
-systemctl enable stickllm-agent.service || true
+# ISS-170: Agent Zero is started after the vault unlock (or Ephemeral/Retry), never at boot.
+systemctl disable stickllm-agent.service 2>/dev/null || true
 systemctl enable stickllm-files.service || true
 # 0.6.3: persist journal snapshots to STICKLLM-DATA; skip GPUs whose amdgpu init fails
 systemctl enable stickllm-journal-persist.service || true
@@ -195,15 +198,15 @@ fi
 if [[ -f /opt/stickllm/lib/stickllm-cuda-register.so ]]; then
   chmod 755 /opt/stickllm/lib/stickllm-cuda-register.so
 fi
-# Refuse a stale 4B-only chmod path: 7B split must be present for this ship.
-test -f /opt/stickllm/models/appagent/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf
-test -f /opt/stickllm/models/appagent/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf
-# default-model.env must name the baked 7B (assignments only — ignore comments).
+# The baked default model must be present for this ship.
+# A/B image: the weights live in Data and the slot holds a symlink (dangling until Data is mounted).
+test -f /opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf || test -L /opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf
+# default-model.env must name the baked default (assignments only — ignore comments).
 if [[ -f /etc/stickllm/default-model.env ]]; then
-  grep -E '^STICKLLM_MODEL=' /etc/stickllm/default-model.env | grep -q 'qwen2.5-7b-instruct-q4_k_m' \
-    || { echo "ERROR: default-model.env STICKLLM_MODEL must point at baked Qwen2.5-7B" >&2; exit 1; }
-  grep -E '^STICKLLM_MODEL_ID=' /etc/stickllm/default-model.env | grep -q 'qwen25-7b-q4km' \
-    || { echo "ERROR: default-model.env STICKLLM_MODEL_ID must be qwen25-7b-q4km" >&2; exit 1; }
+  grep -E '^STICKLLM_MODEL=' /etc/stickllm/default-model.env | grep -q 'Spark-X2.6-4B-Q8_0.gguf' \
+    || { echo "ERROR: default-model.env STICKLLM_MODEL must point at baked Spark X2.6 4B" >&2; exit 1; }
+  grep -E '^STICKLLM_MODEL_ID=' /etc/stickllm/default-model.env | grep -q 'spark-x26-4b-q8' \
+    || { echo "ERROR: default-model.env STICKLLM_MODEL_ID must be spark-x26-4b-q8" >&2; exit 1; }
   if grep -E '^STICKLLM_' /etc/stickllm/default-model.env | grep -Eq 'Qwen3\.5-4B|qwen35-4b'; then
     echo "ERROR: default-model.env still assigns the legacy 4B model" >&2
     exit 1

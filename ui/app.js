@@ -56,7 +56,7 @@ let dlPollToken = 0;
 let vaultBrowsePath = "";
 let vaultPickerMount = "";
 let vaultBrowseBlobPath = "";
-let pickerPurpose = "vault"; // vault | models_dir | folder
+let pickerPurpose = "vault"; // vault | models_dir | folder | vault_move
 let hwInfo = { vram: 0, vramEach: 0, gpuCount: 0, planCount: 0, backend: "", ram: 0, gpu: "", name: "This machine" };
 // AVX / VRAM warnings from control status (v0.5.4): shown, never blocking.
 let hwWarnings = [];
@@ -74,7 +74,7 @@ const TRUST = {
 };
 const ALL_TRUST = () => new Set(Object.keys(TRUST));
 const state = {
-  mode: "ephemeral", vaultOpen: false, web: true, theme: "dark",
+  mode: "ephemeral", vaultOpen: false, web: "auto", theme: "dark",
   chats: [], ephemeral: [], current: null, attach: [],
   mtab: "browse", ablAck: false, kv: "q8",
   // llama.cpp | ninfer-all | strata — Models catalog follows active engine (ISS-041).
@@ -1191,7 +1191,7 @@ $$("#themeSeg button").forEach((b) => (b.onclick = () => setTheme(b.dataset.them
 
 function heroModeLine(m) {
   if (m === "vault") return "Everything runs on this stick. Chats are saved encrypted in your vault.";
-  if (m === "public") return "Public mode — messages may go to a cloud provider you configured.";
+  if (m === "public") return "Public mode — Direct Chat uses the loaded local model. Not saved to vault.";
   return "Everything runs on this stick. Ephemeral — lost at reboot.";
 }
 let publicCloudDisclosed = false;
@@ -1284,6 +1284,7 @@ function onRemoteSessionMode(data) {
   const mode = String((data && data.mode) || "").toLowerCase();
   if (!["ephemeral", "vault", "public"].includes(mode) || mode === sessionMode || sessionModeBusy) return;
   if (mode === "vault" && !state.vaultOpen) return;
+  if (mode === "ephemeral" && data.vault_unlocked === false && state.vaultOpen) setVaultChrome(false);
   applyModeUi(mode);
   if (data.fresh_chat) {
     publicCloudDisclosed = mode !== "public";
@@ -1293,17 +1294,26 @@ function onRemoteSessionMode(data) {
   toast(mode === "public" ? "Public mode (switched remotely) · fresh chat" : mode === "vault" ? "Vault mode (switched remotely)" : "Ephemeral mode (switched remotely)");
 }
 
+// A paired phone asked for Vault while it is locked: it cannot type the
+// passcode, so the kiosk opens the single mode popup at the unlock prompt.
+function onRemoteModeRequest(data) {
+  if (String((data && data.mode) || "") !== "vault" || state.vaultOpen) return;
+  if (!detectLocalHost()) return;
+  toast("A paired device asked for Vault mode \u2014 enter the vault passcode");
+  try { focusVaultUnlock(); } catch (_) {}
+}
+
 function paintCloudPanel(m) {
   const form = $("#cloudForm");
   if (!form) return;
   const on = m === "public";
   form.dataset.off = on ? "0" : "1";
-  ["#cloudProvider", "#cloudModel", "#cloudKey", "#cloudSave"].forEach((sel) => { const n = $(sel); if (n) n.disabled = !on; });
+  ["#cloudProvider", "#cloudModel", "#cloudSave"].forEach((sel) => { const n = $(sel); if (n) n.disabled = !on; });
   const hint = $("#cloudHint");
   if (hint) {
     hint.textContent = on
-      ? (cloudCfg && cloudCfg.key_present ? "A key is saved on this stick. Type a new one to replace it." : "Messages in Public mode may go to this provider.")
-      : "Available in Public mode only. Your saved key is kept but never used in Vault or Ephemeral.";
+      ? (cloudCfg && cloudCfg.key_present ? "This provider's key is saved (Settings \u2192 API keys). Messages in Public mode may go to it." : "Add this provider's key under Settings \u2192 API keys. Messages in Public mode may go to it.")
+      : "Available in Public mode only. Saved keys are kept but never used (and cloud access is blocked) in Vault or Ephemeral.";
   }
   if (on && !cloudCfg) loadCloudConfig().catch(() => {});
 }
@@ -1324,9 +1334,7 @@ async function loadCloudConfig() {
 }
 async function saveCloudConfig() {
   if (sessionMode !== "public") { toast("Cloud keys can only be changed in Public mode"); return; }
-  const key = $("#cloudKey");
   const body = { provider: ($("#cloudProvider") || {}).value || "", model: ($("#cloudModel") || {}).value || "" };
-  if (key && key.value.trim()) body.api_key = key.value.trim();
   try {
     const r = await fetch("/api/cloud-config", {
       method: "POST",
@@ -1335,7 +1343,6 @@ async function saveCloudConfig() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) throw new Error(j.message || j.error || `HTTP ${r.status}`);
-    if (key) key.value = "";
     cloudCfg = null;
     await loadCloudConfig();
     toast("Cloud provider saved");
@@ -1351,7 +1358,7 @@ async function setSessionMode(m, opts) {
   if (sessionModeBusy) return;
   // Already in this mode — do not re-POST (gateway would re-fire ensure-addons
   // and the UI would toast "Vault mode · starting your apps" on every poll).
-  if (next === prev && (next !== "vault" || state.vaultOpen)) {
+  if (next === prev && (next !== "vault" || state.vaultOpen) && !(opts && opts.force)) {
     applyModeUi(next);
     return;
   }
@@ -1385,14 +1392,22 @@ async function setSessionMode(m, opts) {
     const r = await fetch("/api/session-mode", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ mode: next }),
+      body: JSON.stringify(
+        next === "public"
+          ? { mode: next, confirm_public: true }
+          : next === "ephemeral"
+          ? { mode: next, lock_vault: true }
+          : { mode: next }
+      ),
     });
     const j = await r.json().catch(() => ({}));
     if (r.status === 409 && j.error === "vault_locked") throw new Error("Unlock the vault first");
+    if (r.status === 409 && j.error === "confirmation_required") throw new Error(j.message || "Confirmation required for Public mode");
     if (!r.ok || j.ok === false) throw new Error(j.error || j.message || `HTTP ${r.status}`);
     const confirmed = (j.mode === "vault" || j.mode === "public" || j.mode === "ephemeral") ? j.mode : null;
     if (!confirmed) throw new Error("stick did not confirm the mode");
     applyModeUi(confirmed);
+    if (confirmed === "ephemeral" && j.vault_unlocked === false && state.vaultOpen) setVaultChrome(false);
     if (confirmed !== next) {
       if (!quiet) toast(`The stick stayed in ${confirmed} mode`);
       return;
@@ -1422,6 +1437,13 @@ async function setSessionMode(m, opts) {
   }
 }
 $$("[data-mode]").forEach((b) => (b.onclick = () => setSessionMode(b.dataset.mode)));
+
+// Ephemeral from the mode popup: tear the vault down on screen first (same
+// path as Lock), then tell the stick, which also locks the vault itself.
+async function chooseEphemeral() {
+  if (state.vaultOpen) await lockVault();
+  await setSessionMode("ephemeral", { force: true });
+}
 
 // Health and control report the vault as {status, mounted}; older gateways
 // sent a bare "unlocked"/"locked" string. Accept both.
@@ -1510,7 +1532,7 @@ function setVaultChrome(open, absent = false) {
   const vaultChanged = !!open !== wasOpen;
   state.vaultOpen = open;
   // 0.6.1 (item 20): vault models appear/disappear without a manual refresh.
-  if (vaultChanged) setTimeout(() => { if (typeof refreshModels === "function") refreshModels().catch(() => {}); }, 300);
+  if (vaultChanged) setTimeout(() => { if (typeof refreshModels === "function") refreshModels({ fresh: true }).catch(() => {}); }, 300);
   // The mode tabs follow the vault: Vault is highlighted only while it is
   // unlocked, Ephemeral whenever it is locked (first load included).
   if (!open && sessionMode === "vault") applyModeUi("ephemeral");
@@ -1643,8 +1665,15 @@ function md(t) {
 }
 function msgHtml(m, i) {
   const src = m.src?.length
-    ? `<details class="sources"><summary>${m.src.length} web source${m.src.length > 1 ? "s" : ""}</summary>${m.src.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>`).join("")}</details>`
-    : "";
+    ? `<details class="sources"><summary>${m.src.length} web source${m.src.length > 1 ? "s" : ""}</summary>${m.src.map((item) => {
+        const u = typeof item === "string" ? item : (item?.url || "");
+        const title = typeof item === "string" ? "" : String(item?.title || "").trim();
+        const label = title ? `${title} — ${u}` : u;
+        return u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(label)}</a>` : "";
+      }).join("")}</details>`
+    : m.webNotice
+      ? `<div class="attWarn webNotice">${esc(m.webNotice)}</div>`
+      : "";
   const cls = m.r === "system" ? "system" : m.r;
   const av = m.r === "ai" ? "S" : m.r === "system" ? "!" : "";
   const pics = (m.imgs || []).map((u) => `<img class="msgImg" alt="" src="${esc(u)}">`).join("");
@@ -1779,7 +1808,20 @@ function leaveApps() {
   const btn = $("#appsLink");
   if (btn) { btn.classList.remove("on"); btn.removeAttribute("aria-current"); }
 }
-function openChat(c) { leaveApps(); state.current = c; activeChatId = c?.id || null; renderThread(); renderConvs(); }
+function openChat(c) {
+  leaveApps();
+  state.current = c || null;
+  activeChatId = c?.id || null;
+  messages.length = 1;
+  messages[0] = { role: "system", content: "You are StickLLM, a local assistant on a Privacy AI USB. Be concise and helpful." };
+  for (const m of (c && c.msgs) || []) {
+    if (!m || m.pending) continue;
+    if (m.r === "user") messages.push({ role: "user", content: m.t || "" });
+    else if (m.r === "ai") messages.push({ role: "assistant", content: m.t || "" });
+  }
+  renderThread();
+  renderConvs();
+}
 function newChat() {
   leaveApps();
   state.current = null; activeChatId = null;
@@ -2169,7 +2211,7 @@ function agentZeroStatusNote(installed, s) {
   if (!installed) return "Agent Zero (the autonomous agent app on this stick) is not installed; it can be installed from Apps.";
   const st = String((s && s.state) || "");
   const how = st === "running" || st === "ready" ? "running" : (st ? "installed (" + st + ")" : "installed");
-  return "Agent Zero (the autonomous agent app on this stick) is " + how + ". For multi-step work on files, code or the web, suggest the Agent Zero button next to Web, which sends the message to Agent Zero.";
+  return "Agent Zero (the autonomous agent app on this stick) is " + how + ". For multi-step work on files, code or the web, suggest opening the separate Agent Zero app on the desktop.";
 }
 function withAgentZeroNote(list) {
   if (!agentZeroNote) return list;
@@ -2199,7 +2241,7 @@ function messagesForRequestBase(voiceOn) {
 }
 // ---- App agent (0.5.6): requests aimed at an app go to stickllm-appagent
 // (/appagent/act through the gateway) instead of the chat model. It shares the
-// chat model (baked Qwen2.5-7B Q4) and only runs when the user loads it here.
+// chat model (the baked default model) and only runs when the user loads it here.
 // No picker: the target is the app window used last (focus), "in <App>, ..."
 // names one, a keyword router covers the rest (installed apps only), and a
 // search box + recent-apps row pick one by hand. Browser apps (Notepad,
@@ -2363,7 +2405,7 @@ async function appAgentToggle() {
     appAgentOn = !!(j && j.running);
     if (j && j.autoloaded) toast("Loading the on-stick model for the app agent…");
     else if (appAgentOn && j && j.model_loaded === false) {
-      toast("App agent loaded. Load a model on the Models page (Qwen2.5-7B Q4 is on the stick) before asking an app.");
+      toast("App agent loaded. Load a model on the Models page (" + defaultModelLabel() + " is on the stick) before asking an app.");
     }
   } catch (e) {
     toast(`App agent: ${e.message || e}`);
@@ -2820,15 +2862,21 @@ async function send() {
       toast("Opened " + openFastPathId(raw));
       return;
     }
-    if (!(await ensurePublicCloudDisclosure())) return;
-    if (state.a0 && raw.trim() && !state.attach.length) {
-      $("#input").value = "";
-      autosize();
-      return sendToAgentZero(raw.trim());
+    // ISS-078 / CW1: Direct Chat in desktop mode stays strictly local-model
+    // chat and separate from Agent Zero / App Agent.
+    if (!deskOn()) {
+      if (!(await ensurePublicCloudDisclosure())) return;
+      if (state.a0 && raw.trim() && !state.attach.length) {
+        $("#input").value = "";
+        autosize();
+        return sendToAgentZero(raw.trim());
+      }
+    } else {
+      state.a0 = false;
     }
   }
   {
-    const route = appAgentOn ? appAgentRoute($("#input").value) : null;
+    const route = (!deskOn() && appAgentOn) ? appAgentRoute($("#input").value) : null;
     appAgentSkipOnce = false;
     if (route && !state.attach.length) return sendToApp(route.app, route.text);
   }
@@ -2947,7 +2995,7 @@ async function runSend(gen, abort, prev) {
     const base = {
       model: "stickllm",
       messages: messagesForRequest(holdVoice),
-      web: state.web ? "on" : "off",
+      web: webModeValue(),
     };
     {
       const t = tuneNow();
@@ -3003,9 +3051,18 @@ async function runSend(gen, abort, prev) {
     }
     const wallMs = performance.now() - t0;
     const webInfo = acc.web;
+    let webNotice = "";
+    if (webInfo?.unavailable) {
+      webNotice = webInfo.message
+        ? `Web search failed / no results: ${webInfo.message}`
+        : "Web search failed / no results — answered without live web data.";
+      toast("Web lookup is unavailable right now, so I answered without it.");
+    }
     let src = [];
     if (webInfo?.used && webInfo.results?.length) {
-      src = webInfo.results.slice(0, 3).map((x) => x.url).filter(Boolean);
+      src = webInfo.results.slice(0, 5)
+        .filter((x) => x && x.url)
+        .map((x) => ({ title: String(x.title || "").trim(), url: String(x.url) }));
     }
     const perfData = acc.usage ? { usage: acc.usage } : {};
     if (!reply) {
@@ -3013,6 +3070,7 @@ async function runSend(gen, abort, prev) {
       pend.r = "system";
       pend.t = BUDGET_NOTE;
       if (src.length) pend.src = src;
+      if (webNotice) pend.webNotice = webNotice;
       updatePerfStrip(perfFromChatResponse(perfData, wallMs, ""));
       return;
     }
@@ -3024,7 +3082,7 @@ async function runSend(gen, abort, prev) {
       }
     }
     messages.push({ role: "assistant", content: reply });
-    pend.pending = false; pend.thinking = false; pend.t = reply; if (acc.think) pend.think = acc.think; if (src.length) pend.src = src;
+    pend.pending = false; pend.thinking = false; pend.t = reply; if (acc.think) pend.think = acc.think; if (src.length) pend.src = src; if (webNotice) pend.webNotice = webNotice;
     updatePerfStrip(perfFromChatResponse(perfData, wallMs, reply));
     if (sessionMode === "vault" && state.vaultOpen) saveCurrentChat(true).catch(() => {});
   } catch (e) {
@@ -3077,18 +3135,42 @@ $("#input").addEventListener("keydown", (e) => {
   send();
 });
 if ($("#stopBtn")) $("#stopBtn").onclick = () => stopReply();
-$("#webToggle").onclick = () => {
-  state.web = !state.web;
-  $("#webToggle").setAttribute("aria-pressed", state.web);
-  $("#webDefault").checked = state.web;
+const WEB_MODES = ["auto", "on", "off"];
+const WEB_LABEL = { auto: "Web: Auto", on: "Web: On", off: "Web: Off" };
+const WEB_TITLE = {
+  auto: "Web: Auto. Searches the web only for questions that need live info (news, prices, weather, links). Click to always search.",
+  on: "Web: On. Searches the web for every message. Click to turn web lookup off.",
+  off: "Web: Off. Never searches the web. Click for Auto.",
 };
+function webModeValue() {
+  return WEB_MODES.includes(state.web) ? state.web : "auto";
+}
+function syncWebControls() {
+  const mode = webModeValue();
+  const chip = $("#webToggle");
+  if (chip) {
+    chip.setAttribute("aria-pressed", mode !== "off");
+    chip.dataset.web = mode;
+    chip.title = WEB_TITLE[mode];
+    const label = $("#webLabel");
+    if (label) label.textContent = WEB_LABEL[mode];
+  }
+  const sel = $("#webDefault");
+  if (sel && sel.value !== mode) sel.value = mode;
+}
+$("#webToggle").onclick = () => {
+  const order = ["auto", "on", "off"];
+  state.web = order[(order.indexOf(webModeValue()) + 1) % order.length];
+  syncWebControls();
+};
+syncWebControls();
 if ($("#a0Toggle")) $("#a0Toggle").onclick = () => {
   state.a0 = !state.a0;
   $("#a0Toggle").setAttribute("aria-pressed", state.a0);
 };
 $("#webDefault").onchange = (e) => {
-  state.web = e.target.checked;
-  $("#webToggle").setAttribute("aria-pressed", state.web);
+  state.web = WEB_MODES.includes(e.target.value) ? e.target.value : "auto";
+  syncWebControls();
 };
 
 $("#statusChip").onclick = (e) => {
@@ -3147,7 +3229,7 @@ function setNavMenuOpen(open) {
 }
 function pickSetSec(sec, { closeMenu = true } = {}) {
   showSec(sec);
-  if (sec === "models" || sec === "downloads") refreshModels().catch((e) => toast(e.message));
+  if (sec === "models" || sec === "downloads") refreshModels({ fresh: true }).catch((e) => toast(e.message));
   if (sec === "storage") refreshStorage().catch(() => {});
   if (["devices", "network", "system", "about"].includes(sec)) refreshStatus().catch(() => {});
   if (sec === "chats") { renderSaved(); refreshChatStore().catch(() => {}); }
@@ -3163,11 +3245,18 @@ function openSettings(sec = "general") {
   // Narrow Settings uses a hamburger drawer; always show the section body.
   showSec(sec === "__nav" ? "general" : sec, true);
   setNavMenuOpen(sec === "__nav" && settingsNarrow());
-  if (sec === "models" || sec === "downloads") refreshModels().catch((e) => toast(e.message));
+  if (sec === "models" || sec === "downloads") refreshModels({ fresh: true }).catch((e) => toast(e.message));
   if (sec === "storage") refreshStorage().catch((e) => showError(e, "Storage"));
   if (sec === "devices" || sec === "network" || sec === "system" || sec === "about")
     refreshStatus().catch(() => {});
-  if (sec === "devices") refreshSticklinkQr(false).catch(() => {});
+  if (sec === "system" || sec === "about")
+    refreshUpdateStatus().catch(() => {});
+  if (sec === "devices") {
+    refreshSticklinkQr(false).catch(() => {});
+    // ISS-200: StickLink Generate is hidden until enrollment — show Wi‑Fi QR
+    // from the current code when possible (do not remint just by opening).
+    if (detectLocalHost()) paintLanPairQrFromStatus().catch(() => {});
+  }
   if (sec === "chats") { renderSaved(); refreshChatStore().catch(() => {}); }
   refreshSecLive(sec === "__nav" ? "general" : sec);
   if (desk && window.stickDesk.onSettings) window.stickDesk.onSettings(sec === "__nav" ? "general" : sec);
@@ -3348,6 +3437,8 @@ function dismissSetupWizard() {
     const next = $("#setupNext");
     if (next) next.disabled = false;
   } catch (_) {}
+  // ISS-148: setup done / unlock-only closed — show the vault + SSD models now.
+  try { refreshModels({ fresh: true }).catch(() => {}); } catch (_) {}
 }
 /** Unstick create/unlock wizard when the vault is already open or create hung.
  * Never dismiss the wizard past recovery / System ready — that caused first-boot
@@ -3408,6 +3499,8 @@ async function enterVaultModeNow(opts) {
   setVaultChrome(true);
   state.vaultOpen = true;
   try { await setSessionMode("vault", { quiet: quiet || duringSetup || sessionMode === "vault" }); } catch (_) {}
+  // ISS-148: the vault's models appear only after unlock + mode switch finished.
+  try { await refreshModels({ fresh: true }); } catch (_) {}
   if (duringSetup || !setupDone()) return;
   try { window.dispatchEvent(new CustomEvent("stickllm:vault-unlocked")); } catch (_) {}
   try { await refreshAgentLink(); } catch (_) {}
@@ -3794,6 +3887,109 @@ function syncEngineTuneChrome(ninferMode) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. Models that cannot fit that are refused.";
   }
 }
+
+/** Verification record from the model manifest (catalog.toml verified_* fields); never hard coded. */
+function modelVerified(m) {
+  const v = m && m.verified;
+  return v && v.verified ? v : null;
+}
+function verifiedWhat(v) {
+  if (!v) return "";
+  const hw = (v.hardware || []).join(", ");
+  const checks = (v.checks || []).join("; ");
+  return "Verified" + (v.date ? " " + v.date : "") + (v.tester ? " by " + v.tester : "")
+    + (hw ? " on " + hw : "") + (checks ? ". " + checks : "") + ".";
+}
+function verifiedPill(m) {
+  const v = modelVerified(m);
+  return v ? `<span class="pill ok" title="${esc(verifiedWhat(v))}">Verified</span>` : "";
+}
+function defaultModelRow() {
+  return (lastCatalog || []).find((m) => m && m.is_default)
+    || (lastCatalog || []).find((m) => m && m.id === STARTER_MODEL_ID) || null;
+}
+function defaultModelLabel() {
+  const m = defaultModelRow();
+  return (m && (m.name || m.id)) || STARTER_MODEL_NAME;
+}
+/** About: OS updates on the A/B image. The kiosk (loopback) is the only place that can start them. */
+let updTimer = null;
+let updUntil = 0;
+function updPaint(st) {
+  const box = $("#aboutUpdates");
+  if (!box) return;
+  box.hidden = !(st && st.updater_implemented);
+  if (box.hidden) return;
+  const state = String(st.state || "idle");
+  const busy = ["downloading", "verifying", "installing"].includes(state);
+  let msg = st.message || "";
+  if (state === "available") msg = "StickLLM " + st.available_version + " is available." + (st.notes ? " " + st.notes : "");
+  else if (state === "trial" && st.reboot_required) msg = msg || "Restart to finish the update.";
+  else if (state === "idle" && (st.server_available === false || /current version/i.test(msg) || /up to date/i.test(msg))) msg = "Current Version";
+  else if (!msg && state === "idle") msg = "Not checked yet.";
+  $("#updMsg").textContent = msg;
+  // ISS-239 / UPB1: keep the bar visible for all busy states (incl. install with no % yet).
+  const bar = $("#updBar");
+  $("#updBarRow").hidden = !busy;
+  if (busy && st.progress_percent != null && Number.isFinite(Number(st.progress_percent))) {
+    bar.value = Math.max(0, Math.min(100, Number(st.progress_percent)));
+  } else if (busy && bar) {
+    bar.removeAttribute("value"); // indeterminate while installing/verifying without a %
+  }
+  $("#updCheck").disabled = busy;
+  $("#updInstall").hidden = !["available", "staged"].includes(state);
+  $("#updInstall").disabled = busy;
+  // Settings → System: same updater (was a permanent "Coming soon" stub).
+  const sysBtn = $("#checkUpd");
+  const sysMsg = $("#sysUpdMsg");
+  if (sysBtn) sysBtn.disabled = busy || !st.updater_implemented;
+  // ISS-230 / SU2: same Install control next to Settings Check.
+  const sysInst = $("#sysUpdInstall");
+  if (sysInst) {
+    sysInst.hidden = !["available", "staged"].includes(state);
+    sysInst.disabled = busy || !st.updater_implemented;
+  }
+  if (sysMsg) {
+    if (!st.updater_implemented) sysMsg.textContent = "Online updates are not available on this image.";
+    else if (busy) sysMsg.textContent = msg || "Update in progress…";
+    else if (state === "available" || state === "staged") sysMsg.textContent = msg || "Update ready — tap Download and install.";
+    else if (state === "idle" && msg === "Current Version") sysMsg.textContent = "Current Version";
+    else sysMsg.textContent = "Checks the update server for a newer StickLLM OS. When one is ready, Install appears here too.";
+  }
+  const ss = st.storage_setup;
+  const bad = ss && ["failed", "space_low"].includes(String(ss.state));
+  $("#updStorageRow").hidden = !bad;
+  if (bad) $("#updStorage").textContent = String(ss.message || "");
+  if (busy && !updTimer) updTimer = setInterval(() => refreshUpdateStatus().catch(() => {}), 2000);
+  if (!busy && updTimer && Date.now() > updUntil) { clearInterval(updTimer); updTimer = null; }
+}
+async function refreshUpdateStatus() {
+  const r = await fetch("/api/update/status", { cache: "no-store" });
+  if (!r.ok) return;
+  updPaint(await r.json());
+}
+async function updStart(cmd) {
+  const r = await fetch("/api/update/" + cmd, { method: "POST", headers: { "X-StickLLM-Client": "ui" } });
+  if (!r.ok) { $("#updMsg").textContent = "Updates can only be started on the stick screen."; return; }
+  $("#updMsg").textContent = cmd === "check" ? "Checking..." : "Starting...";
+  updUntil = Date.now() + 30000;
+  setTimeout(() => refreshUpdateStatus().catch(() => {}), 1500);
+  if (!updTimer) updTimer = setInterval(() => refreshUpdateStatus().catch(() => {}), 2000);
+}
+document.addEventListener("click", (ev) => {
+  const t = ev.target;
+  if (!t || !t.id) return;
+  if (t.id === "updCheck" || t.id === "checkUpd") updStart("check");
+  else if (t.id === "updInstall" || t.id === "sysUpdInstall") updStart("install");
+});
+
+/** Settings and About: the default model with its Verified label from the manifest. */
+function paintDefaultModelRows() {
+  const m = defaultModelRow();
+  const html = esc(defaultModelLabel()) + (m ? " " + verifiedPill(m) : "");
+  ["#aboutModel", "#advDefaultModel"].forEach((sel) => { const el = $(sel); if (el) el.innerHTML = html; });
+}
+
 function renderModelsList() {
   const list = $("#modelList");
   if (!list) return;
@@ -3809,7 +4005,7 @@ function renderModelsList() {
   // ISS-058: same Preset / Context / Advanced panel for every engine.
   if ($("#localTune")) $("#localTune").hidden = !showLoadTune();
   syncEngineTuneChrome(ninferMode);
-  if ($("#hfTokenBox")) $("#hfTokenBox").hidden = state.mtab !== "browse";
+  if ($("#hfTokenNote")) $("#hfTokenNote").hidden = state.mtab !== "browse";
   if ($("#mfTarget")) $("#mfTarget").value = state.mf.target;
   if ($("#customHw")) $("#customHw").hidden = state.mf.target !== "custom";
   if ($("#hwLine")) {
@@ -3977,7 +4173,7 @@ function renderModelsList() {
         <div class="mcName"><b>${esc(name)}</b><small>${esc(q)} · ${have ? gbTxt + " on disk" : "~" + gbTxt}${have && !(fastDisk && where === "stick") ? " · on " + where : ""}${rec ? " · recommended" : ""}${have && fastDisk && where === "stick" ? ' <span class="pill slowUsb" title="Loads from the USB stick; a copy on the SSD loads much faster">Slow USB load</span>' : ""}</small></div>
         ${run ? '<span class="pill ok">running</span>' : ""}${loading ? '<span class="pill warn">loading</span>' : ""}${rec ? '<span class="pill acc">recommended</span>' : ""}
       </div>
-      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
+      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${verifiedPill(m)}${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
       <div class="mcFoot">
         <span class="fit ${fit.cls}" title="Needs ~${fit.need.toFixed(1)} GB">${fit.label}</span>${m.ram_warning && fit.k !== "no" ? `<span class="pill warn" title="${esc(m.ram_warning)}">low RAM</span>` : ""}${m.arch_warning ? `<span class="pill warn" title="${esc(m.arch_warning)}">experimental</span>` : ""}
         <span class="grow"></span>${actions}
@@ -4091,7 +4287,7 @@ function renderModelsList() {
           const note = (r && r.note) || ("Downloading " + id + " — see Downloads");
           toast(note, { ms: 12000 });
           if (r && r.hf_token === false) {
-            toast("No Hugging Face token saved — download will be slow. Add a token under Models for faster pulls.", { ms: 10000 });
+            toast("No Hugging Face token saved — download will be slow. Add a token under Settings → API keys for faster pulls.", { ms: 10000 });
           }
           await refreshModels();
           if (!dlPollTimer) startDlPoll();
@@ -4240,6 +4436,7 @@ function openModelCard(id) {
   pills.push(`<span class="trust ${t.c}" title="${esc(t.d)}">${esc(t.l)}</span>`);
   pills.push(`<span class="pill cap">${esc(fmt)}</span>`);
   if (m.recommended) pills.push('<span class="pill acc">recommended</span>');
+  if (modelVerified(m)) pills.push(verifiedPill(m));
   if (modelSees(m)) pills.push('<span class="pill acc">vision</span>');
   if (run) pills.push('<span class="pill ok">running</span>');
   else if (have) pills.push('<span class="pill ok">installed</span>');
@@ -4379,6 +4576,7 @@ async function refreshModelsNow(opts) {
   } else {
     lastCatalog = st.catalog || [];
   }
+  try { paintDefaultModelRows(); } catch (_) {}
   const probe = st.probe || {};
   const gpuCount = Number(st.gpu_count ?? (Array.isArray(st.gpus) ? st.gpus.length : 0)) || 0;
   // No made-up defaults (0.5.6): an unknown or GPU-less host shows 0 GB VRAM, not 24.
@@ -4393,6 +4591,10 @@ async function refreshModelsNow(opts) {
     gpu: String(st.gpu || probe.gpu || hwInfo.gpu || ""),
     name: "This machine",
   };
+  if (cpuOnlyHost() && !localStorage.getItem(TUNE_KEY) && $("#ctx") && +$("#ctx").value > DEFAULT_CTX_CPU) {
+    $("#ctx").value = DEFAULT_CTX_CPU;
+    try { paintCtxVal(); syncPresetHighlight(); } catch (_) {}
+  }
   hwWarnings = Array.isArray(st.hw_warnings) ? st.hw_warnings.filter((w) => typeof w === "string" && w) : [];
   if (hwWarnings.length && !hwWarnToasted) {
     hwWarnToasted = true;
@@ -4416,6 +4618,9 @@ async function refreshModelsNow(opts) {
     if (hit?.running || (loaded.running && (loaded.id === loadingModelId || pathOk))) {
       finishLoadSuccess(hit?.name || loaded.name || requestedLoadName());
     }
+  } else if (loadMismatchText && (st.llama_ok || st.loaded?.running)) {
+    // ISS-211: clear sticky fail once control status shows the model running.
+    finishLoadSuccess(st.loaded?.name || run?.name || "ready");
   }
   let name = st.loaded?.name || run?.name || "none";
   if (loadingModelId) name = requestedLoadName();
@@ -4464,12 +4669,6 @@ async function refreshModelsNow(opts) {
   }
   if ($("#modelDir")) {
     $("#modelDir").textContent = st.models_dir_preferred || st.download_dir || (st.models_dirs && st.models_dirs[0]) || "…";
-  }
-  const tok = $("#hfToken");
-  if (tok && !hfDirty && document.activeElement !== tok) {
-    // ISS-123: the saved token is never echoed back into the page.
-    tok.value = "";
-    tok.placeholder = st.hf_token_saved ? "Saved — type a new token to replace" : "hf_…";
   }
   hfHint(st);
   applyDownloadView(st);
@@ -4794,6 +4993,16 @@ function preloadFit(m, ctx, kv, poolGb = vramPoolGb()) {
 }
 const TUNE_KEY = "stickllm_tune";
 const LLAMA_CTX_FLOOR = 32768; // below this, show the Agent Zero hint (llama-start honours the value)
+// 0.8.16 (DM1/ISS-177): default and setup context is 64K; the server planner still caps it to what the
+// card holds (4/6 GB cards land on the 32K floor). CPU-only stays on the floor: 64K of prompt on CPU is
+// unusably slow even when it fits in RAM.
+const DEFAULT_CTX = 65536;
+const DEFAULT_CTX_CPU = LLAMA_CTX_FLOOR;
+function cpuOnlyHost() {
+  const b = String(hwInfo.backend || "").toLowerCase();
+  return b === "cpu" || (b !== "" && !(Number(hwInfo.vram) > 0) && !(Number(hwInfo.vramEach) > 0));
+}
+function defaultCtx() { return cpuOnlyHost() ? DEFAULT_CTX_CPU : DEFAULT_CTX; }
 function tuneNow() {
   const num = (sel, d) => { const el = $(sel); const v = el ? Number(el.value) : NaN; return Number.isFinite(v) ? v : d; };
   return {
@@ -5122,9 +5331,22 @@ function phaseForRequestedLoad(view, j) {
   if (!view.alive) return "Starting llama…";
   return "Loading weights…";
 }
+/** Activate RPC transport blips (gateway/control BrokenPipe, aborted JSON) while llama is still coming up. */
+function isTransientActivateError(err) {
+  const msg = String((err && err.message) || err || "");
+  return /failed to fetch|networkerror|load failed|err_network|err_connection|control error|HTTP 502|HTTP 504|abort|timed out|timeout|Unexpected end|JSON|Incomplete|Broken pipe|ECONNRESET|connection reset|connection closed/i.test(msg);
+}
+/** Keep Loading UI + poll instead of stamping a sticky "Load failed" over a healthy (or still-starting) llama. */
+function continueActivateViaPoll(label) {
+  loadActivateSettled = true;
+  if (!loadPollTimer) startLoadPoll();
+  if (label) {
+    setChipLoad(true, Math.max(1, shownLoadPct()), label, "Loading weights…", false);
+  }
+}
 function finishLoadSuccess(name) {
-  if (!loadingModelId) return;
-  const ready = name && name !== "none" ? name : requestedLoadName();
+  if (!loadingModelId && !loadMismatchText) return;
+  const ready = name && name !== "none" ? name : (requestedLoadName() || "ready");
   stopLoadPoll();
   loadingModelId = null;
   loadingModelName = "";
@@ -5132,6 +5354,7 @@ function finishLoadSuccess(name) {
   loadMismatchText = "";
   loadActivateSettled = false;
   loadSawNotOk = false;
+  loadFailed = false;
   if ($("#chipModel")) $("#chipModel").textContent = ready;
   setChipLoad(false, 100, ready);
   if ($("#runName")) $("#runName").textContent = ready;
@@ -5446,6 +5669,10 @@ $("#activate").onclick = async () => {
       showLoadMismatch(res.name || res.id);
       return;
     }
+    if (res.ctx_applied && res.ctx_requested && Number(res.ctx_applied) !== Number(res.ctx_requested)) {
+      if ($("#ctx")) $("#ctx").value = res.ctx_applied;
+      toast(res.ctx_note || `Context set to ${Math.round(res.ctx_applied / 1024)}K to fit this GPU`);
+    }
     if (res.running || res.load_state === "running") {
       finishLoadSuccess(res.name || name);
     } else {
@@ -5455,6 +5682,13 @@ $("#activate").onclick = async () => {
     }
     await refreshModels(); await refreshStatus();
   } catch (e) {
+    // ISS-211: Activate response can drop (control BrokenPipe) while llama still
+    // finishes mapping. Do not stamp sticky "Load failed" over a live/starting load.
+    if (!loadingModelId && !loadMismatchText) return;
+    if (isTransientActivateError(e) && (loadingModelId || loadPollTimer)) {
+      continueActivateViaPoll(loadingModelId ? requestedLoadName() : (m.name || m.id));
+      return;
+    }
     stopLoadPoll();
     const wanted = loadingModelId ? requestedLoadName() : (m.name || m.id);
     loadingModelId = null;
@@ -5962,7 +6196,7 @@ async function refreshDrivesLive() {
           throw new Error(res.error || res.stderr || "Mount failed");
         }
         await refreshDrivesLive();
-        refreshModels().catch(() => {});  // 0.6.1 (item 20): models on the new mount
+        refreshModels({ fresh: true }).catch(() => {});  // 0.6.1 (item 20) + ISS-148: models on the new mount
         const mp = res.mount_path || "";
         toast(res.already_mounted ? (`Already mounted${mp ? " at " + mp : ""}`) : (`Mounted${mp ? " at " + mp : ""}`));
       } catch (err) { showError(err, "Mount failed"); }
@@ -6225,7 +6459,7 @@ async function searchForModels({ inPicker = false } = {}) {
     const jump = res.best?.path || res.jump_dir || res.start_dir || "";
     const mode = String(res.collapse_mode || "");
     // Remembered for Load; Change… remains the download write target.
-    refreshModels().catch(() => {});
+    refreshModels({ fresh: true }).catch(() => {});
     if (inPicker) {
       if (!hits.length) {
         // No list to show — jump into best folder if we have one.
@@ -6307,13 +6541,19 @@ $("#fpOk").onclick = async () => {
   const kind = $("#fpOk").dataset.kind || "folder";
   const purpose = pickerPurpose;
   $("#picker").hidden = true;
+  if (purpose === "vault_move") {
+    pickerPurpose = "vault";
+    const folder = String(path || "").replace(/\/stickllm-vault\.img$/i, "");
+    mvPlanFor("ssd", folder).catch((e) => showError(e));
+    return;
+  }
   if (purpose === "models_dir" && kind !== "vault") {
     try {
       const res = await control("set_models_dir", { path });
       if (!res.ok) throw new Error(res.error || "set models folder failed");
       if ($("#modelDir")) $("#modelDir").textContent = res.path || path;
       toast("Models will download to " + (res.path || path));
-      await refreshModels().catch(() => {});
+      await refreshModels({ fresh: true }).catch(() => {});
     } catch (e) { showError(e); }
     pickerPurpose = "vault";
     return;
@@ -6377,7 +6617,8 @@ async function openFolderPicker(purpose, title) {
   let fallback = ($("#vaultPath").value || vaultBrowsePath || "").trim();
   if (fallback.startsWith("/mnt/stickllm-settings") || fallback.includes("stickllm-settings")) fallback = "";
   if (fallback.startsWith("/dev/mapper/")) fallback = "";
-  const path = (purpose === "models_dir" && start.startsWith("/") && !start.includes("stickllm-settings")) ? start : (fallback || start);
+  const path = (purpose === "models_dir" && start.startsWith("/") && !start.includes("stickllm-settings")) ? start
+    : purpose === "vault_move" ? "" : (fallback || start);
   const applyTitle = () => {
     if ($("#fpTitle")) $("#fpTitle").textContent = title || (purpose === "models_dir" ? "Choose models folder" : "Choose folder / vault");
   };
@@ -6449,6 +6690,8 @@ $("#unlockForm").onsubmit = async (e) => {
 
 /** ISS-097 / VS1 + ISS-112 / VT2: 32 GiB on sparse FS; 4-8 GiB on exFAT (3 GiB max on FAT32); shrink to free − 1 GiB reserve. 0 = too small. */
 const VAULT_DEFAULT_GIB = 32;
+/** Fallback when stick capacity is unknown. ISS-196 / VS3 — real default scales via stickVaultDefaultGiB. */
+const VAULT_STICK_DEFAULT_GIB = 8;
 const VAULT_NONSPARSE_DEFAULT_GIB = 4;
 const VAULT_NONSPARSE_MAX_GIB = 8;
 const VAULT_FAT32_MAX_GIB = 3;
@@ -6467,6 +6710,23 @@ function formatFsLabel(fstype) {
   if (f === "exfat" || f === "fuse.exfat") return "exFAT";
   if (FAT32_FSTYPES.has(f)) return "FAT32";
   return f ? f.toUpperCase() : "";
+}
+/** ISS-233 / VS3: recommended vault on stick DATA scales with USB capacity (picker stays 8/16/32). */
+function stickVaultDefaultGiB(capacityGiB) {
+  const c = Number(capacityGiB);
+  if (!(c > 0)) return VAULT_STICK_DEFAULT_GIB;
+  if (c <= 32) return 8;
+  if (c <= 64) return 16;
+  return 32;
+}
+function stickCapacityGiBFromDrive(drv) {
+  if (!drv || typeof drv !== "object") return NaN;
+  const keys = ["stick_capacity_gb", "total_gb", "size_gb"];
+  for (const k of keys) {
+    const n = Number(drv[k]);
+    if (n > 0) return n;
+  }
+  return NaN;
 }
 function suggestVaultSizeGiB(freeGb, want = VAULT_DEFAULT_GIB, opts = null) {
   const free = Number(freeGb);
@@ -6609,6 +6869,181 @@ $("#wipeBtn").onclick = () => {
     },
   });
 };
+
+/** Move vault between USB and SSD (VM1 / ISS-130): preflight, typed confirm, background job, cancel. */
+const MV_WORD = "MOVE-VAULT";
+const mvState = { kind: "", dst: "", plan: null, timer: null, fails: 0, jobId: "" };
+function mvShow(view) {
+  if ($("#mvChoose")) $("#mvChoose").hidden = view !== "choose";
+  if ($("#mvPlan")) $("#mvPlan").hidden = view !== "plan";
+  if ($("#mvRun")) $("#mvRun").hidden = view !== "run";
+}
+function mvError(text) {
+  const el = $("#mvError");
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || "";
+}
+function mvFmtDuration(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 90) return `${s}s`;
+  const m = Math.round(s / 60);
+  return m < 90 ? `${m} min` : `${(m / 60).toFixed(1)} h`;
+}
+function mvGoReady() {
+  const plan = mvState.plan;
+  if (!plan || !plan.ok) return false;
+  if (!($("#mvPass")?.value || "")) return false;
+  if (($("#mvType")?.value || "").trim() !== MV_WORD) return false;
+  if (plan.needs_replace && !$("#mvReplaceOk")?.checked) return false;
+  return true;
+}
+function mvSyncGo() {
+  if ($("#mvGo")) $("#mvGo").disabled = !mvGoReady();
+}
+function mvKindLabel(kind) {
+  return kind === "usb" ? "the StickLLM USB" : "the SSD";
+}
+async function mvPlanFor(kind, dst) {
+  mvError("");
+  if (!state.vaultOpen) { mvError("Unlock the vault first. The move needs the vault open."); return; }
+  let res;
+  try {
+    res = await control("vault_migrate_preflight", { kind, dst: dst || "" });
+  } catch (e) { mvError(plainError(e.message)); return; }
+  if (!res || res.ok === false) {
+    mvError((res && (res.error || res.message)) || "This move is not possible right now.");
+    mvShow("choose");
+    return;
+  }
+  mvState.kind = kind;
+  mvState.dst = dst || "";
+  mvState.plan = res;
+  const dest = res.dest || {};
+  const used = Number(res.used_bytes || 0);
+  if ($("#mvSummary")) {
+    $("#mvSummary").textContent =
+      `Move the vault to ${mvKindLabel(kind)} (${dest.folder || ""}). ` +
+      `${fmtBytes(used)} of data, about ${mvFmtDuration(res.estimate_seconds || 0)}. ` +
+      `New vault size ${dest.new_size_gib || "?"} GiB.`;
+  }
+  const notes = $("#mvNotes");
+  if (notes) {
+    notes.innerHTML = (res.warnings || []).map((w) => `<li>${esc(w)}</li>`).join("");
+  }
+  if ($("#mvReplaceRow")) $("#mvReplaceRow").hidden = !res.needs_replace;
+  if ($("#mvReplaceOk")) $("#mvReplaceOk").checked = false;
+  if ($("#mvPass")) $("#mvPass").value = "";
+  if ($("#mvType")) $("#mvType").value = "";
+  try { $("#mvPass")?.removeAttribute("readonly"); } catch (_) {}
+  mvShow("plan");
+  mvSyncGo();
+}
+function mvRender(st) {
+  const pct = Math.max(0, Math.min(100, Number(st.percent) || 0));
+  if ($("#mvPct")) $("#mvPct").style.width = `${pct}%`;
+  let line = st.message || st.label || "Working…";
+  if (st.state === "running" || st.state === "starting") {
+    line = `${st.label || line} — ${pct}%`;
+    if (st.eta_seconds) line += ` (about ${mvFmtDuration(st.eta_seconds)} left)`;
+    line += ". Keep both drives plugged in.";
+  }
+  if (st.warning) line += ` ${st.warning}`;
+  if ($("#mvMsg")) $("#mvMsg").textContent = line;
+  const active = st.state === "running" || st.state === "starting";
+  if ($("#mvCancel")) {
+    $("#mvCancel").hidden = !active;
+    $("#mvCancel").disabled = st.cancellable === false;
+  }
+  if ($("#mvDone")) $("#mvDone").hidden = active;
+}
+function mvStopPoll() {
+  if (mvState.timer) { clearInterval(mvState.timer); mvState.timer = null; }
+}
+async function mvPollOnce() {
+  let st;
+  try {
+    st = await control("vault_migrate_status");
+    mvState.fails = 0;
+  } catch (e) {
+    mvState.fails += 1;
+    if (mvState.fails >= 3 && $("#mvMsg")) $("#mvMsg").textContent = "Reconnecting to the stick… the move keeps going.";
+    return;
+  }
+  if (!st || st.state === "idle") { mvStopPoll(); mvShow("choose"); return; }
+  mvRender(st);
+  if (st.state === "done") {
+    mvStopPoll();
+    toast("Vault moved");
+    try { await refreshStorage(); } catch (_) {}
+  } else if (st.state === "failed" || st.state === "canceled") {
+    mvStopPoll();
+    mvError(st.state === "failed" ? (st.error || "The move did not finish. Your vault was not changed.") : "");
+  }
+}
+function mvStartPoll() {
+  mvShow("run");
+  mvStopPoll();
+  mvState.fails = 0;
+  mvPollOnce();
+  mvState.timer = setInterval(mvPollOnce, 1500);
+}
+async function mvStart() {
+  if (!mvGoReady()) return;
+  mvError("");
+  const pass = $("#mvPass").value || "";
+  const btn = $("#mvGo");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await control("vault_migrate_start", {
+      kind: mvState.kind,
+      dst: mvState.dst,
+      passcode: pass,
+      confirm: MV_WORD,
+      replace: !!(mvState.plan && mvState.plan.needs_replace),
+    });
+    try { $("#mvPass").value = ""; $("#mvType").value = ""; } catch (_) {}
+    if (!res || res.ok === false) {
+      mvError(res && res.error_code === "bad_passcode" ? "That passcode was not accepted." : ((res && res.error) || "The move could not start."));
+      mvSyncGo();
+      return;
+    }
+    mvState.jobId = res.job_id || "";
+    mvStartPoll();
+  } catch (e) {
+    mvError(plainError(e.message));
+    mvSyncGo();
+  }
+}
+async function mvCancel() {
+  try {
+    const res = await control("vault_migrate_cancel");
+    if (res && res.ok === false) mvError(res.error || "Could not cancel.");
+    else if ($("#mvMsg")) $("#mvMsg").textContent = "Cancelling…";
+  } catch (e) { mvError(plainError(e.message)); }
+}
+async function mvResume() {
+  try {
+    const st = await control("vault_migrate_status");
+    if (st && (st.state === "running" || st.state === "starting")) mvStartPoll();
+  } catch (_) {}
+}
+if ($("#mvSsdBtn")) $("#mvSsdBtn").onclick = () => openFolderPicker("vault_move", "Choose a folder on the SSD for the vault");
+if ($("#mvUsbBtn")) $("#mvUsbBtn").onclick = () => mvPlanFor("usb", "");
+if ($("#mvAbort")) $("#mvAbort").onclick = () => { mvError(""); mvState.plan = null; mvShow("choose"); };
+if ($("#mvGo")) $("#mvGo").onclick = () => mvStart();
+if ($("#mvCancel")) $("#mvCancel").onclick = () => mvCancel();
+if ($("#mvDone")) $("#mvDone").onclick = () => { mvError(""); mvState.plan = null; mvShow("choose"); };
+if ($("#mvPass")) $("#mvPass").oninput = mvSyncGo;
+if ($("#mvType")) $("#mvType").oninput = mvSyncGo;
+if ($("#mvReplaceOk")) $("#mvReplaceOk").onchange = mvSyncGo;
+if ($("#moveVaultPanel")) {
+  $("#moveVaultPanel").addEventListener("toggle", () => {
+    if (!$("#moveVaultPanel").open) return;
+    try { $("#mvPass")?.removeAttribute("readonly"); } catch (_) {}
+    if (!mvState.timer) mvResume();
+  });
+}
 
 /** Label a vault blob path for the Delete vault picker (SSD / USB DATA / …). */
 function vaultDeleteLabel(blob, root, source, luks) {
@@ -6826,6 +7261,9 @@ async function openVaultChat(id) {
     }
     leaveApps();
     state.current = c; renderThread(); renderConvs(); closeSettings();
+    if (deskOn() && window.stickDesk && window.stickDesk.openApp) {
+      window.stickDesk.openApp("directchat");
+    }
   } catch (e) { showError(e); }
 }
 async function saveCurrentChat(quiet) {
@@ -6842,7 +7280,11 @@ async function saveCurrentChat(quiet) {
   const j = await r.json();
   if (!r.ok || j.ok === false) throw new Error(j.error || "save failed");
   activeChatId = j.id;
-  if (state.current) { state.current.id = j.id; state.current.title = j.title || title; }
+  if (state.current) {
+    state.ephemeral = state.ephemeral.filter((c) => c !== state.current);
+    state.current.id = j.id;
+    state.current.title = j.title || title;
+  }
   if (!quiet) toast("Saved to vault");
   loadVaultChats().catch(() => {});
 }
@@ -6903,6 +7345,317 @@ function formatPairCode(code) {
   return c.length === 6 ? c.slice(0, 3) + " " + c.slice(3) : c;
 }
 
+/**
+ * ISS-200 (corrected): StickApp LAN/Wi‑Fi pair uses the same StickLink join URL
+ * StickApp already parses (`https://stickllm.com/app/#sl1:…`), not a homemade
+ * `#lanpair=` LAN-browser hash. After trial expiry, WebRTC still goes direct on
+ * the same Wi‑Fi; StickApp never accepted `#lanpair=` (join-parse → not-join).
+ */
+function isStickAppJoinUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  if (s.startsWith("sl1:") && /[?&]M=/.test("?" + s.slice(4))) return true;
+  try {
+    const u = new URL(s);
+    const host = (u.hostname || "").toLowerCase();
+    const appHost = host === "stickllm.com" || host === "www.stickllm.com"
+      || host === "lab.stickllm-com.pages.dev";
+    if (!appHost) return false;
+    const qr = u.searchParams.get("qr") || u.searchParams.get("join") || "";
+    const hash = String(u.hash || "");
+    return hash.includes("sl1:") || qr.includes("sl1:") || /^#p=[A-Za-z0-9_-]{16,}/.test(hash);
+  } catch (_) {
+    return false;
+  }
+}
+function paintLanPairQr(joinUrl, note) {
+  const host = $("#lanPairQr");
+  const hint = $("#lanPairQrHint");
+  const urlEl = $("#lanPairQrUrl");
+  if (!host) return;
+  if (!joinUrl) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No Wi‑Fi pair QR yet</span><span>Tap Wi‑Fi pair (no account)</span></div>';
+    host.style.padding = "";
+    if (hint) {
+      hint.textContent = note
+        || "One tap mints a short-lived StickApp QR (#wp1:) for the same Wi‑Fi. No StickLink identity, email, or trial.";
+    }
+    if (urlEl) { urlEl.hidden = true; urlEl.textContent = ""; }
+    return;
+  }
+  if (!isStickAppJoinUrl(joinUrl)) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Not a StickApp join URL</span><span>Expected stickllm.com/app/#sl1:…</span></div>';
+    if (hint) hint.textContent = "Refusing to show a QR StickApp cannot parse.";
+    if (urlEl) { urlEl.hidden = false; urlEl.textContent = joinUrl; }
+    return;
+  }
+  if (typeof QRCode === "undefined") {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>QR library missing</span><span>Refresh the page</span></div>';
+    return;
+  }
+  try {
+    const modules = pairQrModuleCount(joinUrl);
+    const lay = modules ? pairQrLayout(modules) : { size: 200, quiet: 10 };
+    host.innerHTML = "";
+    host.style.padding = lay.quiet + "px";
+    new QRCode(host, {
+      text: joinUrl,
+      width: lay.size,
+      height: lay.size,
+      colorDark: "#000000",
+      colorLight: "#ffffff",
+      correctLevel: QRCode.CorrectLevel.L,
+    });
+    host.querySelectorAll("canvas").forEach((el) => el.remove());
+    const img = host.querySelector("img");
+    if (img) {
+      img.alt = "StickApp Wi‑Fi pair QR";
+      img.style.width = lay.size + "px";
+      img.style.height = lay.size + "px";
+    }
+  } catch (_) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not draw QR</span><span>Copy the link below into StickApp</span></div>';
+  }
+  if (hint) {
+    hint.textContent = note
+      || "Scan with StickApp on the same Wi‑Fi. Opens stickllm.com/app with the StickLink join payload.";
+  }
+  if (urlEl) {
+    urlEl.hidden = false;
+    urlEl.textContent = joinUrl;
+  }
+}
+async function paintLanPairQrFromStatus() {
+  // WP1 (#wp1:) removed for this line — StickLink #sl1: is the StickApp path.
+  // Same-Wi‑Fi browser pairing uses the F9 pair code (right column).
+  return;
+}
+async function mintStickAppWifiJoinUrl() {
+  const prev = pairQrLastUrl || "";
+  const req = await fetch("/api/pair/sticklink-join-refresh", {
+    method: "POST",
+    cache: "no-store",
+    headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+    body: "{}",
+  });
+  const reqJ = await req.json().catch(() => ({}));
+  if (sticklinkNoIdentity(reqJ) || reqJ.no_identity) {
+    const err = new Error(
+      (reqJ && (reqJ.message || reqJ.error))
+      || "StickApp needs a StickLink identity on this stick (free trial or owner code). StickApp has no separate LAN-only QR format."
+    );
+    err.code = "no_identity";
+    throw err;
+  }
+  if (sticklinkPeerDead(reqJ) || req.status === 503) {
+    throw new Error((reqJ && (reqJ.message || reqJ.error)) || "StickLink peer is not running");
+  }
+  if (!req.ok && !reqJ.ok && !reqJ.remint) {
+    throw new Error((reqJ && (reqJ.message || reqJ.error)) || ("Remint failed (" + req.status + ")"));
+  }
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 400));
+    const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
+    const j = await r.json().catch(() => ({}));
+    if (sticklinkPeerDead(j)) {
+      throw new Error((j && j.message) || "StickLink peer stopped while minting");
+    }
+    const url = (j && (j.url || j.join)) || "";
+    if (r.ok && url && url !== prev && isStickAppJoinUrl(url)) {
+      return { url, doc: j };
+    }
+  }
+  throw new Error("Timed out waiting for a StickApp join URL — is the StickLink peer running?");
+}
+async function issueLanWifiPairQr() {
+  // ISS-200 remint: StickLink #sl1: into the Internet pair card (not the WP1 Wi‑Fi card).
+  if (!detectLocalHost()) {
+    toast("Make the StickLink QR on the stick's own screen");
+    return;
+  }
+  const btn = $("#lanPairQrBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
+  const hint = $("#pairQrHint");
+  try {
+    if (hint) hint.textContent = "Creating StickLink join key…";
+    const { url } = await mintStickAppWifiJoinUrl();
+    try { paintSticklinkQr(url, { url }); } catch (_) {}
+    pushSystemMsg("StickLink Wi‑Fi QR ready (#sl1:) — scan in StickApp on the same network.");
+    toast("StickLink Wi‑Fi QR ready");
+    await refreshStatus();
+  } catch (e) {
+    showError(e);
+    if (hint) hint.textContent = String(e.message || e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Remint StickLink Wi‑Fi QR"; }
+  }
+}
+
+/** ISS-204 / WP1: zero-identity StickApp Wi-Fi pair via #wp1: fragment (no StickLink). */
+function parseWifiPairWp1Fields(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  let payload = "";
+  if (s.startsWith("wp1:")) {
+    payload = s.slice(4);
+  } else {
+    try {
+      const u = new URL(s);
+      const host = (u.hostname || "").toLowerCase();
+      const appHost = host === "stickllm.com" || host === "www.stickllm.com"
+        || host === "lab.stickllm-com.pages.dev";
+      if (!appHost) return null;
+      // Prefer hash; also accept ?qr=wp1:… if StickApp adds it later.
+      const hash = String(u.hash || "").replace(/^#/, "");
+      const qr = u.searchParams.get("qr") || u.searchParams.get("join") || "";
+      const frag = hash.startsWith("wp1:") ? hash : (String(qr).startsWith("wp1:") ? String(qr) : "");
+      if (!frag.startsWith("wp1:")) return null;
+      payload = frag.slice(4);
+    } catch (_) {
+      return null;
+    }
+  }
+  const fields = {};
+  for (const part of payload.split("&")) {
+    if (!part) continue;
+    const i = part.indexOf("=");
+    if (i < 1) continue;
+    fields[part.slice(0, i)] = part.slice(i + 1);
+  }
+  // Spec: C,H,P,S,E,N,V — require the secrets + version at minimum.
+  // Optional D= (device id) is V=1 compatible.
+  if (!fields.C || !fields.H || !fields.N || String(fields.V || "") !== "1") return null;
+  return fields;
+}
+async function refreshLanDeviceDiscovery() {
+  if (!detectLocalHost()) return;
+  const line = $("#lanDeviceIdLine");
+  const idEl = $("#lanDeviceId");
+  const addrEl = $("#lanDeviceAddr");
+  try {
+    const r = await fetch("/api/lan-pair/info", { cache: "no-store", headers: authHeaders() });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j || !j.ok) return;
+    const did = String(j.device_id || "").trim();
+    const host = String(j.host || "").trim();
+    const port = Number(j.port) || 80;
+    const addr = host ? ("http://" + host + (port === 80 ? "" : (":" + port)) + "/") : "";
+    if (idEl) idEl.textContent = did || "…";
+    if (addrEl) addrEl.textContent = addr || "http://…/";
+    if (line) line.hidden = !(did || addr);
+  } catch (_) {}
+}
+function isWifiPairWp1Url(raw) {
+  return !!parseWifiPairWp1Fields(raw);
+}
+function paintWifiPairWp1Qr(joinUrl, note) {
+  const host = $("#lanPairQr");
+  const hint = $("#lanPairQrHint");
+  const urlEl = $("#lanPairQrUrl");
+  if (!host) return;
+  if (!joinUrl) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>No Wi‑Fi pair QR yet</span><span>Tap Wi‑Fi pair (no account)</span></div>';
+    host.style.padding = "";
+    if (hint) {
+      hint.textContent = note
+        || "Short-lived #wp1: QR — no StickLink identity, email, or trial. Wi‑Fi pairing is not encrypted.";
+    }
+    if (urlEl) { urlEl.hidden = true; urlEl.textContent = ""; }
+    return;
+  }
+  if (!isWifiPairWp1Url(joinUrl)) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Not a #wp1: pair URL</span><span>Expected stickllm.com/app/#wp1:…</span></div>';
+    if (hint) hint.textContent = "Refusing to show a QR StickApp cannot parse for zero-identity LAN.";
+    if (urlEl) { urlEl.hidden = false; urlEl.textContent = joinUrl; }
+    return;
+  }
+  if (typeof QRCode === "undefined") {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>QR library missing</span><span>Refresh the page</span></div>';
+    return;
+  }
+  try {
+    const modules = pairQrModuleCount(joinUrl);
+    const lay = modules ? pairQrLayout(modules) : { size: 200, quiet: 10 };
+    host.innerHTML = "";
+    host.style.padding = lay.quiet + "px";
+    new QRCode(host, {
+      text: joinUrl,
+      width: lay.size,
+      height: lay.size,
+      colorDark: "#000000",
+      colorLight: "#ffffff",
+      correctLevel: QRCode.CorrectLevel.L,
+    });
+    host.querySelectorAll("canvas").forEach((el) => el.remove());
+    const img = host.querySelector("img");
+    if (img) {
+      img.alt = "StickApp zero-identity Wi‑Fi pair QR";
+      img.style.width = lay.size + "px";
+      img.style.height = lay.size + "px";
+    }
+  } catch (_) {
+    host.innerHTML = '<div class="pairQrPlaceholder expired" role="status"><span>Could not draw QR</span><span>Copy the link below into StickApp</span></div>';
+  }
+  if (hint) {
+    hint.textContent = note
+      || "Scan with StickApp on the same Wi‑Fi. Uses #wp1: (no StickLink). Wi‑Fi pairing is not encrypted.";
+  }
+  if (urlEl) {
+    urlEl.hidden = false;
+    urlEl.textContent = joinUrl;
+  }
+}
+/** Scroll to the existing StickLink free-trial panel (email OTP). */
+function focusFreeTrialSignup() {
+  const card = document.querySelector(".sticklinkPairCard") || $("#pairQrBlock");
+  const panel = $("#pairTrialPanel");
+  const email = $("#pairTrialEmail");
+  const start = $("#pairTrialStart");
+  if (card && typeof card.scrollIntoView === "function") {
+    card.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  if (panel && panel.hidden) {
+    // Panel is shown by enroll/trial state; if already enrolled, StickLink QR is the encrypted path.
+    toast("Use StickLink below for an encrypted internet link (free 30-day trial or enrollment).");
+  } else if (panel) {
+    trialSetHidden("pairTrialPanel", false);
+    if (!trialUi.stage || trialUi.stage === "email") showSticklinkTrialStage("email");
+  }
+  if (email && !email.closest("[hidden]")) {
+    try { email.focus(); } catch (_) {}
+  } else if (start && !start.closest("[hidden]")) {
+    try { start.focus(); } catch (_) {}
+  }
+}
+async function issueWifiPairNoIdentityQr() {
+  // ISS-204 / WP1 UI removed from this version — keep StickLink #sl1: and F9 LAN code.
+  toast("Wi‑Fi pair (no account) is off. Use Internet pair (StickLink) or the F9 LAN code.");
+}
+/** Legacy browser hash — kept for old bookmarks; StickApp never understood #lanpair=. */
+async function maybeConsumeLanPairHash() {
+  const m = String(location.hash || "").match(/^#lanpair=(\d{4,8})$/i);
+  if (!m) return false;
+  const code = m[1];
+  try {
+    history.replaceState(null, "", location.pathname + location.search);
+  } catch (_) {
+    try { location.hash = ""; } catch (_e) {}
+  }
+  if (detectLocalHost()) return false;
+  try {
+    await pairWithCode(code);
+    toast("Paired over Wi‑Fi");
+    await afterPairSuccess();
+    return true;
+  } catch (e) {
+    showNotPaired(String(e.message || e) || "Pair code failed — enter it manually");
+    const inp = $("#npCode") || $("#pairIn");
+    if (inp) inp.value = code;
+    return false;
+  }
+}
+
 /** StickLink join URL QR (cellular) — NOT the LAN address. */
 let pairQrLastUrl = "";
 /** True after a scannable QR was shown until connected / idle / expired / Generate. */
@@ -6959,6 +7712,7 @@ function showPairQrPlaceholder(kind, title, sub) {
   if (!host) return;
   stopPairQrExpCountdown();
   pairQrLastUrl = "";
+  host.style.padding = "";
   const expired = kind === "expired";
   host.innerHTML =
     '<div class="pairQrPlaceholder' + (expired ? " expired" : "") + '" role="status">' +
@@ -6968,7 +7722,30 @@ function showPairQrPlaceholder(kind, title, sub) {
     "</div>";
   if (urlEl) { urlEl.hidden = true; urlEl.textContent = ""; }
 }
+// ISS-151 / QR2: old phone cameras need whole-pixel modules, the spec's 4-module quiet
+// zone and the smallest symbol. Correction level L (the screen is clean), modules drawn at
+// an integer size, quiet zone as host padding.
+const PAIR_QR_MAX_PX = 260;
+const PAIR_QR_QUIET_MODULES = 4;
+function pairQrLayout(modules) {
+  const n = Math.max(1, Number(modules) || 0);
+  const cell = Math.max(3, Math.min(10, Math.floor(PAIR_QR_MAX_PX / n)));
+  return { cell, size: cell * n, quiet: cell * PAIR_QR_QUIET_MODULES };
+}
+function pairQrModuleCount(text) {
+  try {
+    const probe = new QRCode(document.createElement("div"), {
+      text, width: 128, height: 128, correctLevel: QRCode.CorrectLevel.L,
+    });
+    const n = probe && probe._oQRCode && probe._oQRCode.getModuleCount ? probe._oQRCode.getModuleCount() : 0;
+    return n > 0 ? n : 0;
+  } catch (_) { return 0; }
+}
 function paintSticklinkQr(url, meta) {
+  stopSticklinkEnrollPoll();
+  setPairEnrollForm(false);
+  const refreshBtn = $("#pairQrRefresh");
+  if (refreshBtn) refreshBtn.hidden = false;
   const host = $("#pairQr");
   const hint = $("#pairQrHint");
   const urlEl = $("#pairQrUrl");
@@ -6999,23 +7776,26 @@ function paintSticklinkQr(url, meta) {
   }
   host.innerHTML = "";
   try {
+    const modules = pairQrModuleCount(join);
+    const lay = modules ? pairQrLayout(modules) : { size: 200, quiet: 10 };
+    host.style.padding = lay.quiet + "px";
     new QRCode(host, {
       text: join,
-      width: 200,
-      height: 200,
+      width: lay.size,
+      height: lay.size,
       colorDark: "#000000",
       colorLight: "#ffffff",
-      correctLevel: QRCode.CorrectLevel.M,
+      correctLevel: QRCode.CorrectLevel.L,
     });
     // Library leaves a hidden canvas under the img; drop the canvas so CSS
     // cannot un-hide it and stack two QRs (looks like corrupt modules).
     host.querySelectorAll("canvas").forEach((el) => el.remove());
     const img = host.querySelector("img");
     if (img) {
-      img.width = 200;
-      img.height = 200;
-      img.style.width = "200px";
-      img.style.height = "200px";
+      img.width = lay.size;
+      img.height = lay.size;
+      img.style.width = lay.size + "px";
+      img.style.height = lay.size + "px";
       img.alt = "StickLink join QR";
     }
     pairQrLastUrl = join;
@@ -7196,6 +7976,525 @@ function sticklinkPeerDead(j) {
   return !!(j && (j.peer_dead || j.peer_active === false || (j.remint && j.remint.peer_dead)
     || String(j.error || "") === "peer_dead"));
 }
+function sticklinkNoIdentity(j) {
+  return !!(j && (j.no_identity || String(j.error || "") === "no_identity"
+    || (j.remint && j.remint.no_identity)));
+}
+// EN1 / ISS-135: a stick with no identity either needs the owner's one-time enrollment code
+// (this screen) or just needs the internet (ISS-149 message below). The two are separate.
+let sticklinkEnrollTimer = null;
+// ISS-162: verified-email trial. The address lives only in this in-memory object (never storage,
+// never a URL); it is cleared on success, cancel and reset.
+const trialUi = { stage: "", email: "", hint: "", expiresAt: 0, resendAt: 0, recoveryExpiresAt: 0, lockedUntil: 0, blockedUntil: 0, busy: false, ticker: null };
+function sticklinkNeedsEnrollment(j) {
+  return !!(j && (j.needs_enrollment || (j.remint && j.remint.needs_enrollment)));
+}
+function sticklinkEnrollState(j) {
+  return String((j && (j.enroll_state || (j.remint && j.remint.enroll_state))) || "");
+}
+function trialSetHidden(id, hidden) {
+  const e = $("#" + id);
+  if (e) e.hidden = !!hidden;
+}
+function trialSetText(id, text) {
+  const e = $("#" + id);
+  if (e) e.textContent = text;
+}
+function trialFmtClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+function trialNow() { return Date.now() / 1000; }
+function stopSticklinkTrialTicker() {
+  if (trialUi.ticker) { clearInterval(trialUi.ticker); trialUi.ticker = null; }
+}
+function resetSticklinkTrialUi() {
+  stopSticklinkTrialTicker();
+  trialUi.stage = ""; trialUi.email = ""; trialUi.hint = "";
+  trialUi.expiresAt = 0; trialUi.resendAt = 0; trialUi.recoveryExpiresAt = 0;
+  trialUi.lockedUntil = 0; trialUi.blockedUntil = 0; trialUi.busy = false;
+  const email = $("#pairTrialEmail"); if (email) email.value = "";
+  const otp = $("#pairTrialOtp"); if (otp) otp.value = "";
+  trialSetText("pairTrialMsg", "");
+}
+function sticklinkTrialTick() {
+  const now = trialNow();
+  const dis = (id, v) => { const e = $("#" + id); if (e) e.disabled = !!v; };
+  if (trialUi.stage === "email") {
+    const wait = Math.ceil(trialUi.blockedUntil - now);
+    dis("pairTrialStart", trialUi.busy || wait > 0);
+    trialSetText("pairTrialStart", wait > 0 ? "Try again in " + wait + "s" : "Email me a code");
+  } else if (trialUi.stage === "code") {
+    const resendLeft = Math.ceil(trialUi.resendAt - now);
+    const lockLeft = Math.ceil(trialUi.lockedUntil - now);
+    const left = trialUi.expiresAt - now;
+    dis("pairTrialVerify", trialUi.busy || lockLeft > 0 || (trialUi.expiresAt > 0 && left <= 0));
+    dis("pairTrialResend", trialUi.busy || resendLeft > 0 || lockLeft > 0);
+    trialSetText("pairTrialResend", resendLeft > 0 ? "Send a new code (" + resendLeft + "s)" : "Send a new code");
+    const to = trialUi.hint ? "Code sent to " + trialUi.hint : "We emailed you a code";
+    trialSetText("pairTrialSentTo", !trialUi.expiresAt ? to
+      : left > 0 ? to + " · expires in " + trialFmtClock(left)
+      : to + " · expired — send a new code");
+  } else if (trialUi.stage === "replace") {
+    const left = trialUi.recoveryExpiresAt - now;
+    if (trialUi.recoveryExpiresAt > 0 && left <= 0) {
+      showSticklinkTrialStage("email");
+      trialSetText("pairTrialMsg", "The confirmation window ended. Enter your email address to start again.");
+      return;
+    }
+    trialSetText("pairTrialReplaceTimer", trialUi.recoveryExpiresAt > 0 ? "Confirm within " + trialFmtClock(left) : "");
+    dis("pairTrialReplace", trialUi.busy);
+  }
+}
+function showSticklinkTrialStage(stage) {
+  trialUi.stage = stage;
+  trialSetHidden("pairTrialEmailStage", stage !== "email");
+  trialSetHidden("pairTrialCodeStage", stage !== "code");
+  trialSetHidden("pairTrialReplaceStage", stage !== "replace");
+  if (stage === "email" || stage === "code" || stage === "replace") {
+    if (!trialUi.ticker && typeof setInterval === "function") trialUi.ticker = setInterval(sticklinkTrialTick, 1000);
+    sticklinkTrialTick();
+  } else {
+    stopSticklinkTrialTicker();
+  }
+}
+function setPairEnrollForm(show) {
+  const form = $("#pairEnrollForm");
+  if (!form) return;
+  form.hidden = !show;
+  trialSetHidden("pairTrialPanel", !show);
+  if (!show) {
+    const inp = $("#pairEnrollCode");
+    if (inp) inp.value = "";
+    const m = $("#pairEnrollMsg");
+    if (m) m.textContent = "";
+    resetSticklinkTrialUi();
+  }
+}
+function stopSticklinkEnrollPoll() {
+  if (sticklinkEnrollTimer) { clearTimeout(sticklinkEnrollTimer); sticklinkEnrollTimer = null; }
+}
+function startSticklinkEnrollPoll() {
+  stopSticklinkEnrollPoll();
+  const tick = async () => {
+    sticklinkEnrollTimer = null;
+    let j = {};
+    try {
+      const r = await fetch("/api/pair/sticklink-enroll", { cache: "no-store", headers: authHeaders() });
+      j = await r.json().catch(() => ({}));
+    } catch (_) { j = {}; }
+    if (j && j.state === "enrolled") {
+      setPairEnrollForm(false);
+      if (j.trial && j.trial.replaced && typeof toast === "function") toast("Your free trial is on this stick. Scan the new QR with your phone.");
+      refreshSticklinkQr(false);
+      return;
+    }
+    if (j && j.state) paintSticklinkQrNoIdentity({
+      no_identity: true, needs_enrollment: !!j.needs_enrollment, enroll_state: j.state, message: j.message,
+      trial_available: j.trial_available, trial_pending: !!j.trial_pending, enroll: j,
+    });
+    sticklinkEnrollTimer = setTimeout(tick, 2000);
+  };
+  sticklinkEnrollTimer = setTimeout(tick, 1500);
+}
+function paintSticklinkQrNeedsEnrollment(j) {
+  const state = sticklinkEnrollState(j);
+  const e = (j && j.enroll) || (j && j.remint && j.remint.enroll) || j || {};
+  const titles = {
+    bad_code: ["Code not recognised", "Check it and enter it again"],
+    code_expired: ["Code expired", "Ask the owner for a new one"],
+    code_used: ["Code already used", "Ask the owner for a new one"],
+    trial_code_sent: ["Check your email", "Enter the 6-digit code below"],
+    trial_replace_required: ["Trial already active", "Move it to this stick?"],
+    trial_expired: ["Free trial ended", "Enter an enrollment code to continue"],
+    trial_blocked: ["Free trial unavailable", "Contact support"],
+    trial_support: ["Contact support", "This trial was moved too many times"],
+    trial_key_replaced: ["Trial moved to another device", "Start again to use a trial on this stick"],
+  };
+  const t = titles[state] || ["Start your free trial", "Or enter the owner's one-time code"];
+  const terminal = ["trial_expired", "trial_blocked", "trial_support"].includes(state) || (j && j.trial_available === false);
+  const orEl = $("#pairTrialOr");
+  if (orEl) orEl.hidden = !!terminal;
+  pairQrAwaitingPhone = false;
+  showPairQrPlaceholder("expired", t[0], t[1]);
+  const hint = $("#pairQrHint");
+  if (hint) hint.textContent = (j && (j.message || (j.remint && j.remint.message)))
+    || "This stick is not enrolled for StickLink yet. Start a free trial or enter the owner's one-time code.";
+  setPairEnrollForm(true);
+  trialSetHidden("pairTrialPanel", !!terminal);
+  trialSetHidden("pairTrialService", !e.service);
+  if (e.service) trialSetText("pairTrialService", "Test service: " + e.service);
+  if (!terminal) {
+    if (!trialUi.stage) {
+      if (state === "trial_code_sent") {
+        trialUi.hint = e.email_hint || "";
+        trialUi.expiresAt = Number(e.expires_at) || 0;
+        trialUi.resendAt = Number(e.resend_at) || 0;
+        showSticklinkTrialStage("code");
+      } else if (state === "trial_replace_required") {
+        trialUi.recoveryExpiresAt = Number(e.recovery_expires_at) || 0;
+        trialSetText("pairTrialReplaceText", sticklinkReplaceText(e.ent_until));
+        showSticklinkTrialStage("replace");
+      } else {
+        showSticklinkTrialStage("email");
+      }
+    }
+  }
+  setPairQrButton("generate");
+  const btn = $("#pairQrRefresh");
+  if (btn) btn.hidden = true;
+}
+function sticklinkEntDate(ent) {
+  const n = Number(ent) || 0;
+  if (n <= 0) return "";
+  try { return new Date(n * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }); } catch (_) { return ""; }
+}
+function sticklinkReplaceText(ent) {
+  const d = sticklinkEntDate(ent);
+  return "Your free trial is already active on another device. Move it to this stick? The other device stops working."
+    + (d ? " The trial still ends on " + d + "." : " The trial end date does not change.");
+}
+function paintSticklinkQrNoIdentity(j) {
+  const btnRefresh = $("#pairQrRefresh");
+  if (sticklinkNeedsEnrollment(j)) {
+    paintSticklinkQrNeedsEnrollment(j);
+    return;
+  }
+  if (btnRefresh) btnRefresh.hidden = false;
+  const state = sticklinkEnrollState(j);
+  const msg = (j && (j.message || (j.remint && j.remint.message)))
+    || "StickLink identity is not registered yet — connect to the internet, then try again.";
+  pairQrAwaitingPhone = false;
+  setPairEnrollForm(false);
+  const trialWait = !!(j && j.trial_pending) || state === "trial_activating" || state === "trial_pending_retry";
+  if (trialWait || state === "enrolling" || state === "rate_limited" || state === "enroll_unavailable") {
+    const busy = state === "enrolling" || state === "trial_activating" || state === "trial_pending_retry";
+    showPairQrPlaceholder(
+      busy ? "busy" : "expired",
+      trialWait
+        ? (state === "trial_activating" ? "Starting your free trial…" : busy ? "Finishing your free trial…" : "Free trial waiting")
+        : (busy ? "Enrolling this stick…" : "Enrollment waiting"),
+      state === "rate_limited" ? "Too many attempts — retrying automatically"
+        : state === "unreachable" ? (trialWait ? "No internet — will finish automatically when online" : "No internet — will start automatically when online")
+        : (state === "enroll_unavailable" || state === "activation_unavailable") ? "Service not available yet — retrying"
+        : state === "trial_pending_retry" ? "Reconnecting — it completes automatically"
+        : "Contacting the StickLink service",
+    );
+    const hint = $("#pairQrHint");
+    if (hint) hint.textContent = msg;
+    setPairQrButton("generate");
+    if (!sticklinkEnrollTimer) startSticklinkEnrollPoll();
+    return;
+  }
+  showPairQrPlaceholder(
+    "expired",
+    "StickLink not registered yet",
+    "Connect to the internet — it retries automatically",
+  );
+  const hint = $("#pairQrHint");
+  if (hint) hint.textContent = msg;
+  setPairQrButton("generate");
+}
+async function submitSticklinkEnrollCode(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const inp = $("#pairEnrollCode");
+  const msg = $("#pairEnrollMsg");
+  const btn = $("#pairEnrollSubmit");
+  const code = inp ? String(inp.value || "").trim() : "";
+  if (!code) { if (msg) msg.textContent = "Enter the enrollment code."; return; }
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = "Sending…";
+  try {
+    const r = await fetch("/api/pair/sticklink-enroll", {
+      method: "POST",
+      cache: "no-store",
+      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+      body: JSON.stringify({ code }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 202 || (r.ok && j && j.ok)) {
+      if (inp) inp.value = "";
+      if (msg) msg.textContent = "";
+      setPairEnrollForm(false);
+      showPairQrPlaceholder("busy", "Enrolling this stick…", "Contacting the StickLink service");
+      const hint = $("#pairQrHint");
+      if (hint) hint.textContent = "Enrolling this stick…";
+      startSticklinkEnrollPoll();
+    } else if (msg) {
+      msg.textContent = (j && (j.message || j.error)) || ("Could not submit the code (" + r.status + ").");
+    }
+  } catch (_) {
+    if (msg) msg.textContent = "Could not reach the stick. Try again.";
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+async function sticklinkTrialPost(action, body) {
+  try {
+    const r = await fetch("/api/pair/sticklink-trial/" + action, {
+      method: "POST",
+      cache: "no-store",
+      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+      body: JSON.stringify(body || {}),
+    });
+    const j = await r.json().catch(() => ({}));
+    return { status: r.status, j: j || {} };
+  } catch (_) {
+    return { status: 0, j: { ok: false, error: "network", message: "Could not reach the stick. Try again." } };
+  }
+}
+function sticklinkTrialError(res, opts) {
+  const j = res.j || {};
+  let text = j.message || j.error || ("Something went wrong (" + res.status + ").");
+  const wait = Math.max(0, Number(j.retry_after) || 0);
+  if ((j.error === "rate_limited" || j.error === "slow_down" || j.error === "too_many_attempts" || j.error === "replace_cooldown") && wait > 0) {
+    const w = wait >= 90 ? Math.ceil(wait / 60) + " min" : wait + "s";
+    text = (j.error === "rate_limited" ? "Too many requests. " : "") + "Please try again in " + w + ".";
+    if (opts && opts.block) trialUi.blockedUntil = trialNow() + wait;
+  }
+  trialSetText("pairTrialMsg", text);
+}
+function sticklinkTrialApplyCodeSent(j) {
+  trialUi.hint = String(j.email_hint || "");
+  trialUi.expiresAt = Number(j.expires_at) || (trialNow() + (Number(j.expires_in) || 600));
+  trialUi.resendAt = Number(j.resend_at) || (trialNow() + (Number(j.resend_after) || 30));
+  trialUi.lockedUntil = 0;
+  const otp = $("#pairTrialOtp"); if (otp) otp.value = "";
+  trialSetText("pairTrialMsg", j.resent
+    ? "A new code is on its way. Earlier codes no longer work. Check your spam or junk folder if you don't see it within a minute, then mark the email “Not junk” (from no-reply@mail.stickllm.com)."
+    : "");
+  showSticklinkTrialStage("code");
+  showPairQrPlaceholder("expired", "Check your email", "Enter the 6-digit code below");
+}
+async function startSticklinkTrial(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const inp = $("#pairTrialEmail");
+  const email = inp ? String(inp.value || "").trim() : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    trialSetText("pairTrialMsg", "Enter a valid email address.");
+    return;
+  }
+  trialUi.busy = true;
+  trialSetText("pairTrialMsg", "Sending the code…");
+  const res = await sticklinkTrialPost("start", { email });
+  trialUi.busy = false;
+  if (res.status === 409 && res.j && res.j.error === "already_enrolled") {
+    setPairEnrollForm(false);
+    refreshSticklinkQr(false);
+    return;
+  }
+  if (res.j && res.j.ok) {
+    trialUi.email = email;
+    sticklinkTrialApplyCodeSent(res.j);
+  } else {
+    sticklinkTrialError(res, { block: true });
+    sticklinkTrialTick();
+  }
+}
+async function resendSticklinkTrialCode(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  if (!trialUi.email) {
+    showSticklinkTrialStage("email");
+    trialSetText("pairTrialMsg", "Enter your email address again to get a new code.");
+    return;
+  }
+  trialUi.busy = true;
+  trialSetText("pairTrialMsg", "Sending a new code…");
+  const res = await sticklinkTrialPost("resend", { email: trialUi.email });
+  trialUi.busy = false;
+  if (res.j && res.j.ok) sticklinkTrialApplyCodeSent(Object.assign({ resent: true }, res.j));
+  else {
+    sticklinkTrialError(res, {});
+    if (res.j && Number(res.j.retry_after) > 0) trialUi.resendAt = trialNow() + Number(res.j.retry_after);
+    sticklinkTrialTick();
+  }
+}
+function sticklinkTrialFinish(j) {
+  const replaced = !!(j && (j.replaced || j.status === "replaced"));
+  setPairEnrollForm(false);
+  stopSticklinkEnrollPoll();
+  if (replaced && typeof toast === "function") toast("Your free trial is now on this stick.");
+  refreshSticklinkQr(false);
+}
+function sticklinkTrialPending() {
+  setPairEnrollForm(false);
+  showPairQrPlaceholder("busy", "Finishing your free trial…", "Reconnecting — it completes automatically");
+  const hint = $("#pairQrHint");
+  if (hint) hint.textContent = "Finishing your trial activation — reconnecting automatically…";
+  startSticklinkEnrollPoll();
+}
+async function verifySticklinkTrialCode(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const otp = $("#pairTrialOtp");
+  const code = otp ? String(otp.value || "").replace(/[\s-]+/g, "") : "";
+  if (!/^[0-9]{6}$/.test(code)) {
+    trialSetText("pairTrialMsg", "Enter the 6-digit code from the email.");
+    return;
+  }
+  trialUi.busy = true;
+  trialSetText("pairTrialMsg", "Checking the code…");
+  sticklinkTrialTick();
+  const res = await sticklinkTrialPost("verify", { code });
+  trialUi.busy = false;
+  if (otp) otp.value = "";
+  const j = res.j || {};
+  if (res.status === 202 || j.error === "pending_retry") { sticklinkTrialPending(); return; }
+  if (j.ok && j.state === "enrolled") { trialUi.email = ""; sticklinkTrialFinish(j); return; }
+  if (j.ok && j.state === "replace_required") {
+    trialUi.recoveryExpiresAt = Number(j.recovery_expires_at) || 0;
+    trialSetText("pairTrialReplaceText", sticklinkReplaceText(j.ent_until));
+    trialSetText("pairTrialMsg", "");
+    showSticklinkTrialStage("replace");
+    showPairQrPlaceholder("expired", "Trial already active", "Move it to this stick?");
+    return;
+  }
+  if (res.status === 409 && j.error === "already_enrolled") { sticklinkTrialFinish(j); return; }
+  if (j.error === "code_invalid") {
+    const n = j.attempts_remaining;
+    trialSetText("pairTrialMsg", "That code is not right."
+      + (typeof n === "number" ? " " + n + (n === 1 ? " attempt" : " attempts") + " left before a lockout." : " Check the email and try again."));
+  } else if (j.error === "code_locked") {
+    trialUi.lockedUntil = trialNow() + 15 * 60;
+    trialSetText("pairTrialMsg", j.message || "Too many wrong codes. Wait up to 15 minutes before trying again.");
+  } else if (j.error === "code_expired" || j.error === "retry") {
+    trialSetText("pairTrialMsg", j.message || "That code has expired. Send a new one.");
+    trialUi.expiresAt = trialNow() - 1;
+  } else if (["trial_expired", "trial_blocked", "replace_cap_reached", "key_replaced"].includes(j.error)) {
+    setPairEnrollForm(false);
+    startSticklinkEnrollPoll();
+    return;
+  } else {
+    sticklinkTrialError(res, {});
+  }
+  sticklinkTrialTick();
+}
+async function replaceSticklinkTrial(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  trialUi.busy = true;
+  trialSetText("pairTrialMsg", "Moving your trial to this stick…");
+  sticklinkTrialTick();
+  const res = await sticklinkTrialPost("replace", {});
+  trialUi.busy = false;
+  const j = res.j || {};
+  if (res.status === 202 || j.error === "pending_retry") { sticklinkTrialPending(); return; }
+  if (j.ok && j.state === "enrolled") { trialUi.email = ""; sticklinkTrialFinish(j); return; }
+  if (j.error === "replace_cap_reached") {
+    trialSetText("pairTrialMsg", j.message || "This trial has been moved too many times recently. Contact support to recover it.");
+    trialSetHidden("pairTrialReplace", true);
+    return;
+  }
+  if (j.error === "recovery_expired") {
+    showSticklinkTrialStage("email");
+    trialSetText("pairTrialMsg", j.message || "The confirmation window ended. Start again with your email address.");
+    return;
+  }
+  if (["trial_expired", "trial_blocked", "key_replaced"].includes(j.error)) {
+    setPairEnrollForm(false);
+    startSticklinkEnrollPoll();
+    return;
+  }
+  sticklinkTrialError(res, {});
+  sticklinkTrialTick();
+}
+async function cancelSticklinkTrial(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  trialUi.email = "";
+  trialSetHidden("pairTrialReplace", false);
+  await sticklinkTrialPost("cancel", {});
+  trialSetText("pairTrialMsg", "");
+  showSticklinkTrialStage("email");
+}
+function changeSticklinkTrialEmail(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  trialUi.email = "";
+  trialSetText("pairTrialMsg", "");
+  showSticklinkTrialStage("email");
+}
+function sticklinkTrialExpired(j) {
+  return !!(j && j.trial_expired);
+}
+function paintSticklinkQrTrialExpired(j) {
+  pairQrAwaitingPhone = false;
+  setPairEnrollForm(false);
+  showPairQrPlaceholder("expired", "Free trial ended", "Cellular relay is off — use Wi‑Fi pair");
+  const hint = $("#pairQrHint");
+  if (hint) {
+    hint.textContent = (j && j.message)
+      || "The free trial ended. On the same Wi‑Fi, tap Remint StickLink Wi‑Fi QR (or use Wi‑Fi pair (no account) above).";
+  }
+  setPairQrButton("generate");
+  // ISS-200: keep Generate / remint available for StickApp LAN remint after trial expiry.
+  const btn = $("#pairQrRefresh");
+  if (btn) btn.hidden = false;
+  const lanBtn = $("#lanPairQrBtn");
+  if (lanBtn) lanBtn.hidden = false;
+}
+// Runtime (enrolled) trial limits. Relay cap: banner only, QR and direct connections stay. Key
+// replaced: the QR is useless, so say so and offer "Start over".
+function sticklinkRelayCapText(cap) {
+  const when = cap && cap.resets_at ? new Date(cap.resets_at * 1000) : null;
+  let at = "";
+  if (when && cap.scope !== "total") {
+    try { at = when.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); } catch (_) { at = ""; }
+  }
+  return cap && cap.scope === "total"
+    ? "This free trial has used its whole relay allowance. Direct connections (same network or direct peer-to-peer) still work."
+    : "Today's relay allowance for this free trial is used up" + (at ? " and resets at " + at : "")
+      + ". Direct connections (same network or direct peer-to-peer) still work.";
+}
+async function sticklinkTrialRuntime() {
+  let e = {};
+  try {
+    const r = await fetch("/api/pair/sticklink-enroll", { cache: "no-store", headers: authHeaders() });
+    e = await r.json().catch(() => ({}));
+  } catch (_) { return false; }
+  const trial = (e && e.trial) || {};
+  const banner = $("#pairTrialBanner");
+  const reset = $("#pairTrialReset");
+  if (banner) {
+    banner.hidden = !trial.relay_cap;
+    banner.textContent = trial.relay_cap ? sticklinkRelayCapText(trial.relay_cap) : "";
+  }
+  if (reset) reset.hidden = !trial.key_replaced;
+  if (trial.key_replaced) {
+    pairQrAwaitingPhone = false;
+    showPairQrPlaceholder("expired", "Trial moved to another device", "This stick's QR no longer works");
+    const hint = $("#pairQrHint");
+    if (hint) hint.textContent = "This stick's free trial was moved to another device. Start again to use a trial on this stick.";
+    setPairQrButton("generate");
+    const btn = $("#pairQrRefresh");
+    if (btn) btn.hidden = true;
+    return true;
+  }
+  return false;
+}
+async function resetSticklinkReplaced(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  const res = await sticklinkTrialPost("reset-replaced", {});
+  const reset = $("#pairTrialReset");
+  if (res.j && res.j.ok) {
+    if (reset) reset.hidden = true;
+    refreshSticklinkQr(false);
+  } else {
+    const hint = $("#pairQrHint");
+    if (hint) hint.textContent = (res.j && (res.j.message || res.j.error)) || "Could not start over. Try again.";
+  }
+}
+(function wireSticklinkEnrollForm() {
+  const form = document.getElementById("pairEnrollForm");
+  if (form) form.addEventListener("submit", submitSticklinkEnrollCode);
+  const on = (id, fn) => { const e = document.getElementById(id); if (e) e.addEventListener("click", fn); };
+  on("pairTrialStart", startSticklinkTrial);
+  on("pairTrialVerify", verifySticklinkTrialCode);
+  on("pairTrialResend", resendSticklinkTrialCode);
+  on("pairTrialChange", changeSticklinkTrialEmail);
+  on("pairTrialReplace", replaceSticklinkTrial);
+  on("pairTrialReplaceCancel", cancelSticklinkTrial);
+  on("pairTrialReset", resetSticklinkReplaced);
+  const enter = (id, fn) => { const e = document.getElementById(id); if (e) e.addEventListener("keydown", (ev) => { if (ev && ev.key === "Enter") fn(ev); }); };
+  enter("pairTrialEmail", startSticklinkTrial);
+  enter("pairTrialOtp", verifySticklinkTrialCode);
+})();
 function paintSticklinkQrPeerDead(j) {
   const msg = (j && (j.message || (j.remint && j.remint.message)))
     || "StickLink Method C peer is not running.";
@@ -7230,6 +8529,7 @@ function paintSticklinkQrMinting(j) {
 async function refreshSticklinkQr(force) {
   const hint = $("#pairQrHint");
   try {
+    if (await sticklinkTrialRuntime()) return;
     if (force) {
       if (pairQrMinting) return;
       // Probe first: never flash "Old QR disabled" over an active rate-limit countdown.
@@ -7238,6 +8538,11 @@ async function refreshSticklinkQr(force) {
         const preJ = await pre.json().catch(() => ({}));
         if (sticklinkJoinIsRateLimited(preJ)) {
           paintSticklinkQrRateLimited(preJ);
+          return;
+        }
+        // ISS-200: trial_expired must not block Generate — StickApp LAN remint still works.
+        if (sticklinkNoIdentity(preJ)) {
+          paintSticklinkQrNoIdentity(preJ);
           return;
         }
         if (sticklinkPeerDead(preJ)) {
@@ -7257,6 +8562,10 @@ async function refreshSticklinkQr(force) {
           body: "{}",
         });
         const reqJ = await req.json().catch(() => ({}));
+        if (sticklinkNoIdentity(reqJ)) {
+          paintSticklinkQrNoIdentity(reqJ);
+          return;
+        }
         if (sticklinkPeerDead(reqJ) || req.status === 503) {
           paintSticklinkQrPeerDead(reqJ);
           return;
@@ -7308,6 +8617,14 @@ async function refreshSticklinkQr(force) {
     if (pairQrMinting) return;
     const r = await fetch("/api/pair/sticklink-join", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
+    if (sticklinkTrialExpired(j)) {
+      paintSticklinkQrTrialExpired(j);
+      return;
+    }
+    if (sticklinkNoIdentity(j)) {
+      paintSticklinkQrNoIdentity(j);
+      return;
+    }
     // Rate-limit before minting — remint.status can stick on requested/minting.
     if (sticklinkJoinIsRateLimited(j)) {
       paintSticklinkQrRateLimited(j);
@@ -7550,6 +8867,8 @@ async function issuePairHotkey() {
     const code = String(j.pair_code || "").trim();
     if (code) {
       showPairCodeOnStick(code);
+      const join = lanPairJoinUrl(code);
+      if (join) paintLanPairQr(join, code);
       toast("New pair code " + formatPairCode(code));
     } else {
       if ($("#pairCodeShow")) $("#pairCodeShow").textContent = "(see stick screen)";
@@ -7582,6 +8901,45 @@ async function copyTextToClipboard(text) {
     }
   }
 }
+/** ISS-209 / PW1: display exact stored form — lowercase, dashes, no spaces around dashes. */
+function formatSshPasswordDisplay(pass) {
+  return String(pass || "").replace(/\s+/g, "").trim();
+}
+/** ISS-234 / DP1: password stays hidden until View (or F10 / Show SSH). */
+let sshPassRevealed = false;
+function setSshPassReveal(on) {
+  sshPassRevealed = !!on;
+  const passShow = $("#sshPassShow");
+  const viewBtn = $("#sshViewPass");
+  const pass = String((passShow && passShow.dataset.sshPass) || "").replace(/\s+/g, "").trim();
+  if (!passShow) return;
+  if (!pass) {
+    passShow.textContent = "";
+    passShow.classList.add("is-masked");
+    if (viewBtn) {
+      viewBtn.hidden = true;
+      viewBtn.textContent = "View";
+      viewBtn.setAttribute("aria-pressed", "false");
+    }
+    return;
+  }
+  if (viewBtn) viewBtn.hidden = false;
+  if (sshPassRevealed) {
+    passShow.textContent = formatSshPasswordDisplay(pass);
+    passShow.classList.remove("is-masked");
+    if (viewBtn) {
+      viewBtn.textContent = "Hide";
+      viewBtn.setAttribute("aria-pressed", "true");
+    }
+  } else {
+    passShow.textContent = "••••••••••••";
+    passShow.classList.add("is-masked");
+    if (viewBtn) {
+      viewBtn.textContent = "View";
+      viewBtn.setAttribute("aria-pressed", "false");
+    }
+  }
+}
 /** Bridge SSH password onto stick X11 CLIPBOARD/PRIMARY (loopback control). */
 async function bridgeSshPasswordClipboard() {
   try {
@@ -7591,7 +8949,7 @@ async function bridgeSshPasswordClipboard() {
     return false;
   }
 }
-function paintSshDetails(connect) {
+function paintSshDetails(connect, opts) {
   const box = $("#sshDetails");
   const line = $("#sshLine");
   if (!box || !line) return;
@@ -7601,14 +8959,18 @@ function paintSshDetails(connect) {
   const local = detectLocalHost();
   const passRow = $("#sshPassRow");
   const passShow = $("#sshPassShow");
+  const viewBtn = $("#sshViewPass");
   const copyBtn = $("#sshCopyPass");
   const pasteBtn = $("#sshPastePass");
   const hint = $("#sshPasteHint");
+  const forceReveal = !!(opts && opts.reveal);
   // Password only exists on loopback health; LAN never gets it.
   if (!local || !enabled) {
     box.hidden = true;
     if (passRow) passRow.hidden = true;
     if (hint) hint.hidden = true;
+    if (viewBtn) viewBtn.hidden = true;
+    sshPassRevealed = false;
     return;
   }
   const user = c.ssh_user || "stickllm";
@@ -7618,21 +8980,34 @@ function paintSshDetails(connect) {
     line.textContent = `${user}@${host}`;
     if (passRow) passRow.hidden = false;
     if (hint) hint.hidden = false;
-    if (passShow) passShow.textContent = pass;
+    if (passShow) passShow.dataset.sshPass = pass; // exact stored form for copy / reveal
+    if (forceReveal) sshPassRevealed = true;
+    setSshPassReveal(sshPassRevealed);
     if (copyBtn) copyBtn.disabled = false;
     if (pasteBtn) pasteBtn.disabled = false;
   } else {
     line.textContent = `SSH is on (${user}@${host}) — password not ready yet; press F10 or wait a moment.`;
     if (passRow) passRow.hidden = true;
     if (hint) hint.hidden = true;
-    if (passShow) passShow.textContent = "";
+    if (passShow) { passShow.textContent = ""; delete passShow.dataset.sshPass; passShow.classList.add("is-masked"); }
+    if (viewBtn) { viewBtn.hidden = true; viewBtn.textContent = "View"; viewBtn.setAttribute("aria-pressed", "false"); }
+    sshPassRevealed = false;
     if (copyBtn) copyBtn.disabled = true;
     if (pasteBtn) pasteBtn.disabled = true;
   }
 }
+if ($("#sshViewPass")) {
+  $("#sshViewPass").onclick = () => {
+    const el = $("#sshPassShow");
+    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
+    if (!pass) { toast("Password not ready yet"); return; }
+    setSshPassReveal(!sshPassRevealed);
+  };
+}
 if ($("#sshCopyPass")) {
   $("#sshCopyPass").onclick = async () => {
-    const pass = String(($("#sshPassShow") && $("#sshPassShow").textContent) || "").trim();
+    const el = $("#sshPassShow");
+    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
     if (!pass) { toast("Password not ready yet"); return; }
     const bridged = await bridgeSshPasswordClipboard();
     const ok = bridged || await copyTextToClipboard(pass);
@@ -7644,13 +9019,14 @@ if ($("#sshCopyPass")) {
         setTimeout(() => { if (btn) btn.textContent = "Copy"; }, 1800);
       }
     } else {
-      toast("Could not copy — select the password, or use Paste into Terminal");
+      toast("Could not copy — use View then select the password, or Paste into Terminal");
     }
   };
 }
 if ($("#sshPastePass")) {
   $("#sshPastePass").onclick = async () => {
-    const pass = String(($("#sshPassShow") && $("#sshPassShow").textContent) || "").trim();
+    const el = $("#sshPassShow");
+    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
     if (!pass) { toast("Password not ready yet"); return; }
     const btn = $("#sshPastePass");
     if (btn) btn.disabled = true;
@@ -7670,14 +9046,14 @@ async function issueSshHotkey() {
     const r = await fetch("/api/health", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
     const c = j.connect || {};
-    paintSshDetails(c);
+    paintSshDetails(c, { reveal: true });
     const pass = String(c.ssh_password || "").trim();
     const enabled = !!c.ssh_enabled;
     const user = c.ssh_user || "stickllm";
     // 0.6.1: real LAN IP only (never 127.0.0.1); say so while the network is not up.
     const host = c.ssh_host || c.ip || "<LAN IP not up yet - press F10 again in a moment>";
     if (enabled && pass) {
-      if (detectLocalHost()) toast("SSH details updated under Pair code in Settings");
+      if (detectLocalHost()) toast("SSH details updated under Pair code in Settings — use Hide to conceal");
       else toast("SSH password is only shown on the stick screen");
       try { pushSystemMsg(`SSH: ${user}@${host}  password: ${pass}`); } catch (_) {}
     } else if (enabled) {
@@ -7691,17 +9067,28 @@ $("#remint").onclick = () => { issuePairHotkey(); };
 if ($("#pairQrRefresh")) {
   $("#pairQrRefresh").onclick = () => { refreshSticklinkQr(true).catch(() => {}); };
 }
+if ($("#lanPairQrBtn")) {
+  $("#lanPairQrBtn").onclick = () => { issueLanWifiPairQr().catch((e) => showError(e)); };
+}
+refreshLanDeviceDiscovery().catch(() => {});
 ensureSticklinkQrPoll();
 refreshSticklinkQr(false).catch(() => {});
+maybeConsumeLanPairHash().catch(() => {});
 /** LAN browsers: no code, no New code. Both live on the kiosk only. */
 function applyPairKioskUi() {
   if (detectLocalHost()) return;
   const btn = $("#remint");
   if (btn) { btn.hidden = true; btn.disabled = true; }
+  const lanBtn = $("#lanPairQrBtn");
+  if (lanBtn) { lanBtn.hidden = true; lanBtn.disabled = true; }
   const label = $("#sec-devices .code small");
   if (label) label.textContent = "Pair code (shown only on the stick's screen; press F9 there)";
   const show = $("#pairCodeShow");
   if (show) show.textContent = "(see stick screen)";
+  const hint = $("#lanPairQrHint");
+  if (hint) {
+    hint.textContent = "Pair code is only shown on the stick screen. StickApp uses Internet pair (StickLink).";
+  }
 }
 applyPairKioskUi();
 /** Open Agent Zero for kiosk + paired LAN / StickLink clients.
@@ -7776,12 +9163,178 @@ $("#pairForm").onsubmit = async (e) => {
   } catch (ex) { err.hidden = false; err.textContent = ex.message; }
 };
 
+// ---- ISS-127: Settings > API keys (central key store) ----
+// Remote clients (phone / paired browser) are WRITE-ONLY: set, replace, delete and
+// a masked status. Only the stick's own screen (can_reveal) may show a full value.
+// Hook for a future passphrase prompt: keysGate() resolves true when the tab may act.
+async function keysGate() { return true; }
+let keysState = null;
+let keysShowTimer = null;
+async function keysFetch(body) {
+  const r = await fetch("/api/keys", {
+    method: body ? "POST" : "GET",
+    cache: "no-store",
+    headers: authHeaders(body ? { "Content-Type": "application/json" } : {}),
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) {
+    const e = new Error(j.message || j.error || `HTTP ${r.status}`);
+    e.code = j.error || "";
+    throw e;
+  }
+  return j;
+}
+async function loadKeys() {
+  if (!(await keysGate())) return null;
+  const j = await keysFetch();
+  keysState = j;
+  renderKeys(j);
+  return j;
+}
+function keyRowNode(p, j) {
+  const row = document.createElement("div");
+  row.className = "keyRow";
+  row.dataset.id = p.id;
+  const head = document.createElement("div");
+  head.className = "keyHead";
+  const name = document.createElement("b");
+  name.textContent = p.label;
+  const pill = document.createElement("span");
+  pill.className = "pill" + (p.set ? " ok" : "");
+  pill.textContent = p.set ? "Set" : "Not set";
+  const masked = document.createElement("span");
+  masked.className = "keyMasked";
+  masked.textContent = p.set ? p.masked : "";
+  head.append(name, masked, pill);
+  const act = document.createElement("div");
+  act.className = "keyAct";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "mono secret";
+  input.placeholder = p.set ? "Paste a new key to replace" : (p.hint || "Paste key");
+  input.autocomplete = "off";
+  input.autocapitalize = "off";
+  input.spellcheck = false;
+  input.setAttribute("aria-label", p.label + " key");
+  input.setAttribute("data-lpignore", "true");
+  input.setAttribute("data-1p-ignore", "");
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "btn sm primary";
+  save.textContent = p.set ? "Replace" : "Save";
+  save.onclick = () => saveKey(p.id, input);
+  act.append(input, save);
+  if (p.set) {
+    if (j.can_reveal) {
+      const show = document.createElement("button");
+      show.type = "button";
+      show.className = "btn sm";
+      show.textContent = "Show";
+      show.onclick = () => showKey(p.id, row);
+      act.append(show);
+    }
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn sm ghost";
+    del.textContent = "Delete";
+    del.onclick = () => deleteKey(p.id, p.label);
+    act.append(del);
+  }
+  if (p.id === "huggingface" && p.set) {
+    const test = document.createElement("button");
+    test.type = "button";
+    test.className = "btn sm";
+    test.textContent = "Test";
+    test.onclick = () => testKey(p.id, test);
+    act.append(test);
+  }
+  row.append(head, act);
+  if (p.hint) {
+    const small = document.createElement("small");
+    small.className = "muted";
+    small.textContent = p.hint;
+    row.append(small);
+  }
+  return row;
+}
+function renderKeys(j) {
+  const list = $("#keysList");
+  if (!list) return;
+  list.textContent = "";
+  list.dataset.locked = j.unlocked ? "0" : "1";
+  const note = $("#keysNote");
+  if (note) {
+    const bits = [];
+    if (!j.unlocked) bits.push("The vault is locked. Unlock it on the stick to save or change keys.");
+    if (j.write_only) bits.push("This device can set, replace or delete keys, but a saved key can never be read back here.");
+    if (j.mode !== "public") bits.push("Hosted AI keys stay unused (and cloud access is blocked) outside Public mode.");
+    note.textContent = bits.join(" ");
+    note.hidden = !bits.length;
+  }
+  const groups = [["llm", "Hosted AI providers"], ["token", "Tokens"]];
+  groups.forEach(([kind, title]) => {
+    const rows = (j.providers || []).filter((p) => p.kind === kind);
+    if (!rows.length) return;
+    const h = document.createElement("h3");
+    h.textContent = title;
+    list.append(h);
+    rows.forEach((p) => list.append(keyRowNode(p, j)));
+  });
+}
+async function saveKey(id, input) {
+  const value = (input.value || "").trim();
+  if (!value) { toast("Paste a key first"); return; }
+  if (!(await keysGate())) return;
+  try {
+    const j = await keysFetch({ id, value });
+    input.value = "";
+    keysState = Object.assign({}, keysState, { providers: j.providers || (keysState && keysState.providers) });
+    if (keysState) renderKeys(keysState);
+    toast("Key saved in the vault");
+    if (id === "huggingface") refreshModels().catch(() => {});
+  } catch (e) {
+    input.value = "";
+    toast(e.code === "locked" ? "Unlock the vault on the stick first" : (e.message || "Could not save the key"));
+  }
+}
+async function deleteKey(id, label) {
+  if (!(await keysGate())) return;
+  try {
+    const j = await keysFetch({ id, delete: true });
+    keysState = Object.assign({}, keysState, { providers: j.providers || (keysState && keysState.providers) });
+    if (keysState) renderKeys(keysState);
+    toast(label + " key deleted");
+  } catch (e) { toast(e.message || "Could not delete the key"); }
+}
+async function testKey(id, btn) {
+  const old = btn.textContent;
+  btn.textContent = "Testing\u2026";
+  try {
+    const j = await keysFetch({ id, test: true });
+    toast(j.note || "Token works");
+  } catch (e) { toast(e.message || "Token test failed"); }
+  btn.textContent = old;
+}
+async function showKey(id, row) {
+  if (!(await keysGate())) return;
+  try {
+    const j = await keysFetch({ id, reveal: true });
+    let out = row.querySelector(".keyShown");
+    if (!out) { out = document.createElement("div"); out.className = "keyShown"; row.append(out); }
+    out.textContent = j.value || "";
+    clearTimeout(keysShowTimer);
+    keysShowTimer = setTimeout(() => { out.textContent = ""; }, 20000);
+  } catch (e) { toast(e.code === "write_only_remote" ? "Keys can't be read back from this device" : (e.message || "Could not show the key")); }
+}
+
 // ---- 0.5.9: live Settings pages (Network, System) and Settings > Advanced ----
 function refreshSecLive(sec) {
   if (sec === "network") {
     refreshNetwork().catch(() => {});
     refreshWebMode().catch(() => {});
   }
+  if (sec === "keys") loadKeys().catch((e) => toast(e.message || String(e)));
   if (sec === "system" || sec === "about") refreshSystemInfo().catch(() => {});
   if (sec === "advanced") refreshAdvanced().catch((e) => toast(e.message || String(e)));
   if (sec === "experimental") refreshExperimental().catch((e) => toast(e.message || String(e)));
@@ -8366,7 +9919,10 @@ async function refreshSystemInfo() {
   if ($("#sysGpu")) {
     const g = [];
     if (j.gpu) g.push((j.gpu_count > 1 ? j.gpu_count + " × " : "") + j.gpu);
-    if (sy.driver) g.push("driver " + sy.driver);
+    // ISS-202: never paint raw nvidia-smi failure text as a "driver" string.
+    if (sy.driver && !/nvidia-smi|failed|couldn.?t communicate|error/i.test(String(sy.driver))) {
+      g.push("driver " + sy.driver);
+    }
     if (!g.length) g.push(j.gpu_backend === "cpu" ? "No supported GPU (CPU mode)" : (j.gpu_backend || "—"));
     $("#sysGpu").textContent = g.join(" · ");
   }
@@ -8374,6 +9930,8 @@ async function refreshSystemInfo() {
   if ($("#sysData")) $("#sysData").textContent = sy.data_free_gb != null ? sy.data_free_gb + " GiB free" : "Not mounted";
   if ($("#sysRam")) $("#sysRam").textContent = sy.ram_total_gb ? sy.ram_total_gb + " GB" : "—";
   if ($("#aboutLlama")) $("#aboutLlama").textContent = sy.llama_version || "—";
+  paintDefaultModelRows();
+  refreshUpdateStatus().catch(() => {});
   {
     const eng = String(sy.active_engine || state.activeEngine || "llama.cpp");
     const label = eng === "ninfer-all" ? "NInfer"
@@ -8544,6 +10102,30 @@ $("#wifiBtn").onclick = async () => {
     if (btn && !btn.disabled) btn.click();
   });
 });
+// Vault unlocked on a stick with no network and no Wi-Fi saved in the vault:
+// open the normal Settings > Network Wi-Fi entry; what is entered is saved in the vault.
+let wifiVaultPromptBusy = false;
+async function maybePromptWifiAfterUnlock() {
+  if (wifiVaultPromptBusy) return;
+  wifiVaultPromptBusy = true;
+  try {
+    for (let i = 0; i < 8; i++) {
+      const j = await control("net_info").catch(() => null);
+      const n = (j && j.net) || {};
+      if (n.ip || n.ethernet_ok || n.ethernet_carrier) return;
+      if (n.wifi_vault_saved === true) return;
+      if (n.wifi_vault_saved === false) {
+        openSettings("network");
+        toast("No network. Enter your Wi\u2011Fi below; it is saved in your vault.");
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+  } finally {
+    wifiVaultPromptBusy = false;
+  }
+}
+window.addEventListener("stickllm:vault-unlocked", () => { maybePromptWifiAfterUnlock().catch(() => {}); });
 // 0.6.1: WiFi scan list (tap a network to fill the name).
 if ($("#wifiScan")) $("#wifiScan").onclick = async () => {
   const list = $("#wifiList");
@@ -8725,11 +10307,14 @@ async function ensureAgentZeroStarted() {
 /* ---- 0.6.7 first-boot / vault setup ----
    1) Mount SSD if present; look for an existing vault.
    2) Vault found → passcode only (reuse Wi‑Fi/settings) — no full wizard.
-   3) No vault → Open model (7B Q4) → Network → Storage → Vault → Ready.
+   3) No vault → Load default model (confirm/skip) → Network → Storage → Vault → Ready.
    Setup-complete lives on STICKLLM-DATA (stickllm-setup.json), not only localStorage. */
 const SETUP_KEY = "stickllm.setup.v067";
 const SETUP_KEY_OLD = ["stickllm.setup.v066", "stickllm.setup.v063"];
-const STARTER_MODEL_ID = "qwen25-7b-q4km";
+// Fallback only: the default model row is the catalog entry the control marks is_default
+// (base_model_id in catalog.toml). Change the default in the manifest, not here.
+const STARTER_MODEL_ID = "spark-x26-4b-q8";
+const STARTER_MODEL_NAME = "Spark X2.6 4B Q8_0";
 let setupStateCache = null; // { setup_complete, vault_unlocked, vault_path, … }
 let setupGateBusy = false;
 function setupDoneLocal() {
@@ -8895,6 +10480,45 @@ async function refreshSetupState(force) {
   return setupStateCache;
 }
 
+/**
+ * ISS-147: `stickllm-vault find-vault` answers `{ best, candidates[] }` (each with
+ * blob / root / luks). Setup callers must read that schema (plus the legacy
+ * hits / vaults / paths / blob shapes) instead of only `hits` / `exists`.
+ */
+function vaultFindList(found) {
+  if (!found || typeof found !== "object") return [];
+  const out = [];
+  const seen = new Set();
+  const add = (h) => {
+    const raw = typeof h === "string" ? { blob: h } : (h && typeof h === "object" ? h : null);
+    if (!raw) return;
+    let blob = String(raw.blob || raw.path || "").trim();
+    let root = String(raw.root || "").trim().replace(/\/+$/, "");
+    if (!blob && root) blob = root + "/stickllm-vault.img";
+    if (!blob) return;
+    if (!root) root = blob.replace(/\/[^/]*\.img$/i, "").replace(/\/+$/, "");
+    if (seen.has(blob)) return;
+    seen.add(blob);
+    out.push({ blob, root, luks: raw.luks !== false, size: raw.size, source: raw.source || "" });
+  };
+  if (Array.isArray(found.candidates)) found.candidates.forEach(add);
+  if (found.best) add(found.best);
+  for (const k of ["hits", "vaults", "paths", "found"]) {
+    if (Array.isArray(found[k])) found[k].forEach(add);
+  }
+  if (found.blob) add({ blob: found.blob, root: found.root });
+  // Healthy LUKS vaults first; damaged headers stay listed (ISS-096) but never lead.
+  return out.sort((a, b) => (b.luks ? 1 : 0) - (a.luks ? 1 : 0));
+}
+
+/** First find-vault hit that lives in one of `dirs` (vault folder or its stickllm-vault.img). */
+function vaultFindMatch(found, dirs) {
+  const want = (dirs || []).map((d) => String(d || "").replace(/\/+$/, "")).filter(Boolean);
+  if (!want.length) return null;
+  return vaultFindList(found).find((h) => want.some((d) =>
+    h.root === d || h.blob === d || h.blob === d + "/stickllm-vault.img")) || null;
+}
+
 /** Mount host SSDs (never format) and look for stickllm-vault.img. */
 async function probeBootVault() {
   const out = { found: false, path: "", blob: "", drives: [], unmounted: [] };
@@ -8915,27 +10539,28 @@ async function probeBootVault() {
       const rank = (d) => (d.kind === "ssd" ? 0 : d.kind === "usb" ? 1 : d.kind === "stick" ? 2 : 3);
       return rank(a) - rank(b);
     });
-    for (const d of order) {
-      const base = String(d.suggested_vault || d.path || "").replace(/\/+$/, "");
-      if (!base) continue;
-      try {
-        const found = await control("vault_find", { path: base });
-        const hits = (found && (found.vaults || found.hits || found.paths)) || [];
-        const blob = base + "/stickllm-vault.img";
-        const parentBlob = String(d.path || "").replace(/\/+$/, "") + "/stickllm-vault.img";
-        const exists = !!(found && (found.exists || found.blob)) || hits.some((h) => {
-          const p = typeof h === "string" ? h : (h.path || h.blob || "");
-          return p === blob || p === parentBlob || p === base || String(p).endsWith("stickllm-vault.img");
-        });
-        if (exists) {
-          out.found = true;
-          out.path = base;
-          out.blob = String((found && found.blob) || blob);
-          if ($("#vaultPath")) $("#vaultPath").value = base;
-          return out;
+    // find-vault is machine-wide (the path argument is ignored): ask once, then
+    // prefer a hit on the best-ranked drive, else the overall best candidate.
+    try {
+      const found = await control("vault_find", {});
+      let hit = null;
+      for (const d of order) {
+        hit = vaultFindMatch(found, [d.suggested_vault, d.path]);
+        if (!hit) {
+          const dp = String(d.path || "").replace(/\/+$/, "");
+          hit = dp ? vaultFindList(found).find((h) => h.blob.startsWith(dp + "/")) || null : null;
         }
-      } catch (_) {}
-    }
+        if (hit) break;
+      }
+      if (!hit) hit = vaultFindList(found)[0] || null;
+      if (hit) {
+        out.found = true;
+        out.path = hit.root;
+        out.blob = hit.blob;
+        if ($("#vaultPath")) $("#vaultPath").value = hit.root;
+        return out;
+      }
+    } catch (_) {}
     // Only trust a live blob path from setup_status — never orphan setup_complete.
     const st = await refreshSetupState(true);
     if (st && st.blob && (st.blob_exists !== false) && (st.vault_path || st.blob)) {
@@ -9120,7 +10745,7 @@ async function openSetupWizard(opts) {
       }
     }
   }
-  // Open model → Network → Storage → Vault → Recovery → System ready.
+  // Load default model (confirm/skip) → Network → Storage → Vault → Recovery → System ready.
   // Recovery is a wizard step (not #confirm): confirm was z-index 60 under
   // #setupWizard (9999), so the phrase modal never appeared and create looked stuck.
   const STEP_MODEL = 0, STEP_NET = 1, STEP_STOR = 2, STEP_VAULT = 3, STEP_RECOVERY = 4, STEP_READY = 5;
@@ -9259,9 +10884,7 @@ async function openSetupWizard(opts) {
   }
 
   function starterModel() {
-    return findModel(STARTER_MODEL_ID)
-      || (lastCatalog || []).find((m) => m && (m.id === STARTER_MODEL_ID || /qwen2\.?5-?7b.*q4/i.test(String(m.id || "") + " " + String(m.name || ""))))
-      || null;
+    return defaultModelRow() || findModel(STARTER_MODEL_ID) || null;
   }
 
   function render() {
@@ -9278,23 +10901,38 @@ async function openSetupWizard(opts) {
       if (!(busy && busy.classList.contains("show")) && !wiz.modelLoadBusy) $("#setupNext").disabled = false;
     } catch (_) {}
     if (step === STEP_MODEL) {
-      $("#setupTitle").textContent = "Open model";
+      // The catalog can arrive after the wizard opens (first boot, control still probing): re-read it a few
+      // times and repaint, so the Verified record from the manifest is not missed (ISS-187).
+      if (!(lastCatalog && lastCatalog.length) && (wiz.catalogTries || 0) < 8) {
+        const n = (wiz.catalogTries = (wiz.catalogTries || 0) + 1);
+        setTimeout(() => {
+          refreshModels({ fresh: true }).catch(() => {}).then(() => { if (step === STEP_MODEL) render(); });
+        }, n === 1 ? 0 : 4000);
+      }
+      $("#setupTitle").textContent = "Load the default model?";
       const m = starterModel();
-      const label = (m && (m.name || m.id)) || "Qwen2.5-7B Instruct Q4_K_M";
+      const label = (m && (m.name || m.id)) || STARTER_MODEL_NAME;
       const where = m ? modelWhere(m) : "stick";
+      const gb = m && Number(m.approx_size_gb) > 0 ? Number(m.approx_size_gb).toFixed(1) + " GB" : "about 4 GB";
+      const v = modelVerified(m);
+      // ISS-215 / WC1: Verified pill only — no RX 580 / “no tool looping” centre prose.
+      const verifiedHtml = v
+        ? `<div style="margin-top:6px">${verifiedPill(m)}</div>`
+        : `<div class="muted small" style="margin-top:6px">${m ? "Not verified in the manifest." : "Reading the model manifest…"}</div>`;
       body.innerHTML = `
-<p>Our default installed model is <strong>${esc(label)}</strong> (Qwen2.5-7B Instruct Q4_K_M) — text chat only. Open now or Skip and download your own later.</p>
+<p>StickLLM's default model is <strong>${esc(label)}</strong>${v ? ", Verified" : ""}. Load it now, or skip and pick another later.</p>
 <div class="card" style="margin:12px 0;padding:12px">
-  <div><b>${esc(label)}</b></div>
-  <div class="muted small">On the ${esc(where)} · id <code>${esc(STARTER_MODEL_ID)}</code> · no vision</div>
+  <div><b>${esc(label)}</b>${v ? " " + verifiedPill(m) : ""}</div>
+  <div class="muted small">${esc(gb)} · on the ${esc(where)} · text chat only (no vision)</div>
+  ${verifiedHtml}
 </div>
-<p class="muted small">Continue loads this text model. For images, download a vision model (Inkling, Qwen2.5-VL, …), tap its grey <b>vision</b> pill for mmproj, then Load it.</p>`;
+<p class="muted small">You can change the model any time in Settings or on the Models page. For images, download a vision model there, tap its grey <b>vision</b> pill for mmproj, then Load it.</p>`;
       $("#setupSkip").textContent = "Skip";
       if (wiz.modelLoadBusy) {
         $("#setupNext").textContent = "Loading…";
         $("#setupNext").disabled = true;
       } else {
-        $("#setupNext").textContent = "Open now";
+        $("#setupNext").textContent = "Load it";
       }
     } else if (step === STEP_NET) {
       $("#setupTitle").textContent = "Network";
@@ -9504,6 +11142,7 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
             toast("Mounted " + (r.path || b.dataset.mount));
             // Stay on Storage — refresh list and select the new mount (do not restart wizard).
             await refreshWizardStorage(r.path || b.dataset.mp);
+            refreshModels({ fresh: true }).catch(() => {});
             render();
           } catch (e) { showErr(String(e.message || e)); }
         };
@@ -9524,35 +11163,42 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
       const drvNonSparse = (wiz.drive && wiz.drive.sparse === false) || isNonSparseFstype(drvFs);
       const drvFat32 = isFat32Fstype(drvFs);
       const drvFree = wiz.drive && wiz.drive.free_gb != null ? Number(wiz.drive.free_gb) : NaN;
+      const onStickData = /\/mnt\/stickllm-data(\/|$)/.test(String(wiz.vaultPath || ""));
+      const stickCap = stickCapacityGiBFromDrive(wiz.drive);
+      const wantDefault = onStickData ? stickVaultDefaultGiB(stickCap) : VAULT_DEFAULT_GIB;
       if (wiz.vaultMode !== "unlock") {
         if (wiz.vaultSizeDrivePath !== wiz.vaultPath) {
           wiz.vaultSizeDrivePath = wiz.vaultPath;
-          wiz.vaultSizeGb = suggestVaultSizeGiB(drvFree, VAULT_DEFAULT_GIB, {
+          wiz.vaultSizeGb = suggestVaultSizeGiB(drvFree, wantDefault, {
             fstype: drvFs,
             sparse: !drvNonSparse,
-          }) || (drvFat32 ? VAULT_FAT32_MAX_GIB : (drvNonSparse ? VAULT_NONSPARSE_DEFAULT_GIB : VAULT_DEFAULT_GIB));
-          wiz.vaultSizeExplicit = drvNonSparse;
+            explicit: onStickData,
+          }) || (drvFat32 ? VAULT_FAT32_MAX_GIB : (drvNonSparse ? VAULT_NONSPARSE_DEFAULT_GIB : wantDefault));
+          // Stick DATA: capacity-aware default (VS3); host sparse: auto 32.
+          wiz.vaultSizeExplicit = drvNonSparse || onStickData;
         }
       }
       const fsLabel = formatFsLabel(drvFs);
       let sizeBoxHtml = "";
-      if (wiz.vaultMode !== "unlock" && drvNonSparse) {
-        const rawOpts = drvFat32 ? [2, 3] : [4, 8];
+      if (wiz.vaultMode !== "unlock" && (drvNonSparse || onStickData)) {
+        const rawOpts = drvFat32 ? [2, 3] : (onStickData && !drvNonSparse ? [8, 16, 32] : [4, 8]);
         const maxAvail = Number.isFinite(drvFree) && drvFree > 0 ? Math.floor(drvFree - VAULT_RESERVE_GIB) : 999;
         const validOpts = rawOpts.filter((g) => g <= maxAvail);
-        const opts = validOpts.length ? validOpts : (maxAvail >= 1 ? [maxAvail] : [rawOpts[0]]);
+        const opts = validOpts.length ? validOpts : (maxAvail >= 1 ? [Math.min(maxAvail, rawOpts[rawOpts.length - 1])] : [rawOpts[0]]);
         if (!opts.includes(wiz.vaultSizeGb)) wiz.vaultSizeGb = opts[0];
-        const btns = opts.map((g, idx) =>
-          `<button type="button" class="vault-size-opt${wiz.vaultSizeGb === g ? " selected" : ""}" data-wiz-size="${g}">${g} GiB${idx === 0 ? " (recommended)" : ""}</button>`
+        const btns = opts.map((g) =>
+          `<button type="button" class="vault-size-opt${wiz.vaultSizeGb === g ? " selected" : ""}" data-wiz-size="${g}">${g} GiB</button>`
         ).join("");
         sizeBoxHtml = `<div class="vault-size-box" id="wizSizeWrap">
-  <div class="small"><b>Target filesystem:</b> ${esc(fsLabel || "non-sparse")} (allocates full size during creation)</div>
+  <div class="small"><b>Target filesystem:</b> ${esc(fsLabel || (onStickData ? "ext4" : "non-sparse"))}${drvNonSparse ? " (allocates full size during creation)" : " (sparse; grows as you use it)"}</div>
   <div class="vault-size-opts">${btns}</div>
-  <div class="muted small">Choosing ${esc(String(opts[0]))}–${esc(String(opts[opts.length - 1]))} GiB creates much faster than 32 GiB on ${esc(fsLabel || "this drive")}. Models are stored outside the vault.</div>
+  <div class="muted small">${onStickData
+    ? "Recommended Vault size to leave space for Models and Data. Models stay outside the vault."
+    : `Choosing ${esc(String(opts[0]))}–${esc(String(opts[opts.length - 1]))} GiB creates much faster than 32 GiB on ${esc(fsLabel || "this drive")}. Models are stored outside the vault.`}</div>
 </div>`;
       } else if (wiz.vaultMode !== "unlock" && fsLabel) {
-        const sparseSz = suggestVaultSizeGiB(drvFree, VAULT_DEFAULT_GIB, { fstype: drvFs, sparse: true });
-        sizeBoxHtml = `<p class="muted small" id="wizSizeWrap">Target filesystem: <b>${esc(fsLabel)}</b> · ${esc(String(sparseSz || VAULT_DEFAULT_GIB))} GiB sparse encrypted vault (models stay outside the vault).</p>`;
+        const sparseSz = suggestVaultSizeGiB(drvFree, wantDefault, { fstype: drvFs, sparse: true });
+        sizeBoxHtml = `<p class="muted small" id="wizSizeWrap">Target filesystem: <b>${esc(fsLabel)}</b> · ${esc(String(sparseSz || wantDefault))} GiB sparse encrypted vault (models stay outside the vault).</p>`;
       }
       body.innerHTML = `
 <form autocomplete="off" onsubmit="return false">
@@ -9741,39 +11387,43 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
         statusEl.id = "wizModelLoadStatus";
         statusEl.className = "muted small";
         statusEl.setAttribute("aria-live", "polite");
-        statusEl.textContent = "Starting the on-stick model — this can take a minute…";
+        statusEl.textContent = "Starting the default model — this can take a minute…";
         try {
           const old = $("#wizModelLoadStatus");
           if (old) old.remove();
           body.appendChild(statusEl);
         } catch (_) {}
         try {
-          try { await refreshModels(); } catch (_) {}
+          try { await refreshModels({ fresh: true }); } catch (_) {}
           const m = starterModel();
           if (m) {
-            try {
-              selectedModelId = m.id;
-              if (statusEl) statusEl.textContent = "Loading " + (m.name || m.id) + "…";
-              beginModelLoadUi(m.id, m.name || m.id);
-              startLoadPoll();
-              const res = await control("model_activate", {
-                id: m.id,
-                ctx_size: +($("#ctx")?.value || 32768),
-                kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "q8_0",
-              });
+            // ISS-195: start model load in the background and continue setup.
+            // Awaiting model_activate blocked the wizard until load finished,
+            // so users had to Skip despite choosing Load early for parallelism.
+            selectedModelId = m.id;
+            if (statusEl) statusEl.textContent = "Loading " + (m.name || m.id) + " in the background…";
+            beginModelLoadUi(m.id, m.name || m.id);
+            startLoadPoll();
+            toast("Loading " + (m.name || m.id) + " — setup continues");
+            control("model_activate", {
+              id: m.id,
+              ctx_size: +($("#ctx")?.value || defaultCtx()),
+              kv_type: { f16: "f16", q8: "q8_0", q4: "q4_0" }[state.kv] || "q8_0",
+            }).then((res) => {
               loadActivateSettled = true;
-              if (res && res.ok === false && res.error) throw new Error(res.error);
-              toast("Loading " + (m.name || m.id) + "…");
-            } catch (e) {
-              wiz.modelLoadBusy = false;
-              if (nextBtn) {
-                nextBtn.disabled = false;
-                nextBtn.textContent = "Open now";
+              if (res && res.ok === false && res.error) {
+                toast("Model load failed: " + res.error + " — use Models later", { warn: true, force: true });
               }
-              try { statusEl.remove(); } catch (_) {}
-              showErr("Could not start the on-stick model: " + (e.message || e) + " — Continue again or Skip.");
-              return;
-            }
+            }).catch((e) => {
+              // ISS-211 / ISS-195: transport abort while background load continues —
+              // keep poll; do not toast a hard fail that outlives a healthy llama.
+              loadActivateSettled = true;
+              if (isTransientActivateError(e) && loadingModelId) {
+                if (!loadPollTimer) startLoadPoll();
+                return;
+              }
+              toast("Model load failed: " + (e && e.message ? e.message : e) + " — use Models later", { warn: true, force: true });
+            });
           } else {
             toast("On-stick model not listed yet — you can load it from Models later");
           }
@@ -9781,12 +11431,16 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
           wiz.modelLoadBusy = false;
           if (nextBtn) {
             nextBtn.disabled = false;
-            nextBtn.textContent = "Open now";
+            nextBtn.textContent = "Load it";
           }
           try { statusEl.remove(); } catch (_) {}
           throw e;
         }
         wiz.modelLoadBusy = false;
+        if (nextBtn) {
+          nextBtn.disabled = false;
+          nextBtn.textContent = "Continue";
+        }
       }
       if (step === STEP_NET) {
         wiz.ssid = ($("#wizSsid")?.value || "").trim();
@@ -9819,19 +11473,13 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
         if (wiz.modelsPath) {
           const r = await control("set_models_dir", { path: wiz.modelsPath });
           if (r && r.ok === false) throw new Error(r.error || "Could not set models folder");
+          refreshModels({ fresh: true }).catch(() => {});
         }
         if ($("#vaultPath")) $("#vaultPath").value = wiz.vaultPath;
         try {
           const found = await control("vault_find", { path: wiz.vaultPath });
-          const hits = (found && (found.vaults || found.hits || found.paths)) || [];
-          const path = wiz.vaultPath.replace(/\/+$/, "");
-          const blob = path + "/stickllm-vault.img";
-          const exists = hits.some((h) => {
-            const p = typeof h === "string" ? h : (h.path || h.blob || "");
-            return p === blob || p === path || String(p).endsWith("stickllm-vault.img");
-          }) || !!(found && found.exists);
-          if (exists || (found && found.ok && found.blob)) wiz.vaultMode = "unlock";
-          else wiz.vaultMode = "create";
+          const hit = vaultFindMatch(found, [wiz.vaultPath]);
+          wiz.vaultMode = hit ? "unlock" : "create";
         } catch (_) { wiz.vaultMode = "create"; }
       }
       if (step === STEP_RECOVERY) {
@@ -9880,13 +11528,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
           if (wiz.vaultMode !== "unlock") {
             try {
               const found = await control("vault_find", { path });
-              const hits = (found && (found.vaults || found.hits || found.paths)) || [];
-              const blob = path + "/stickllm-vault.img";
-              const exists = hits.some((h) => {
-                const p = typeof h === "string" ? h : (h.path || h.blob || "");
-                return p === blob || p === path || String(p).endsWith("stickllm-vault.img");
-              }) || !!(found && (found.exists || found.blob));
-              if (exists) wiz.vaultMode = "unlock";
+              if (vaultFindMatch(found, [path])) wiz.vaultMode = "unlock";
             } catch (_) {}
           }
           vaultStepBusy = true;
@@ -9926,11 +11568,14 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
                 } catch (_) {}
               }
               const nonSparse = fsSparse === false || isNonSparseFstype(fsType);
-              const wantGb = nonSparse && wiz.vaultSizeGb ? Number(wiz.vaultSizeGb) : VAULT_DEFAULT_GIB;
+              const onStickData = /\/mnt\/stickllm-data(\/|$)/.test(String(path || ""));
+              const wantGb = (nonSparse || onStickData) && wiz.vaultSizeGb
+                ? Number(wiz.vaultSizeGb)
+                : (onStickData ? stickVaultDefaultGiB(stickCapacityGiBFromDrive(wiz.drive)) : VAULT_DEFAULT_GIB);
               const sizeN = suggestVaultSizeGiB(freeGb, wantGb, {
                 fstype: fsType,
                 sparse: !nonSparse,
-                explicit: !!(nonSparse && wiz.vaultSizeExplicit),
+                explicit: !!(wiz.vaultSizeExplicit || onStickData),
               });
               if (sizeN === 0) {
                 showVaultCreating(false);
@@ -9984,15 +11629,24 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
                 throw new Error(raced.r.error || "Vault creation failed");
               }
               if (raced.kind === "poll") {
-                // Vault is open — still prefer recovery_phrase from the create RPC.
+                // ISS-197: vault unlocks before vault_setup HTTP returns the phrase
+                // (create can take >1 min). Await the RPC (and one-shot status) —
+                // do not give up after 8s or the recovery screen shows empty.
                 let phrase = wiz.recoveryPhrase || "";
                 try {
-                  const late = await Promise.race([
-                    setupP.then((x) => x && x.r),
-                    new Promise((r) => setTimeout(() => r(null), 8000)),
-                  ]);
+                  const late = await setupP.then((x) => x && x.r).catch(() => null);
                   if (late && late.recovery_phrase) phrase = late.recovery_phrase;
                 } catch (_) {}
+                if (!phrase) {
+                  try {
+                    for (let i = 0; i < 30 && !phrase; i++) {
+                      const st = await control("setup_status").catch(() => null);
+                      const once = st && st.recovery_phrase_once;
+                      if (once) { phrase = String(once); break; }
+                      await new Promise((r) => setTimeout(r, 1000));
+                    }
+                  } catch (_) {}
+                }
                 await advanceAfterVaultCreate(phrase);
                 return;
               }
@@ -10098,7 +11752,7 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
       showErr(String(e.message || e));
     }
   };
-  // Prefetch catalog so the Open model step can name the 4B.
+  // Prefetch catalog so the default-model step can name the model and show its Verified record.
   refreshModels().catch(() => {});
   render();
 }
@@ -10238,9 +11892,14 @@ async function refreshStatus() {
         if (!loadPollTimer) startLoadPoll();
       }
     } else if (loadMismatchText) {
-      if ($("#chipModel")) $("#chipModel").textContent = "Load failed";
-      if ($("#runName")) $("#runName").textContent = "Load failed";
-      setChipLoad(true, 0, "", loadMismatchText, true);
+      // Heal false sticky fail once llama is healthy (Activate JSON was lost mid-response).
+      if (j.llama_ok) {
+        finishLoadSuccess(named || "ready");
+      } else {
+        if ($("#chipModel")) $("#chipModel").textContent = "Load failed";
+        if ($("#runName")) $("#runName").textContent = "Load failed";
+        setChipLoad(true, 0, "", loadMismatchText, true);
+      }
     } else if (j.llama_ok) {
       stopLoadPoll();
       const readyName = named || "ready";
@@ -10330,7 +11989,19 @@ async function refreshStatus() {
         setChipLoad(false, 0, null);
       }
     }
-    $("#chipMeta").textContent = modelVision && j.llama_ok ? backend + " · vision" : backend;
+    // ISS-234 / PO1: plain-words offload mode (full GPU / partial GPU / CPU).
+    const offloadMode = String(
+      j.llama_service?.offload_mode
+      || j.llama_service?.mode
+      || j.offload?.mode
+      || j.offload?.offload_mode
+      || ""
+    ).trim();
+    let meta = backend;
+    if (j.llama_ok && offloadMode) meta = backend + " · " + offloadMode;
+    else if (modelVision && j.llama_ok) meta = backend + " · vision";
+    if (modelVision && j.llama_ok && offloadMode) meta = backend + " · " + offloadMode + " · vision";
+    $("#chipMeta").textContent = meta;
     $("#statusChip .dot")?.classList.toggle("ok", !loadingModelId && !loadMismatchText && !!j.llama_ok);
     $("#statusChip .dot")?.classList.toggle("busy", !!loadingModelId);
     if ($("#popModel")) {
@@ -10367,6 +12038,7 @@ async function refreshStatus() {
       }
     }
     if ($("#popBackend")) $("#popBackend").textContent = backend;
+    if ($("#popOffload")) $("#popOffload").textContent = (j.llama_ok && offloadMode) ? offloadMode : "—";
     if ($("#popUplink")) $("#popUplink").textContent = (j.online || j.web) ? "Online" : "No uplink";
     if ($("#popCtx")) {
       const ctx = Number(j.connect?.ctx_size || j.ctx_size || j.loaded?.ctx_size || 0);
@@ -10397,7 +12069,11 @@ async function refreshStatus() {
       const m = await fetch("/stickllm.json", { cache: "no-store" });
       if (m.ok) {
         const meta = await m.json();
-        if (meta.version && $("#aboutVer")) $("#aboutVer").textContent = "StickLLM v" + String(meta.version).replace(/^v/, "");
+        if (meta.version && $("#aboutVer")) {
+          const ver = String(meta.version).replace(/^v/, "");
+          const tag = meta.commit ? ` (${String(meta.commit)})` : "";
+          $("#aboutVer").textContent = "StickLLM v" + ver + tag;
+        }
         const boot = String(meta.mode || "").toLowerCase();
         if (boot === "local" || boot === "chat") isLocalMode = true;
       }
@@ -10451,7 +12127,8 @@ window.addEventListener("keydown", (e) => {
 });
 
 // Coming-soon stubs (MAP: Tor / offline / revoke / export / attach / mic / HF live search)
-["#offline", "#exportAll", "#deleteAll", "#revokeAll", "#checkUpd"].forEach((sel) => {
+// Note: #checkUpd is the real Settings → System updater (ISS-224); do not stub it.
+["#offline", "#exportAll", "#deleteAll", "#revokeAll"].forEach((sel) => {
   const el = $(sel); if (!el) return;
   el.onclick = (e) => { e.preventDefault(); toast("Coming soon"); };
   if ("onchange" in el) el.onchange = (e) => { e.preventDefault(); el.checked = false; toast("Coming soon"); };
@@ -10485,8 +12162,8 @@ if ($("#resetPreset")) {
 try {
   const saved = JSON.parse(localStorage.getItem(TUNE_KEY) || "null");
   if (saved) applyTune(saved);
-  else applyPreset("fast");
-} catch (_) { applyPreset("fast"); }
+  else applyPreset("balanced");
+} catch (_) { applyPreset("balanced"); }
 let modelVision = false;
 function syncAttach() {
   const btn = $("#attachBtn");
@@ -12078,51 +13755,14 @@ async function runHfSearch(q) {
   renderModelsList();
 }
 if ($("#mfReset")) $("#mfReset").onclick = resetModelFilters;
-let hfDirty = false;
-let hfSaveTimer = null;
 function hfHint(st) {
   const el = $("#hfWhere");
   if (!el) return;
-  if (st?.error) { el.textContent = st.error; return; }
-  if (st?.saved || st?.hf_token_saved) {
-    el.textContent = st.settings_mounted
-      ? "Saved on the USB stick settings partition."
-      : "Saved in the vault.";
-    return;
-  }
-  if (st?.vault_unlocked) {
-    el.textContent = st.settings_mounted
-      ? "Saved on the USB stick settings partition when you enter a token. Same vault key. Not kept in the models folder."
-      : "Saved in the vault when you enter a token. Not kept in the models folder.";
-  } else el.textContent = "Unlock the vault to keep this token on the encrypted USB settings partition.";
+  if (st && st.hf_token_saved) el.textContent = "A token is saved in the vault.";
+  else if (st && st.vault_unlocked) el.textContent = "No token yet \u2014 add one to speed up downloads.";
+  else el.textContent = "Unlock the vault to save a token.";
 }
-if ($("#hfToken")) $("#hfToken").addEventListener("input", () => {
-  hfDirty = true;
-  clearTimeout(hfSaveTimer);
-  hfSaveTimer = setTimeout(async () => {
-    const token = $("#hfToken").value.trim();
-    try {
-      const res = await control("set_hf_token", { token });
-      hfDirty = false;
-      hfHint(res);
-      if (res.note) toast(res.note);
-    } catch (e) { hfHint({ error: e.message }); }
-  }, 700);
-});
-if ($("#hfShow")) $("#hfShow").onclick = () => { const i = $("#hfToken"); if (i) i.classList.toggle("secret"); };
-if ($("#hfTest")) $("#hfTest").onclick = async () => {
-  const stEl = $("#hfState");
-  if (stEl) stEl.textContent = "Testing…";
-  try {
-    const res = await control("test_hf_token", {});
-    if (stEl) stEl.textContent = res.ok ? "OK" : "Failed";
-    if (res.ok) toast(res.note || "Hugging Face token works — used for faster downloads");
-    else toast(res.error || "Hugging Face token test failed");
-  } catch (e) {
-    if (stEl) stEl.textContent = "Failed";
-    toast(plainError(e.message || String(e)) || String(e));
-  }
-};
+if ($("#hfOpenKeys")) $("#hfOpenKeys").onclick = () => openSettings("keys");
 
 applyModeUi("ephemeral");
 newChat();
@@ -12255,13 +13895,20 @@ function openAppTab(id, doc) {
     }
     return false;
   }
+  const cid0 = APP_ID_ALIASES[id] || id;
+  const deskDoc = !!(doc && cid0 === "onlyoffice");
   // Desktop layout: starter apps (and Agent Zero's open_app for them) open in
   // a window on this page, so no pop-up permission is needed.
-  if (window.stickDesk && window.stickDesk.handles(id)) return window.stickDesk.openApp(id);
+  if (window.stickDesk && window.stickDesk.handles(id)) {
+    if (deskDoc && window.stickDesk.openAppWithUrl) {
+      return window.stickDesk.openAppWithUrl(id, docsOpenHref(doc));
+    }
+    return window.stickDesk.openApp(id);
+  }
   const link = appTabLink(id);
   if (!link) return null;
-  const cid = APP_ID_ALIASES[id] || id;
-  const force = !!(doc && cid === "onlyoffice");
+  const cid = cid0;
+  const force = deskDoc;
   if (force) link.href = docsOpenHref(doc);
   // Add-ons on a paired LAN browser: same signed handoff as the desktop icon.
   const icon = document.querySelector('#deskIcons a.deskIcon[data-catalog-app="' + CSS.escape(cid) + '"]');
@@ -12500,6 +14147,20 @@ function startOpenAppEvents() {
       try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
       onRemoteSessionMode(data);
     });
+    es.addEventListener("vault_locked", (ev) => {
+      let data = {};
+      try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
+      if (state.vaultOpen) setVaultChrome(false);
+      if (data && data.clear_private_chat) {
+        try { newChat(); } catch (_) {}
+      }
+      renderConvs();
+    });
+    es.addEventListener("session_mode_request", (ev) => {
+      let data = {};
+      try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
+      onRemoteModeRequest(data);
+    });
     es.addEventListener("install_started", (ev) => {
       let data = {};
       try { data = JSON.parse(ev.data || "{}"); } catch (err) { return; }
@@ -12700,14 +14361,15 @@ async function loadVaultChoices() {
 }
 if ($("#setupWizardBtn")) $("#setupWizardBtn").onclick = () => openSetupWizard({ force: true });
 if ($("#switchVaultBtn")) $("#switchVaultBtn").onclick = () => loadVaultChoices();
-try { hardenVaultPassFields($("#vaultPass"), $("#np1"), $("#np2"), $("#deleteVaultPass")); } catch (_) {}
+try { hardenVaultPassFields($("#vaultPass"), $("#np1"), $("#np2"), $("#deleteVaultPass"), $("#mvPass")); } catch (_) {}
 
 window.stickApp = Object.freeze({
   openSettings, closeSettings, showSec, lockVault, showApps, toast, confirmBox,
-  setSessionMode, setWebMode, refreshWebMode, focusVaultUnlock, refreshApps, refreshAgentLink, refreshModels, installAgent,
+  setSessionMode, chooseEphemeral, setWebMode, refreshWebMode, focusVaultUnlock, refreshApps, refreshAgentLink, refreshModels, installAgent,
   ensureAgentZeroStarted, moveAgentDrive, renderA0Drive, agentHttpReady,
   deskAppUrl, deskCatalog, deskAgent, control, agentFastPoll, authHeaders,
   ensurePaired, primeAppsSession, refreshStatus, startAppStatus, afterPairSuccess,
+  loadVaultChats, renderConvs, newChat,
   sessionMode: () => state.mode, webMode: () => webMode, vaultOpen: () => !!state.vaultOpen,
   setupDone: () => setupDone(), setupBlocksAgent: () => setupBlocksAgent(),
 });
@@ -13012,52 +14674,26 @@ window.stickApp = Object.freeze({
   load();
 })();
 
-/* 0.6.5: StickLLM chat UI + Chat icon retired — Agent Zero is the only chat.
-   Hide composer / New chat / chat-slide chrome (not merely disable). In deskMode
-   #app is no longer mounted as Chat, so park/hide the whole shell so it cannot
-   paint through the transparent desktop wall. */
+/* ISS-078 / CW1: Direct Chat restored as its own desktop window (.dk-directchat),
+   kept separate from Agent Zero. Keep #app hidden when unmounted directly under
+   body.deskMode, keep #a0Toggle hidden inside Direct Chat, and keep legacy
+   wallIcon[data-app="chat"] hidden (Direct Chat uses data-app="directchat"). */
 (function hideStickllmChatChrome() {
   try {
     document.documentElement.classList.add("a0-main-chat");
     const style = document.createElement("style");
     style.id = "a0-main-chat-hide";
     style.textContent = `
-      html.a0-main-chat #app .thread,
-      html.a0-main-chat #app #thread,
-      html.a0-main-chat #app .chatThread,
-      html.a0-main-chat #app .composer,
-      html.a0-main-chat #app #composer,
-      html.a0-main-chat #app #composerNote,
-      html.a0-main-chat #app #composerPerf,
-      html.a0-main-chat #app .composerNote,
-      html.a0-main-chat #app .top,
-      html.a0-main-chat #app .chatTitle,
-      html.a0-main-chat #app #chatTitle,
-      html.a0-main-chat #app #menuBtn,
-      html.a0-main-chat #app #collapseBtn,
-      html.a0-main-chat #app .sidebar,
-      html.a0-main-chat #app #sidebar,
-      html.a0-main-chat #app #newChatBtn,
-      html.a0-main-chat #app #convList,
-      html.a0-main-chat #app .convList,
-      html.a0-main-chat #app .sideHint,
-      html.a0-main-chat #app .modeSeg,
       html.a0-main-chat #app .a0Toggle,
-      html.a0-main-chat #a0Toggle,
+      html.a0-main-chat #app #a0Toggle,
       html.a0-main-chat .a0Full,
       html.a0-main-chat body.deskMode > #app,
-      html.a0-main-chat body.deskMode #app.collapsed #menuBtn,
-      body.deskMode #app > .main > .thread,
-      body.deskMode #app > .main > #thread,
-      body.deskMode #app > .main > .composer,
-      body.deskMode #app > .main > .top,
-      body.deskMode #app > .sidebar,
       body.deskMode .wallIcon[data-app="chat"] { display: none !important; }
       .sshDetails{margin-top:10px;padding-top:10px;border-top:1px solid var(--line,rgba(255,255,255,.12))}
       .sshDetails .mono{font-size:13px;word-break:break-all;margin:6px 0}
       .sshPassRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 0}
-      .sshPassRow .mono{margin:0;font-size:13px;word-break:break-all}
-      .sshPassRow b{font-weight:600}
+      .sshPassShow,#sshPassShow{display:block;margin:0;font-size:13px;font-weight:600;letter-spacing:0;word-break:break-all}
+      .sshPassShow.is-masked,#sshPassShow.is-masked{color:var(--muted,#94a3b8);letter-spacing:.14em}
       .wifiList button.selected{background:rgba(58,160,255,.18)}
     `;
     document.head.appendChild(style);

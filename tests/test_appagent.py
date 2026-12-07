@@ -169,13 +169,13 @@ def test_appagent_shares_the_chat_model_and_helper_is_optional():
     wrap = WRAPPER.read_text(encoding="utf-8")
     assert "STICKLLM_LLAMA_PORT:-8080" in wrap and "STICKLLM_APPAGENT_LLM_PORT" not in wrap
     src = LLM_WRAPPER.read_text(encoding="utf-8")
-    assert "/opt/stickllm/models/appagent/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" in src
+    assert "/opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf" in src
     assert "--host 127.0.0.1" in src and "8796" in src and "--jinja" in src
     assert "--n-gpu-layers 99" in src and "--n-gpu-layers 0" in src
     assert "llama-server-vulkan" in src and "mem_info_vram_total" in src  # AMD/Intel via Vulkan
     unit = LLM_UNIT.read_text(encoding="utf-8")
     assert "ExecStart=/usr/local/bin/stickllm-appagent-llm" in unit and "DynamicUser=yes" in unit
-    assert "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" in unit
+    assert "Spark-X2.6-4B-Q8_0.gguf" in unit
     agent_unit = UNIT.read_text(encoding="utf-8")
     assert "stickllm-appagent-llm" not in agent_unit.split("[Service]")[0].replace("Description", "")
     assert "Wants=stickllm-appagent-llm" not in agent_unit
@@ -183,8 +183,8 @@ def test_appagent_shares_the_chat_model_and_helper_is_optional():
     assert "systemctl enable stickllm-appagent-llm.service" not in hook
     build = BUILD.read_text(encoding="utf-8")
     assert "models/appagent/${f}" in build and "sha256sum -c" in build
-    assert "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db" in build
-    assert 'base_model_id = "qwen25-7b-q4km"' in (ROOT / "config/models/catalog.toml").read_text(encoding="utf-8")
+    assert "145c2aa606820663f26ad530b8fc141ed885e2e9ca29f9be7c3bfe8931d58b81" in build
+    assert 'base_model_id = "spark-x26-4b-q8"' in (ROOT / "config/models/catalog.toml").read_text(encoding="utf-8")
     gw = GATEWAY.read_text(encoding="utf-8")
     assert "8796" not in gw.replace("APPAGENT_PORT = 8795", "")  # not exposed by the gateway
 
