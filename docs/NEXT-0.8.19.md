@@ -21,7 +21,7 @@ Source for VS3/UPB1 is already on **`main`** (merged with PR #9 tip). Do **not**
 | **ML2** | `--ple` on all load stages; incomplete split OK with ngram (ISS-241) | In tree → bake v0.8.19 | Family-prefix match; Qwen4 IQ3_S recipe |
 | **ML3** | Health/model.env + argv_preview show real `--model` path (ISS-241) | In tree → bake v0.8.19 | |
 | **ML4** | Data location vs model sources + free-space warn (ISS-241) | In tree → bake v0.8.19 | Downloads never follow a USB model source |
-| **ML5a** | Strata CUDA pack download + driver plain-words + boot rebuild (ISS-241) | In tree → bake v0.8.19 | `strata-q4-lite` + `strata-engine`; min 575.51; boot writes `/run/stickllm/strata-driver-check.json` |
+| **ML5a** | Strata CUDA pack download + driver plain-words + boot rebuild (ISS-241) | In tree → bake v0.8.19 | `strata-q4-lite` + `strata-engine`; min 575.51; boot writes `/run/stickllm/strata-driver-check.json`; model download + `Strata-data` scratch follow ML4 data location (~22 GB free check) |
 | **ML5c** | NVIDIA driver pin ≥575.51 for Strata cuda12 (ISS-241) | In tree → bake v0.8.19 | `live-build/nvidia-driver.pin` → **575.57.08** proprietary `.run` via hook `0120-nvidia-run-pin` (not committed as a blob). Lab hot-upgrade verified on 3090. |
 | **ML6** | Partial offload ladder plain words (ISS-241 / PO1) | In tree → bake v0.8.19 | fit → ctx → q8_0 → CPU; 3090 stays full when fit |
 | **ML7** | Advanced override allowlist + reset + auto-drop (ISS-241) | In tree → bake v0.8.19 | |

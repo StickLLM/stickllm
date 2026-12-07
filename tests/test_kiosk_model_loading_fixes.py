@@ -235,6 +235,30 @@ def test_data_location_not_changed_by_model_source(tmp_path, monkeypatch):
     assert str(usb) in info["model_sources"]
 
 
+def test_strata_scratch_follows_ml4_data_location(tmp_path, monkeypatch):
+    """Strata scratch/data_dir is sibling Strata-data of ML4 preferred models dir."""
+    ctl = _load_control(monkeypatch, tmp_path)
+    data = tmp_path / "bigdisk" / "models"
+    data.mkdir(parents=True)
+    monkeypatch.setattr(ctl, "_safe_models_dir", lambda p: Path(p) if p else None)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: Path(p).is_dir())
+    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 30 * (1024**3))
+    assert ctl.set_preferred_models_dir(str(data))["ok"]
+    scratch = ctl._strata_scratch_dir()
+    assert scratch == data.parent / "Strata-data"
+    # Downloads land under preferred/strata
+    assert Path(ctl._strata_models_dir(types.SimpleNamespace(STRATA_DATA_DIR="/x"))) == data / "strata"
+    prep = ctl._strata_prepare_scratch()
+    assert prep["ok"] is True
+    assert prep["data_dir"] == str(data.parent / "Strata-data")
+    # Too small → refuse with plain words (do not fall back to a host USB).
+    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 10 * (1024**3))
+    bad = ctl._strata_prepare_scratch()
+    assert bad["ok"] is False
+    assert "Not enough free space" in bad["error"]
+    assert "Strata-data" in bad["data_dir"]
+
+
 def test_ui_has_data_location_and_override_controls():
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
     assert "Data location" in html

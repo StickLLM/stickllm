@@ -6415,8 +6415,16 @@ def _ninfer_load_ram_guard(art: Path, ctx_size: int) -> tuple[bool, str, dict]:
     return True, "", info
 
 
+# Strata's install/setup refuses when the target volume has under ~22 GB free
+# (Compact-class packs). Keep this in sync with Strata host wording.
+STRATA_SCRATCH_MIN_BYTES = 22 * (1024**3)
+
+
 def _strata_models_dir(mod, doc: dict | None = None) -> str:
-    """Pick a spacious disk directory for Strata downloads (never /root tmpfs)."""
+    """Pick a spacious disk directory for Strata downloads (never /root tmpfs).
+
+    Follows ML4 data location: ``<preferred>/strata``.
+    """
     pref = vault_download_models_dir() or get_preferred_models_dir()
     if pref is not None:
         mdir = Path(pref) / "strata"
@@ -6429,6 +6437,81 @@ def _strata_models_dir(mod, doc: dict | None = None) -> str:
     except OSError:
         pass
     return str(mdir)
+
+
+def _strata_scratch_dir(mod=None, doc: dict | None = None) -> Path:
+    """Strata install/scratch ``data_dir`` (must be named *Strata*).
+
+    Sibling of the ML4 data location: if preferred is ``…/models``, use
+    ``…/Strata-data`` on that same volume — not a hardcoded STICKLLM-DATA path
+    and not a leftover host USB from Strata app-settings.
+    """
+    pref = vault_download_models_dir() or get_preferred_models_dir()
+    if pref is not None:
+        base = pref.parent if pref.name.lower() == "models" else pref
+        return base / "Strata-data"
+    if isinstance(doc, dict) and doc.get("model_dir"):
+        md = Path(str(doc.get("model_dir")))
+        # model_dir is often …/models/strata → climb to volume root models parent
+        if md.name.lower() == "strata" and md.parent.name.lower() == "models":
+            return md.parent.parent / "Strata-data"
+        if md.name.lower() == "strata":
+            return md.parent / "Strata-data"
+        return md.parent / "Strata-data"
+    if _path_is_dir(MNT):
+        return MNT / "Strata-data"
+    return Path("/mnt/stickllm-data/Strata-data")
+
+
+def _strata_prepare_scratch(mod=None, doc: dict | None = None) -> dict:
+    """Create Strata-data under the ML4 volume, write app-settings, check free space."""
+    strata_data = _strata_scratch_dir(mod, doc)
+    try:
+        strata_data.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {
+            "ok": False,
+            "error": f"cannot create Strata data folder {strata_data}: {exc}",
+            "data_dir": str(strata_data),
+        }
+    try:
+        settings_path = Path("/root/.local/share/strata/app-settings.json")
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        cur: dict = {}
+        if settings_path.is_file():
+            try:
+                cur = json.loads(settings_path.read_text(encoding="utf-8") or "{}")
+            except Exception:
+                cur = {}
+        if not isinstance(cur, dict):
+            cur = {}
+        if str(cur.get("data_dir") or "") != str(strata_data):
+            cur["data_dir"] = str(strata_data)
+            cur["data_dir_at"] = time.time()
+            settings_path.write_text(json.dumps(cur, indent=1) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    free_b = _free_bytes(strata_data)
+    if free_b and free_b < STRATA_SCRATCH_MIN_BYTES:
+        return {
+            "ok": False,
+            "error": (
+                f"Not enough free space at {strata_data} for Strata setup "
+                f"(needs about {_fmt_gb(STRATA_SCRATCH_MIN_BYTES)}, "
+                f"{_fmt_gb(free_b)} free). "
+                "Models › Change… the data location to a bigger drive, then try again."
+            ),
+            "data_dir": str(strata_data),
+            "free_bytes": free_b,
+            "need_bytes": STRATA_SCRATCH_MIN_BYTES,
+            "hint": "Strata scratch follows the ML4 data location (sibling Strata-data folder).",
+        }
+    return {
+        "ok": True,
+        "data_dir": str(strata_data),
+        "free_bytes": free_b,
+        "need_bytes": STRATA_SCRATCH_MIN_BYTES,
+    }
 
 
 def _strata_ensure_host(mod, wait_s: float = 8.0) -> dict | None:
@@ -6555,6 +6638,15 @@ def experimental_strata_model_download(params: dict | None = None) -> dict:
             mod.write_active_engine(doc)
         except Exception:
             pass
+    scratch = _strata_prepare_scratch(mod, doc)
+    if not scratch.get("ok"):
+        return {
+            "ok": False,
+            "error": scratch.get("error") or "Strata data location is not usable",
+            "hint": scratch.get("hint") or "",
+            "data_dir": scratch.get("data_dir") or "",
+            "model_dir": mdir,
+        }
     res = mod.strata_host_request(
         "POST",
         "/api/native/operations",
@@ -6564,6 +6656,7 @@ def experimental_strata_model_download(params: dict | None = None) -> dict:
                 "family": fam,
                 "model": quant,
                 "context": ctx_size,
+                "data_dir": str(scratch.get("data_dir") or ""),
                 "loadAfter": False,
             },
         },
@@ -6921,28 +7014,18 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
         gguf_dir = path
     if preview.get("model_dir") and file_kind != "strata":
         gguf_dir = str(preview.get("model_dir") or gguf_dir)
-    # Strata requires a dedicated data folder whose name contains "Strata"
-    # (e.g. Strata-data). Prefer STICKLLM-DATA over any model-USB path that
-    # may already be in app-settings (those often lack free space).
-    strata_data = Path("/mnt/stickllm-data/Strata-data")
-    try:
-        strata_data.mkdir(parents=True, exist_ok=True)
-        settings_path = Path("/root/.local/share/strata/app-settings.json")
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        cur = {}
-        if settings_path.is_file():
-            try:
-                cur = json.loads(settings_path.read_text(encoding="utf-8") or "{}")
-            except Exception:
-                cur = {}
-        if not isinstance(cur, dict):
-            cur = {}
-        if str(cur.get("data_dir") or "") != str(strata_data):
-            cur["data_dir"] = str(strata_data)
-            cur["data_dir_at"] = time.time()
-            settings_path.write_text(json.dumps(cur, indent=1) + "\n", encoding="utf-8")
-    except Exception:
-        pass
+    # Scratch data_dir follows ML4 (sibling Strata-data), not a hardcoded path.
+    scratch = _strata_prepare_scratch(mod)
+    if not scratch.get("ok"):
+        return {
+            "ok": False,
+            "error": scratch.get("error") or "Strata data location is not usable",
+            "hint": scratch.get("hint") or "",
+            "data_dir": scratch.get("data_dir") or "",
+            "free_bytes": scratch.get("free_bytes") or 0,
+            "path": path,
+        }
+    strata_data = str(scratch.get("data_dir") or "")
     res2 = mod.strata_host_request(
         "POST",
         "/api/native/operations",
@@ -6952,7 +7035,7 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
                 "family": p_fam,
                 "model": p_mod,
                 "gguf_dir": gguf_dir,
-                "data_dir": str(strata_data),
+                "data_dir": strata_data,
                 "custom_label": display or str(cand.get("suggested_label") or Path(path).stem),
                 "context": ctx_size,
                 "loadAfter": True,
