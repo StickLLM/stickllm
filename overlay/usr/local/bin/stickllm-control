@@ -1348,10 +1348,10 @@ def classify_gguf_loadability(
         reasons.append("not a loadable model weights file")
     if "vocab" in low and "gguf" in low and size_gb < 1.0:
         reasons.append("vocab / tokenizer GGUF")
-    if re.search(r"(^|[^a-z])(mtp|nextn|expert)([^a-z]|$)", low) or "qwen4exp" in low:
+    if re.search(r"(^|[^a-z])(mtp|nextn|expert)([^a-z]|$)", low):
         reasons.append("MTP / expert shard")
-    if arch and EXPERIMENTAL_ARCH_RE.search(arch) and arch.strip().lower() != "dflash":
-        reasons.append(f"unsupported architecture ({arch})")
+    # Experimental arches (qwen4exp, …) are labelled via arch_warning only —
+    # not blocked here. dflash stays cant_load via the arch check above.
     if "deepseek" in low and "flash" in low and ("v4" in low or "4.1" in low):
         reasons.append("unsupported DeepSeek Flash variant")
     return {
@@ -8856,6 +8856,9 @@ def _active_fallback_row(active: str, models: list[dict]) -> dict | None:
         return None
     p = Path(active)
     if not p.is_file():
+        return None
+    # Never surface an n-gram / PLE side-table as the active model card.
+    if _is_ngram_ple_table(name=p.name, path=str(p)):
         return None
     stem = p.name[: -len(".gguf")] if p.name.lower().endswith(".gguf") else p.name
     try:

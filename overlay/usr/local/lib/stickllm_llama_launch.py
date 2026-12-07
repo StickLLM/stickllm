@@ -164,6 +164,12 @@ def is_ngram_ple_table(
     if any(p.lower() == "ngram" for p in parts[:-1]):
         return True
     if isinstance(meta, dict):
+        # Main weight GGUFs (e.g. Qwen4 IQ3_S) often carry ``*.ple.*`` /
+        # ``*.ngram_*`` hyperparameters for the companion table. Those keys
+        # must not mark the main file as a side-table.
+        gtype = str(meta.get("general.type") or "").strip().lower()
+        if gtype in ("model", "full", "weights"):
+            return False
         blob = " ".join(
             str(meta.get(k) or "")
             for k in (
@@ -171,15 +177,18 @@ def is_ngram_ple_table(
                 "general.basename",
                 "general.description",
                 "general.type",
-                "general.architecture",
                 "tokenizer.ggml.model",
             )
         ).lower()
         if any(m in blob for m in _PLE_META_MARKERS):
             return True
-        # Some tables mark themselves as shard/PLE via custom keys.
+        # Side-tables sometimes omit "ngram" from the filename but label
+        # themselves via type/description or dedicated keys — only when this
+        # file is not already typed as a main model (handled above).
         for k, v in meta.items():
             ks = str(k).lower()
+            if ks.startswith("general."):
+                continue
             if "ple" in ks or "ngram" in ks or "shard" in ks:
                 if str(v).strip():
                     return True

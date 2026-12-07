@@ -63,6 +63,25 @@ def test_ngram_excluded_from_loadability_and_discovery(tmp_path, monkeypatch):
     assert m.is_ngram_ple_table(ngram) is True
     assert m.is_ngram_ple_table(str(tmp_path / "ngram" / ngram)) is True
     assert m.is_ngram_ple_table("Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf") is False
+    # Main IQ3_S carries qwen4exp.ple.* hyperparams — must stay a main model.
+    iq3_meta = {
+        "general.type": "model",
+        "general.architecture": "qwen4exp",
+        "general.name": "Qwen4 35B A3B GSQ-RCO",
+        "qwen4exp.ple.ngram_size": 3,
+        "qwen4exp.ple.heads_per_ngram": 8,
+    }
+    assert m.is_ngram_ple_table(
+        "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf", iq3_meta
+    ) is False
+    cl_main = ctl.classify_gguf_loadability(
+        "Qwen4 35B A3B GSQ RCO IQ3 S",
+        18.0,
+        "qwen4exp",
+        path="/models/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+        meta=iq3_meta,
+    )
+    assert cl_main["cant_load"] is False
     cl = ctl.classify_gguf_loadability(ngram, 2.0, path=str(tmp_path / "ngram" / ngram))
     assert cl["cant_load"] is True
     assert "n-gram" in cl["cant_load_reason"].lower() or "ple" in cl["cant_load_reason"].lower()
