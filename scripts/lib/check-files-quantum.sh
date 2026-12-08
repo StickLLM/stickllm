@@ -42,8 +42,12 @@ if [[ ! -f "$UNIT" ]]; then
   echo "STICKLLM ERROR: missing ${UNIT}" >&2
   exit 1
 fi
-# Enabled: symlink under multi-user.target.wants (systemctl enable in chroot).
-if [[ ! -e "$WANTS" ]]; then
+# Enabled: symlink under multi-user.target.wants.
+# Use -L (not only -e): systemctl enable writes an absolute target
+# (/etc/systemd/system/….service). Checking a chroot/squash from outside the
+# chroot makes -e follow that absolute path on the host and falsely fail
+# (cycle2 bake1: wants symlink present, -e → missing).
+if [[ ! -L "$WANTS" && ! -e "$WANTS" ]]; then
   echo "STICKLLM ERROR: Quantum unit not enabled (missing ${WANTS})" >&2
   exit 1
 fi

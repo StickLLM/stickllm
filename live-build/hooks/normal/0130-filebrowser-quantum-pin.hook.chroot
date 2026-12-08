@@ -88,9 +88,14 @@ if [[ ! -f /etc/systemd/system/stickllm-filebrowser-quantum.service ]]; then
   echo "STICKLLM ERROR: missing stickllm-filebrowser-quantum.service in image" >&2
   exit 1
 fi
-systemctl enable stickllm-filebrowser-quantum.service
+# systemctl enable in a live-build chroot can leave UnitFileState=enabled without
+# a durable multi-user wants symlink — force both (same pattern as 0110).
+systemctl enable stickllm-filebrowser-quantum.service || true
 systemctl enable stickllm-filebrowser-sync.timer 2>/dev/null || true
-if [[ ! -e /etc/systemd/system/multi-user.target.wants/stickllm-filebrowser-quantum.service ]]; then
+mkdir -p /etc/systemd/system/multi-user.target.wants
+ln -sfn /etc/systemd/system/stickllm-filebrowser-quantum.service \
+  /etc/systemd/system/multi-user.target.wants/stickllm-filebrowser-quantum.service
+if [[ ! -L /etc/systemd/system/multi-user.target.wants/stickllm-filebrowser-quantum.service ]]; then
   echo "STICKLLM ERROR: failed to enable stickllm-filebrowser-quantum.service" >&2
   exit 1
 fi

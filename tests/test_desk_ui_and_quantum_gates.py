@@ -135,6 +135,14 @@ def test_0130_enables_quantum_unit():
     text = HOOK_0130.read_text(encoding="utf-8")
     assert "systemctl enable stickllm-filebrowser-quantum.service" in text
     assert "multi-user.target.wants/stickllm-filebrowser-quantum.service" in text
+    assert "ln -sfn" in text
+
+
+def test_files_quantum_check_accepts_absolute_wants_symlink():
+    text = CHECK_Q.read_text(encoding="utf-8")
+    # Must not rely solely on -e (false negative outside chroot).
+    assert '-L "$WANTS"' in text or "-L \"$WANTS\"" in text or '-L "$WANTS"' in text.replace("\\", "")
+    assert "absolute" in text.lower() or "-L" in text
 
 
 def test_nvidia_install_skips_self_copy():
