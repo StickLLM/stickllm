@@ -3899,14 +3899,14 @@ function syncEngineTuneChrome(ninferMode) {
   const note = $("#tuneApplies");
   if (note) {
     note.textContent = strata
-      ? "Strata sets context on install/load and manages KV cache natively. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed)."
+      ? "Context size applies on the next Load (Strata --max-context; Reload with these settings). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed)."
       : ninfer
         ? "Context size applies on the next Load (NInfer --max-context, floor 32K). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed). Agent Zero uses its own settings."
         : "Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).";
   }
   const ctxNote = $("#ctxNote");
   if (ctxNote && strata) {
-    ctxNote.textContent = "Strata configures context window per installed model (32K default; bridges OpenAI on :8080).";
+    ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. Change the slider, then Load / Reload — Strata restarts with the new --max-context.";
   } else if (ctxNote && ninfer) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. NInfer Load passes this as --max-context / --kv-capacity.";
   } else if (ctxNote && !ninfer) {

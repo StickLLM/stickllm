@@ -2739,6 +2739,12 @@ def _model_ctx_and_path() -> tuple[str, int]:
                     path = line.split("=", 1)[1].strip()
                 elif line.startswith("STICKLLM_CTX_SIZE="):
                     ctx = int(line.split("=", 1)[1].strip())
+                elif line.startswith("STICKLLM_CTX="):
+                    # Strata/NInfer write STICKLLM_CTX (e043ca6/ISS-249).
+                    try:
+                        ctx = int(line.split("=", 1)[1].strip())
+                    except ValueError:
+                        pass
         except (OSError, ValueError):
             pass
     if not path:
@@ -2746,6 +2752,11 @@ def _model_ctx_and_path() -> tuple[str, int]:
     if os.environ.get("STICKLLM_CTX_SIZE"):
         try:
             ctx = int(os.environ["STICKLLM_CTX_SIZE"])
+        except ValueError:
+            pass
+    elif os.environ.get("STICKLLM_CTX"):
+        try:
+            ctx = int(os.environ["STICKLLM_CTX"])
         except ValueError:
             pass
     return path, ctx
@@ -4153,17 +4164,29 @@ def active_kv_type() -> str:
 
 
 def active_ctx_size() -> int | None:
-    """Context llama-server really runs with: model.env (the user's value;
-    llama-start never raises it), else the running llama-server --ctx-size."""
+    """Context the live engine really runs with (e043ca6 / ISS-249).
+
+    Prefer model.env (``STICKLLM_CTX_SIZE`` for llama.cpp, ``STICKLLM_CTX`` for
+    Strata/NInfer). Fall back to the running process ``--ctx-size`` / ``-c``
+    (llama-server) or ``--max-context`` (Strata).
+    """
     env = RUN / "model.env"
     if env.is_file():
         try:
+            ctx_size = None
+            ctx_short = None
             for line in env.read_text(encoding="utf-8").splitlines():
                 if line.startswith("STICKLLM_CTX_SIZE="):
-                    return int(line.split("=", 1)[1].strip())
+                    ctx_size = int(line.split("=", 1)[1].strip())
+                elif line.startswith("STICKLLM_CTX="):
+                    ctx_short = int(line.split("=", 1)[1].strip())
+            if ctx_size is not None:
+                return ctx_size
+            if ctx_short is not None:
+                return ctx_short
         except (OSError, ValueError, TypeError):
             pass
-    # Older Activate writes omitted STICKLLM_CTX_SIZE — read live process args.
+    # Live process args when model.env omitted the size (older Activate / Strata).
     try:
         for proc in Path("/proc").iterdir():
             if not proc.name.isdigit():
@@ -4172,23 +4195,129 @@ def active_ctx_size() -> int | None:
                 raw = (proc / "cmdline").read_bytes()
             except OSError:
                 continue
-            if b"llama-server" not in raw:
-                continue
-            parts = raw.split(b"\0")
-            for i, p in enumerate(parts):
-                if p in (b"--ctx-size", b"-c") and i + 1 < len(parts):
-                    try:
-                        return int(parts[i + 1].decode("utf-8", "replace"))
-                    except ValueError:
-                        break
-                if p.startswith(b"--ctx-size="):
-                    try:
-                        return int(p.split(b"=", 1)[1].decode("utf-8", "replace"))
-                    except ValueError:
-                        break
+            # llama.cpp
+            if b"llama-server" in raw:
+                parts = raw.split(b"\0")
+                for i, p in enumerate(parts):
+                    if p in (b"--ctx-size", b"-c") and i + 1 < len(parts):
+                        try:
+                            return int(parts[i + 1].decode("utf-8", "replace"))
+                        except ValueError:
+                            break
+                    if p.startswith(b"--ctx-size="):
+                        try:
+                            return int(p.split(b"=", 1)[1].decode("utf-8", "replace"))
+                        except ValueError:
+                            break
+            # Strata engine: --max-context N
+            if b"--max-context" in raw and (
+                b"/strata" in raw or b"strata --serve" in raw or b"q4_lite" in raw
+            ):
+                parts = raw.split(b"\0")
+                for i, p in enumerate(parts):
+                    if p == b"--max-context" and i + 1 < len(parts):
+                        try:
+                            return int(parts[i + 1].decode("utf-8", "replace"))
+                        except ValueError:
+                            break
+                    if p.startswith(b"--max-context="):
+                        try:
+                            return int(p.split(b"=", 1)[1].decode("utf-8", "replace"))
+                        except ValueError:
+                            break
     except OSError:
         pass
     return None
+
+
+def _strata_live_max_context(
+    mid: str = "",
+    config_path: str = "",
+) -> int | None:
+    """Best-effort live Strata context: /health, process args, then install JSON."""
+    # Prefer OpenAI-bridge health (what Chat/A0 see).
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=3) as r:
+            doc = json.loads(r.read().decode())
+        if isinstance(doc, dict) and int(doc.get("max_context") or 0) > 0:
+            return int(doc["max_context"])
+    except Exception:
+        pass
+    live = active_ctx_size()
+    if live and live > 0:
+        return live
+    # Install / run-config JSON --max-context
+    cfg = str(config_path or "").strip()
+    if not cfg and mid:
+        cand = Path.home() / ".local/share/strata/install" / f"strata-{mid}.json"
+        if not cand.is_file():
+            cand = Path("/root/.local/share/strata/install") / f"strata-{mid}.json"
+        if cand.is_file():
+            cfg = str(cand)
+    if cfg and Path(cfg).is_file():
+        try:
+            data = json.loads(Path(cfg).read_text(encoding="utf-8"))
+            args = data.get("args") if isinstance(data, dict) else None
+            if isinstance(args, list):
+                for i, tok in enumerate(args):
+                    if str(tok) == "--max-context" and i + 1 < len(args):
+                        return int(args[i + 1])
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            pass
+    return None
+
+
+def _strata_patch_max_context(config_path: str, ctx_size: int) -> bool:
+    """Rewrite --max-context in the Strata run-config JSON before reload (ISS-249)."""
+    path = Path(str(config_path or "").strip())
+    if not path.is_file() or ctx_size < 4096:
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    args = data.get("args")
+    if not isinstance(args, list):
+        return False
+    changed = False
+    for i, tok in enumerate(args):
+        if str(tok) == "--max-context" and i + 1 < len(args):
+            if str(args[i + 1]) != str(ctx_size):
+                args[i + 1] = str(ctx_size)
+                changed = True
+            break
+    else:
+        args.extend(["--max-context", str(ctx_size)])
+        changed = True
+    # Keep kv-resident at most half of max-context when present (setup default).
+    for i, tok in enumerate(args):
+        if str(tok) == "--kv-resident" and i + 1 < len(args):
+            try:
+                cur = int(args[i + 1])
+            except (TypeError, ValueError):
+                cur = 0
+            want = max(4096, min(cur if cur > 0 else ctx_size // 2, ctx_size // 2))
+            if cur != want:
+                args[i + 1] = str(want)
+                changed = True
+            break
+    if not changed:
+        return True
+    data["args"] = args
+    data["ui_context_chosen"] = True
+    try:
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return True
+    except OSError:
+        return False
 
 
 def active_model_identity() -> dict:
@@ -7419,6 +7548,7 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
         # Unload any OTHER active Strata instance first so VRAM doesn't OOM.
         # ISS-248: never eject another model while a generation is in flight.
         already_ready = False
+        self_iid = ""
         others: list[tuple[str, str]] = []
         for inst in nat_fresh.get("instances") or []:
             if not isinstance(inst, dict):
@@ -7428,6 +7558,7 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
             ist = str(inst.get("status") or "").lower()
             if imod == target_id and ist == "ready":
                 already_ready = True
+                self_iid = iid
             elif iid and imod != target_id:
                 others.append((iid, imod or iid))
         if others and _strata_requests_busy(nat_fresh):
@@ -7446,33 +7577,72 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
             mod.strata_host_request(
                 "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
             )
+        # e043ca6 / ISS-249: Reload when the slider's context differs from the live
+        # engine. Without this, already_ready only rewrote model.env and left
+        # Strata's --max-context unchanged (Nink: "changing context size no longer working").
+        live_ctx = _strata_live_max_context(target_id, config_path) if already_ready else None
+        ctx_reload = bool(
+            already_ready
+            and live_ctx is not None
+            and int(live_ctx) != int(ctx_size)
+        )
         # Settings patch marks restartNeeded — force reload so --mtp/--spec take effect.
         # ISS-248: defer reload while a generation is running (keep model loaded).
-        if already_ready and isinstance(mtp_enable, dict) and mtp_enable.get("enabled"):
+        need_reload = ctx_reload or (
+            already_ready
+            and isinstance(mtp_enable, dict)
+            and mtp_enable.get("enabled")
+        )
+        if need_reload and already_ready:
             if _strata_requests_busy(nat_fresh):
+                if ctx_reload:
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"Finish or cancel the current chat before changing context "
+                            f"from {live_ctx} to {ctx_size}. {display} stays loaded at "
+                            f"{live_ctx}."
+                        ),
+                        "unload_blocked": True,
+                        "kept_model": display,
+                        "generation_busy": True,
+                        "ctx_size": live_ctx,
+                        "ctx_requested": ctx_size,
+                    }
                 mtp_enable = {
                     **mtp_enable,
                     "reload_deferred": True,
                     "note": "Drafting→MTP saved; reload after the current chat finishes.",
                 }
             else:
-                for inst in nat_fresh.get("instances") or []:
-                    if not isinstance(inst, dict):
-                        continue
-                    if str(inst.get("model") or "").strip() != target_id:
-                        continue
-                    iid = str(inst.get("id") or "").strip()
-                    if iid:
-                        mod.strata_host_request(
-                            "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
-                        )
+                if ctx_reload and config_path:
+                    _strata_patch_max_context(config_path, ctx_size)
+                if self_iid:
+                    mod.strata_host_request(
+                        "POST", f"/api/native/instances/{self_iid}/unload", {}, timeout=30.0
+                    )
+                else:
+                    for inst in nat_fresh.get("instances") or []:
+                        if not isinstance(inst, dict):
+                            continue
+                        if str(inst.get("model") or "").strip() != target_id:
+                            continue
+                        iid = str(inst.get("id") or "").strip()
+                        if iid:
+                            mod.strata_host_request(
+                                "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                            )
                 already_ready = False
         job_id = ""
         if not already_ready:
+            load_args: dict = {"model": target_id}
+            if ctx_size:
+                load_args["context"] = ctx_size
+                load_args["contextChosen"] = True
             res = mod.strata_host_request(
                 "POST",
                 "/api/native/operations",
-                {"kind": "load", "args": {"model": target_id}},
+                {"kind": "load", "args": load_args},
                 timeout=25.0,
             )
             if not isinstance(res, dict) or not res.get("ok"):
@@ -7492,12 +7662,14 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
         )
         mod.write_active_engine(doc)
         try:
+            # Write both names so e043ca6 active_ctx_size / UI loadedCtx see Strata too.
             env_txt = (
                 f"STICKLLM_MODEL={doc['model_path'] or target_id}\n"
                 f"STICKLLM_MODEL_ID={target_id}\n"
                 f"STICKLLM_MODEL_NAME={display}\n"
                 f"STICKLLM_ENGINE=strata\n"
                 f"STICKLLM_CTX={ctx_size}\n"
+                f"STICKLLM_CTX_SIZE={ctx_size}\n"
             )
             (RUN / "model.env").write_text(env_txt, encoding="utf-8")
             try:

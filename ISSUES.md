@@ -14,6 +14,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-249 — Strata context slider Load does not change --max-context (CTX2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-08 |
+| **Mode** | Local / kiosk Strata (lab Lexar 10.0.0.167) |
+| **Status** | Open — In tree → next bake; lab-hotfixed on `.167` |
+| **Short id** | CTX2 |
+| **Found by** | Nink: “changing context size no longer working?” / “we had a problem with this before” |
+| **Prior fix** | **e043ca6** (2026-10-14): “Enable Activate to reload running model when context slider changes” — llama.cpp only (`STICKLLM_CTX_SIZE` + `--ctx-size`). **ISS-179 / CTX1** (Vulkan honour selected ctx). Neither covered Strata. |
+| **Cause** | `experimental_strata_model_activate` treated `already_ready` as a no-op reload: rewrote `STICKLLM_CTX=` in `model.env` and returned ok, but left the engine at `--max-context 65536`. `active_ctx_size()` also ignored `STICKLLM_CTX` / Strata `--max-context`, so the UI could not see the live size. Not caused by ISS-248 (no `unload_blocked` on same-model ctx change). |
+| **Fix (in tree)** | When live `--max-context` ≠ slider, unload+load with `context`/`contextChosen` (and patch run-config JSON); refuse mid-generation; write both `STICKLLM_CTX` and `STICKLLM_CTX_SIZE`; extend `active_ctx_size`. Same spirit as e043ca6. |
+| **Retry** | Models → select loaded Qwen4 → set Context to 32K → **Reload with these settings** → wait until healthy → About/health should show `max_context: 32768`. Then 64K again. Finish any chat first if told. |
+
 ### ISS-248 — Strata Compact/PLE install unloads running model (SD1)
 
 | | |
