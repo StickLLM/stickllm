@@ -1,5 +1,8 @@
 # Building the ISO
 
+**Lab release bake (gates, caches, CRED1, 2-bake rule, flash):** follow [BUILD-RUNBOOK.md](BUILD-RUNBOOK.md).  
+Fixes found while testing a flashed stick before the next cut: [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md).
+
 ## Cold start (from a fresh clone)
 
 ```text
