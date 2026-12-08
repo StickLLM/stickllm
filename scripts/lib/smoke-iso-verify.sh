@@ -14,6 +14,11 @@ xorriso -osirrox on -indev "$ISO" \
   -extract /boot/grub/grub.cfg "$work/grub.cfg" >/dev/null
 unsquashfs -f -d "$work/sq" "$work/filesystem.squashfs" \
   /usr/local/bin \
+  /usr/bin/nvidia-smi \
+  /usr/share/stickllm/nvidia-driver.pin.env \
+  /etc/modprobe.d \
+  /lib/modules \
+  /usr/lib/modules \
   /etc/systemd/system/stickllm-bootstatus.service \
   /etc/systemd/system/stickllm-ui.service \
   /etc/systemd/system/stickllm-ssh.service \
@@ -262,6 +267,28 @@ if [[ -f "$work/sq/opt/stickllm/docker/stickllm-docker.json" ]]; then
   pass "baked Agent Zero docker seed (/opt/stickllm/docker/stickllm-docker.json)"
 else
   bad "Agent Zero docker seed missing (/opt/stickllm/docker/stickllm-docker.json)"
+fi
+
+# NVIDIA .run pin must be in the squashfs (v0.8.19 lab bake missed it).
+if [[ -x "$work/sq/usr/bin/nvidia-smi" ]]; then
+  pass "nvidia-smi present in squashfs"
+else
+  bad "nvidia-smi missing from squashfs (nvidia-driver.pin bake required)"
+fi
+if find "$work/sq/lib/modules" "$work/sq/usr/lib/modules" \( -name 'nvidia.ko' -o -name 'nvidia.ko.xz' \) 2>/dev/null | grep -q .; then
+  pass "nvidia.ko present in squashfs"
+else
+  bad "nvidia.ko missing from squashfs (nvidia-driver.pin bake required)"
+fi
+if [[ -f "$work/sq/usr/share/stickllm/nvidia-driver.pin.env" ]]; then
+  pass "nvidia-driver.pin.env present in squashfs"
+else
+  bad "nvidia-driver.pin.env missing from squashfs"
+fi
+if grep -Rsl 'alias nvidia_drm nvidia-current' "$work/sq/etc/modprobe.d" 2>/dev/null; then
+  bad "squashfs still soft-aliases nvidia_drm → nvidia-current-drm"
+else
+  pass "no debian nvidia_drm soft-alias in squashfs"
 fi
 
 rm -rf "$work"

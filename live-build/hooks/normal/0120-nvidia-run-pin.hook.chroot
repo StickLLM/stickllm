@@ -7,8 +7,10 @@ set -euo pipefail
 
 PIN_SRC="/stickllm/live-build/nvidia-driver.pin"
 if [[ ! -f "$PIN_SRC" ]]; then
-  echo "STICKLLM: missing $PIN_SRC — leaving apt nvidia packages as-is" >&2
-  exit 0
+  # v0.8.19 lab bake silently skipped the pin (file missing from the bake
+  # mount) and shipped with no nvidia.ko / nvidia-smi. Never soft-skip again.
+  echo "STICKLLM ERROR: missing $PIN_SRC — bake cannot continue without the NVIDIA pin" >&2
+  exit 1
 fi
 
 # shellcheck disable=SC1090
@@ -103,5 +105,21 @@ mkdir -p /usr/share/stickllm
 } >/usr/share/stickllm/nvidia-driver.pin.env
 
 depmod -a || true
+
+# Fail the bake if userspace or DKMS modules did not land in the chroot.
+if [[ ! -x /usr/bin/nvidia-smi ]]; then
+  echo "STICKLLM ERROR: /usr/bin/nvidia-smi missing after NVIDIA pin install" >&2
+  exit 1
+fi
+if ! find /lib/modules /usr/lib/modules \( -name 'nvidia.ko' -o -name 'nvidia.ko.xz' \) 2>/dev/null | grep -q .; then
+  echo "STICKLLM ERROR: nvidia.ko missing under /lib/modules after NVIDIA pin install" >&2
+  find /lib/modules /usr/lib/modules -iname '*nvidia*' 2>/dev/null | head -40 || true
+  exit 1
+fi
+if [[ ! -f /usr/share/stickllm/nvidia-driver.pin.env ]]; then
+  echo "STICKLLM ERROR: nvidia-driver.pin.env not written" >&2
+  exit 1
+fi
+
 rm -rf "$WORKDIR"
-echo "STICKLLM: NVIDIA $VERSION pin installed"
+echo "STICKLLM: NVIDIA $VERSION pin installed (nvidia-smi + nvidia.ko present)"

@@ -14,6 +14,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-245 — v0.8.19 baked without NVIDIA proprietary driver (NVPIN1)
+
+| | |
+|---|---|
+| **Status** | Open — In tree on `main` → next bake; lab Lexar hot-installed 575.57.08 |
+| **Short id** | NVPIN1 |
+| **Found by** | Nink (2026-12-07): Local hang / “NVIDIA KMS not active”; Terminal showed no `nvidia.ko` / no `nvidia-smi` |
+| **Cause** | Bake log: `missing /stickllm/live-build/nvidia-driver.pin — leaving apt nvidia packages as-is` (hook soft-`exit 0`). Pin file existed later in the worktree but was **not committed** / not on the bake mount, so the 575 `.run` never installed into the squashfs. |
+| **Fix (in tree)** | Commit `live-build/nvidia-driver.pin`; hook **fails** if pin missing or `nvidia-smi`/`nvidia.ko` absent; `docker-build-live.sh` + `smoke-iso-verify.sh` gate the same; unit `tests/test_nvidia_driver_pin.py`. |
+| **Lab stick** | Installed 575.57.08 `.run` on Terminal; `nvidia-smi` OK; `modeset=Y`; rebuilding OSA squashfs for persistence. **No ISO** until Nink OK. |
+| **Related** | ISS-241 / ML5c (575 pin); KMS no-remount / alias fix. |
+
 ### ISS-241 — Kiosk model loading: ngram exclude, PLE, data location, Strata pack, override (ML1–ML8)
 
 | | |

@@ -534,6 +534,20 @@ lb build
 # The squashfs cannot be grepped; the chroot it was built from can (hooks run inside it).
 if [[ -d chroot ]]; then
   bash /stickllm/scripts/lib/check-no-lab-secrets.sh chroot "chroot (post-build)"
+  # NVIDIA .run pin gate (v0.8.19 lab bake shipped without the driver).
+  if [[ ! -f /stickllm/live-build/nvidia-driver.pin ]]; then
+    echo "[stickllm] ERROR: live-build/nvidia-driver.pin missing from bake mount" >&2
+    exit 1
+  fi
+  if [[ ! -x chroot/usr/bin/nvidia-smi ]]; then
+    echo "[stickllm] ERROR: chroot missing /usr/bin/nvidia-smi after lb build" >&2
+    exit 1
+  fi
+  if ! find chroot/lib/modules chroot/usr/lib/modules \( -name 'nvidia.ko' -o -name 'nvidia.ko.xz' \) 2>/dev/null | grep -q .; then
+    echo "[stickllm] ERROR: chroot missing nvidia.ko after lb build" >&2
+    exit 1
+  fi
+  echo "[stickllm] NVIDIA pin present in chroot (nvidia-smi + nvidia.ko)"
 else
   echo "[stickllm] ERROR: chroot/ missing after lb build; cannot run lab secret check" >&2
   exit 1
