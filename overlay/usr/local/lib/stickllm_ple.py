@@ -418,6 +418,49 @@ def find_ple_on_disk(model_path: str | Path, companion: dict[str, Any] | None = 
     return ""
 
 
+# Strata MTP draft layer is ~0.35–0.4 GB; refuse tiny stubs / partials.
+_MTP_MIN_BYTES = 50_000_000
+
+
+def find_mtp_on_disk(model_path: str | Path) -> str:
+    """Return path to a Strata MTP.strata draft layer beside the model weights, or ''."""
+    anchor = resolve_ple_anchor(model_path)
+    parents: list[Path] = []
+    for key in ("weights_dir", "dest_dir"):
+        raw = str(anchor.get(key) or "").strip()
+        if raw:
+            parents.append(Path(raw))
+    try:
+        model = Path(model_path).resolve()
+    except OSError:
+        model = Path(model_path)
+    if model.is_file():
+        parents.append(model.parent)
+    elif str(model_path):
+        parents.append(model.parent)
+
+    seen: set[str] = set()
+    for parent in parents:
+        key = str(parent)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        try:
+            if not parent.is_dir():
+                continue
+            # Prefer canonical Qwen4 name, then any *MTP*.strata.
+            preferred = sorted(parent.glob("*MTP*.strata")) + sorted(parent.glob("*mtp*.strata"))
+            for cand in preferred:
+                try:
+                    if cand.is_file() and cand.stat().st_size >= _MTP_MIN_BYTES:
+                        return str(cand)
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return ""
+
+
 def ple_ready(model_path: str | Path, companion: dict[str, Any] | None) -> bool:
     path = find_ple_on_disk(model_path, companion)
     if not path:

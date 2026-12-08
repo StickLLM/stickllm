@@ -165,6 +165,36 @@ def test_ple_ready_on_disk(tmp_path):
     assert "ngram" in m.find_ple_on_disk(model, comp).replace("\\", "/")
 
 
+def test_find_mtp_beside_strata_weights(tmp_path, monkeypatch):
+    m = _load()
+    weights_dir = tmp_path / "mnt" / "Strata-data" / "Qwen4"
+    weights_dir.mkdir(parents=True)
+    weights = weights_dir / "Qwen4-35B-A3B-Compact.strata"
+    weights.write_bytes(b"x" * 100)
+    mtp = weights_dir / "Qwen4-35B-A3B-MTP.strata"
+    mtp.write_bytes(b"m" * 51_000_000)
+    cfg = tmp_path / "root" / "install" / "strata-compact.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(
+        __import__("json").dumps(
+            {"custom_source": str(weights), "args": ["--model", str(weights)]}
+        ),
+        encoding="utf-8",
+    )
+    allowed = str(weights_dir).replace("\\", "/")
+
+    def _allow(p):
+        text = str(p).replace("\\", "/")
+        return text.startswith(allowed) or text.startswith("/mnt/")
+
+    monkeypatch.setattr(m, "path_allowed_for_download", _allow)
+    found = m.find_mtp_on_disk(cfg)
+    assert found.replace("\\", "/").endswith("Qwen4-35B-A3B-MTP.strata")
+    # Tiny stub must not count as ready.
+    mtp.write_bytes(b"tiny")
+    assert m.find_mtp_on_disk(cfg) == ""
+
+
 def test_resolve_strata_config_json_to_mnt_weights(tmp_path, monkeypatch):
     """Strata configPath under /root must resolve dest to the .strata folder on /mnt."""
     m = _load()

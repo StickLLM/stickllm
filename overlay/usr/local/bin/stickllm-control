@@ -6961,15 +6961,83 @@ def _strata_ensure_host(mod, wait_s: float = 8.0) -> dict | None:
     return None
 
 
+def _disk_free_bytes(path: str) -> int:
+    try:
+        st = os.statvfs(path)
+        return int(st.f_bavail) * int(st.f_frsize)
+    except (OSError, AttributeError, ValueError, TypeError):
+        return -1
+
+
 def _strata_sync_download_dir(mod, nat: dict | None, doc: dict | None = None) -> str:
-    """Point Strata's downloadDirectory off /root tmpfs onto StickLLM's models drive."""
+    """Point Strata's downloadDirectory off /root tmpfs onto StickLLM's models drive.
+
+    Also re-point when the current download dir is nearly full (<1 GiB) and the
+    preferred ML4 models dir has more free space — otherwise MTP (~0.4 GB) install
+    fails while Compact weights live on a roomier volume.
+    """
     mdir = _strata_models_dir(mod, doc)
     cur = str((nat or {}).get("downloadDirectory") or "").strip()
-    if (not cur or cur.startswith("/root/")) and mdir and hasattr(mod, "strata_set_download_dir"):
+    need = not cur or cur.startswith("/root/")
+    if not need and cur and mdir and Path(cur).resolve() != Path(mdir).resolve():
+        cur_free = _disk_free_bytes(cur)
+        pref_free = _disk_free_bytes(mdir)
+        if cur_free >= 0 and cur_free < (1 << 30) and pref_free > cur_free:
+            need = True
+    if need and mdir and hasattr(mod, "strata_set_download_dir"):
         res = mod.strata_set_download_dir(mdir, timeout=5.0)
         if isinstance(res, dict) and res.get("ok"):
             return mdir
     return cur or mdir
+
+
+def _ensure_strata_mtp_drafting(mod, target_id: str, config_path: str = "") -> dict:
+    """If MTP.strata sits beside Compact weights, turn Drafting → MTP before Load.
+
+    PLE alone does not raise tok/s; Strata needs drafting=mtp + the draft layer file.
+    Idempotent: no-op when drafting already mtp or when no MTP file is present.
+    """
+    out = {"ok": True, "enabled": False, "mtp": "", "drafting": ""}
+    mid = str(target_id or "").strip()
+    if not mid:
+        return {**out, "ok": False, "error": "missing model id"}
+    ple = _ple_mod()
+    mtp_path = ""
+    if ple is not None and config_path and hasattr(ple, "find_mtp_on_disk"):
+        try:
+            mtp_path = str(ple.find_mtp_on_disk(config_path) or "")
+        except Exception:
+            mtp_path = ""
+    if not mtp_path:
+        return out
+    out["mtp"] = mtp_path
+    try:
+        cur = mod.strata_host_request(
+            "GET", f"/api/native/models/{mid}/settings", timeout=8.0
+        )
+    except Exception as e:
+        return {**out, "ok": False, "error": str(e)}
+    values = {}
+    if isinstance(cur, dict) and cur.get("ok") and isinstance(cur.get("data"), dict):
+        values = cur["data"].get("values") if isinstance(cur["data"].get("values"), dict) else {}
+        out["drafting"] = str(values.get("drafting") or "")
+    if str(values.get("drafting") or "").lower() == "mtp":
+        return out
+    patch = mod.strata_host_request(
+        "PATCH",
+        f"/api/native/models/{mid}/settings",
+        {"values": {"drafting": "mtp", "q4_mtp": "on"}},
+        timeout=12.0,
+    )
+    if not isinstance(patch, dict) or not patch.get("ok"):
+        err = (patch.get("error") if isinstance(patch, dict) else "") or "settings patch failed"
+        return {**out, "ok": False, "error": str(err)}
+    pdata = patch.get("data") if isinstance(patch.get("data"), dict) else {}
+    pvals = pdata.get("values") if isinstance(pdata.get("values"), dict) else {}
+    out["enabled"] = True
+    out["drafting"] = str(pvals.get("drafting") or "mtp")
+    out["restartNeeded"] = bool(pdata.get("restartNeeded"))
+    return out
 
 
 def experimental_strata_model_download(params: dict | None = None) -> dict:
@@ -7270,6 +7338,8 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
         ple_gate = _require_ple_if_flagged(ple_row, config_path)
         if ple_gate is not None:
             return ple_gate
+        # Compact+PLE is still slow until Drafting → MTP; enable when MTP.strata is present.
+        mtp_enable = _ensure_strata_mtp_drafting(mod, target_id, config_path)
         # Unload any OTHER active Strata instance first so VRAM doesn't OOM.
         already_ready = False
         for inst in nat_fresh.get("instances") or []:
@@ -7284,6 +7354,19 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
                 mod.strata_host_request(
                     "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
                 )
+        # Settings patch marks restartNeeded — force reload so --mtp/--spec take effect.
+        if already_ready and isinstance(mtp_enable, dict) and mtp_enable.get("enabled"):
+            for inst in nat_fresh.get("instances") or []:
+                if not isinstance(inst, dict):
+                    continue
+                if str(inst.get("model") or "").strip() != target_id:
+                    continue
+                iid = str(inst.get("id") or "").strip()
+                if iid:
+                    mod.strata_host_request(
+                        "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                    )
+            already_ready = False
         job_id = ""
         if not already_ready:
             res = mod.strata_host_request(
