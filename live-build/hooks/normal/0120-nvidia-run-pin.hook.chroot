@@ -106,20 +106,18 @@ mkdir -p /usr/share/stickllm
 
 depmod -a || true
 
-# Fail the bake if userspace or DKMS modules did not land in the chroot.
-if [[ ! -x /usr/bin/nvidia-smi ]]; then
-  echo "STICKLLM ERROR: /usr/bin/nvidia-smi missing after NVIDIA pin install" >&2
+# Fail the bake if userspace/DKMS modules did not land, or driver < 575.51.
+# Prints detected kernel + driver versions into the build log (NVPIN1 / Strata).
+GATE_PY="/stickllm/scripts/lib/nvidia_bake_gate.py"
+if [[ ! -f "$GATE_PY" ]]; then
+  echo "STICKLLM ERROR: missing $GATE_PY — cannot verify NVIDIA bake gate" >&2
   exit 1
 fi
-if ! find /lib/modules /usr/lib/modules \( -name 'nvidia.ko' -o -name 'nvidia.ko.xz' \) 2>/dev/null | grep -q .; then
-  echo "STICKLLM ERROR: nvidia.ko missing under /lib/modules after NVIDIA pin install" >&2
+if ! python3 "$GATE_PY" --root / --min 575.51; then
+  echo "STICKLLM ERROR: NVIDIA bake gate failed after pin install" >&2
   find /lib/modules /usr/lib/modules -iname '*nvidia*' 2>/dev/null | head -40 || true
-  exit 1
-fi
-if [[ ! -f /usr/share/stickllm/nvidia-driver.pin.env ]]; then
-  echo "STICKLLM ERROR: nvidia-driver.pin.env not written" >&2
   exit 1
 fi
 
 rm -rf "$WORKDIR"
-echo "STICKLLM: NVIDIA $VERSION pin installed (nvidia-smi + nvidia.ko present)"
+echo "STICKLLM: NVIDIA $VERSION pin installed (bake gate OK)"

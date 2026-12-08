@@ -270,6 +270,7 @@ else
 fi
 
 # NVIDIA .run pin must be in the squashfs (v0.8.19 lab bake missed it).
+# Also require nvidia.ko for the shipped kernel + driver >= 575.51 (Strata).
 if [[ -x "$work/sq/usr/bin/nvidia-smi" ]]; then
   pass "nvidia-smi present in squashfs"
 else
@@ -284,6 +285,16 @@ if [[ -f "$work/sq/usr/share/stickllm/nvidia-driver.pin.env" ]]; then
   pass "nvidia-driver.pin.env present in squashfs"
 else
   bad "nvidia-driver.pin.env missing from squashfs"
+fi
+GATE_PY="$SCRIPT_DIR/nvidia_bake_gate.py"
+if [[ -f "$GATE_PY" ]]; then
+  if python3 "$GATE_PY" --root "$work/sq" --min 575.51; then
+    pass "NVIDIA bake gate OK (shipped-kernel nvidia.ko + driver >= 575.51)"
+  else
+    bad "NVIDIA bake gate failed in squashfs (need nvidia.ko for shipped kernel + driver >= 575.51)"
+  fi
+else
+  bad "nvidia_bake_gate.py missing beside smoke-iso-verify.sh"
 fi
 if grep -Rsl 'alias nvidia_drm nvidia-current' "$work/sq/etc/modprobe.d" 2>/dev/null; then
   bad "squashfs still soft-aliases nvidia_drm → nvidia-current-drm"

@@ -40,11 +40,12 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 | | |
 |---|---|
-| **Status** | Open — In tree on `main` → next bake; lab Lexar hot-installed 575.57.08 |
+| **Status** | Open — In tree → next bake; lab Lexar hot-installed 575.57.08 |
 | **Short id** | NVPIN1 |
 | **Found by** | Nink (2026-12-07): Local hang / “NVIDIA KMS not active”; Terminal showed no `nvidia.ko` / no `nvidia-smi` |
 | **Cause** | Bake log: `missing /stickllm/live-build/nvidia-driver.pin — leaving apt nvidia packages as-is` (hook soft-`exit 0`). Pin is in git since `23f31ae`, but the bake mount/context did not see it, and the hook **soft-skipped** instead of failing. Squashfs shipped with no proprietary driver. |
 | **Fix (in tree)** | Hook **fails** if pin missing or `nvidia-smi`/`nvidia.ko` absent; `docker-build-live.sh` + `smoke-iso-verify.sh` gate the same; unit `tests/test_nvidia_driver_pin.py`. Pin remains committed. |
+| **Extension (Nink 2026-12-08)** | Gate also fails if there is **no `nvidia.ko` for the shipped kernel**, or if the installed/pinned driver is **below 575.51** (Strata cuda12). Shared `scripts/lib/nvidia_bake_gate.py` prints kernel + driver in the build log; tests pass at 575.57.08 and fail at 550.x / missing. |
 | **Lab stick** | Installed 575.57.08 `.run` on Terminal; `nvidia-smi` OK; `modeset=Y`; rebuilding OSA squashfs for persistence. **No ISO** until Nink OK. |
 | **Related** | ISS-241 / ML5c (575 pin); KMS no-remount / alias fix. |
 

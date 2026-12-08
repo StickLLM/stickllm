@@ -535,8 +535,13 @@ lb build
 if [[ -d chroot ]]; then
   bash /stickllm/scripts/lib/check-no-lab-secrets.sh chroot "chroot (post-build)"
   # NVIDIA .run pin gate (v0.8.19 lab bake shipped without the driver).
+  # Also enforce nvidia.ko for the shipped kernel + driver >= 575.51 (Strata).
   if [[ ! -f /stickllm/live-build/nvidia-driver.pin ]]; then
     echo "[stickllm] ERROR: live-build/nvidia-driver.pin missing from bake mount" >&2
+    exit 1
+  fi
+  if [[ ! -f /stickllm/scripts/lib/nvidia_bake_gate.py ]]; then
+    echo "[stickllm] ERROR: scripts/lib/nvidia_bake_gate.py missing from bake mount" >&2
     exit 1
   fi
   if [[ ! -x chroot/usr/bin/nvidia-smi ]]; then
@@ -547,7 +552,11 @@ if [[ -d chroot ]]; then
     echo "[stickllm] ERROR: chroot missing nvidia.ko after lb build" >&2
     exit 1
   fi
-  echo "[stickllm] NVIDIA pin present in chroot (nvidia-smi + nvidia.ko)"
+  if ! python3 /stickllm/scripts/lib/nvidia_bake_gate.py --root chroot --min 575.51; then
+    echo "[stickllm] ERROR: NVIDIA bake gate failed in chroot (need nvidia.ko for shipped kernel + driver >= 575.51)" >&2
+    exit 1
+  fi
+  echo "[stickllm] NVIDIA pin present in chroot (bake gate OK: nvidia-smi + nvidia.ko + driver >= 575.51)"
   # FileBrowser Quantum pin gate (v0.8.19 lab squash missed the binary → Files 503).
   if [[ ! -f /stickllm/live-build/filebrowser-quantum.pin ]]; then
     echo "[stickllm] ERROR: live-build/filebrowser-quantum.pin missing from bake mount" >&2
