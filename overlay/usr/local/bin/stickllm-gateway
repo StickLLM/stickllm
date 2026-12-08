@@ -8,6 +8,7 @@ Paired LAN Chat embeds that same UI at /agent-zero/ on this origin.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import html as html_lib
@@ -44,6 +45,15 @@ AGENT_TLS_PORT = int(os.environ.get("STICKLLM_AGENT_TLS_PORT", "5443"))
 AGENT_EMBED_PREFIX = "/agent-zero"
 # Desktop file helper. Loopback only; this gateway is the LAN entry.
 FILES_PORT = int(os.environ.get("STICKLLM_FILES_PORT", "8096"))
+# FileBrowser Quantum (pair-gated). Loopback only; password auth off.
+# Canonical URL is /apps/files (StickApp tunnels /apps/* only — not /fb).
+# /fb remains an alias rewritten to the canonical prefix before proxying.
+FILEBROWSER_PORT = int(os.environ.get("STICKLLM_FILEBROWSER_PORT", "8088"))
+FILEBROWSER_PREFIX = os.environ.get("STICKLLM_FILEBROWSER_PREFIX", "/apps/files").rstrip("/") or "/apps/files"
+FILEBROWSER_ALIAS_PREFIX = os.environ.get("STICKLLM_FILEBROWSER_ALIAS_PREFIX", "/fb").rstrip("/") or "/fb"
+FILEBROWSER_USER = os.environ.get("STICKLLM_FILEBROWSER_USER", "stickllm")
+# Old static Files UI (App agent adapter host); Quantum owns /apps/files/.
+FILES_LEGACY_PREFIX = "/apps/files-legacy"
 UA = "StickLLM/0.3 (+local privacy USB; StickLLM UI only)"
 RUN_DIR = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
 AUTH_PATH = RUN_DIR / "auth.json"
@@ -7499,6 +7509,33 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(413, {"ok": False, "error": "too_large", "message": "That file is over the 32 MB limit."})
             return
         body = self.rfile.read(length) if length else None
+        # Storage roots live on exFAT/NTFS host mounts owned as root. The files
+        # helper runs as stickllm and cannot unlink there — delete as root here.
+        if method == "POST" and upstream.rstrip("/") == "/delete" and body:
+            try:
+                req = json.loads(body.decode("utf-8", "replace") or "{}")
+            except Exception:
+                req = None
+            if isinstance(req, dict) and str(req.get("root") or "") in {
+                "data",
+                "strata_data",
+                "experimental",
+                "ssd_drive",
+            }:
+                try:
+                    mod = files_lib()
+                    out = mod.remove_path(
+                        str(req.get("root") or ""),
+                        str(req.get("path") or ""),
+                        confirm=str(req.get("confirm") or req.get("phrase") or ""),
+                    )
+                    self._json(200, out if isinstance(out, dict) else {"ok": True})
+                except Exception as exc:
+                    code = getattr(exc, "status", 500) or 500
+                    err = getattr(exc, "code", "files_failed")
+                    msg = getattr(exc, "message", None) or str(exc) or "That file could not be deleted."
+                    self._json(int(code), {"ok": False, "error": err, "message": msg})
+                return
         conn = http.client.HTTPConnection("127.0.0.1", FILES_PORT, timeout=120)
         try:
             headers = {"Host": f"127.0.0.1:{FILES_PORT}"}
@@ -7540,6 +7577,235 @@ class Handler(SimpleHTTPRequestHandler):
                     self.wfile.write(data)
         except Exception:
             self._json(503, {"ok": False, "error": "files_down", "message": "The file helper is not running."})
+        finally:
+            conn.close()
+
+    def _filebrowser_allowed(self) -> bool:
+        """Paired session (pair cookie or apps cookie) — no Quantum login for users."""
+        doc, ok = self._auth()
+        if doc.get("require_pair") and not ok and not self._apps_cookie_ok(doc):
+            accept = (self.headers.get("Accept") or "").lower()
+            # Browser navigation → normal pair/QR UI. XHR/API → JSON 401.
+            if "text/html" in accept and "application/json" not in accept.split(",")[0]:
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            self._json(401, {"ok": False, "error": "pair_required"})
+            return False
+        return True
+
+    def _filebrowser_requested(self) -> bool:
+        path = urllib.parse.urlparse(self.path).path
+        if path == FILEBROWSER_PREFIX or path.startswith(FILEBROWSER_PREFIX + "/"):
+            return True
+        # Desk/bookmarks still use /fb/; rewrite to canonical /apps/files for Quantum.
+        if path == FILEBROWSER_ALIAS_PREFIX or path.startswith(FILEBROWSER_ALIAS_PREFIX + "/"):
+            return True
+        return False
+
+    def _filebrowser_upstream_path(self) -> str:
+        """Map public /fb or /apps/files request path onto Quantum baseURL (/apps/files)."""
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path == FILEBROWSER_ALIAS_PREFIX or path.startswith(FILEBROWSER_ALIAS_PREFIX + "/"):
+            suffix = path[len(FILEBROWSER_ALIAS_PREFIX):] or "/"
+            if not suffix.startswith("/"):
+                suffix = "/" + suffix
+            path = FILEBROWSER_PREFIX + suffix
+        elif path == FILEBROWSER_PREFIX:
+            path = FILEBROWSER_PREFIX + "/"
+        target = path + (("?" + parsed.query) if parsed.query else "")
+        return target
+
+    def _filebrowser_public_host(self) -> str:
+        """Client-facing Host for Quantum (cookie domain / og:url / links).
+
+        Never use 127.0.0.1:8088 — that made LAN/kiosk browsers chase localhost.
+        """
+        host = (self.headers.get("Host") or "").split(",")[0].strip()
+        if host and host.lower() not in {"", "null"}:
+            return host
+        return "127.0.0.1"
+
+    @staticmethod
+    def _filebrowser_fix_set_cookie(value: str) -> str:
+        """Drop Domain= so the cookie binds to the browser's current host.
+
+        Also prefer SameSite=Lax — StickApp's tunneled iframe fetches are first-party
+        to stickllm.com, but Strict has been flaky across SW reloads.
+        """
+        parts = [p.strip() for p in value.split(";") if p.strip()]
+        if not parts:
+            return value
+        kept = [parts[0]]
+        saw_samesite = False
+        for part in parts[1:]:
+            low = part.lower()
+            if low.startswith("domain="):
+                continue
+            if low.startswith("samesite="):
+                kept.append("SameSite=Lax")
+                saw_samesite = True
+                continue
+            kept.append(part)
+        if not saw_samesite:
+            kept.append("SameSite=Lax")
+        return "; ".join(kept)
+
+    @staticmethod
+    def _filebrowser_maybe_decompress(data: bytes, content_encoding: str | None) -> tuple[bytes, bool]:
+        """Undo Quantum transport gzip so StickApp's mux never sees Content-Encoding."""
+        enc = (content_encoding or "").lower()
+        if "gzip" in enc and data[:2] == b"\x1f\x8b":
+            try:
+                return gzip.decompress(data), True
+            except OSError:
+                return data, False
+        return data, False
+
+    def _filebrowser_events_short_circuit(self) -> bool:
+        """StickApp blocks SSE (returns 204 locally). Quantum's /api/events hangs forever.
+
+        Answer immediately with a finished empty SSE stream so a tunneled fetch
+        (no text/event-stream Accept) cannot occupy the mux for minutes.
+        """
+        path = urllib.parse.urlparse(self._filebrowser_upstream_path()).path.rstrip("/")
+        if not path.endswith("/api/events"):
+            return False
+        body = b": stickllm-events-disabled\n\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+        return True
+
+    def _proxy_filebrowser(self, method: str) -> None:
+        """Reverse-proxy Quantum. Strip client X-Forwarded-User; set after pair check."""
+        if not self._filebrowser_allowed():
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(min(length, 1024 * 1024))
+            return
+        if self._filebrowser_events_short_circuit():
+            return
+        public_host = self._filebrowser_public_host()
+        proto = "https" if self._is_tls() else "http"
+        # Quantum's CSP uses nonces; StickLLM's default CSP would AND-block scripts.
+        self._skip_stick_headers = True
+        if (self.headers.get("Upgrade") or "").lower() == "websocket":
+            # StickApp mux blocks non-socket.io websockets; kiosk/LAN still relay.
+            via = (self.headers.get("X-StickLLM-Via") or "").lower()
+            if via == "sticklink":
+                self.send_response(501)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            parsed_ws = urllib.parse.urlparse(self._filebrowser_upstream_path())
+            self._relay_websocket(
+                parsed_ws.path,
+                parsed_ws.query,
+                {
+                    # Public Host so WS origin / cookies match the browser address.
+                    "Host": public_host,
+                    "X-Forwarded-User": FILEBROWSER_USER,
+                    "X-Forwarded-Proto": proto,
+                    "X-Forwarded-Host": public_host,
+                    "X-Forwarded-For": self._ui_client_ip(),
+                    "X-Real-IP": self._ui_client_ip(),
+                    "Upgrade": "websocket",
+                    "Connection": "Upgrade",
+                    "Sec-WebSocket-Key": self.headers.get("Sec-WebSocket-Key") or "",
+                    "Sec-WebSocket-Version": self.headers.get("Sec-WebSocket-Version") or "13",
+                    "Sec-WebSocket-Protocol": self.headers.get("Sec-WebSocket-Protocol") or "",
+                    "Sec-WebSocket-Extensions": self.headers.get("Sec-WebSocket-Extensions") or "",
+                },
+                port=FILEBROWSER_PORT,
+                track_agent=False,
+            )
+            return
+        target = self._filebrowser_upstream_path()
+        length = int(self.headers.get("Content-Length") or 0)
+        # Quantum handles large uploads; cap only to avoid unbounded memory.
+        if length > 512 * 1024 * 1024:
+            self.close_connection = True
+            self._json(413, {"ok": False, "error": "too_large", "message": "That upload is over the limit."})
+            return
+        body = self.rfile.read(length) if length else None
+        conn = http.client.HTTPConnection("127.0.0.1", FILEBROWSER_PORT, timeout=300)
+        try:
+            headers = {
+                # Must be the browser-facing host (not 127.0.0.1:8088).
+                "Host": public_host,
+                # Never forward a client-supplied identity header.
+                "X-Forwarded-User": FILEBROWSER_USER,
+                "X-Forwarded-Proto": proto,
+                "X-Forwarded-Host": public_host,
+                "X-Forwarded-For": self._ui_client_ip(),
+                "X-Real-IP": self._ui_client_ip(),
+                # StickApp mux mishandles Content-Encoding; force plain bodies.
+                "Accept-Encoding": "identity",
+            }
+            if body is not None:
+                headers["Content-Length"] = str(len(body))
+            for key in ("Content-Type", "Accept", "Range", "If-None-Match", "If-Modified-Since", "Cookie", "Origin", "Referer"):
+                val = self.headers.get(key)
+                if val:
+                    headers[key] = val
+            conn.request(method, target, body=body, headers=headers)
+            resp = conn.getresponse()
+            ctype = (resp.getheader("Content-Type") or "").lower()
+            encoding = resp.getheader("Content-Encoding")
+            data = b"" if method == "HEAD" else resp.read()
+            data, unzipped = self._filebrowser_maybe_decompress(data, encoding)
+            # Inject App-agent bridge into Quantum HTML (needs uncompressed body).
+            # Quantum's SPA shell often has no </body>; fall back to </html> / append.
+            if "text/html" in ctype and method != "HEAD":
+                if b"stickllm-adapter.js" not in data:
+                    inject = (
+                        b'<script src="/apps/stickllm-bridge.js"></script>'
+                        b'<script src="/apps/files-legacy/stickllm-adapter.js"></script>'
+                    )
+                    low = data.lower()
+                    idx = low.rfind(b"</body>")
+                    if idx < 0:
+                        idx = low.rfind(b"</html>")
+                    if idx >= 0:
+                        data = data[:idx] + inject + data[idx:]
+                    else:
+                        data = data + inject
+            self.send_response(resp.status)
+            for key, value in resp.getheaders():
+                low = key.lower()
+                if low in ("transfer-encoding", "connection", "content-length") + TAB_REUSE_DROP:
+                    continue
+                if low == "content-encoding" and unzipped:
+                    continue
+                if low == "set-cookie":
+                    value = self._filebrowser_fix_set_cookie(value)
+                self.send_header(key, value)
+            if "text/html" in ctype or "application/json" in ctype or "javascript" in ctype:
+                self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if method != "HEAD" and data:
+                self.wfile.write(data)
+        except Exception:
+            self._json(
+                503,
+                {
+                    "ok": False,
+                    "error": "filebrowser_down",
+                    "message": "The file manager is not running.",
+                },
+            )
         finally:
             conn.close()
 
@@ -8264,16 +8530,29 @@ class Handler(SimpleHTTPRequestHandler):
         if method != "HEAD" and data:
             self.wfile.write(data)
 
-    def _relay_websocket(self, upstream: str, query: str, headers: dict | None = None) -> None:
+    def _relay_websocket(
+        self,
+        upstream: str,
+        query: str,
+        headers: dict | None = None,
+        *,
+        port: int = 5099,
+        track_agent: bool = True,
+    ) -> None:
         target = upstream + (("?" + query) if query else "")
         try:
-            sock = socket.create_connection(("127.0.0.1", 5099), timeout=10)
+            sock = socket.create_connection(("127.0.0.1", int(port)), timeout=10)
         except OSError:
-            self._json(502, {"ok": False, "error": "Agent is not running"})
+            if int(port) == FILEBROWSER_PORT:
+                self._json(502, {"ok": False, "error": "filebrowser_down"})
+            else:
+                self._json(502, {"ok": False, "error": "Agent is not running"})
             return
         lines = [f"GET {target} HTTP/1.1"]
         relay_headers = headers if headers is not None else agent_lib().agent_proxy_headers(dict(self.headers), websocket=True)
         for key, value in relay_headers.items():
+            if value is None or value == "":
+                continue
             lines.append(f"{key}: {value}")
         try:
             sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("iso-8859-1", errors="replace"))
@@ -8286,7 +8565,7 @@ class Handler(SimpleHTTPRequestHandler):
             marker = header.find(b"\r\n\r\n")
             if marker < 0:
                 sock.close()
-                self._json(502, {"ok": False, "error": "Agent did not accept the socket"})
+                self._json(502, {"ok": False, "error": "upstream did not accept the socket"})
                 return
             head = header[: marker + 4]
             rest = header[marker + 4 :]
@@ -8313,7 +8592,8 @@ class Handler(SimpleHTTPRequestHandler):
                 pass
 
         peer = "" if self._is_loopback() else self._ui_client_ip()
-        AGENT_CLIENTS.websocket(peer, +1)
+        if track_agent:
+            AGENT_CLIENTS.websocket(peer, +1)
         left = threading.Thread(target=_pump, args=(self.connection, sock), daemon=True)
         right = threading.Thread(target=_pump, args=(sock, self.connection), daemon=True)
         left.start()
@@ -8322,7 +8602,8 @@ class Handler(SimpleHTTPRequestHandler):
             left.join()
             right.join()
         finally:
-            AGENT_CLIENTS.websocket(peer, -1)
+            if track_agent:
+                AGENT_CLIENTS.websocket(peer, -1)
         try:
             sock.close()
         except OSError:
@@ -8388,6 +8669,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/api/files"):
             self._proxy_files("HEAD")
             return
+        if self._filebrowser_requested():
+            self._proxy_filebrowser("HEAD")
+            return
         if path == "/api/update/status":
             self._serve_update_status_head()
             return
@@ -8411,6 +8695,9 @@ class Handler(SimpleHTTPRequestHandler):
         if self._a0_virtual_desktop_requested():
             self._a0_virtual_desktop_proxy("PUT")
             return
+        if self._filebrowser_requested():
+            self._proxy_filebrowser("PUT")
+            return
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/update" or path.startswith("/api/update/"):
             self._reject_update_write()
@@ -8432,6 +8719,9 @@ class Handler(SimpleHTTPRequestHandler):
         if self._a0_virtual_desktop_requested():
             self._a0_virtual_desktop_proxy("DELETE")
             return
+        if self._filebrowser_requested():
+            self._proxy_filebrowser("DELETE")
+            return
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/update" or path.startswith("/api/update/"):
             self._reject_update_write()
@@ -8452,6 +8742,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self._a0_virtual_desktop_requested():
             self._a0_virtual_desktop_proxy("PATCH")
+            return
+        if self._filebrowser_requested():
+            self._proxy_filebrowser("PATCH")
             return
         self._json(405, {"error": "method not allowed"})
 
@@ -9355,6 +9648,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/api/files"):
             self._proxy_files("GET")
             return
+        if self._filebrowser_requested():
+            self._proxy_filebrowser("GET")
+            return
         if path == "/apps" or path.startswith("/apps/"):
             self._serve_desktop(path)
             return
@@ -9387,6 +9683,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path.startswith("/api/files"):
             self._proxy_files("POST")
+            return
+        if self._filebrowser_requested():
+            self._proxy_filebrowser("POST")
             return
         if path == "/api/agent/install":
             self._agent_install()

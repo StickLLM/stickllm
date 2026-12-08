@@ -182,10 +182,35 @@ def test_file_api_rejects_a_path_outside_the_three_roots(tmp_path, monkeypatch):
     mounts_text = mounts.read_text(encoding="utf-8")
     doc = files.roots_document(mounts_text)
     available = {row["id"]: row["available"] for row in doc["roots"]}
-    assert available == {"a0work": True, "home": True, "vault": True, "ssd": True}
+    assert available["a0work"] is True
+    assert available["home"] is True
+    assert available["vault"] is True
+    assert available["ssd"] is True
+    assert available["data"] is True
+    assert available["ssd_drive"] is True
     assert files.ssd_apps_dir(mounts_text) == apps
+    assert files.data_models_dir(mounts_text) == models
+    assert files.data_volume_dir(mounts_text) == models.parent
     assert files.list_dir("ssd", "", mounts_text)["exists"] is False
     assert not apps.exists()
+    listed = files.list_dir("data", "", mounts_text)
+    assert listed["exists"] is True
+    assert listed["storage"] is True
+    # Storage roots: recursive delete with no typed phrase; vault stays protected.
+    junk = models / "junk-dir"
+    junk.mkdir()
+    (junk / "a.bin").write_bytes(b"abc")
+    assert files.remove_path("data", "junk-dir", mounts_text)["ok"] is True
+    assert not junk.exists()
+    vault_img = models.parent / "stickllm-vault.img"
+    vault_img.write_bytes(b"vault")
+    try:
+        files.remove_path("ssd_drive", "stickllm-vault.img", mounts_text)
+    except files.FilesError as exc:
+        assert exc.code == "protected"
+    else:
+        raise AssertionError("vault image was deletable")
+    assert vault_img.exists()
     files.write_text("home", "saved.txt", "hi", mounts_text)
     assert (home / "saved.txt").read_text(encoding="utf-8") == "hi"
 
@@ -222,9 +247,13 @@ def test_file_api_rejects_a_path_outside_the_three_roots(tmp_path, monkeypatch):
         raise AssertionError("notepad wrote to the SSD")
 
     locked = files.roots_document("")
-    assert {row["id"]: row["available"] for row in locked["roots"]}["vault"] is False
-    assert {row["id"]: row["available"] for row in locked["roots"]}["a0work"] is False
-    assert {row["id"]: row["available"] for row in locked["roots"]}["ssd"] is False
+    locked_map = {row["id"]: row["available"] for row in locked["roots"]}
+    assert locked_map["vault"] is False
+    assert locked_map["a0work"] is False
+    assert locked_map["ssd"] is False
+    # Without host mounts text, SSD volume roots stay absent.
+    assert locked_map["data"] is False
+    assert locked_map["ssd_drive"] is False
     try:
         files.list_dir("vault", "", "")
     except files.FilesError as exc:

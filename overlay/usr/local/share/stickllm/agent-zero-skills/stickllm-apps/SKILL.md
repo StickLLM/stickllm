@@ -7,7 +7,7 @@ Use open_app / app_state / app_act for StickLLM apps. Never use your own browser
 
 When the user says open/start/show an app, use open_app, not the browser tool.
 
-app_state and app_act work for minesweeper, solitaire, tetris, notepad, and calculator. files, media, and monitor open with open_app only. If an app was just added, start a new Agent Zero chat so old context does not hide it.
+app_state and app_act work for minesweeper, solitaire, tetris, notepad, calculator, and files. media and monitor open with open_app only. If an app was just added, start a new Agent Zero chat so old context does not hide it.
 
 Actions for app_act:
 Minesweeper: {"new_game":true} (beginner 9x9), then {"reveal":[row,col]} or {"flag":[row,col]} (row first). Flag only after the first reveal.
@@ -15,6 +15,7 @@ Solitaire: {"move":"t3->f1"}, {"move":"t2->t5","card":"9H"}, {"draw":true}, {"cl
 Tetris: {"new_game":true}, then {"place":"suggested"} or {"place":{"col":3,"rot":1}} (rotate, shift so the piece's leftmost cell is in col, hard drop). Also {"left":2}, {"right":1}, {"rotate":1}, {"soft_drop":1}, {"hard_drop":true}, {"pause":true}, {"resume":true}. Turn mode: after your first action the piece does not fall on its own, so take your time. {"mode":"realtime"} turns gravity back on. state has board (20 rows x 10 cols, # settled), view (@ = falling piece), current, next, rotations (cols each rotation can use), and suggest (a good placement). Cols are 0-9.
 Notepad: {"set_text":"..."} or {"save_as":"notes.txt"}.
 Calculator: {"expr":"12+3="}.
+Files: {"root":"data"}, {"list":true}, {"open":"models"}, {"up":true}, {"mkdir":"name"}, {"write":{"path":"a.txt","text":"..."}}, {"read":"a.txt"}, {"rename":{"path":"a.txt","name":"b.txt"}}, {"move":{"path":"a.txt","dest":"dir/a.txt"}}, {"search":"query"}, {"delete":"a.txt"}. Delete shows Yes/No in the Files window. Never touch protected entries (vault image, identity, settings, Docker, /opt). Roots follow the Data location sources (data, strata_data, experimental, ssd_drive, vault when unlocked, a0work, home, USB).
 
 App list (open with open_app and this id):
 - minesweeper: Minesweeper (desktop label minesweep)

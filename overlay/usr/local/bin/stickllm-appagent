@@ -1,9 +1,10 @@
 #!/bin/sh
 # StickLLM app agent: turns a chat request into app actions (ONLYOFFICE slides, Node-RED,
-# Notepad, Calculator, Solitaire, Tetris, Minesweeper, Media, Browser). 0.5.6: it uses the SHARED chat llama-server (one
+# Notepad, Calculator, Solitaire, Tetris, Minesweeper, Media, Files, Browser). 0.5.6: it uses the SHARED chat llama-server (one
 # baked Spark X2.6 4B by default when autoload is on, 127.0.0.1:8080); it never
 # starts or loads a model itself without stickllm-control.
-# The user loads/unloads both the model (Models page) and this agent (chat > App agent).
+# The user loads/unloads both the model (Models page) and this agent (Settings > Advanced
+# → App agent, or the chat App agent control when that experimental switch is on).
 # Loopback only; browsers reach it through the gateway at /appagent/.
 # STICKLLM_APPAGENT_LLM_URL can point it at another llama-server (e.g. the optional
 # stickllm-appagent-llm helper on 8796, disabled by default).
@@ -15,4 +16,4 @@ exec /usr/bin/python3 /usr/local/lib/stickllm_appagent/service.py \
   --nodered-url "${STICKLLM_APPAGENT_NODERED:-http://127.0.0.1:8105}" \
   --docs-url "/docs-server" \
   --self-url "/appagent" \
-  --apps "${STICKLLM_APPAGENT_APPS:-onlyoffice,nodered,notepad,calculator,solitaire,tetris,minesweeper,media,browser}"
+  --apps "${STICKLLM_APPAGENT_APPS:-onlyoffice,nodered,notepad,calculator,solitaire,tetris,minesweeper,media,files,browser}"

@@ -159,7 +159,31 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, FILES.make_dir(root, rel))
                 return
             if path == "/delete":
-                self._json(200, FILES.remove_path(root, rel))
+                confirm = str(req.get("confirm") or req.get("phrase") or "")
+                self._json(200, FILES.remove_path(root, rel, confirm=confirm))
+                return
+            if path == "/rename":
+                self._json(
+                    200,
+                    FILES.rename_path(root, rel, str(req.get("name") or req.get("new_name") or "")),
+                )
+                return
+            if path == "/move":
+                self._json(
+                    200,
+                    FILES.move_path(root, rel, str(req.get("dest") or req.get("to") or "")),
+                )
+                return
+            if path == "/search":
+                self._json(
+                    200,
+                    FILES.search_entries(
+                        root,
+                        str(req.get("query") or req.get("q") or ""),
+                        rel,
+                        limit=int(req.get("limit") or 80),
+                    ),
+                )
                 return
         except Exception as exc:
             self._error(exc)

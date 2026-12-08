@@ -9,6 +9,8 @@ The file manager, notepad, and media player may touch only these places:
   shown as its own root so users need not dig under ``addons/``
 - the host SSD apps folder beside the models directory the product already
   recorded (``<models>/../apps``), and only while that SSD is mounted
+- the Models data location, sibling ``Strata-data``, ``experimental/``, and the
+  SSD / Data drive volume (browse + delete with protected-path rules)
 
 A locked vault or an unmounted SSD is absent. Those roots are never replaced
 with ``/``, ``/mnt``, or another disk. Symlinks that resolve outside a root
@@ -32,8 +34,33 @@ EPHEMERAL_A0_WORK = Path(os.environ.get("STICKLLM_A0_EPHEMERAL", "/run/stickllm/
 HOST_MNT = Path(os.environ.get("STICKLLM_HOST_MNT", "/mnt/stickllm-host"))
 MODELS_FILE = Path(os.environ.get("STICKLLM_MODELS_DIR_FILE", "/run/stickllm/models-dir.json"))
 MOUNTS_FILE = Path(os.environ.get("STICKLLM_MOUNTS_FILE", "/proc/mounts"))
+DATA_MNT = Path(os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data"))
 MAX_BYTES = 32 * 1024 * 1024
 TEXT_MAX = 1024 * 1024
+
+# Roots where large model / scratch trees may be deleted (with protection).
+STORAGE_ROOTS = frozenset({"data", "strata_data", "experimental", "ssd_drive"})
+PROTECTED_ENTRY_NAMES = frozenset(
+    {
+        "stickllm-vault.img",
+        "stickllm-vault.img.bak",
+        "stickllm-settings",
+        "sticklink",
+        "sticklink-identity",
+        "identity",
+        "stickllm-docker",
+        "lost+found",
+        "vault",
+        "$recycle.bin",
+        "system volume information",
+    }
+)
+PROTECTED_PREFIXES = (
+    "/opt/stickllm",
+    "/mnt/stickllm-settings",
+    "/var/lib/stickllm/vault",
+    "/var/lib/stickllm/sticklink",
+)
 
 # Allowlisted file types for structured A0/chat attachments (never HTML/JS/SVG/scripts).
 ATTACHMENT_ALLOWLIST: dict[str, str] = {
@@ -200,6 +227,101 @@ def ssd_apps_dir(mounts_text: str | None = None) -> Path | None:
     return None
 
 
+def _usable_dir(path: Path | None) -> Path | None:
+    if path is None:
+        return None
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return None
+    except OSError:
+        return None
+    if str(path) in {"/", "/mnt", "/etc", "/home", "/var", "/root", "/usr", "/opt"}:
+        return None
+    return path
+
+
+def data_volume_dir(mounts_text: str | None = None) -> Path | None:
+    """SSD / Data volume that holds the preferred Models data location."""
+    mounts = _host_mounts(mounts_text)
+    for recorded in _recorded_models():
+        try:
+            if recorded.is_symlink() or not recorded.is_dir():
+                continue
+        except OSError:
+            continue
+        if _under(recorded, VAULT_MNT):
+            continue
+        volume = recorded.parent if recorded.name.lower() == "models" else recorded
+        volume = _usable_dir(volume)
+        if volume is None:
+            continue
+        # Prefer host SSD mounts; also allow STICKLLM-DATA.
+        on_host = any(_under(volume, Path(mp)) for mp in mounts) if mounts else False
+        on_stick = _under(volume, DATA_MNT) or volume == DATA_MNT
+        if on_host or on_stick:
+            return volume
+        # Unit tests / no /proc/mounts: still expose a recorded path that exists.
+        if mounts_text is None and _usable_dir(volume) is not None:
+            return volume
+    if mounts_text is None and _usable_dir(DATA_MNT) is not None:
+        return DATA_MNT
+    return None
+
+
+def data_models_dir(mounts_text: str | None = None) -> Path | None:
+    """Preferred models folder (``…/models``), never the vault blob itself."""
+    volume = data_volume_dir(mounts_text)
+    if volume is None:
+        return None
+    for recorded in _recorded_models():
+        try:
+            if recorded.is_symlink() or not recorded.is_dir():
+                continue
+        except OSError:
+            continue
+        if not (_under(recorded, volume) or recorded == volume or recorded.parent == volume):
+            continue
+        if recorded.name.lower() == "models":
+            return _usable_dir(recorded)
+        child = recorded / "models"
+        got = _usable_dir(child)
+        if got is not None:
+            return got
+    return _usable_dir(volume / "models")
+
+
+def strata_data_dir(mounts_text: str | None = None) -> Path | None:
+    volume = data_volume_dir(mounts_text)
+    if volume is None:
+        return None
+    return _usable_dir(volume / "Strata-data")
+
+
+def experimental_data_dir(mounts_text: str | None = None) -> Path | None:
+    volume = data_volume_dir(mounts_text)
+    if volume is None:
+        return None
+    return _usable_dir(volume / "experimental")
+
+
+def path_is_protected(path: Path) -> tuple[bool, str]:
+    """Vault / identity / settings / Docker / /opt must not be deleted from Files."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    text = str(resolved).replace("\\", "/")
+    for prefix in PROTECTED_PREFIXES:
+        if text == prefix or text.startswith(prefix.rstrip("/") + "/"):
+            return True, "protected system path"
+    name = resolved.name.lower()
+    if name in PROTECTED_ENTRY_NAMES:
+        return True, "protected (vault / identity / settings / Docker)"
+    if "stickllm-vault" in name and name.endswith((".img", ".img.bak")):
+        return True, "protected vault image"
+    return False, ""
+
+
 def root_map(mounts_text: str | None = None) -> dict[str, Path | None]:
     home = HOME_ROOT if HOME_ROOT.is_dir() and not HOME_ROOT.is_symlink() else None
     vault = VAULT_MNT if vault_is_open(mounts_text) and not VAULT_MNT.is_symlink() else None
@@ -210,7 +332,20 @@ def root_map(mounts_text: str | None = None) -> dict[str, Path | None]:
     a0work = (vault / "addons" / "agent-zero" / "work") if vault is not None else None
     if a0work is not None and a0work.is_symlink():
         a0work = None
-    return {"a0work": a0work, "home": home, "vault": vault, "ssd": ssd}
+    data = data_models_dir(mounts_text)
+    strata = strata_data_dir(mounts_text)
+    experimental = experimental_data_dir(mounts_text)
+    ssd_drive = data_volume_dir(mounts_text)
+    return {
+        "a0work": a0work,
+        "home": home,
+        "vault": vault,
+        "ssd": ssd,
+        "data": data,
+        "strata_data": strata,
+        "experimental": experimental,
+        "ssd_drive": ssd_drive,
+    }
 
 
 def roots_document(mounts_text: str | None = None) -> dict:
@@ -221,9 +356,14 @@ def roots_document(mounts_text: str | None = None) -> dict:
         "home": "Home",
         "vault": "Vault",
         "ssd": "SSD apps",
+        "data": "Data models",
+        "strata_data": "Strata-data",
+        "experimental": "Experimental",
+        "ssd_drive": "SSD / Data drive",
     }
     # Agent Zero first — that is where the agent writes PDFs and other files.
-    for key in ("a0work", "home", "vault", "ssd"):
+    # Storage roots follow so the drive switcher can reach ML4 / Strata scratch.
+    for key in ("a0work", "home", "vault", "ssd", "data", "strata_data", "experimental", "ssd_drive"):
         path = found[key]
         rows.append(
             {
@@ -231,6 +371,8 @@ def roots_document(mounts_text: str | None = None) -> dict:
                 "label": labels[key],
                 "available": path is not None,
                 "exists": bool(path is not None and path.is_dir()),
+                "storage": key in STORAGE_ROOTS,
+                "path": str(path) if path is not None else "",
             }
         )
     return {"ok": True, "roots": rows}
@@ -304,7 +446,14 @@ def list_dir(root_id: str, rel: str = "", mounts_text: str | None = None) -> dic
     target = resolve_inside(root, rel)
     if not target.exists():
         if rel.strip() in ("", "."):
-            return {"ok": True, "root": root_id, "path": "", "entries": [], "exists": False}
+            return {
+                "ok": True,
+                "root": root_id,
+                "path": "",
+                "entries": [],
+                "exists": False,
+                "storage": root_id in STORAGE_ROOTS,
+            }
         raise FilesError("not_found", "That folder is not there.", 404)
     if not target.is_dir() or target.is_symlink():
         raise FilesError("not_a_dir", "That path is not a folder.")
@@ -320,6 +469,7 @@ def list_dir(root_id: str, rel: str = "", mounts_text: str | None = None) -> dic
         children = sorted(target.iterdir(), key=_sort_key)
     except OSError as exc:
         raise FilesError("unavailable", "That folder cannot be read.", 403) from exc
+    storage = root_id in STORAGE_ROOTS
     for child in children:
         link = child.is_symlink()
         try:
@@ -327,6 +477,7 @@ def list_dir(root_id: str, rel: str = "", mounts_text: str | None = None) -> dic
                 landed = child.resolve()
                 root_real = root.resolve()
                 outside = landed != root_real and root_real not in landed.parents
+                protected, reason = path_is_protected(child)
                 entries.append(
                     {
                         "name": child.name,
@@ -334,22 +485,46 @@ def list_dir(root_id: str, rel: str = "", mounts_text: str | None = None) -> dic
                         "symlink": True,
                         "outside": outside,
                         "size": 0,
+                        "deletable": False,
+                        "protected": True,
+                        "protected_reason": reason or "symlink",
                     }
                 )
                 continue
+            is_dir = child.is_dir()
+            size = _entry_size_bytes(child, is_dir=is_dir) if storage else (
+                int(child.stat().st_size) if not is_dir else 0
+            )
+            protected, reason = path_is_protected(child)
+            # Never offer Delete for protected names on the SSD / Data drive.
+            deletable = (not protected) and (not link)
+            if storage and is_dir and child.name.lower() in PROTECTED_ENTRY_NAMES:
+                deletable = False
+                protected = True
+                reason = reason or "protected (vault / identity / settings / Docker)"
             entries.append(
                 {
                     "name": child.name,
-                    "dir": child.is_dir(),
+                    "dir": is_dir,
                     "symlink": False,
                     "outside": False,
-                    "size": child.stat().st_size if child.is_file() else 0,
+                    "size": size,
+                    "deletable": deletable,
+                    "protected": protected,
+                    "protected_reason": reason,
                 }
             )
         except OSError:
             continue
     shown = "" if target == root.resolve() else str(target.relative_to(root.resolve())).replace("\\", "/")
-    return {"ok": True, "root": root_id, "path": shown, "entries": entries, "exists": True}
+    return {
+        "ok": True,
+        "root": root_id,
+        "path": shown,
+        "entries": entries,
+        "exists": True,
+        "storage": storage,
+    }
 
 
 def read_file(root_id: str, rel: str, mounts_text: str | None = None) -> tuple[Path, str, bool]:
@@ -444,22 +619,193 @@ def make_dir(root_id: str, rel: str, mounts_text: str | None = None) -> dict:
     return {"ok": True, "root": root_id, "path": shown}
 
 
-def remove_path(root_id: str, rel: str, mounts_text: str | None = None) -> dict:
+def _entry_size_bytes(path: Path, *, is_dir: bool, file_budget: int = 40_000) -> int:
+    """Best-effort size for Files list / delete confirm (dirs: bounded walk)."""
+    try:
+        if path.is_symlink():
+            return 0
+        if not is_dir:
+            return int(path.stat().st_size)
+    except OSError:
+        return 0
+    total = 0
+    seen = 0
+    try:
+        for root, dirs, files in os.walk(path, followlinks=False):
+            dirs[:] = [d for d in dirs if d.lower() not in PROTECTED_ENTRY_NAMES]
+            for name in files:
+                seen += 1
+                if seen > file_budget:
+                    return total
+                try:
+                    fp = Path(root) / name
+                    if fp.is_symlink():
+                        continue
+                    total += int(fp.stat().st_size)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return total
+
+
+def remove_path(
+    root_id: str,
+    rel: str,
+    mounts_text: str | None = None,
+    *,
+    confirm: str = "",
+) -> dict:
+    """Delete a path under an allowed root.
+
+    UI confirmation is Yes/No in the Files app (no typed phrase). ``confirm`` is
+    ignored; protected paths are still refused server-side.
+    """
+    del confirm  # kept for API compat; never require a typed phrase
     root = _root_path(root_id, mounts_text)
     target = resolve_inside(root, rel)
     if target == root.resolve() or not str(rel or "").strip():
         raise FilesError("bad_path", "The folder root is not deleted.")
+    protected, reason = path_is_protected(target)
+    if protected:
+        raise FilesError("protected", reason or "That item is protected and cannot be deleted.", 403)
+    storage = root_id in STORAGE_ROOTS
     if target.is_symlink():
         target.unlink()
     elif target.is_file():
         target.unlink()
     elif target.is_dir():
-        if any(target.iterdir()):
+        try:
+            empty = not any(target.iterdir())
+        except OSError as exc:
+            raise FilesError("unavailable", "That folder cannot be read.", 403) from exc
+        if empty:
+            target.rmdir()
+        elif storage:
+            # Refuse if any immediate child is a protected name (vault blob, etc.).
+            try:
+                for child in target.iterdir():
+                    bad, why = path_is_protected(child)
+                    if bad:
+                        raise FilesError(
+                            "protected",
+                            f"Folder contains protected item {child.name}: {why}",
+                            403,
+                        )
+            except FilesError:
+                raise
+            except OSError as exc:
+                raise FilesError("unavailable", "That folder cannot be read.", 403) from exc
+            shutil.rmtree(target)
+        else:
             raise FilesError("not_empty", "That folder is not empty.")
-        target.rmdir()
     else:
         raise FilesError("not_found", "That file is not there.", 404)
     return {"ok": True, "root": root_id, "deleted": str(rel).replace("\\", "/")}
+
+
+def rename_path(
+    root_id: str,
+    rel: str,
+    new_name: str,
+    mounts_text: str | None = None,
+) -> dict:
+    """Rename a file/folder within the same parent (same hard excludes as delete)."""
+    name = str(new_name or "").strip().replace("\\", "/").split("/")[-1]
+    if not name or name in {".", ".."} or "/" in name:
+        raise FilesError("bad_path", "That new name is not allowed.")
+    root = _root_path(root_id, mounts_text)
+    src = resolve_inside(root, rel)
+    if src == root.resolve() or not str(rel or "").strip():
+        raise FilesError("bad_path", "The folder root is not renamed.")
+    protected, reason = path_is_protected(src)
+    if protected:
+        raise FilesError("protected", reason or "That item is protected.", 403)
+    if not src.exists():
+        raise FilesError("not_found", "That file is not there.", 404)
+    dest = src.parent / name
+    if dest.exists():
+        raise FilesError("exists", "That name is already there.")
+    # Keep the destination inside the allowed root.
+    resolve_inside(root, str(dest.relative_to(root.resolve())).replace("\\", "/"))
+    src.rename(dest)
+    shown = str(dest.relative_to(root.resolve())).replace("\\", "/")
+    return {"ok": True, "root": root_id, "path": shown, "from": str(rel).replace("\\", "/")}
+
+
+def move_path(
+    root_id: str,
+    rel: str,
+    dest_rel: str,
+    mounts_text: str | None = None,
+) -> dict:
+    """Move a file/folder under the same root (excludes apply to source and dest)."""
+    root = _root_path(root_id, mounts_text)
+    src = resolve_inside(root, rel)
+    if src == root.resolve() or not str(rel or "").strip():
+        raise FilesError("bad_path", "The folder root is not moved.")
+    protected, reason = path_is_protected(src)
+    if protected:
+        raise FilesError("protected", reason or "That item is protected.", 403)
+    if not src.exists():
+        raise FilesError("not_found", "That file is not there.", 404)
+    dest = resolve_inside(root, dest_rel)
+    if dest == root.resolve() and not str(dest_rel or "").strip():
+        dest = root / src.name
+    if dest.exists():
+        if dest.is_dir() and not dest.is_symlink():
+            dest = dest / src.name
+        if dest.exists():
+            raise FilesError("exists", "That destination already exists.")
+    protected_d, reason_d = path_is_protected(dest)
+    if protected_d:
+        raise FilesError("protected", reason_d or "That destination is protected.", 403)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dest))
+    shown = str(Path(dest).resolve().relative_to(root.resolve())).replace("\\", "/")
+    return {"ok": True, "root": root_id, "path": shown, "from": str(rel).replace("\\", "/")}
+
+
+def search_entries(
+    root_id: str,
+    query: str,
+    rel: str = "",
+    mounts_text: str | None = None,
+    *,
+    limit: int = 80,
+) -> dict:
+    """Case-insensitive name search under a root (skips protected names)."""
+    q = str(query or "").strip().lower()
+    if not q:
+        raise FilesError("bad_query", "Search needs a query.")
+    root = _root_path(root_id, mounts_text)
+    start = resolve_inside(root, rel) if str(rel or "").strip() else root.resolve()
+    if not start.is_dir():
+        raise FilesError("not_found", "That folder is not there.", 404)
+    hits: list[dict] = []
+    try:
+        for dirpath, dirnames, filenames in os.walk(start, followlinks=False):
+            dirnames[:] = [d for d in dirnames if d.lower() not in PROTECTED_ENTRY_NAMES]
+            base = Path(dirpath)
+            for name, is_dir in [(d, True) for d in dirnames] + [(f, False) for f in filenames]:
+                if name.lower() in PROTECTED_ENTRY_NAMES:
+                    continue
+                if q not in name.lower():
+                    continue
+                fp = base / name
+                protected, _ = path_is_protected(fp)
+                if protected:
+                    continue
+                try:
+                    shown = str(fp.resolve().relative_to(root.resolve())).replace("\\", "/")
+                except (OSError, ValueError):
+                    continue
+                hits.append({"name": name, "path": shown, "dir": is_dir})
+                if len(hits) >= max(1, min(int(limit or 80), 200)):
+                    return {"ok": True, "root": root_id, "query": query, "hits": hits, "truncated": True}
+    except OSError as exc:
+        raise FilesError("unavailable", "That folder cannot be searched.", 403) from exc
+    return {"ok": True, "root": root_id, "query": query, "hits": hits, "truncated": False}
 
 
 def grant_vault_to_user(user: str = "stickllm") -> dict:

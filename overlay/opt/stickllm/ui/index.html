@@ -316,7 +316,8 @@
   <div class="summary">
     <div><small>Running</small><b id="runName">none</b><span class="pill" id="runPill">not loaded</span></div>
     <div><small id="recGpuLabel">Recommended for this GPU</small><b id="recName">—</b><button class="link" id="probeBtn">Re-check GPU</button></div>
-    <div><small>Models folder</small><b class="mono" id="modelDir">…</b><button class="link" id="pickModelDir" type="button">Change…</button></div>
+    <div><small>Data location (downloads)</small><b class="mono" id="modelDir">…</b><button class="link" id="pickModelDir" type="button">Change…</button><small class="muted" id="dataFree"> </small></div>
+    <div><small>Model sources</small><span class="muted small" id="modelSources">Search for models on a USB — loads in place, never moves downloads</span><button class="link" id="addModelSource" type="button">Add…</button></div>
   </div>
   <div class="dl" id="dlBox" hidden>
     <div class="dlTop"><span id="dlName">Downloading</span><span id="dlPct">0%</span></div>
@@ -544,6 +545,15 @@
     </div>
   </details>
 
+  <div class="secTools"><h3>Data location storage</h3></div>
+  <div class="row card">
+    <div>
+      <b>Manage downloads on the SSD in Files</b>
+      <small id="dataLocHint">Open the desktop <b>Files</b> app, then switch drive to <span class="mono">Data models</span>, <span class="mono">Strata-data</span>, <span class="mono">Experimental</span>, or <span class="mono">SSD / Data drive</span>. Browse, check sizes, and Delete there. Vault, StickLink identity, settings, Docker, and /opt stay protected.</small>
+    </div>
+    <button class="btn sm primary" id="openDataLocFiles" type="button" title="Open the Files app">Open Files</button>
+  </div>
+
   <div class="secTools"><h3>StickLLM stick</h3></div>
   <div class="row card"><div><b>Use free space on the stick</b><small>Turns unused space on the StickLLM USB stick into a DATA area. This only affects the StickLLM stick, never your computer's drives.</small></div><button class="btn sm" id="actClaim" type="button" title="Create a data partition on the StickLLM USB stick only">Set up…</button></div>
 
@@ -764,6 +774,10 @@
   </div>
   <div class="actions"><button class="btn primary sm" id="advLoadSave" type="button">Save for this model</button><button class="btn sm ghost" id="advLoadClear" type="button">Back to automatic</button><span class="muted small" id="advLoadMsg"></span></div>
   <p class="muted small">Saved settings apply the next time this model loads (Reload on the Models page).</p>
+  <h3>Advanced override</h3>
+  <p class="muted small">Optional allowlisted flags only (<code>-ngl</code>, <code>-c</code>, <code>-t</code>, KV cache types, <code>--ple</code>, spec decoding, <code>--fit</code>). Free-text args like <code>--host</code> are blocked. Cleared automatically if the model fails to load.</p>
+  <label class="field"><span>Override flags</span><textarea id="advOverride" class="mono" rows="2" placeholder="-ngl 99 -c 32768 --ple /path/to/ngram.gguf" autocomplete="off" spellcheck="false"></textarea></label>
+  <div class="actions"><button class="btn primary sm" id="advOverrideSave" type="button">Save override</button><button class="btn sm ghost" id="advOverrideReset" type="button">Reset to defaults</button><span class="muted small" id="advOverrideMsg"></span></div>
   <h3>App agent</h3>
   <div class="group">
     <div class="row"><div><b>App agent</b><small>Lets chat work inside your open apps. Off by default. Turning it on with no model loaded loads the baked default model from the stick (or prompts you to pick a model if that file is missing).</small></div><label class="switch"><input type="checkbox" id="advAppAgent"><span></span></label></div>
@@ -974,7 +988,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </div>
 <script src="vendor/qrcode/qrcode.min.js"></script>
-<script src="app.js?v=v0813"></script>
+<script src="app.js?v=v0819mtp"></script>
 <script src="desktop-core.js?v=v081a0lan"></script>
 <script src="desktop.js?v=v0813"></script>
 </body>

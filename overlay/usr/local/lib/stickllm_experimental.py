@@ -137,6 +137,8 @@ STRATA_COMPONENTS_DIR = Path(
 )
 # Strata CUDA 13 engine needs NVIDIA driver ≥ 580.65; older sticks use cuda12.
 STRATA_CUDA13_MIN_DRIVER = (580, 65)
+# Feed min_driver for cuda12 q4-lite / strata-engine packs (plain-words warning).
+STRATA_CUDA12_MIN_DRIVER = (575, 51)
 _STRATA_ENGINE_LIB_RE = re.compile(
     r"^(libcuda|libcudart|libcublas|libcublasLt|libnvrtc|libnvidia|"
     r"libamdhip|libhip|librocm|libmigraphx|libsycl|libOpenCL|"
@@ -623,11 +625,124 @@ def archive_family_stem(name: str) -> str:
     return n
 
 
+def _pick_strata_cuda_engine(
+    assets: dict[str, dict[str, Any]],
+    *,
+    platform: str,
+    cuda_key: str,
+) -> dict[str, Any] | None:
+    """Pick the CUDA engine pack (legacy strata-engine-* or newer strata-q4-lite-*).
+
+    Niko1221/Strata v0.2.28+ ships ``strata-q4-lite-*-linux-x86_64-cuda-cuda12.tar.gz``
+    (no ``strata-engine`` substring). Older releases used ``strata-engine-*``.
+    """
+    plat = (platform or "linux").lower()
+    os_needles = (
+        ("windows", "windows")
+        if plat == "windows"
+        else ("linux-x86_64", "linux")
+    )
+    # Prefer exact cuda-cuda12 / cuda-cuda13 token to avoid hip packs.
+    cuda_token = f"cuda-{cuda_key}" if not cuda_key.startswith("cuda-") else cuda_key
+    cuda_alt = cuda_key  # also match ...-cuda12.tar.gz without the extra "cuda-"
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    for name, meta in assets.items():
+        low = name.lower()
+        if low.endswith(".sig") or "sha256" in low:
+            continue
+        if not low.endswith((".tar.gz", ".tgz", ".zip")):
+            continue
+        if "hip" in low or "metal" in low or "rdna" in low or "halo" in low:
+            continue
+        if not any(n in low for n in os_needles):
+            continue
+        if cuda_token not in low and not (
+            cuda_alt in low and "cuda" in low and "hip" not in low
+        ):
+            continue
+        score = 0
+        if "strata-engine" in low:
+            score += 30
+        if "strata-q4-lite" in low or "q4-lite" in low:
+            score += 40  # current release naming
+        if "inkling" in low or "shape" in low:
+            score -= 50  # shape engines are separate downloads
+        if cuda_token in low:
+            score += 20
+        scored.append((score, name, meta))
+    if not scored:
+        # Fall back to older _pick_named patterns.
+        if plat == "windows":
+            return _pick_named(assets, "strata-engine", "windows", cuda_key) or _pick_named(
+                assets, "q4-lite", "windows", cuda_key
+            )
+        return _pick_named(assets, "strata-engine", "linux-x86_64", cuda_key) or _pick_named(
+            assets, "q4-lite", "linux-x86_64", cuda_key
+        )
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    return dict(scored[0][2])
+
+
+def strata_driver_plain_words(
+    driver_version: str = "",
+    *,
+    cuda: str = "cuda12",
+    min_driver: str | tuple[int, ...] | None = None,
+) -> dict[str, Any]:
+    """Compare installed NVIDIA driver to the pack minimum; speak in plain words."""
+    cuda_key = "cuda13" if "13" in (cuda or "") else "cuda12"
+    if min_driver is None:
+        want = STRATA_CUDA13_MIN_DRIVER if cuda_key == "cuda13" else STRATA_CUDA12_MIN_DRIVER
+    elif isinstance(min_driver, str):
+        parsed = parse_driver_tuple(min_driver)
+        want = parsed or (
+            STRATA_CUDA13_MIN_DRIVER if cuda_key == "cuda13" else STRATA_CUDA12_MIN_DRIVER
+        )
+    else:
+        want = tuple(min_driver)
+    have = parse_driver_tuple(driver_version)
+    want_s = ".".join(str(x) for x in want)
+    have_s = (driver_version or "").strip() or "unknown"
+    if have is None:
+        return {
+            "ok": False,
+            "cuda": cuda_key,
+            "min_driver": want_s,
+            "installed_driver": have_s,
+            "message": (
+                f"This Strata CUDA pack needs NVIDIA driver {want_s} or newer. "
+                f"StickLLM could not read the installed driver."
+            ),
+        }
+    if have >= want:
+        return {
+            "ok": True,
+            "cuda": cuda_key,
+            "min_driver": want_s,
+            "installed_driver": have_s,
+            "message": (
+                f"NVIDIA driver {have_s} meets the Strata {cuda_key} pack minimum ({want_s})."
+            ),
+        }
+    return {
+        "ok": False,
+        "cuda": cuda_key,
+        "min_driver": want_s,
+        "installed_driver": have_s,
+        "message": (
+            f"This Strata CUDA pack needs NVIDIA driver {want_s} or newer. "
+            f"This machine has {have_s}, which is too old — "
+            f"upgrade the host NVIDIA driver before Set default, or the engine will fail to load."
+        ),
+    }
+
+
 def select_strata_assets(
     release: dict[str, Any],
     *,
     platform: str = "linux",
     cuda: str = "cuda13",
+    driver_version: str = "",
 ) -> dict[str, Any]:
     """Choose Strata AppImage/setup + CUDA engine (+ SHA256SUMS) from a release JSON."""
     assets = _asset_map(release)
@@ -638,13 +753,15 @@ def select_strata_assets(
     blocked = ""
     if plat == "windows":
         setup = _pick_named(non_sig, "windows", "setup.exe")
-        engine = _pick_named(non_sig, "strata-engine", "windows", cuda_key)
+        engine = _pick_strata_cuda_engine(non_sig, platform="windows", cuda_key=cuda_key)
         if setup:
             picked.append(setup)
         if engine:
-            picked.append(engine)
+            picked.append({**engine, "role": "engine"})
         if not setup:
             blocked = "Strata Windows setup.exe not found in release"
+        elif not engine:
+            blocked = "Strata CUDA engine pack not found in release (expected strata-q4-lite or strata-engine)"
     else:
         app = _pick_named(non_sig, "appimage")
         if not app:
@@ -654,18 +771,24 @@ def select_strata_assets(
             if name.endswith(".AppImage") and "linux" in name.lower() and "aarch64" not in name.lower():
                 app = meta
                 break
-        engine = _pick_named(non_sig, "strata-engine", "linux-x86_64", cuda_key)
+        engine = _pick_strata_cuda_engine(non_sig, platform="linux", cuda_key=cuda_key)
         if app:
             picked.append(app)
         if engine:
-            picked.append(engine)
+            picked.append({**engine, "role": "engine"})
         if not app:
             blocked = "Strata Linux AppImage not found in release"
+        elif not engine:
+            blocked = (
+                "Strata CUDA engine pack not found in release "
+                "(expected strata-q4-lite-*-cuda-cuda12/13 or strata-engine-*)"
+            )
     sha = _pick_sha_file(assets)
     if sha:
         picked.append({**sha, "role": "checksums"})
     for p in picked:
         p.setdefault("role", "payload")
+    driver_check = strata_driver_plain_words(driver_version, cuda=cuda_key)
     return {
         "engine": "strata",
         "tag": release.get("tag_name") or release.get("name") or "",
@@ -675,6 +798,9 @@ def select_strata_assets(
         "blocked": blocked,
         "repo": STRATA_REPO,
         "release_url": release.get("html_url") or "",
+        "driver_check": driver_check,
+        "driver_warning": "" if driver_check.get("ok") else str(driver_check.get("message") or ""),
+        "min_driver": driver_check.get("min_driver") or "",
     }
 
 
@@ -808,6 +934,7 @@ def plan_engine_download(
             release,
             platform=platform,
             cuda=cuda or strata_cuda_for_driver(driver_version),
+            driver_version=driver_version,
         )
     if eng in ("ninfer-all", "ninfer", "ninfer_all"):
         return select_ninfer_assets(
@@ -2540,6 +2667,82 @@ def install_strata_engine_into_components(
     }
 
 
+def _strata_engine_tarballs(dest: Path) -> list[Path]:
+    """CUDA engine archives beside a Strata download (legacy + q4-lite names)."""
+    out: list[Path] = []
+    seen: set[str] = set()
+    for pat in (
+        "strata-engine*.tar.gz",
+        "strata-q4-lite*cuda*.tar.gz",
+        "*q4-lite*cuda-cuda*.tar.gz",
+    ):
+        try:
+            for p in sorted(dest.glob(pat)):
+                key = str(p)
+                if key in seen or not p.is_file():
+                    continue
+                low = p.name.lower()
+                if "hip" in low or "metal" in low or "inkling" in low:
+                    continue
+                seen.add(key)
+                out.append(p)
+        except OSError:
+            continue
+    return out
+
+
+def rebuild_strata_components_from_data(
+    data_root: str | Path | None = None,
+) -> dict[str, Any]:
+    """Re-register Strata CUDA packs from the data location into /root/.local/share/strata.
+
+    Live-boot stores components on the RAM overlay; rebuild them at boot from
+    packs under ``STICKLLM-DATA/experimental/...`` (or ENGINES_ROOT).
+    """
+    roots: list[Path] = []
+    if data_root:
+        roots.append(Path(data_root))
+    roots.append(STRATA_DATA_DIR)
+    roots.append(ENGINES_ROOT / "strata")
+    # Also scan versioned download folders under experimental engines.
+    try:
+        eng_root = ENGINES_ROOT / "strata"
+        if eng_root.is_dir():
+            for child in sorted(eng_root.iterdir()):
+                if child.is_dir():
+                    roots.append(child)
+    except OSError:
+        pass
+    tried: list[str] = []
+    last: dict[str, Any] = {"ok": False, "error": "no Strata pack under data location"}
+    for root in roots:
+        try:
+            if not root.is_dir():
+                continue
+        except OSError:
+            continue
+        # A ready download has AppImage and/or extracted/ and/or engine tarball.
+        has = False
+        try:
+            has = (
+                any(root.glob("*.AppImage"))
+                or (root / "extracted").is_dir()
+                or bool(_strata_engine_tarballs(root))
+            )
+        except OSError:
+            has = False
+        if not has:
+            continue
+        tried.append(str(root))
+        last = ensure_strata_extracted(root)
+        if last.get("ok"):
+            last["rebuilt_from"] = str(root)
+            last["tried"] = tried
+            return last
+    last["tried"] = tried
+    return last
+
+
 def ensure_strata_extracted(dest: str | Path) -> dict[str, Any]:
     """Prepare Strata AppImage (+ CUDA engine) and register it in components."""
     dest_p = Path(dest)
@@ -2571,13 +2774,13 @@ def ensure_strata_extracted(dest: str | Path) -> dict[str, Any]:
                 "error": (proc.stderr or proc.stdout or "AppImage extract failed")[:400],
                 "rc": proc.returncode,
             }
-        for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
+        for eng_tar in _strata_engine_tarballs(dest_p):
             _extract_strata_engine_tar(eng_tar, out_dir)
         marker.write_text("ok\n", encoding="utf-8")
     else:
         # Re-extract CUDA pack if missing (partial prior extract).
         if find_strata_engine_pack(out_dir) is None:
-            for eng_tar in sorted(dest_p.glob("strata-engine*.tar.gz")):
+            for eng_tar in _strata_engine_tarballs(dest_p):
                 _extract_strata_engine_tar(eng_tar, out_dir)
 
     installed = install_strata_engine_into_components(dest_p)

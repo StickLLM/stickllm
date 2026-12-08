@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh StickLLM FileBrowser Quantum sources
+After=local-fs.target
+ConditionPathExists=/mnt/stickllm-data/stickllm/filebrowser-quantum/filebrowser
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/stickllm-filebrowser-sync
+Nice=10

@@ -171,6 +171,60 @@ if [[ "$match" == "same" || "$match" == "new" ]]; then
   restore_unlock_grub || true
 fi
 
+# Components under /root/.local/share/strata live on the live RAM overlay —
+# rebuild them from packs in the data location so Set default survives reboot.
+# Also record the Strata cuda12 min-driver plain-words check so Support/UI
+# can show whether this machine meets 575.51 (same wording as download plan).
+python3 - <<'PY' || true
+import json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, "/usr/local/lib")
+run = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
+try:
+    from stickllm_experimental import (
+        rebuild_strata_components_from_data,
+        strata_cuda_for_driver,
+        strata_driver_plain_words,
+    )
+    r = rebuild_strata_components_from_data()
+    print("strata-components-rebuild", r.get("ok"), r.get("rebuilt_from") or r.get("error") or "")
+    drv = ""
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        )
+        drv = (out.strip().splitlines() or [""])[0].strip()
+    except Exception:
+        drv = ""
+    cuda = strata_cuda_for_driver(drv)
+    check = strata_driver_plain_words(drv, cuda=cuda)
+    doc = {
+        "driver_version": drv,
+        "cuda": cuda,
+        "ok": bool(check.get("ok")),
+        "min_driver": check.get("min_driver") or "",
+        "message": check.get("message") or "",
+        "rebuilt": bool(r.get("ok")),
+    }
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "strata-driver-check.json").write_text(
+        json.dumps(doc, indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        "strata-driver-check",
+        doc["ok"],
+        doc["driver_version"],
+        "min",
+        doc["min_driver"],
+        (doc["message"] or "")[:120],
+    )
+except Exception as e:
+    print("strata-components-rebuild error", e)
+PY
+
 STICKLLM_HOST_MID="$mid" STICKLLM_HOST_LABEL="$label" STICKLLM_HOST_MATCH="$match" \
 STICKLLM_HOST_LIB="$LIB_DATA" STICKLLM_HOST_RUN="$RUN" python3 - <<'PY'
 import json, os, time

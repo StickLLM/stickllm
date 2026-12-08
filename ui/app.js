@@ -56,7 +56,7 @@ let dlPollToken = 0;
 let vaultBrowsePath = "";
 let vaultPickerMount = "";
 let vaultBrowseBlobPath = "";
-let pickerPurpose = "vault"; // vault | models_dir | folder | vault_move
+let pickerPurpose = "vault"; // vault | models_dir | model_source | folder | vault_move
 let hwInfo = { vram: 0, vramEach: 0, gpuCount: 0, planCount: 0, backend: "", ram: 0, gpu: "", name: "This machine" };
 // AVX / VRAM warnings from control status (v0.5.4): shown, never blocking.
 let hwWarnings = [];
@@ -2247,13 +2247,13 @@ function messagesForRequestBase(voiceOn) {
 // search box + recent-apps row pick one by hand. Browser apps (Notepad,
 // Calculator, Solitaire) are read and driven over the same-origin
 // BroadcastChannel "stickllm-appbridge" (ui/apps/stickllm-bridge.js).
-const APPAGENT_NAMES = { onlyoffice: "ONLYOFFICE slides", nodered: "Node-RED", notepad: "Notepad", calculator: "Calculator", solitaire: "Solitaire", tetris: "Tetris", minesweeper: "Minesweeper", media: "Media", browser: "Browser", slides: "Test slides" };
-const APPAGENT_PREFIX = /^@(onlyoffice|office|slides|pptx|nodered|node-red|notepad|calculator|calc|solitaire|tetris|minesweeper|media|browser)\b[:,]?\s*/i;
-const APPAGENT_IN = /^(?:in|on|with|use|using)\s+(?:the\s+)?(onlyoffice|office|slides|presentation|powerpoint|pptx|node-red|nodered|node red|notepad|notes?|calculator|calc|solitaire|cards|tetris|minesweeper|media|browser)(?:\s+app)?\s*[,:]\s*/i;
+const APPAGENT_NAMES = { onlyoffice: "ONLYOFFICE slides", nodered: "Node-RED", notepad: "Notepad", calculator: "Calculator", solitaire: "Solitaire", tetris: "Tetris", minesweeper: "Minesweeper", media: "Media", files: "Files", browser: "Browser", slides: "Test slides" };
+const APPAGENT_PREFIX = /^@(onlyoffice|office|slides|pptx|nodered|node-red|notepad|calculator|calc|solitaire|tetris|minesweeper|media|files|file manager|browser)\b[:,]?\s*/i;
+const APPAGENT_IN = /^(?:in|on|with|use|using)\s+(?:the\s+)?(onlyoffice|office|slides|presentation|powerpoint|pptx|node-red|nodered|node red|notepad|notes?|calculator|calc|solitaire|cards|tetris|minesweeper|media|files|file manager|browser)(?:\s+app)?\s*[,:]\s*/i;
 const APPAGENT_ALIAS = { onlyoffice: "onlyoffice", office: "onlyoffice", pptx: "onlyoffice", slides: "onlyoffice", presentation: "onlyoffice", powerpoint: "onlyoffice",
   nodered: "nodered", "node-red": "nodered", "node red": "nodered", notepad: "notepad", note: "notepad", notes: "notepad",
   calculator: "calculator", calc: "calculator", solitaire: "solitaire", cards: "solitaire",
-  tetris: "tetris", minesweeper: "minesweeper", media: "media", browser: "browser" };
+  tetris: "tetris", minesweeper: "minesweeper", media: "media", files: "files", "file manager": "files", browser: "browser" };
 // Keyword router for requests with no app named and no app window used lately.
 const APPAGENT_KEYWORDS = {
   onlyoffice: /\b(slides?|presentation|deck|textbox|text box|rectangle|ellipse|triangle|shape)\b/i,
@@ -2264,9 +2264,10 @@ const APPAGENT_KEYWORDS = {
   tetris: /\b(tetris|hard drop|falling piece)\b/i,
   minesweeper: /\b(minesweeper|flag the square|reveal the square)\b/i,
   media: /\b(media player|the video|the song|play the (?:video|song|music))\b/i,
+  files: /\b(file manager|data models folder|list (?:the )?(?:files|folder)|delete (?:the )?(?:file|folder)|in files)\b/i,
   browser: /\b(web browser|in the browser|https?:\/\/|hello world|write a (?:page|program))\b/i,
 };
-const APPAGENT_CLIENT = ["notepad", "calculator", "solitaire", "tetris", "minesweeper", "media"];
+const APPAGENT_CLIENT = ["notepad", "calculator", "solitaire", "tetris", "minesweeper", "media", "files"];
 const APPAGENT_DESKTOP = ["browser"];
 const APPAGENT_RECENT_MS = 2 * 60 * 1000;
 let appAgentApps = [];
@@ -2542,6 +2543,15 @@ async function sendToApp(app, text) {
     const body = { app, request: text, session: appAgentSession() };
     const client = APPAGENT_CLIENT.includes(app);
     const desk = APPAGENT_DESKTOP.includes(app);
+    // Files = Quantum at /apps/files/ (StickApp + desk + App agent same URL).
+    if (app === "files" && client && !appAgentOpen("files")) {
+      try {
+        if (window.stickDesk && typeof window.stickDesk.openAppWithUrl === "function") {
+          window.stickDesk.openAppWithUrl("files", "/apps/files/", "Files");
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      } catch (_) {}
+    }
     if (client) {
       const st = await appAgentCall(app, "state");
       body.state = st && st.result && typeof st.result === "object" ? st.result : {};
@@ -3673,6 +3683,22 @@ function visionTag(m, id) {
   if (qst === "active" || qst === "pending") return `<span class="pill warn" title="Downloading this model's vision projector (mmproj)">vision…</span>`;
   return `<button type="button" class="pill visionOff" data-mmproj="${esc(id)}" title="Download vision projector (mmproj) for this model — required before images work">vision</button>`;
 }
+function pleTag(m, id) {
+  // Catalog-flagged PLE companions only (Qwen4 GSQ + Strata Compact). Unflagged = no badge.
+  if (!(m.needs_ple || m.ple_file || m.ple_repo)) return "";
+  const gb = Number(m.ple_approx_size_gb || (Number(m.ple_bytes || 0) / (1024 ** 3)) || 0);
+  const sizeBit = gb >= 1 ? `~${gb.toFixed(0)} GB ` : "";
+  const ready = !!(m.ple_ready || m.ple);
+  const qst = queueState("ple:" + id);
+  if (ready) {
+    return `<span class="pill acc" title="PLE file is on disk — Load this model for faster speculative decoding">PLE</span>`;
+  }
+  if (qst === "active" || qst === "pending") {
+    return `<span class="pill warn" title="Downloading this model's ${sizeBit}PLE file">PLE…</span>`;
+  }
+  const tip = `This model uses a ${sizeBit}PLE file for faster speculative decoding. Click to download.`;
+  return `<button type="button" class="pill visionOff" data-ple="${esc(id)}" title="${esc(tip)}">PLE</button>`;
+}
 function modelSees(m) {
   if (!m) return false;
   // A stray mmproj next to a text model must not count as vision-capable.
@@ -4092,7 +4118,7 @@ function renderModelsList() {
   for (const m of rows) {
     const nm = String(m.name || m.id || "");
     const sz = Number(m.approx_size_gb || m.size_gb || 0);
-    if (m.cant_load || (sz > 0 && sz < 0.1) || /vocab|mtp|nextn|expert|mmproj|qwen4exp/i.test(nm)) {
+    if (m.cant_load || (sz > 0 && sz < 0.1) || /vocab|mtp|nextn|expert|mmproj|qwen4exp|ngram|(^|[^a-z0-9])ple([^a-z0-9]|$)/i.test(nm) || /\/ngram\//i.test(String(m.path || m.local_path || ""))) {
       cantIds.add(m.id || m.path || m.name);
     }
   }
@@ -4173,7 +4199,7 @@ function renderModelsList() {
         <div class="mcName"><b>${esc(name)}</b><small>${esc(q)} · ${have ? gbTxt + " on disk" : "~" + gbTxt}${have && !(fastDisk && where === "stick") ? " · on " + where : ""}${rec ? " · recommended" : ""}${have && fastDisk && where === "stick" ? ' <span class="pill slowUsb" title="Loads from the USB stick; a copy on the SSD loads much faster">Slow USB load</span>' : ""}</small></div>
         ${run ? '<span class="pill ok">running</span>' : ""}${loading ? '<span class="pill warn">loading</span>' : ""}${rec ? '<span class="pill acc">recommended</span>' : ""}
       </div>
-      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${verifiedPill(m)}${visionTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
+      <div class="tags"><span class="trust ${t.c}" title="${t.d}">${t.l}</span>${verifiedPill(m)}${visionTag(m, id)}${pleTag(m, id)}${isAbliterated(m) ? '<span class="pill abl">⚠ uncensored</span>' : ""}<span class="pill cap" title="${fmtTitle}">${fmtPill}</span></div>
       <div class="mcFoot">
         <span class="fit ${fit.cls}" title="Needs ~${fit.need.toFixed(1)} GB">${fit.label}</span>${m.ram_warning && fit.k !== "no" ? `<span class="pill warn" title="${esc(m.ram_warning)}">low RAM</span>` : ""}${m.arch_warning ? `<span class="pill warn" title="${esc(m.arch_warning)}">experimental</span>` : ""}
         <span class="grow"></span>${actions}
@@ -4315,6 +4341,7 @@ function renderModelsList() {
     $("#dlModel").click();
   }));
   $$("#modelList [data-mmproj]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); downloadMmproj(b.dataset.mmproj); }));
+  $$("#modelList [data-ple]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); downloadPle(b.dataset.ple); }));
   $$("#modelList [data-load]").forEach((b) => (b.onclick = (e) => {
     e.stopPropagation();
     const id = b.dataset.load;
@@ -4668,7 +4695,19 @@ async function refreshModelsNow(opts) {
     }
   }
   if ($("#modelDir")) {
-    $("#modelDir").textContent = st.models_dir_preferred || st.download_dir || (st.models_dirs && st.models_dirs[0]) || "…";
+    $("#modelDir").textContent = st.data_location || st.models_dir_preferred || st.download_dir || (st.models_dirs && st.models_dirs[0]) || "…";
+  }
+  if ($("#dataFree")) {
+    const freeGb = Number(st.data_location_free_gb);
+    $("#dataFree").textContent = Number.isFinite(freeGb) && freeGb >= 0
+      ? (` · ${freeGb} GB free`)
+      : "";
+  }
+  if ($("#modelSources")) {
+    const srcs = st.model_sources || st.discovered_models_dirs || [];
+    $("#modelSources").textContent = srcs.length
+      ? srcs.slice(0, 3).join(" · ") + (srcs.length > 3 ? ` (+${srcs.length - 3})` : "")
+      : "Search for models on a USB — loads in place, never moves downloads";
   }
   hfHint(st);
   applyDownloadView(st);
@@ -4796,7 +4835,8 @@ async function refreshCatalogAfterDownload(finishedId, opts) {
   const failed = !!(opts && opts.failed);
   const raw = String(finishedId || "");
   const isMmproj = raw.startsWith("mmproj:");
-  const id = raw.replace(/^mmproj:/, "");
+  const isPle = raw.startsWith("ple:");
+  const id = raw.replace(/^mmproj:/, "").replace(/^ple:/, "");
   const attempts = failed ? 1 : 4;
   for (let i = 0; i < attempts; i++) {
     try {
@@ -4807,7 +4847,7 @@ async function refreshCatalogAfterDownload(finishedId, opts) {
       return id ? findModel(id) : null;
     }
     const m = findModel(id);
-    if (m?.installed && (!isMmproj || m.mmproj || m.mmproj_ready)) {
+    if (m?.installed && (!isMmproj || m.mmproj || m.mmproj_ready) && (!isPle || m.ple_ready || m.ple)) {
       renderModelsList();
       return m;
     }
@@ -4869,7 +4909,7 @@ function startDlPoll() {
       const itemFinished = ggufEnded || ninferEnded || strataEnded || endedQueueIds.length > 0 || !going;
       const endedFailedQ = endedQueueIds.map((qid) => curQueue.find((q) => q.id === qid)).find((q) => q && q.state === "failed");
       const didFail = curState === "failed" || curNinferState === "failed" || curStrataState === "failed" || !!endedFailedQ;
-      const doneId = (endedQueueIds[0] || curId || prevDlId || pendingMmprojModelId || "");
+      const doneId = (endedQueueIds[0] || curId || prevDlId || pendingMmprojModelId || pendingPleModelId || "");
       const wasLive = ggufWasLive || ninferWasLive || strataWasLive || endedQueueIds.length > 0;
       lastDlState = curState || lastDlState;
       lastNinferState = curNinferState || lastNinferState;
@@ -4891,6 +4931,17 @@ function startDlPoll() {
             offerLoadVisionModel(mid);
           } else {
             toast("Vision download finished — open Models and Load the vision model to use images");
+          }
+        } else if (pendingPleModelId && !going) {
+          const mid = pendingPleModelId;
+          pendingPleModelId = "";
+          const row = findModel(mid) || m;
+          if (didFail) {
+            toast("PLE download failed — check Download queue for details");
+          } else if (row && (row.ple_ready || row.ple)) {
+            toast("PLE file is ready — tap Load on the model");
+          } else {
+            toast("PLE download finished — open Models and Load the model");
           }
         } else if (didFail) {
           const label = (m && (m.name || m.id)) || endedFailedQ?.name || st?.download?.name || "Model";
@@ -5629,6 +5680,12 @@ $("#activate").onclick = async () => {
   const m = findModel(selectedModelId);
   if (!m) return toast("Select a model");
   const name = m.name || m.id;
+  // Catalog PLE companions (Strata Compact / llama GSQ): refuse Load until the
+  // companion is on disk — same message as control's load gate.
+  if ((m.needs_ple || m.ple_file || m.ple_repo) && !(m.ple_ready || m.ple)) {
+    toast(m.ple_missing_message || "This model needs its PLE file first. Tap the PLE badge to download it.");
+    return;
+  }
   if (state.activeEngine === "strata") {
     await loadStrataModel(m.id, name);
     return;
@@ -5762,6 +5819,78 @@ $("#dlModel").onclick = async () => {
   await doModelDownload(m);
 };
 let pendingMmprojModelId = "";
+let pendingPleModelId = "";
+async function downloadPle(id, extra) {
+  const m = findModel(id);
+  if (!m) return;
+  if (!(m.needs_ple || m.ple_file || m.ple_repo)) {
+    toast("This model has no catalog PLE companion.");
+    return;
+  }
+  const path = m.path || m.local_path || "";
+  const trust = modelTrust(m);
+  const gb = Number(m.ple_approx_size_gb || (Number(m.ple_bytes || 0) / (1024 ** 3)) || 0);
+  const sizeBit = gb >= 1 ? `~${gb.toFixed(0)} GB ` : "";
+  if (!extra?.accept_unverified && !path && trust !== "verified") {
+    downloadPolicyConfirm({
+      trust,
+      title: "Download a PLE file that is not verified?",
+      extra: `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`,
+      cb: () => downloadPle(id, { accept_unverified: true }),
+    });
+    return;
+  }
+  try {
+    const res = await control("ple_download", {
+      id: "ple:" + id,
+      model_id: id,
+      repo: m.ple_repo || "",
+      path,
+      file: m.ple_file || "",
+      bytes: m.ple_bytes || 0,
+      name: m.name || "",
+      engine: m.engine || "",
+      format: m.format || "",
+      ...(extra || {}),
+    });
+    if (res.ok === false) {
+      if (isDownloadPolicyGate(res) && !extra?.accept_unverified) {
+        downloadPolicyConfirm({
+          trust: res.error === "blocked" ? "blocked" : trust,
+          error: res.error,
+          message: res.message || UNVERIFIED_WARNING,
+          title: "Download a PLE file that is not verified?",
+          extra: `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`,
+          cb: () => downloadPle(id, { accept_unverified: true }),
+        });
+        return;
+      }
+      throw new Error(res.message && res.error ? `${res.error}: ${res.message}` : (res.error || "Could not download PLE"));
+    }
+    applyDownloadView(res);
+    renderModelsList();
+    if (res.already) {
+      toast(res.note || "This model's PLE file is already next to it");
+      return;
+    }
+    pendingPleModelId = id;
+    startDlPoll();
+    toast(res.note || `Downloading ${sizeBit}PLE — Load the model when the download finishes`);
+  } catch (e) {
+    const msg = String((e && e.message) || e || "");
+    if (isDownloadPolicyGate(msg) && !extra?.accept_unverified) {
+      downloadPolicyConfirm({
+        trust,
+        message: msg,
+        title: "Download a PLE file that is not verified?",
+        extra: `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`,
+        cb: () => downloadPle(id, { accept_unverified: true }),
+      });
+      return;
+    }
+    showError(e);
+  }
+}
 async function downloadMmproj(id, extra) {
   const m = findModel(id);
   if (!m) return;
@@ -6056,6 +6185,44 @@ function wireVaultPassEnterToSetupNext(root) {
   });
 }
 
+async function refreshDataLocationStorage() {
+  const hint = $("#dataLocHint");
+  if (!hint) return;
+  try {
+    const res = await control("data_location_inventory");
+    const path = res?.data_location || res?.volume_root || "";
+    const free = Number(res?.free_gb);
+    const base = "Open the desktop Files app, then switch drive to Data models, Strata-data, Experimental, or SSD / Data drive. Browse, check sizes, and Delete there. Vault, StickLink identity, settings, Docker, and /opt stay protected.";
+    if (res?.ok === false) {
+      hint.innerHTML = esc(res.error || "No data location yet.") + " " + base;
+      return;
+    }
+    hint.innerHTML = (path
+      ? `<span class="mono">${esc(path)}</span>` + (Number.isFinite(free) ? ` · ${free} GiB free. ` : ". ")
+      : "") + base;
+  } catch (_) {
+    /* keep static copy in HTML */
+  }
+}
+function openDataLocationFiles() {
+  try {
+    const desk = window.stickDesk;
+    // Human Files = FileBrowser Quantum at /apps/files/ (StickApp-compatible path).
+    if (desk && typeof desk.openAppWithUrl === "function") {
+      desk.openAppWithUrl("files", "/apps/files/", "Files");
+      return;
+    }
+    if (desk && typeof desk.openApp === "function") {
+      desk.openApp("files");
+      return;
+    }
+  } catch (_) {}
+  try {
+    window.open("/apps/files/", "stickllm-files");
+  } catch (_) {
+    toast("Open Files from the stick desktop, then pick Data models / SSD / Data drive.");
+  }
+}
 async function refreshStorage() {
   if (!(await ensurePaired())) return;
   const ep = vaultEpoch;
@@ -6076,6 +6243,7 @@ async function refreshStorage() {
   if ($("#deleteVaultPanel")?.open) {
     try { await refreshDeleteVaultList(); } catch (_) {}
   }
+  try { await refreshDataLocationStorage(); } catch (_) {}
 }
 let vaultStickData = false;  // 0.6.1: user confirmed "store vault on this drive"
 /** Free GiB and filesystem info on the folder/drive last chosen for vault create (ISS-097/ISS-112). */
@@ -6505,7 +6673,9 @@ async function searchForModels({ inPicker = false } = {}) {
           $("#fpSel").textContent = r.dataset.dir;
           $("#fpOk").dataset.path = r.dataset.dir;
           $("#fpOk").dataset.kind = "folder";
-          $("#fpOk").textContent = pickerPurpose === "models_dir" ? "Use as download folder" : "Use this folder";
+          $("#fpOk").textContent = pickerPurpose === "models_dir"
+            ? "Use as data location"
+            : (pickerPurpose === "model_source" ? "Add as model source" : "Use this folder");
           $("#fpOk").disabled = false;
         };
       });
@@ -6550,9 +6720,20 @@ $("#fpOk").onclick = async () => {
   if (purpose === "models_dir" && kind !== "vault") {
     try {
       const res = await control("set_models_dir", { path });
-      if (!res.ok) throw new Error(res.error || "set models folder failed");
+      if (!res.ok) throw new Error(res.error || "set data location failed");
       if ($("#modelDir")) $("#modelDir").textContent = res.path || path;
-      toast("Models will download to " + (res.path || path));
+      const free = (res.free_gb != null) ? ` (${res.free_gb} GB free)` : "";
+      toast("Downloads go to " + (res.path || path) + free);
+      await refreshModels({ fresh: true }).catch(() => {});
+    } catch (e) { showError(e); }
+    pickerPurpose = "vault";
+    return;
+  }
+  if (purpose === "model_source" && kind !== "vault") {
+    try {
+      const res = await control("add_model_source", { path });
+      if (!res.ok) throw new Error(res.error || "add model source failed");
+      toast("Model source added for Load — downloads stay at the data location");
       await refreshModels({ fresh: true }).catch(() => {});
     } catch (e) { showError(e); }
     pickerPurpose = "vault";
@@ -6588,6 +6769,9 @@ $("#fpNew").onclick = async () => {
 $("#fpBackB").onclick = null; $("#fpFwd").onclick = null;
 
 $("#refreshDrives").onclick = () => refreshDrivesLive().then(() => toast("Drives refreshed"));
+if ($("#openDataLocFiles")) {
+  $("#openDataLocFiles").onclick = () => openDataLocationFiles();
+}
 $("#actClaim").onclick = () => {
   confirmBox({
     title: "Use free space on the stick?",
@@ -6620,7 +6804,11 @@ async function openFolderPicker(purpose, title) {
   const path = (purpose === "models_dir" && start.startsWith("/") && !start.includes("stickllm-settings")) ? start
     : purpose === "vault_move" ? "" : (fallback || start);
   const applyTitle = () => {
-    if ($("#fpTitle")) $("#fpTitle").textContent = title || (purpose === "models_dir" ? "Choose models folder" : "Choose folder / vault");
+    if ($("#fpTitle")) {
+      $("#fpTitle").textContent = title
+        || (purpose === "models_dir" ? "Choose data location (downloads)"
+          : (purpose === "model_source" ? "Add model source" : "Choose folder / vault"));
+    }
   };
   if (path && path.startsWith("/") && path !== "…") {
     await openLivePicker(path);
@@ -6645,7 +6833,10 @@ $("#pickCreate").onclick = () => openFolderPicker("vault", "Choose folder for ne
 if ($("#pickModelDir")) {
   $("#pickModelDir").disabled = false;
   $("#pickModelDir").removeAttribute("title");
-  $("#pickModelDir").onclick = () => openFolderPicker("models_dir", "Choose models folder");
+  $("#pickModelDir").onclick = () => openFolderPicker("models_dir", "Choose data location (downloads)");
+}
+if ($("#addModelSource")) {
+  $("#addModelSource").onclick = () => openFolderPicker("model_source", "Add model source (read-only scan)");
 }
 
 $("#unlockForm").onsubmit = async (e) => {
@@ -8867,8 +9058,8 @@ async function issuePairHotkey() {
     const code = String(j.pair_code || "").trim();
     if (code) {
       showPairCodeOnStick(code);
-      const join = lanPairJoinUrl(code);
-      if (join) paintLanPairQr(join, code);
+      // ISS-200: F9 remint only shows the LAN browser pair code. StickApp phone
+      // QR is StickLink #sl1: via the Wi‑Fi pair button — never a #lanpair hash.
       toast("New pair code " + formatPairCode(code));
     } else {
       if ($("#pairCodeShow")) $("#pairCodeShow").textContent = "(see stick screen)";
@@ -10034,6 +10225,29 @@ if ($("#sec-advanced")) {
   $("#advModel").onchange = () => loadAdvModel().catch((e) => showError(e));
   $("#advLoadSave").onclick = () => saveAdvModel(false);
   $("#advLoadClear").onclick = () => saveAdvModel(true);
+  async function loadAdvOverride() {
+    try {
+      const res = await control("llama_override_get", {});
+      if ($("#advOverride")) $("#advOverride").value = res.raw || "";
+      if ($("#advOverrideMsg") && res.dropped) {
+        $("#advOverrideMsg").textContent = res.note || "Override was cleared after a failed load.";
+      }
+    } catch (_) {}
+  }
+  async function saveAdvOverride(clear) {
+    try {
+      const raw = clear ? "" : ($("#advOverride")?.value || "");
+      const res = await control("llama_override_set", { raw, clear: !!clear });
+      if (!res.ok) throw new Error(res.error || "override rejected");
+      if ($("#advOverride") && clear) $("#advOverride").value = "";
+      if ($("#advOverride") && res.raw != null && !clear) $("#advOverride").value = res.raw;
+      if ($("#advOverrideMsg")) $("#advOverrideMsg").textContent = res.note || (clear ? "Cleared." : "Saved.");
+      toast(res.note || (clear ? "Override cleared" : "Override saved"));
+    } catch (e) { showError(e); }
+  }
+  if ($("#advOverrideSave")) $("#advOverrideSave").onclick = () => saveAdvOverride(false);
+  if ($("#advOverrideReset")) $("#advOverrideReset").onclick = () => saveAdvOverride(true);
+  loadAdvOverride();
   $("#advGpuSave").onclick = async () => {
     const all = advState.gpus.map((r) => Number(r.index));
     const allowed = $$("[data-advallow]").filter((b) => b.checked).map((b) => Number(b.dataset.advallow));
@@ -13903,6 +14117,10 @@ function openAppTab(id, doc) {
     if (deskDoc && window.stickDesk.openAppWithUrl) {
       return window.stickDesk.openAppWithUrl(id, docsOpenHref(doc));
     }
+    // Desk + open_app + StickApp Files = Quantum /apps/files/.
+    if (cid0 === "files" && window.stickDesk.openAppWithUrl) {
+      return window.stickDesk.openAppWithUrl("files", "/apps/files/", "Files");
+    }
     return window.stickDesk.openApp(id);
   }
   const link = appTabLink(id);
@@ -14370,6 +14588,7 @@ window.stickApp = Object.freeze({
   deskAppUrl, deskCatalog, deskAgent, control, agentFastPoll, authHeaders,
   ensurePaired, primeAppsSession, refreshStatus, startAppStatus, afterPairSuccess,
   loadVaultChats, renderConvs, newChat,
+  detectLocalHost, isLocalMode: () => !!isLocalMode,
   sessionMode: () => state.mode, webMode: () => webMode, vaultOpen: () => !!state.vaultOpen,
   setupDone: () => setupDone(), setupBlocksAgent: () => setupBlocksAgent(),
 });

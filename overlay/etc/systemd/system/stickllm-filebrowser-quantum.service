@@ -1,0 +1,19 @@
+[Unit]
+Description=StickLLM FileBrowser Quantum (loopback; pair via gateway /fb)
+After=local-fs.target network-online.target
+Wants=network-online.target
+# Binary + DB live on DATA (lab hot-install / future product data path).
+ConditionPathExists=/mnt/stickllm-data/stickllm/filebrowser-quantum/filebrowser
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/stickllm-data/stickllm/filebrowser-quantum
+# Refresh sources (data location / USB / vault) before start; never fails the unit.
+ExecStartPre=-/usr/local/bin/stickllm-filebrowser-sync --write-only --force
+ExecStart=/mnt/stickllm-data/stickllm/filebrowser-quantum/filebrowser -c /mnt/stickllm-data/stickllm/filebrowser-quantum/config.yaml
+Restart=on-failure
+RestartSec=3
+# Loopback bind is in config.yaml (listen: 127.0.0.1). Gateway is the only LAN entry.
+
+[Install]
+WantedBy=multi-user.target

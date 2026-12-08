@@ -14,6 +14,24 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-241 — Kiosk model loading: ngram exclude, PLE, data location, Strata pack, override (ML1–ML7)
+
+| | |
+|---|---|
+| **Date** | 2026-12-07 |
+| **Mode** | Local / kiosk (3090 lab `10.0.0.165`) |
+| **Status** | Open — In tree → bake **v0.8.19** (no ISO/bake without Nink OK) |
+| **Found by** | Nink on RTX 3090: Qwen4-35B-A3B GSQ IQ3_S + ngram USB; kiosk loaded ngram BF16 as main; Strata Set default missing CUDA pack; downloads aimed at nearly-full model USB. |
+| **ML1** | Exclude n-gram/PLE GGUFs (name `ngram` / metadata) from model list + auto-restore. |
+| **ML2** | Auto `--ple` on every load stage; `-00001-of-00002` without `-00002` OK when matching ngram present. |
+| **ML3** | `/api/health` + `model.env` show the weights actually loaded; `argv_preview` keeps `--model` path. |
+| **ML4** | Separate **data location** (downloads) from **model sources** (read-only scan). Free-space warn before download. |
+| **ML5** | Strata download includes `strata-q4-lite`/`strata-engine` CUDA pack + checksum; plain-words driver min (575.51); rebuild components from data location at boot; bake pin **575.57.08** (`.run` via `live-build/nvidia-driver.pin`). **ML5b alesha-pro swap DECLINED** — stay Niko1221/Strata ([docs/STRATA-ALESHA-VS-NIKO.md](docs/STRATA-ALESHA-VS-NIKO.md)). |
+| **ML6** | Partial offload via `--fit` then smaller ctx → q8_0 KV → CPU; plain-words mode (builds on ISS-236 / PO1). Keep 3090 full offload when it fits. |
+| **ML7** | Settings → Advanced override: allowlisted flags only; reset; auto-drop after failed load. |
+| **Tests** | `tests/test_kiosk_model_loading_fixes.py` (+ existing partial-offload / Strata asset tests). |
+| **Short ids** | **ML1**…**ML7** |
+
 ### ISS-240 — Trial commit requires a loaded model via `/health` 503 (HC1)
 
 | | |

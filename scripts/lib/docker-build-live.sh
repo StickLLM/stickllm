@@ -82,7 +82,10 @@ grep -q '^docker.io$' config/package-lists/stickllm.list.chroot
 grep -q '^chromium$' config/package-lists/stickllm.list.chroot
 grep -q '^xfwm4$' config/package-lists/stickllm.list.chroot
 grep -q '^seatd$' config/package-lists/stickllm.list.chroot
-grep -q '^nvidia-kernel-dkms$' config/package-lists/stickllm.list.chroot
+# v0.8.19+: NVIDIA comes from live-build/nvidia-driver.pin + 0120 hook (not apt 550.x).
+grep -q '^dkms$' config/package-lists/stickllm.list.chroot
+test -f /stickllm/live-build/nvidia-driver.pin
+test -f /stickllm/live-build/hooks/normal/0120-nvidia-run-pin.hook.chroot
 
 mkdir -p config/hooks/normal
 for h in /stickllm/live-build/hooks/normal/*.hook.chroot; do

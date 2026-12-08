@@ -862,11 +862,35 @@ def get_preferred_models_dir() -> Path | None:
     return None
 
 
+def _sync_filebrowser_sources() -> None:
+    """Best-effort: refresh Quantum sources after data location / vault / USB changes."""
+    try:
+        lib = Path(__file__).resolve().parent.parent / "lib" / "stickllm_filebrowser.py"
+        if not lib.is_file():
+            return
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("stickllm_filebrowser", str(lib))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        if spec is None:
+            return
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        mod.sync(restart=True)
+    except Exception:
+        pass
+
+
 def set_preferred_models_dir(path: str) -> dict:
-    """Set download/write target only — does not replace discovered load roots."""
+    """Set the data location (download/write target) only.
+
+    Never changes discovered model sources. Loading a model from a USB source
+    must call ``remember_discovered_models``, not this.
+    """
     p = _safe_models_dir(path)
     if p is None:
-        return {"ok": False, "error": "invalid models folder path"}
+        return {"ok": False, "error": "invalid data location path"}
     try:
         p.mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -874,9 +898,441 @@ def set_preferred_models_dir(path: str) -> dict:
     if not _path_is_dir(p):
         return {"ok": False, "error": "path is not a directory"}
     RUN.mkdir(parents=True, exist_ok=True)
-    doc = {"ok": True, "path": str(p), "updated": int(time.time())}
+    free_b = _free_bytes(p)
+    doc = {
+        "ok": True,
+        "path": str(p),
+        "role": "data_location",
+        "updated": int(time.time()),
+        "free_bytes": free_b,
+        "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
+    }
     MODELS_DIR_PATH.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    return {"ok": True, "path": str(p), "download_dir": str(p)}
+    _sync_filebrowser_sources()
+    return {
+        "ok": True,
+        "path": str(p),
+        "download_dir": str(p),
+        "data_location": str(p),
+        "free_bytes": free_b,
+        "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
+        "note": "Downloads (models, Strata/engine packs) go here. Model sources stay separate.",
+    }
+
+
+def data_location_info() -> dict:
+    """Where downloads land + free space (never a read-only model USB source)."""
+    dest = vault_download_models_dir() or get_preferred_models_dir()
+    if dest is None and _path_is_dir(MNT):
+        dest = MNT / "models"
+    if dest is None:
+        return {"ok": False, "path": "", "free_bytes": 0, "free_gb": 0}
+    free_b = _free_bytes(dest if _path_is_dir(dest) else dest.parent)
+    return {
+        "ok": True,
+        "path": str(dest),
+        "download_dir": str(dest),
+        "data_location": str(dest),
+        "free_bytes": free_b,
+        "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
+        "model_sources": [str(p) for p in get_discovered_model_dirs()],
+    }
+
+
+# Names / mount prefixes that Storage delete must never touch.
+_STORAGE_PROTECTED_NAMES = frozenset(
+    {
+        "stickllm-vault.img",
+        "stickllm-vault.img.bak",
+        "stickllm-settings",
+        "sticklink",
+        "sticklink-identity",
+        "identity",
+        "stickllm-docker",
+        "lost+found",
+        "vault",
+    }
+)
+_STORAGE_PROTECTED_PREFIXES = (
+    "/opt/stickllm",
+    "/mnt/stickllm-settings",
+    "/var/lib/stickllm/vault",
+    "/var/lib/stickllm/sticklink",
+    "/etc",
+    "/boot",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run",
+)
+
+
+def _storage_volume_root(models_dir: Path | None) -> Path | None:
+    """Parent of the preferred ``models`` folder (ML4 / SSD / STICKLLM-DATA)."""
+    if models_dir is None:
+        return None
+    if models_dir.name.lower() == "models":
+        return models_dir.parent
+    # Preferred path may be the volume root itself (Models › Change… on the SSD).
+    child = models_dir / "models"
+    if _path_is_dir(child):
+        return models_dir
+    return models_dir
+
+
+def _storage_models_dir(models_dir: Path | None) -> Path | None:
+    """Folder whose children are downloadable models (never the vault blob)."""
+    if models_dir is None:
+        return None
+    if models_dir.name.lower() == "models":
+        return models_dir
+    child = models_dir / "models"
+    if _path_is_dir(child):
+        return child
+    return models_dir
+
+
+def _storage_path_size(path: Path, file_budget: int = 80_000) -> int:
+    """Best-effort recursive size; skips symlink targets outside the tree."""
+    try:
+        if path.is_symlink():
+            return 0
+        if path.is_file():
+            return int(path.stat().st_size)
+        if not path.is_dir():
+            return 0
+    except OSError:
+        return 0
+    total = 0
+    seen = 0
+    try:
+        for root, dirs, files in os.walk(path, followlinks=False):
+            # Do not descend into protected sibling dirs if nested oddly.
+            dirs[:] = [d for d in dirs if d.lower() not in _STORAGE_PROTECTED_NAMES
+                       and not d.startswith(".")]
+            for name in files:
+                seen += 1
+                if seen > file_budget:
+                    return total
+                try:
+                    fp = Path(root) / name
+                    if fp.is_symlink():
+                        continue
+                    total += int(fp.stat().st_size)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return total
+
+
+def _storage_is_protected(path: Path) -> tuple[bool, str]:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    text = str(resolved).replace("\\", "/")
+    low = text.lower()
+    for prefix in _STORAGE_PROTECTED_PREFIXES:
+        if text == prefix or text.startswith(prefix.rstrip("/") + "/"):
+            return True, "protected system path"
+    name = resolved.name.lower()
+    if name in _STORAGE_PROTECTED_NAMES:
+        return True, "protected (vault / identity / settings)"
+    if "stickllm-vault" in name and name.endswith((".img", ".img.bak")):
+        return True, "protected vault image"
+    if name == "vault" or low.endswith("/vault") or "/vault/" in low:
+        return True, "protected vault"
+    return False, ""
+
+
+def _storage_classify(path: Path, models_dir: Path, volume: Path) -> str:
+    name = path.name
+    low = name.lower()
+    try:
+        rel_models = path.resolve().relative_to(models_dir.resolve())
+        under_models = True
+    except (ValueError, OSError):
+        under_models = False
+        rel_models = None
+    if under_models:
+        if low.endswith(".partial") or low.endswith(".gguf.partial"):
+            return "partial"
+        if low.endswith(".gguf") or low.endswith(".ninfer"):
+            return "model_file"
+        if low in ("strata",) or (rel_models and rel_models.parts and rel_models.parts[0].lower() == "strata"):
+            return "strata_models"
+        if path.is_dir():
+            return "models_dir"
+        return "models_file"
+    if path == volume / "Strata-data" or path.name == "Strata-data":
+        return "strata_scratch"
+    if "experimental" in low or (path.parent.name.lower() == "experimental"):
+        return "experimental"
+    return "other"
+
+
+def data_location_inventory() -> dict:
+    """Summary of reclaimable downloads / Strata scratch (Files app is primary UI)."""
+    info = data_location_info()
+    models_raw = str(info.get("path") or "")
+    preferred = Path(models_raw) if models_raw else None
+    if preferred is None or not _path_is_dir(preferred):
+        return {
+            "ok": False,
+            "error": "No data location yet. Set Models › Change… first.",
+            "items": [],
+            "data_location": models_raw,
+        }
+    volume = _storage_volume_root(preferred)
+    models_dir = _storage_models_dir(preferred) or preferred
+    free_b = int(info.get("free_bytes") or 0)
+    try:
+        du = shutil.disk_usage(str(models_dir if _path_is_dir(models_dir) else volume))
+        total_b = int(du.total)
+        free_b = int(du.free)
+    except OSError:
+        total_b = 0
+    items: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(path: Path, *, label: str | None = None, kind: str | None = None, note: str = "") -> None:
+        try:
+            if not path.exists() and not path.is_symlink():
+                return
+        except OSError:
+            return
+        key = str(path)
+        if key in seen:
+            return
+        seen.add(key)
+        protected, reason = _storage_is_protected(path)
+        # Never offer delete for the models root itself or the volume root.
+        try:
+            if path.resolve() == models_dir.resolve() or (volume and path.resolve() == volume.resolve()):
+                protected, reason = True, "data location root"
+        except OSError:
+            pass
+        size_b = _storage_path_size(path)
+        row_kind = kind or _storage_classify(path, models_dir, volume or models_dir)
+        items.append(
+            {
+                "id": key,
+                "path": key,
+                "name": path.name,
+                "label": label or path.name,
+                "kind": row_kind,
+                "dir": path.is_dir() and not path.is_symlink(),
+                "size_bytes": size_b,
+                "size_gb": round(size_b / (1024**3), 2) if size_b else 0,
+                "deletable": (not protected) and size_b >= 0 and path.exists(),
+                "protected": protected,
+                "protected_reason": reason,
+                "note": note,
+            }
+        )
+
+    # Top-level under preferred models/ (not the whole SSD volume).
+    try:
+        for ent in sorted(models_dir.iterdir(), key=lambda p: p.name.lower()):
+            if ent.name.startswith("."):
+                if ent.name in (QUEUE_DISK_NAME,):
+                    continue
+                if not (ent.name.endswith(".partial") or ent.suffix.lower() in (".gguf", ".ninfer")):
+                    continue
+            note = ""
+            if ent.name.lower() == "strata":
+                note = "Strata downloaded models"
+            _add(ent, note=note)
+    except OSError:
+        pass
+
+    # Sibling Strata-data (scratch / PLE tables)
+    if volume is not None:
+        scratch = volume / "Strata-data"
+        if _path_is_dir(scratch):
+            _add(
+                scratch,
+                label="Strata-data (scratch / PLE)",
+                kind="strata_scratch",
+                note="Strata install scratch; safe to clear when Strata is idle",
+            )
+        exp = volume / "experimental"
+        if _path_is_dir(exp):
+            try:
+                for ent in sorted(exp.iterdir(), key=lambda p: p.name.lower()):
+                    _add(
+                        ent,
+                        label=f"experimental/{ent.name}",
+                        kind="experimental",
+                        note="Experimental pack / data under the data location",
+                    )
+            except OSError:
+                pass
+
+    # Engine packs live under /var/lib — list sizes, point to Experimental delete.
+    try:
+        mod = _experimental_mod()
+        if mod is not None:
+            root = Path(getattr(mod, "ENGINES_ROOT", "/var/lib/stickllm/experimental/engines"))
+            if _path_is_dir(root):
+                for ent in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+                    if not ent.is_dir():
+                        continue
+                    size_b = _storage_path_size(ent)
+                    items.append(
+                        {
+                            "id": f"engine:{ent.name}",
+                            "path": str(ent),
+                            "name": ent.name,
+                            "label": f"Engine pack: {ent.name}",
+                            "kind": "engine_pack",
+                            "dir": True,
+                            "size_bytes": size_b,
+                            "size_gb": round(size_b / (1024**3), 2) if size_b else 0,
+                            "deletable": False,
+                            "protected": True,
+                            "protected_reason": "use Settings › Experimental › Delete engine",
+                            "note": "Engine install folder (not under the data location)",
+                            "engine": ent.name,
+                        }
+                    )
+    except Exception:
+        pass
+
+    items.sort(key=lambda r: (-int(r.get("size_bytes") or 0), str(r.get("label") or "")))
+    return {
+        "ok": True,
+        "data_location": str(models_dir),
+        "volume_root": str(volume) if volume else "",
+        "free_bytes": free_b,
+        "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
+        "total_bytes": total_b,
+        "total_gb": round(total_b / (1024**3), 1) if total_b else 0,
+        "items": items,
+        "note": (
+            "Prefer the desktop Files app (Data models / Strata-data / Experimental / SSD drive). "
+            "Vault, StickLink identity, settings, Docker data, and baked /opt models stay protected."
+        ),
+    }
+
+
+def data_location_delete(params: dict | None = None) -> dict:
+    """Delete one inventory path (Yes/No UI confirm; no typed phrase).
+
+    Accepts ``confirmed: true`` or legacy ``confirm: DELETE_STORAGE``.
+    Protected paths are still refused.
+    """
+    params = params or {}
+    phrase = str(params.get("confirm") or params.get("phrase") or "").strip()
+    confirmed = bool(params.get("confirmed")) or phrase in ("DELETE_STORAGE", "yes", "1", "true")
+    if not confirmed:
+        return {
+            "ok": False,
+            "error": "confirmation required",
+            "need_confirm": True,
+            "hint": "Confirm Delete in the dialog (no typed phrase).",
+        }
+    raw = str(params.get("path") or params.get("id") or "").strip()
+    if not raw or raw.startswith("engine:"):
+        return {
+            "ok": False,
+            "error": "path required (engine packs: use Experimental › Delete engine)",
+        }
+    target = Path(raw)
+    try:
+        target = target.resolve()
+    except OSError as exc:
+        return {"ok": False, "error": f"bad path: {exc}"}
+
+    info = data_location_info()
+    models_dir = Path(str(info.get("path") or ""))
+    if not _path_is_dir(models_dir):
+        return {"ok": False, "error": "No data location configured"}
+    volume = _storage_volume_root(models_dir)
+    allow: list[Path] = [models_dir]
+    if volume is not None:
+        allow.append(volume / "Strata-data")
+        allow.append(volume / "experimental")
+
+    def _under_allow(p: Path) -> bool:
+        for root in allow:
+            try:
+                if not root.exists():
+                    continue
+                p.resolve().relative_to(root.resolve())
+                return True
+            except (ValueError, OSError):
+                continue
+        return False
+
+    if not _under_allow(target):
+        return {
+            "ok": False,
+            "error": "path is outside the data location allow-list",
+            "path": str(target),
+        }
+    # Refuse deleting the roots themselves.
+    try:
+        if target == models_dir.resolve():
+            return {"ok": False, "error": "refusing to delete the models folder itself"}
+        if volume is not None and target == volume.resolve():
+            return {"ok": False, "error": "refusing to delete the data volume root"}
+        if volume is not None and target == (volume / "experimental").resolve():
+            return {"ok": False, "error": "refusing to delete the experimental folder itself; delete a child instead"}
+    except OSError:
+        pass
+
+    protected, reason = _storage_is_protected(target)
+    if protected:
+        return {"ok": False, "error": reason or "protected path", "path": str(target)}
+
+    # If deleting the active GGUF, unload first (best effort).
+    try:
+        active = active_model_path()
+        unload = False
+        if active:
+            ap = Path(str(active))
+            if str(target) == str(ap) or target == ap:
+                unload = True
+            elif target.is_dir():
+                try:
+                    ap.resolve().relative_to(target)
+                    unload = True
+                except (ValueError, OSError):
+                    unload = False
+        if unload:
+            try:
+                sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    freed = _storage_path_size(target)
+    try:
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+        else:
+            return {"ok": False, "error": "path not found", "path": str(target)}
+    except OSError as exc:
+        return {"ok": False, "error": f"delete failed: {exc}", "path": str(target)}
+
+    inv = data_location_inventory()
+    return {
+        "ok": True,
+        "removed": str(target),
+        "freed_bytes": freed,
+        "freed_gb": round(freed / (1024**3), 2) if freed else 0,
+        "inventory": inv,
+        "note": f"Deleted {target.name} ({_fmt_gb(freed)}).",
+    }
 
 
 def get_discovered_model_dirs() -> list[Path]:
@@ -1264,6 +1720,18 @@ def _meta_int(v) -> int | None:
         return None
 
 
+def _is_ngram_ple_table(name: str = "", path: str = "", meta: dict | None = None) -> bool:
+    """Exclude n-gram / PLE side-tables from the model list and auto-selection."""
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import is_ngram_ple_table as _check
+        return bool(_check(path or name, meta))
+    except Exception:
+        low = (name or path or "").lower()
+        return "ngram" in low or "/ngram/" in low.replace("\\", "/")
+
+
 def classify_gguf_loadability(
     name: str,
     size_gb: float,
@@ -1271,10 +1739,14 @@ def classify_gguf_loadability(
     *,
     file_type: int | None = None,
     native_ctx: int = 0,
+    path: str = "",
+    meta: dict | None = None,
 ) -> dict:
     """0.6.3: flag files that cannot usefully load on this StickLLM build."""
     low = (name or "").lower()
     reasons = []
+    if _is_ngram_ple_table(name=name, path=path, meta=meta):
+        reasons.append("n-gram / PLE side-table (not a main model)")
     if (arch or "").strip().lower() == "dflash":
         reasons.append(
             "dflash architecture is not a standalone llama.cpp model "
@@ -1293,10 +1765,10 @@ def classify_gguf_loadability(
         reasons.append("not a loadable model weights file")
     if "vocab" in low and "gguf" in low and size_gb < 1.0:
         reasons.append("vocab / tokenizer GGUF")
-    if re.search(r"(^|[^a-z])(mtp|nextn|expert)([^a-z]|$)", low) or "qwen4exp" in low:
+    if re.search(r"(^|[^a-z])(mtp|nextn|expert)([^a-z]|$)", low):
         reasons.append("MTP / expert shard")
-    if arch and EXPERIMENTAL_ARCH_RE.search(arch) and arch.strip().lower() != "dflash":
-        reasons.append(f"unsupported architecture ({arch})")
+    # Experimental arches (qwen4exp, …) are labelled via arch_warning only —
+    # not blocked here. dflash stays cant_load via the arch check above.
     if "deepseek" in low and "flash" in low and ("v4" in low or "4.1" in low):
         reasons.append("unsupported DeepSeek Flash variant")
     return {
@@ -1360,6 +1832,9 @@ def discover_local_ggufs() -> list[dict]:
                 # Skip projector / mmproj helpers as standalone "models"
                 low = name.lower()
                 if low.startswith("mmproj") or "mmproj-" in low:
+                    continue
+                # Skip n-gram / PLE side-tables (used via --ple, never as -m).
+                if _is_ngram_ple_table(name=name, path=str(p)):
                     continue
                 if low in catalog_files:
                     continue
@@ -3026,6 +3501,14 @@ def restore_last_model() -> dict:
     mid = str(last.get("id") or "").strip()
     if not mid:
         return {"ok": True, "restored": False, "note": "no last model"}
+    last_path = str(last.get("path") or last.get("name") or mid)
+    if _is_ngram_ple_table(name=str(last.get("name") or mid), path=last_path):
+        return {
+            "ok": True,
+            "restored": False,
+            "note": "last model was an n-gram / PLE table — skipped auto-restore",
+            "id": mid,
+        }
     ctx = last.get("ctx_size")
     try:
         ctx_arg = int(ctx) if ctx is not None else None
@@ -4274,6 +4757,9 @@ def parse_catalog() -> list[dict]:
     text = CATALOG.read_text(encoding="utf-8")
     out = []
     for b in re.split(r"\n\[\[model\]\]\n", text)[1:]:
+        # Stop at the next TOML table so [[ple]] / [usb_data] do not leak into
+        # the last [[model]] (would falsely set needs_ple / ple_file).
+        b = re.split(r"\n\[\[?", b, maxsplit=1)[0]
         def g(key: str, default: str = "") -> str:
             m = re.search(rf"^{key}\s*=\s*(.+)$", b, re.M)
             if not m:
@@ -4318,6 +4804,13 @@ def parse_catalog() -> list[dict]:
                 "min_vram_gb": float(g("min_vram_gb", "0") or 0),
                 "quality_rank": int(float(g("quality_rank", "0") or 0)),
                 "vision": g("vision", "false").lower() == "true",
+                "mmproj_file": g("mmproj_file"),
+                "mmproj_bytes": int(float(g("mmproj_bytes", "0") or 0)),
+                "needs_ple": g("needs_ple", "false").lower() == "true",
+                "ple_repo": g("ple_repo"),
+                "ple_file": g("ple_file"),
+                "ple_bytes": int(float(g("ple_bytes", "0") or 0)),
+                "ple_family": g("ple_family"),
                 "pinned": bool(repo) and bool(files),
                 "hf_repo": repo,
                 "hf_files": files,
@@ -5250,16 +5743,33 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
     if not dest.is_dir():
         return {"ok": False, "error": f"install dest missing: {dest}", "engine": engine}
 
+    driver_warning = ""
+    if engine == "strata" and hasattr(mod, "strata_driver_plain_words"):
+        meta = _experimental_driver_meta()
+        drv = str(meta.get("driver_version") or "")
+        cuda = "cuda12"
+        if hasattr(mod, "strata_cuda_for_driver"):
+            cuda = mod.strata_cuda_for_driver(drv)
+        dcheck = mod.strata_driver_plain_words(drv, cuda=cuda)
+        if not dcheck.get("ok"):
+            # Soft warn — still attempt Set default so lab can see the real error,
+            # but always speak the driver gap in plain words.
+            driver_warning = str(dcheck.get("message") or "")
+
     try:
         ready = mod.ensure_engine_ready(engine, dest)
     except Exception as exc:
         return {"ok": False, "error": f"extract failed: {exc}", "engine": engine}
     if not ready.get("ok"):
+        err = ready.get("error") or "engine extract failed"
+        if driver_warning and "engine pack not found" in str(err).lower():
+            err = f"{err}. {driver_warning}"
         return {
             "ok": False,
-            "error": ready.get("error") or "engine extract failed",
+            "error": err,
             "engine": engine,
             "detail": ready,
+            "driver_warning": driver_warning,
         }
 
     model_dir = ""
@@ -5304,6 +5814,8 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
             "(Inkling-2-Mini, Ornith, Qwen3.6, …) — StickLLM bridges OpenAI onto "
             ":8080 for chat and Agent Zero."
         )
+        if driver_warning:
+            note = f"{note} Warning: {driver_warning}"
 
     doc = mod.write_active_engine(
         {
@@ -5365,7 +5877,7 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
                     mod.strata_set_download_dir(model_dir, timeout=5.0)
                     break
                 time.sleep(0.75)
-    return {
+    out = {
         "ok": True,
         "engine": engine,
         "active_engine": engine,
@@ -5381,6 +5893,9 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
         "detail": doc,
         "extract": ready,
     }
+    if driver_warning:
+        out["driver_warning"] = driver_warning
+    return out
 
 
 def _experimental_engine_id(mod, raw: str) -> str:
@@ -6327,8 +6842,16 @@ def _ninfer_load_ram_guard(art: Path, ctx_size: int) -> tuple[bool, str, dict]:
     return True, "", info
 
 
+# Strata's install/setup refuses when the target volume has under ~22 GB free
+# (Compact-class packs). Keep this in sync with Strata host wording.
+STRATA_SCRATCH_MIN_BYTES = 22 * (1024**3)
+
+
 def _strata_models_dir(mod, doc: dict | None = None) -> str:
-    """Pick a spacious disk directory for Strata downloads (never /root tmpfs)."""
+    """Pick a spacious disk directory for Strata downloads (never /root tmpfs).
+
+    Follows ML4 data location: ``<preferred>/strata``.
+    """
     pref = vault_download_models_dir() or get_preferred_models_dir()
     if pref is not None:
         mdir = Path(pref) / "strata"
@@ -6341,6 +6864,81 @@ def _strata_models_dir(mod, doc: dict | None = None) -> str:
     except OSError:
         pass
     return str(mdir)
+
+
+def _strata_scratch_dir(mod=None, doc: dict | None = None) -> Path:
+    """Strata install/scratch ``data_dir`` (must be named *Strata*).
+
+    Sibling of the ML4 data location: if preferred is ``…/models``, use
+    ``…/Strata-data`` on that same volume — not a hardcoded STICKLLM-DATA path
+    and not a leftover host USB from Strata app-settings.
+    """
+    pref = vault_download_models_dir() or get_preferred_models_dir()
+    if pref is not None:
+        base = pref.parent if pref.name.lower() == "models" else pref
+        return base / "Strata-data"
+    if isinstance(doc, dict) and doc.get("model_dir"):
+        md = Path(str(doc.get("model_dir")))
+        # model_dir is often …/models/strata → climb to volume root models parent
+        if md.name.lower() == "strata" and md.parent.name.lower() == "models":
+            return md.parent.parent / "Strata-data"
+        if md.name.lower() == "strata":
+            return md.parent / "Strata-data"
+        return md.parent / "Strata-data"
+    if _path_is_dir(MNT):
+        return MNT / "Strata-data"
+    return Path("/mnt/stickllm-data/Strata-data")
+
+
+def _strata_prepare_scratch(mod=None, doc: dict | None = None) -> dict:
+    """Create Strata-data under the ML4 volume, write app-settings, check free space."""
+    strata_data = _strata_scratch_dir(mod, doc)
+    try:
+        strata_data.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {
+            "ok": False,
+            "error": f"cannot create Strata data folder {strata_data}: {exc}",
+            "data_dir": str(strata_data),
+        }
+    try:
+        settings_path = Path("/root/.local/share/strata/app-settings.json")
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        cur: dict = {}
+        if settings_path.is_file():
+            try:
+                cur = json.loads(settings_path.read_text(encoding="utf-8") or "{}")
+            except Exception:
+                cur = {}
+        if not isinstance(cur, dict):
+            cur = {}
+        if str(cur.get("data_dir") or "") != str(strata_data):
+            cur["data_dir"] = str(strata_data)
+            cur["data_dir_at"] = time.time()
+            settings_path.write_text(json.dumps(cur, indent=1) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    free_b = _free_bytes(strata_data)
+    if free_b and free_b < STRATA_SCRATCH_MIN_BYTES:
+        return {
+            "ok": False,
+            "error": (
+                f"Not enough free space at {strata_data} for Strata setup "
+                f"(needs about {_fmt_gb(STRATA_SCRATCH_MIN_BYTES)}, "
+                f"{_fmt_gb(free_b)} free). "
+                "Models › Change… the data location to a bigger drive, then try again."
+            ),
+            "data_dir": str(strata_data),
+            "free_bytes": free_b,
+            "need_bytes": STRATA_SCRATCH_MIN_BYTES,
+            "hint": "Strata scratch follows the ML4 data location (sibling Strata-data folder).",
+        }
+    return {
+        "ok": True,
+        "data_dir": str(strata_data),
+        "free_bytes": free_b,
+        "need_bytes": STRATA_SCRATCH_MIN_BYTES,
+    }
 
 
 def _strata_ensure_host(mod, wait_s: float = 8.0) -> dict | None:
@@ -6363,15 +6961,83 @@ def _strata_ensure_host(mod, wait_s: float = 8.0) -> dict | None:
     return None
 
 
+def _disk_free_bytes(path: str) -> int:
+    try:
+        st = os.statvfs(path)
+        return int(st.f_bavail) * int(st.f_frsize)
+    except (OSError, AttributeError, ValueError, TypeError):
+        return -1
+
+
 def _strata_sync_download_dir(mod, nat: dict | None, doc: dict | None = None) -> str:
-    """Point Strata's downloadDirectory off /root tmpfs onto StickLLM's models drive."""
+    """Point Strata's downloadDirectory off /root tmpfs onto StickLLM's models drive.
+
+    Also re-point when the current download dir is nearly full (<1 GiB) and the
+    preferred ML4 models dir has more free space — otherwise MTP (~0.4 GB) install
+    fails while Compact weights live on a roomier volume.
+    """
     mdir = _strata_models_dir(mod, doc)
     cur = str((nat or {}).get("downloadDirectory") or "").strip()
-    if (not cur or cur.startswith("/root/")) and mdir and hasattr(mod, "strata_set_download_dir"):
+    need = not cur or cur.startswith("/root/")
+    if not need and cur and mdir and Path(cur).resolve() != Path(mdir).resolve():
+        cur_free = _disk_free_bytes(cur)
+        pref_free = _disk_free_bytes(mdir)
+        if cur_free >= 0 and cur_free < (1 << 30) and pref_free > cur_free:
+            need = True
+    if need and mdir and hasattr(mod, "strata_set_download_dir"):
         res = mod.strata_set_download_dir(mdir, timeout=5.0)
         if isinstance(res, dict) and res.get("ok"):
             return mdir
     return cur or mdir
+
+
+def _ensure_strata_mtp_drafting(mod, target_id: str, config_path: str = "") -> dict:
+    """If MTP.strata sits beside Compact weights, turn Drafting → MTP before Load.
+
+    PLE alone does not raise tok/s; Strata needs drafting=mtp + the draft layer file.
+    Idempotent: no-op when drafting already mtp or when no MTP file is present.
+    """
+    out = {"ok": True, "enabled": False, "mtp": "", "drafting": ""}
+    mid = str(target_id or "").strip()
+    if not mid:
+        return {**out, "ok": False, "error": "missing model id"}
+    ple = _ple_mod()
+    mtp_path = ""
+    if ple is not None and config_path and hasattr(ple, "find_mtp_on_disk"):
+        try:
+            mtp_path = str(ple.find_mtp_on_disk(config_path) or "")
+        except Exception:
+            mtp_path = ""
+    if not mtp_path:
+        return out
+    out["mtp"] = mtp_path
+    try:
+        cur = mod.strata_host_request(
+            "GET", f"/api/native/models/{mid}/settings", timeout=8.0
+        )
+    except Exception as e:
+        return {**out, "ok": False, "error": str(e)}
+    values = {}
+    if isinstance(cur, dict) and cur.get("ok") and isinstance(cur.get("data"), dict):
+        values = cur["data"].get("values") if isinstance(cur["data"].get("values"), dict) else {}
+        out["drafting"] = str(values.get("drafting") or "")
+    if str(values.get("drafting") or "").lower() == "mtp":
+        return out
+    patch = mod.strata_host_request(
+        "PATCH",
+        f"/api/native/models/{mid}/settings",
+        {"values": {"drafting": "mtp", "q4_mtp": "on"}},
+        timeout=12.0,
+    )
+    if not isinstance(patch, dict) or not patch.get("ok"):
+        err = (patch.get("error") if isinstance(patch, dict) else "") or "settings patch failed"
+        return {**out, "ok": False, "error": str(err)}
+    pdata = patch.get("data") if isinstance(patch.get("data"), dict) else {}
+    pvals = pdata.get("values") if isinstance(pdata.get("values"), dict) else {}
+    out["enabled"] = True
+    out["drafting"] = str(pvals.get("drafting") or "mtp")
+    out["restartNeeded"] = bool(pdata.get("restartNeeded"))
+    return out
 
 
 def experimental_strata_model_download(params: dict | None = None) -> dict:
@@ -6467,6 +7133,15 @@ def experimental_strata_model_download(params: dict | None = None) -> dict:
             mod.write_active_engine(doc)
         except Exception:
             pass
+    scratch = _strata_prepare_scratch(mod, doc)
+    if not scratch.get("ok"):
+        return {
+            "ok": False,
+            "error": scratch.get("error") or "Strata data location is not usable",
+            "hint": scratch.get("hint") or "",
+            "data_dir": scratch.get("data_dir") or "",
+            "model_dir": mdir,
+        }
     res = mod.strata_host_request(
         "POST",
         "/api/native/operations",
@@ -6476,6 +7151,7 @@ def experimental_strata_model_download(params: dict | None = None) -> dict:
                 "family": fam,
                 "model": quant,
                 "context": ctx_size,
+                "data_dir": str(scratch.get("data_dir") or ""),
                 "loadAfter": False,
             },
         },
@@ -6634,6 +7310,36 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
     if inst_entry is not None:
         target_id = str(inst_entry.get("model") or mid)
         display = str(inst_entry.get("display_name") or display or target_id)
+        # Catalog-flagged companions (Strata Compact PLE): refuse Load when missing.
+        # Strata still starts with --ple-gguf and runs slowly if the file is absent;
+        # block here with the same clear badge message as llama.cpp Activate.
+        config_path = str(inst_entry.get("configPath") or path or "").strip()
+        ple_row = {
+            "id": target_id,
+            "name": display,
+            "path": config_path,
+            "engine": "strata",
+            "format": "strata",
+            "family": str(
+                inst_entry.get("family")
+                or inst_entry.get("base_family")
+                or inst_entry.get("strata_family")
+                or ""
+            ),
+            "strata_family": str(inst_entry.get("strata_family") or inst_entry.get("family") or ""),
+            "model": str(
+                inst_entry.get("base_model")
+                or inst_entry.get("model_name")
+                or inst_entry.get("strata_model")
+                or target_id
+            ),
+            "strata_model": str(inst_entry.get("base_model") or inst_entry.get("strata_model") or ""),
+        }
+        ple_gate = _require_ple_if_flagged(ple_row, config_path)
+        if ple_gate is not None:
+            return ple_gate
+        # Compact+PLE is still slow until Drafting → MTP; enable when MTP.strata is present.
+        mtp_enable = _ensure_strata_mtp_drafting(mod, target_id, config_path)
         # Unload any OTHER active Strata instance first so VRAM doesn't OOM.
         already_ready = False
         for inst in nat_fresh.get("instances") or []:
@@ -6648,6 +7354,19 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
                 mod.strata_host_request(
                     "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
                 )
+        # Settings patch marks restartNeeded — force reload so --mtp/--spec take effect.
+        if already_ready and isinstance(mtp_enable, dict) and mtp_enable.get("enabled"):
+            for inst in nat_fresh.get("instances") or []:
+                if not isinstance(inst, dict):
+                    continue
+                if str(inst.get("model") or "").strip() != target_id:
+                    continue
+                iid = str(inst.get("id") or "").strip()
+                if iid:
+                    mod.strata_host_request(
+                        "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                    )
+            already_ready = False
         job_id = ""
         if not already_ready:
             res = mod.strata_host_request(
@@ -6760,8 +7479,34 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
     pres = mod.strata_host_request(
         "POST", "/api/native/local/preview", {"path": path}, timeout=15.0
     )
-    preview = pres.get("data") if isinstance(pres, dict) and isinstance(pres.get("data"), dict) else {}
-    usable = bool(isinstance(pres, dict) and pres.get("ok") and preview.get("usable"))
+    data = (
+        pres.get("data")
+        if isinstance(pres, dict) and isinstance(pres.get("data"), dict)
+        else {}
+    )
+    # Strata host nests details under data.preview (v0.2.28+); older builds used data.
+    preview = data.get("preview") if isinstance(data.get("preview"), dict) else data
+    if not isinstance(preview, dict):
+        preview = {}
+    cand = preview.get("candidate_selection") if isinstance(preview.get("candidate_selection"), dict) else {}
+    file_kind = str(preview.get("file_kind") or cand.get("file_kind") or "").strip().lower()
+    file_status = str(preview.get("file_set_status") or "").strip().lower()
+    issues = preview.get("plain_issues") or preview.get("issues") or []
+    usable = bool(
+        isinstance(pres, dict)
+        and pres.get("ok")
+        and (
+            preview.get("usable")
+            or data.get("usable")
+            or (
+                file_kind == "strata"
+                and str(cand.get("family") or "").strip()
+                and str(cand.get("model") or "").strip()
+                and file_status in ("", "plausible", "ok", "ready", "complete")
+                and not issues
+            )
+        )
+    )
     if not usable:
         reason = ""
         if isinstance(preview, dict):
@@ -6783,10 +7528,57 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
                 "llama.cpp in Settings → Experimental to load this GGUF."
             ),
             "path": path,
+            "preview": {
+                "file_kind": file_kind,
+                "file_set_status": file_status,
+                "family": cand.get("family"),
+                "model": cand.get("model"),
+            },
         }
-    p_fam = str(preview.get("family") or "").strip()
-    p_mod = str(preview.get("model") or preview.get("quant") or "").strip()
+    p_fam = str(cand.get("family") or preview.get("family") or "").strip()
+    p_mod = str(
+        cand.get("model") or preview.get("model") or preview.get("quant") or ""
+    ).strip()
+    # Official .strata packs pass --gguf-dir as the file itself (setup_args_hint).
     gguf_dir = str(Path(path).parent)
+    hint = cand.get("setup_args_hint") if isinstance(cand.get("setup_args_hint"), list) else []
+    hinted = False
+    for i, tok in enumerate(hint):
+        if str(tok) in ("--gguf-dir", "--gguf_dir") and i + 1 < len(hint):
+            gguf_dir = str(hint[i + 1])
+            hinted = True
+            break
+    if not hinted and file_kind == "strata" and Path(path).suffix.lower() == ".strata":
+        gguf_dir = path
+    if preview.get("model_dir") and file_kind != "strata":
+        gguf_dir = str(preview.get("model_dir") or gguf_dir)
+    # Flagged Strata Compact (etc.): refuse early when the PLE companion is missing.
+    ple_row = {
+        "id": mid,
+        "name": display,
+        "path": path,
+        "engine": "strata",
+        "format": "strata",
+        "family": p_fam,
+        "strata_family": p_fam,
+        "model": p_mod,
+        "strata_model": p_mod,
+    }
+    ple_gate = _require_ple_if_flagged(ple_row, path)
+    if ple_gate is not None:
+        return ple_gate
+    # Scratch data_dir follows ML4 (sibling Strata-data), not a hardcoded path.
+    scratch = _strata_prepare_scratch(mod)
+    if not scratch.get("ok"):
+        return {
+            "ok": False,
+            "error": scratch.get("error") or "Strata data location is not usable",
+            "hint": scratch.get("hint") or "",
+            "data_dir": scratch.get("data_dir") or "",
+            "free_bytes": scratch.get("free_bytes") or 0,
+            "path": path,
+        }
+    strata_data = str(scratch.get("data_dir") or "")
     res2 = mod.strata_host_request(
         "POST",
         "/api/native/operations",
@@ -6796,7 +7588,8 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
                 "family": p_fam,
                 "model": p_mod,
                 "gguf_dir": gguf_dir,
-                "custom_label": display,
+                "data_dir": strata_data,
+                "custom_label": display or str(cand.get("suggested_label") or Path(path).stem),
                 "context": ctx_size,
                 "loadAfter": True,
             },
@@ -7330,7 +8123,9 @@ def _discover_partial_jobs() -> list[dict]:
     seen: set[str] = set()
     for d in model_dirs():
         try:
-            sidecars = list(d.glob("*.gguf.stickllm.json"))
+            sidecars = list(d.glob("*.gguf.stickllm.json")) + list(
+                d.glob("*.strata.stickllm.json")
+            )
         except OSError:
             continue
         for sc in sidecars:
@@ -7373,6 +8168,36 @@ def _merge_discovered(items: list[dict]) -> list[dict]:
     return _order_queue(items)
 
 
+def _maybe_enable_mtp_after_job(job: dict) -> None:
+    """When an mtp:<model> companion download finishes, turn Drafting → MTP."""
+    jid = str((job or {}).get("id") or "")
+    if not jid.startswith("mtp:"):
+        return
+    mid = jid[4:].strip()
+    if not mid:
+        return
+    exp = _experimental_mod()
+    if exp is None:
+        return
+    dest = str(job.get("dest") or "").strip()
+    cfg = ""
+    # Prefer installed Strata configPath; fall back to dest folder.
+    try:
+        nat = exp.strata_host_native(refresh=False, timeout=3.0) or {}
+        for m in ((nat.get("installed") or {}).get("models") or []):
+            if isinstance(m, dict) and str(m.get("model") or "") == mid:
+                cfg = str(m.get("configPath") or "")
+                break
+    except Exception:
+        cfg = ""
+    if not cfg and dest:
+        cfg = dest
+    try:
+        _ensure_strata_mtp_drafting(exp, mid, cfg)
+    except Exception:
+        pass
+
+
 def _drop_finished(items: list[dict]) -> list[dict]:
     prog = read_json(RUN / "download-progress.json")
     prog_id = str(prog.get("id") or "")
@@ -7386,11 +8211,19 @@ def _drop_finished(items: list[dict]) -> list[dict]:
                 maybe_stage_after_download(_final_path(j))
             except Exception:
                 pass
+            try:
+                _maybe_enable_mtp_after_job(j)
+            except Exception:
+                pass
             continue
         if prog_id and _same_job(j, {"id": prog_id, "file": prog.get("file") or ""}) and prog_state == "done":
             changed = True
             try:
                 maybe_stage_after_download(_final_path(j))
+            except Exception:
+                pass
+            try:
+                _maybe_enable_mtp_after_job(j)
             except Exception:
                 pass
             continue
@@ -7735,13 +8568,16 @@ def _build_download_job(params: dict) -> dict:
     if dest_param:
         set_r = set_preferred_models_dir(dest_param)
         if not set_r.get("ok"):
-            return {"ok": False, "error": set_r.get("error") or "invalid models folder"}
+            return {"ok": False, "error": set_r.get("error") or "invalid data location"}
     dest = get_preferred_models_dir() or vault_download_models_dir()
     beside = str(params.get("beside") or "").strip()
     if beside and Path(beside).is_dir():
         dest = Path(beside)
     if dest is None:
-        return {"ok": False, "error": "choose a models folder before downloading"}
+        return {"ok": False, "error": "choose a data location (Models › Change…) before downloading"}
+    # Always show free space at the data location before enqueue.
+    free_b = _free_bytes(dest if _path_is_dir(dest) else dest.parent)
+    free_gb = round(free_b / (1024**3), 2) if free_b else 0
     sha = str(params.get("sha256") or "").strip().lower()
     try:
         nbytes = int(params.get("bytes") or 0)
@@ -7753,11 +8589,15 @@ def _build_download_job(params: dict) -> dict:
             return {"ok": False, "error": "repo and file are both required"}
         low_file = hf_file.lower()
         if (
-            not (low_file.endswith(".gguf") or low_file.endswith(".ninfer"))
+            not (
+                low_file.endswith(".gguf")
+                or low_file.endswith(".ninfer")
+                or low_file.endswith(".strata")
+            )
             or ".." in hf_file
             or hf_file.startswith("/")
         ):
-            return {"ok": False, "error": "only a GGUF or .ninfer file path is allowed"}
+            return {"ok": False, "error": "only a GGUF, .ninfer, or .strata file path is allowed"}
         if "/" not in repo:
             return {"ok": False, "error": "repo must look like org/name"}
         if nbytes <= 0:
@@ -7832,8 +8672,33 @@ def _build_download_job(params: dict) -> dict:
 def _enqueue_download(params: dict) -> dict:
     built = _build_download_job(params)
     if not built.get("ok"):
+        # Surface free space even on early refusal when we know the data location.
+        info = data_location_info()
+        if info.get("ok") and "free_gb" not in built:
+            built["free_gb"] = info.get("free_gb")
+            built["data_location"] = info.get("path")
         return built
     job = {k: v for k, v in built.items() if k != "ok"}
+    # Annotate free space at the data location (warn before download).
+    try:
+        dest_p = Path(str(job.get("dest") or ""))
+        free_b = _free_bytes(dest_p if _path_is_dir(dest_p) else dest_p.parent)
+        job["free_bytes"] = free_b
+        job["free_gb"] = round(free_b / (1024**3), 2) if free_b else 0
+        need = int(job.get("bytes") or 0)
+        if need > 0 and free_b > 0 and need + DOWNLOAD_SPARE_BYTES > free_b:
+            return {
+                "ok": False,
+                "error": (
+                    f"Not enough free space at the data location ({dest_p}). "
+                    f"Need about {_fmt_gb(need)} plus spare; {_fmt_gb(free_b)} is free."
+                ),
+                "free_gb": job["free_gb"],
+                "data_location": str(dest_p),
+                "need_bytes": need,
+            }
+    except OSError:
+        pass
     items = _drop_finished(_queue_load())
     items = _merge_discovered(items)
     for existing in items:
@@ -7993,6 +8858,386 @@ def download_mmproj(params: dict) -> dict:
     if dest:
         payload["beside"] = dest
     return enqueue_download(payload)
+
+
+def _ple_mod():
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        import stickllm_ple as m  # type: ignore
+
+        return m
+    except Exception:
+        return None
+
+
+def _ple_companions() -> list:
+    mod = _ple_mod()
+    if mod is None:
+        return []
+    try:
+        return mod.parse_ple_catalog(catalog_path=CATALOG)
+    except Exception:
+        return []
+
+
+def download_ple(params: dict) -> dict:
+    """Queue the PLE / n-gram companion for a flagged model (vision/mmproj pattern).
+
+    No silent auto-download: the UI badge triggers this. Uses the ML4 preferred
+    models folder (or beside the parent weights). Space check via enqueue.
+    """
+    mod = _ple_mod()
+    mid = str(params.get("model_id") or params.get("id") or "").strip()
+    if mid.startswith("ple:"):
+        mid = mid[4:]
+    model_path = str(params.get("path") or "").strip()
+    models = enrich_models()
+    m = next((x for x in models if str(x.get("id") or "") == mid), None)
+    if m is None and model_path:
+        m = next(
+            (
+                x
+                for x in models
+                if str(x.get("path") or x.get("local_path") or "") == model_path
+            ),
+            None,
+        )
+    if m is None:
+        m = {
+            "id": mid,
+            "name": str(params.get("name") or mid),
+            "path": model_path,
+            "engine": str(params.get("engine") or ""),
+            "format": str(params.get("format") or ""),
+            "ple_repo": str(params.get("repo") or params.get("ple_repo") or ""),
+            "ple_file": str(params.get("file") or params.get("ple_file") or ""),
+            "ple_bytes": params.get("bytes") or params.get("ple_bytes") or 0,
+            "needs_ple": True,
+        }
+    else:
+        if not model_path:
+            model_path = str(m.get("path") or m.get("local_path") or "")
+    companions = _ple_companions()
+    repo = str(params.get("repo") or params.get("ple_repo") or m.get("ple_repo") or "").strip()
+    hf_file = str(params.get("file") or params.get("ple_file") or m.get("ple_file") or "").strip()
+    try:
+        nbytes = int(params.get("bytes") or params.get("ple_bytes") or m.get("ple_bytes") or 0)
+    except (TypeError, ValueError):
+        nbytes = 0
+
+    comp = None
+    # 1) Exact companion row by repo/file from UI/enrich.
+    if repo and hf_file:
+        for c in companions:
+            if str(c.get("ple_repo") or "") == repo and str(c.get("ple_file") or "") == hf_file:
+                comp = dict(c)
+                break
+            if str(c.get("ple_file") or "") == hf_file:
+                comp = dict(c)
+                break
+    # 2) Family match from weights path / name (ignore stale enrich flags).
+    if comp is None and mod is not None:
+        probe = {
+            "id": mid or str(m.get("id") or ""),
+            "name": Path(model_path).name if model_path else str(m.get("name") or ""),
+            "path": model_path or str(m.get("path") or m.get("local_path") or ""),
+            "engine": str(m.get("engine") or params.get("engine") or ""),
+            "format": str(m.get("format") or params.get("format") or ""),
+            "family": str(m.get("family") or m.get("strata_family") or ""),
+            "strata_family": str(m.get("strata_family") or ""),
+            "model": str(m.get("model") or m.get("strata_model") or ""),
+        }
+        try:
+            comp = mod.match_ple_companion(probe, companions)
+        except Exception:
+            comp = None
+    if comp is None and not (repo and hf_file and nbytes > 0):
+        return {
+            "ok": False,
+            "error": "This model has no catalog PLE companion. Place an ngram/PLE GGUF beside it if you have one.",
+        }
+    if comp is not None:
+        repo = repo or str(comp.get("ple_repo") or "").strip()
+        hf_file = hf_file or str(comp.get("ple_file") or "").strip()
+        if nbytes <= 0:
+            try:
+                nbytes = int(comp.get("ple_bytes") or 0)
+            except (TypeError, ValueError):
+                nbytes = 0
+            if nbytes <= 0:
+                try:
+                    nbytes = int(float(comp.get("approx_size_gb") or 0) * (1024**3))
+                except (TypeError, ValueError):
+                    nbytes = 0
+    if not repo or "/" not in repo or not hf_file:
+        return {
+            "ok": False,
+            "error": "No Hugging Face PLE file is known for this model.",
+        }
+    if nbytes <= 0:
+        return {"ok": False, "error": "PLE size is unknown, so it cannot be queued safely"}
+
+    # Strata rows pass configPath under /root/.../strata/install — resolve to the
+    # real .strata/.gguf weights on the data location so download-model accepts dest.
+    anchor = {}
+    if mod is not None and model_path:
+        try:
+            anchor = mod.resolve_ple_anchor(model_path) or {}
+        except Exception:
+            anchor = {}
+    dest = ""
+    parent_on_disk = bool(model_path and Path(model_path).is_file())
+    weights_on_disk = bool(str(anchor.get("weights_path") or "") and Path(str(anchor["weights_path"])).is_file())
+    ple_found = ""
+    # Already present beside weights / --ple-gguf (even when configPath is under /root).
+    if mod is not None and model_path:
+        try:
+            found = mod.find_ple_on_disk(model_path, {"ple_file": hf_file, "ple_bytes": nbytes})
+            if found and Path(found).is_file():
+                try:
+                    if Path(found).stat().st_size >= int(nbytes * 0.98):
+                        ple_found = found
+                except OSError:
+                    pass
+        except Exception:
+            pass
+    dest_candidate = str(anchor.get("dest_dir") or "").strip()
+    if dest_candidate and mod is not None and not mod.path_allowed_for_download(dest_candidate):
+        dest_candidate = ""
+    if not dest_candidate and parent_on_disk:
+        parent = Path(model_path).parent
+        # Only keep the config/parent dir when download-model will accept it.
+        if mod is None or mod.path_allowed_for_download(parent):
+            if "ngram" in hf_file.lower().replace("\\", "/").split("/"):
+                dest_candidate = str(parent / "ngram")
+            else:
+                dest_candidate = str(parent)
+    if dest_candidate:
+        dest_dir = Path(dest_candidate)
+        # ngram/… HF paths → prefer <weights_dir>/ngram/ so find_ngram_ple sees them.
+        if "ngram" in hf_file.lower().replace("\\", "/").split("/") and dest_dir.name.lower() != "ngram":
+            dest_dir = dest_dir / "ngram"
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return {"ok": False, "error": f"cannot create PLE folder: {e}"}
+        if mod is not None and not mod.path_allowed_for_download(dest_dir):
+            return {
+                "ok": False,
+                "error": (
+                    f"PLE download target must be on the data location (/mnt/…), "
+                    f"not {dest_dir}."
+                ),
+            }
+        dest = str(dest_dir)
+        already = dest_dir / Path(hf_file).name
+        try:
+            if already.is_file() and already.stat().st_size >= int(nbytes * 0.98):
+                ple_found = ple_found or str(already)
+        except OSError:
+            pass
+    else:
+        # No allowed parent yet — land in ML4 preferred models dir (space check still runs).
+        pref = get_preferred_models_dir() or vault_download_models_dir()
+        if pref is None:
+            return {
+                "ok": False,
+                "error": "choose a data location (Models › Change…) before downloading the PLE file",
+            }
+        # Prefer …/Strata-data/<repo-name>/ when downloading a Strata PLE with no weights yet.
+        try:
+            pref_p = Path(pref)
+            if (pref_p / "Strata-data").is_dir() and "strata" in repo.lower():
+                land = pref_p / "Strata-data" / Path(repo.split("/", 1)[-1])
+                land.mkdir(parents=True, exist_ok=True)
+                dest = str(land)
+            elif pref_p.is_dir():
+                dest = str(pref_p)
+        except OSError as e:
+            return {"ok": False, "error": f"cannot create PLE folder: {e}"}
+
+    accepted = params.get("accept_unverified") is True or parent_on_disk or weights_on_disk
+    try:
+        gb = nbytes / (1024**3)
+    except Exception:
+        gb = float((comp or {}).get("approx_size_gb") or 0)
+
+    # Strata Compact: same click also queues MTP.strata (~0.4 GB) beside PLE.
+    # llama.cpp GSQ ngram has no separate draft companion — leave it.
+    mtp_file = ""
+    mtp_repo = ""
+    mtp_bytes = 0
+    mtp_gb = 0.0
+    if comp is not None and mod is not None and getattr(mod, "companion_has_mtp", lambda _c: False)(comp):
+        mtp_file = str(comp.get("mtp_file") or "").strip()
+        mtp_repo = str(comp.get("mtp_repo") or repo or "").strip()
+        try:
+            mtp_bytes = int(comp.get("mtp_bytes") or 0)
+        except (TypeError, ValueError):
+            mtp_bytes = 0
+        try:
+            mtp_gb = float(comp.get("approx_mtp_size_gb") or 0) or (
+                round(mtp_bytes / (1024**3), 2) if mtp_bytes else 0
+            )
+        except (TypeError, ValueError):
+            mtp_gb = round(mtp_bytes / (1024**3), 2) if mtp_bytes else 0.0
+
+    mtp_found = ""
+    if mtp_file and mod is not None and model_path:
+        try:
+            mtp_found = str(mod.find_mtp_on_disk(model_path) or "")
+        except Exception:
+            mtp_found = ""
+    if mtp_file and not mtp_found and dest:
+        cand = Path(dest) / Path(mtp_file).name
+        try:
+            if cand.is_file() and cand.stat().st_size >= max(50_000_000, int(mtp_bytes * 0.98) if mtp_bytes else 0):
+                mtp_found = str(cand)
+        except OSError:
+            pass
+
+    need_ple = not ple_found
+    need_mtp = bool(mtp_file) and not mtp_found
+    # Combined free-space gate (PLE + MTP + spare) before either enqueue.
+    if dest and (need_ple or need_mtp):
+        need_total = (nbytes if need_ple else 0) + (mtp_bytes if need_mtp else 0)
+        free_b = _free_bytes(Path(dest))
+        padded = int(need_total * 1.05) + DOWNLOAD_SPARE_BYTES
+        if free_b >= 0 and padded > free_b:
+            bits = []
+            if need_ple:
+                bits.append(f"PLE ~{gb:.0f} GB")
+            if need_mtp:
+                bits.append(f"MTP ~{mtp_gb:.2f} GB".rstrip("0").rstrip("."))
+            return {
+                "ok": False,
+                "error": (
+                    f"Not enough free space on {dest}. "
+                    f"Need {' + '.join(bits)} plus {_fmt_gb(DOWNLOAD_SPARE_BYTES)} spare; "
+                    f"{_fmt_gb(free_b)} is free."
+                ),
+            }
+
+    ple_res: dict | None = None
+    mtp_res: dict | None = None
+    if need_ple:
+        payload = {
+            "id": str(params.get("id") or "") or ("ple:" + (mid or Path(hf_file).name)),
+            "repo": repo,
+            "file": hf_file,
+            "bytes": nbytes,
+            "name": f"PLE · {Path(hf_file).name} (~{gb:.0f} GB)",
+            "accept_unverified": True if accepted else False,
+        }
+        if dest:
+            payload["beside"] = dest
+        ple_res = enqueue_download(payload)
+        if not isinstance(ple_res, dict) or ple_res.get("ok") is False:
+            return ple_res if isinstance(ple_res, dict) else {"ok": False, "error": "PLE enqueue failed"}
+    if need_mtp and mtp_repo and mtp_file and mtp_bytes > 0:
+        mtp_payload = {
+            "id": "mtp:" + (mid or Path(mtp_file).name),
+            "repo": mtp_repo,
+            "file": mtp_file,
+            "bytes": mtp_bytes,
+            "name": f"MTP · {Path(mtp_file).name} (~{mtp_gb:.2f} GB)",
+            "accept_unverified": True if accepted else False,
+        }
+        if dest:
+            mtp_payload["beside"] = dest
+        mtp_res = enqueue_download(mtp_payload)
+        if not isinstance(mtp_res, dict) or mtp_res.get("ok") is False:
+            # PLE may already be queued; surface MTP failure clearly.
+            err = (mtp_res.get("error") if isinstance(mtp_res, dict) else "") or "MTP enqueue failed"
+            return {
+                "ok": False,
+                "error": str(err),
+                "ple_queued": bool(ple_res and ple_res.get("ok")),
+                "mtp": mtp_res,
+            }
+
+    drafting: dict = {}
+    if mtp_file and mtp_found and mid:
+        exp = _experimental_mod()
+        if exp is not None:
+            drafting = _ensure_strata_mtp_drafting(exp, mid, model_path)
+
+    both_ready = (not need_ple) and (not need_mtp)
+    if both_ready:
+        note = "PLE and MTP are ready — Load the model for full speculative speedup."
+        if isinstance(drafting, dict) and drafting.get("enabled"):
+            note = "PLE and MTP are ready; Drafting set to MTP — Load the model."
+        elif mtp_file and mtp_found:
+            note = "PLE and MTP are ready — Load enables Drafting→MTP."
+        elif not mtp_file:
+            note = "This model's PLE file is already next to it."
+        return {
+            "ok": True,
+            "already": True,
+            "note": note,
+            "path": ple_found,
+            "mtp_path": mtp_found,
+            "drafting": drafting,
+        }
+
+    parts = []
+    if need_ple:
+        parts.append(f"PLE (~{gb:.0f} GB)")
+    if need_mtp:
+        parts.append(f"MTP (~{mtp_gb:.2f} GB)")
+    note = (
+        f"Downloading {' then '.join(parts)} — Load when both finish for full speedup."
+        if parts
+        else "Queued companion download."
+    )
+    out = {
+        "ok": True,
+        "already": False,
+        "note": note,
+        "queued_ple": need_ple,
+        "queued_mtp": need_mtp,
+        "needs_mtp": bool(mtp_file),
+    }
+    if ple_res:
+        out["ple"] = ple_res
+        out["queue"] = ple_res.get("queue")
+    if mtp_res:
+        out["mtp"] = mtp_res
+        out["queue"] = mtp_res.get("queue") or out.get("queue")
+    if ple_found:
+        out["path"] = ple_found
+    if mtp_found:
+        out["mtp_path"] = mtp_found
+    return out
+
+
+def _require_ple_if_flagged(m: dict, path: str = "") -> dict | None:
+    """If this model is catalog-flagged for PLE and the file is missing, refuse Load."""
+    mod = _ple_mod()
+    if mod is None:
+        return None
+    try:
+        companions = _ple_companions()
+        row = dict(m)
+        if path:
+            row["path"] = path
+        comp = mod.match_ple_companion(row, companions)
+        if not comp:
+            return None
+        target = path or str(m.get("path") or m.get("local_path") or "")
+        if target and mod.ple_ready(target, comp):
+            return None
+        return {
+            "ok": False,
+            "error": mod.missing_ple_message(comp),
+            "needs_ple": True,
+            "ple_file": str(comp.get("ple_file") or ""),
+            "ple_bytes": int(comp.get("ple_bytes") or 0),
+            "ple_approx_size_gb": float(comp.get("approx_size_gb") or 0),
+        }
+    except Exception:
+        return None
 
 
 def enqueue_download(params: dict) -> dict:
@@ -8741,6 +9986,9 @@ def _active_fallback_row(active: str, models: list[dict]) -> dict | None:
     p = Path(active)
     if not p.is_file():
         return None
+    # Never surface an n-gram / PLE side-table as the active model card.
+    if _is_ngram_ple_table(name=p.name, path=str(p)):
+        return None
     stem = p.name[: -len(".gguf")] if p.name.lower().endswith(".gguf") else p.name
     try:
         size_gb = round(gguf_weight_bytes(p) / (1024**3), 2)
@@ -9027,6 +10275,8 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
                 str(meta.get("general.architecture") or ""),
                 file_type=_meta_int(meta.get("general.file_type")),
                 native_ctx=model_max_ctx,
+                path=str(first or m.get("local_path") or m.get("path") or ""),
+                meta=meta if isinstance(meta, dict) else None,
             )),
             "path": first,
             "vram_gb": round(vram_gb, 1),
@@ -9061,6 +10311,12 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
             entry["strata_only"] = True
             entry["format"] = "strata"
         m.update(entry)
+        try:
+            _pm = _ple_mod()
+            if _pm is not None:
+                _pm.enrich_model_ple_fields(m, companions=_ple_companions(), model_path=first)
+        except Exception:
+            pass
     return models
 
 
@@ -9130,6 +10386,81 @@ def clean_load_settings(raw: dict) -> dict:
     if pin is not None:
         out["gpu_pin"] = pin
     return out
+
+
+def _override_prefs_path() -> Path:
+    return _prefs_dir() / "llama-override.json"
+
+
+def llama_override_get() -> dict:
+    """Global Advanced override box (allowlisted flags only)."""
+    dropped = read_json(RUN / "llama-override-dropped.json")
+    if dropped:
+        # Load failed with override → clear stored prefs so next Load is clean.
+        try:
+            _override_prefs_path().unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            (RUN / "llama-override-dropped.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {
+            "ok": True,
+            "raw": "",
+            "argv": [],
+            "dropped": True,
+            "drop_reason": str(dropped.get("reason") or "load_failed"),
+            "note": "Override was cleared because the model failed to load.",
+        }
+    doc = read_json(_override_prefs_path())
+    raw = str(doc.get("raw") or "").strip()
+    argv = doc.get("argv") if isinstance(doc.get("argv"), list) else []
+    return {"ok": True, "raw": raw, "argv": argv, "dropped": False}
+
+
+def llama_override_set(raw: str, *, clear: bool = False) -> dict:
+    """Save or clear the Advanced override. Rejects non-allowlisted flags."""
+    path = _override_prefs_path()
+    if clear or not str(raw or "").strip():
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            return {"ok": False, "error": f"could not clear override: {e}"}
+        try:
+            (RUN / "llama-override-dropped.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {"ok": True, "raw": "", "argv": [], "note": "Override cleared — next Load uses defaults."}
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import parse_allowlisted_override
+        parsed = parse_allowlisted_override(raw)
+    except Exception as e:
+        return {"ok": False, "error": f"override parse failed: {e}"}
+    if not parsed.get("ok"):
+        return {
+            "ok": False,
+            "error": parsed.get("error") or "override rejected",
+            "dropped": parsed.get("dropped") or [],
+        }
+    doc = {
+        "raw": " ".join(parsed.get("argv") or []),
+        "argv": list(parsed.get("argv") or []),
+        "updated": int(time.time()),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        return {"ok": False, "error": f"could not save override: {e}"}
+    note = "Saved. Applied on the next Load."
+    if parsed.get("dropped"):
+        note += f" Ignored non-allowlisted tokens: {', '.join(parsed['dropped'][:6])}."
+    return {"ok": True, "raw": doc["raw"], "argv": doc["argv"], "note": note}
 
 
 def load_settings_all() -> dict:
@@ -9389,6 +10720,32 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     path = split_first_part(m.get("path") or m.get("local_path") or "")
     if not path or not Path(path).is_file():
         return {"ok": False, "error": "model file missing"}
+    if _is_ngram_ple_table(name=str(m.get("name") or ""), path=path):
+        return {
+            "ok": False,
+            "error": (
+                "that file is an n-gram / PLE side-table, not a main model. "
+                "Load the IQ3_S (or other) weights; StickLLM attaches the table with --ple."
+            ),
+        }
+    ple_gate = _require_ple_if_flagged(m, path)
+    if ple_gate is not None:
+        return ple_gate
+    # Incomplete -00001-of-00002 is OK when a matching n-gram table is present.
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import gguf_split_status as _split_status
+        split_info = _split_status(path)
+        if split_info.get("split") and not split_info.get("ok"):
+            miss = ", ".join(split_info.get("missing") or [])
+            return {
+                "ok": False,
+                "error": f"missing split part(s): {miss}",
+                "split": split_info,
+            }
+    except Exception:
+        split_info = {}
     # USB → RAM stage when free memory allows (avoids random USB reads during Load).
     stg = stage_model_path(path)
     if stg.get("staged") and Path(str(stg.get("path") or "")).is_file():
@@ -9521,6 +10878,20 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         env_txt += "STICKLLM_NO_MMAP=1\n"
     if load.get("mlock"):
         env_txt += "STICKLLM_MLOCK=1\n"
+    # Attach PLE path when present so model.env / health show the real pairing.
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_llama_launch import find_ngram_ple as _find_ple
+        ple_path = _find_ple(path)
+        if ple_path:
+            env_txt += f"STICKLLM_PLE={ple_path}\n"
+    except Exception:
+        ple_path = ""
+    # Global Advanced override (allowlisted flags only). Auto-dropped on load fail.
+    ov = llama_override_get()
+    if ov.get("raw"):
+        env_txt += f"STICKLLM_LLAMA_OVERRIDE={ov['raw']}\n"
     ot_file = RUN / "override-tensor.txt"
     try:
         if load.get("override_tensor"):
@@ -9528,6 +10899,11 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
             os.chmod(ot_file, 0o644)
         else:
             ot_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    # Drop any previous failed-override marker for this Load.
+    try:
+        (RUN / "llama-override-dropped.json").unlink(missing_ok=True)
     except OSError:
         pass
     (RUN / "model.env").write_text(env_txt, encoding="utf-8")
@@ -10978,8 +12354,9 @@ _GGUF_INVALIDATE_ACTIONS = {
     "model_delete", "set_models_dir", "set_session_mode", "vault_unlock", "vault_lock",
     "vault_use", "vault_attach", "vault_setup", "vault_move_model", "vault_find_models",
     "vault_delete", "vault_destroy", "vault_erase_setup", "vault_migrate_start",
-    "model_download", "mmproj_download",
+    "model_download", "mmproj_download", "ple_download",
     "vault_mount", "mount_host_partition",
+    "data_location_delete",
 }
 
 
@@ -11314,6 +12691,7 @@ def mount_host_partition(device: str, mountpoint: str | None = None) -> dict:
             last = {"ok": False, "error": str(e)}
             continue
         if p.returncode == 0 and os.path.ismount(mp):
+            _sync_filebrowser_sources()
             return {"ok": True, "path": mp, "device": dev, "note": f"Mounted {dev} at {mp}"}
         last = {"ok": False, "error": (p.stderr or p.stdout or "mount failed")[-400:]}
     return last
@@ -11420,6 +12798,21 @@ def _handle_action(action: str, params: dict) -> dict:
                         active_key=str(_adoc.get("model_key") or ""),
                         serving=_healthy,
                     )
+                    # Same catalog-driven PLE badge fields as llama.cpp rows
+                    # (Strata Compact → Qwen4-35B-A3B-PLE-Q8_0). Unmatched rows stay unflagged.
+                    try:
+                        _pm = _ple_mod()
+                        if _pm is not None and isinstance(strata_catalog, list):
+                            _comps = _ple_companions()
+                            for _row in strata_catalog:
+                                if isinstance(_row, dict):
+                                    _pm.enrich_model_ple_fields(
+                                        _row,
+                                        companions=_comps,
+                                        model_path=str(_row.get("path") or ""),
+                                    )
+                    except Exception:
+                        pass
                     if strata_status.get("state") == "ready" and strata_status.get("model"):
                         loaded = {
                             "id": str(strata_status.get("model") or ""),
@@ -11589,8 +12982,25 @@ def _handle_action(action: str, params: dict) -> dict:
             "models_dirs": [str(p) for p in model_dirs()],
             "download_dir": str(dl_dir) if dl_dir else (str(preferred) if preferred else ""),
             "models_dir_preferred": str(preferred) if preferred else "",
+            "data_location": str(dl_dir) if dl_dir else (str(preferred) if preferred else ""),
+            "data_location_free_bytes": (
+                _free_bytes(dl_dir if dl_dir and _path_is_dir(dl_dir) else (preferred or MNT))
+                if (dl_dir or preferred or _path_is_dir(MNT))
+                else 0
+            ),
+            "data_location_free_gb": round(
+                (
+                    _free_bytes(dl_dir if dl_dir and _path_is_dir(dl_dir) else (preferred or MNT))
+                    if (dl_dir or preferred or _path_is_dir(MNT))
+                    else 0
+                )
+                / (1024**3),
+                2,
+            ),
             "discovered_models_dirs": [str(p) for p in get_discovered_model_dirs()],
+            "model_sources": [str(p) for p in get_discovered_model_dirs()],
             "vault_host_root": vault_host_root(),
+            "llama_override": llama_override_get(),
         }
     if action == "usb_claim":
         r = sh(["/usr/local/bin/stickllm-usb-claim", "--auto", "--yes"], timeout=180)
@@ -11651,6 +13061,28 @@ def _handle_action(action: str, params: dict) -> dict:
         return enforce_session_providers(str(params.get("mode") or "") or None)
     if action == "set_models_dir":
         return set_preferred_models_dir(str(params.get("path") or ""))
+    if action == "data_location":
+        return data_location_info()
+    if action == "add_model_source":
+        # Read-only scan root — never changes the download/data location.
+        path = str(params.get("path") or "").strip()
+        if not path:
+            return {"ok": False, "error": "path required"}
+        remembered = remember_discovered_models([{"path": path, "dir": path}])
+        return {
+            "ok": True,
+            "path": path,
+            "discovered_dirs": remembered,
+            "data_location": data_location_info(),
+            "note": "Model source remembered for Load. Downloads still use the data location.",
+        }
+    if action == "llama_override_get":
+        return llama_override_get()
+    if action == "llama_override_set":
+        return llama_override_set(
+            str(params.get("raw") or params.get("override") or ""),
+            clear=bool(params.get("clear")),
+        )
     if action == "hf_search":
         return hf_search(
             str(params.get("q") or params.get("query") or ""),
@@ -11662,6 +13094,8 @@ def _handle_action(action: str, params: dict) -> dict:
         return enqueue_download(params)
     if action == "mmproj_download":
         return download_mmproj(params)
+    if action == "ple_download":
+        return download_ple(params)
     if action == "queue_stop":
         r = queue_stop(str(params.get("id") or ""))
         # Soft error (missing id / not in queue) — keep HTTP 200 so UI Stop works.
@@ -11765,6 +13199,10 @@ def _handle_action(action: str, params: dict) -> dict:
         return {"ok": True, "net": net_info()}
     if action == "storage_targets":
         return list_storage_targets()
+    if action == "data_location_inventory":
+        return data_location_inventory()
+    if action == "data_location_delete":
+        return data_location_delete(params)
     if action == "mount_host_partition":
         return mount_host_partition(str(params.get("device") or ""), str(params.get("path") or "") or None)
     if action == "list_partials":
@@ -11879,9 +13317,13 @@ def _handle_action(action: str, params: dict) -> dict:
                 "vault_path": str(params.get("path") or ""),
                 "blob": str(res.get("blob") or res.get("container") or ""),
             })
+            _sync_filebrowser_sources()
         return res
     if action == "vault_lock":
-        return vault_action("lock", params)
+        res = vault_action("lock", params)
+        if res.get("ok"):
+            _sync_filebrowser_sources()
+        return res
     if action == "vault_delete" or action == "vault_destroy":
         return vault_action("destroy", params)
     if action == "vault_erase_setup":
