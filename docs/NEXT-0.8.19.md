@@ -34,7 +34,8 @@ Source for VS3/UPB1 is already on **`main`** (merged with PR #9 tip). Do **not**
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
-| **HC1** | Trial commit vs loaded model (ISS-240) | Open — awaiting Nink’s decision | Docs-only options on `main`; **not** a code change until he picks. Options: (1) leave as is, (2) OS/services health only, (3) keep model requirement but show it in the UI. |
+| **HC1** | Trial commit vs loaded model (ISS-240) | **Decided for v0.8.19: (1) leave as is** | Model still required for `/health` 200; TRIAL1 Spark kick stays. Options (2)/(3) deferred. |
+| **FBQ-pin** | FileBrowser Quantum binary in squash | In tree → bake v0.8.19 | `live-build/filebrowser-quantum.pin` + hook `0130`; sha256 `d63373fd…`; seed to DATA |
 
 ## Declined
 

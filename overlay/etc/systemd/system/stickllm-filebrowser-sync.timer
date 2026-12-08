@@ -1,6 +1,6 @@
 [Unit]
 Description=Periodically refresh FileBrowser Quantum sources
-ConditionPathExists=/mnt/stickllm-data/stickllm/filebrowser-quantum/filebrowser
+ConditionPathExists=/usr/local/lib/stickllm/filebrowser-quantum/filebrowser
 
 [Timer]
 OnBootSec=90s

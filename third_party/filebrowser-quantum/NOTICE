@@ -1,0 +1,20 @@
+FileBrowser Quantum
+===================
+
+This product includes FileBrowser Quantum, obtained unmodified from:
+
+  https://github.com/gtsteffaniak/filebrowser
+  Release: v2.1.0-stable (commit 487e52a)
+  Asset:   linux-amd64-filebrowser
+
+License: Apache License 2.0
+Copyright: the FileBrowser Quantum authors and contributors
+
+StickLLM runs the upstream binary as-is (no fork, no patches). StickLLM
+policy (pair auth, source list, hard excludes) lives in the StickLLM gateway
+and helpers, not inside this binary.
+
+Optional upstream analytics / tip-ware features are left disabled in the
+StickLLM-generated config.
+
+See LICENSE in this directory (Apache-2.0) and StickLLM THIRD_PARTY_NOTICES.md.

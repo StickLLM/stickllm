@@ -1,0 +1,77 @@
+#!/bin/bash
+# Fetch + verify FileBrowser Quantum (Apache-2.0) at bake time.
+# See live-build/filebrowser-quantum.pin. No fork/patch — upstream binary only.
+set -euo pipefail
+
+PIN_SRC="/stickllm/live-build/filebrowser-quantum.pin"
+if [[ ! -f "$PIN_SRC" ]]; then
+  echo "STICKLLM: missing $PIN_SRC — skipping FileBrowser Quantum pin" >&2
+  exit 0
+fi
+
+VERSION=""; URL=""; SHA256=""; INSTALL_DIR="/usr/local/lib/stickllm/filebrowser-quantum"
+INSTALL_NAME="filebrowser"; ASSET="linux-amd64-filebrowser"; SIZE_BYTES=""
+while IFS= read -r line || [[ -n "$line" ]]; do
+  case "$line" in
+    ''|\#*) continue ;;
+    VERSION=*) VERSION="${line#VERSION=}" ;;
+    URL=*) URL="${line#URL=}" ;;
+    SHA256=*) SHA256="${line#SHA256=}" ;;
+    INSTALL_DIR=*) INSTALL_DIR="${line#INSTALL_DIR=}" ;;
+    INSTALL_NAME=*) INSTALL_NAME="${line#INSTALL_NAME=}" ;;
+    ASSET=*) ASSET="${line#ASSET=}" ;;
+    SIZE_BYTES=*) SIZE_BYTES="${line#SIZE_BYTES=}" ;;
+  esac
+done < "$PIN_SRC"
+
+if [[ -z "$VERSION" || -z "$URL" || -z "$SHA256" ]]; then
+  echo "STICKLLM ERROR: incomplete filebrowser-quantum.pin" >&2
+  exit 1
+fi
+
+echo "STICKLLM: installing FileBrowser Quantum $VERSION…"
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get install -y curl ca-certificates >/dev/null || true
+
+WORKDIR=/tmp/stickllm-filebrowser-quantum-pin
+mkdir -p "$WORKDIR" "$INSTALL_DIR"
+cd "$WORKDIR"
+
+# Prefer a pre-fetched cache on the build host bind (offline / faster re-bake).
+CACHE="/stickllm/third_party/filebrowser-quantum/${ASSET}"
+if [[ -f "$CACHE" ]]; then
+  echo "STICKLLM: using cached $CACHE"
+  cp -f "$CACHE" "$ASSET"
+else
+  curl -fL --retry 5 --retry-delay 2 -o "${ASSET}.partial" "$URL"
+  mv -f "${ASSET}.partial" "$ASSET"
+fi
+
+echo "${SHA256}  ${ASSET}" | sha256sum -c -
+if [[ -n "$SIZE_BYTES" ]]; then
+  got=$(wc -c < "$ASSET" | tr -d ' ')
+  if [[ "$got" != "$SIZE_BYTES" ]]; then
+    echo "STICKLLM ERROR: size mismatch for $ASSET (got $got want $SIZE_BYTES)" >&2
+    exit 1
+  fi
+fi
+
+install -m 0755 "$ASSET" "${INSTALL_DIR}/${INSTALL_NAME}"
+# License / attribution beside the binary (Apache-2.0; do not relicense).
+if [[ -f /stickllm/third_party/filebrowser-quantum/NOTICE ]]; then
+  install -m 0644 /stickllm/third_party/filebrowser-quantum/NOTICE "${INSTALL_DIR}/NOTICE"
+fi
+if [[ -f /stickllm/third_party/filebrowser-quantum/LICENSE ]]; then
+  install -m 0644 /stickllm/third_party/filebrowser-quantum/LICENSE "${INSTALL_DIR}/LICENSE"
+fi
+if [[ -f /stickllm/third_party/filebrowser-quantum/VERSION ]]; then
+  install -m 0644 /stickllm/third_party/filebrowser-quantum/VERSION "${INSTALL_DIR}/VERSION"
+fi
+
+# Keep a pin copy for runtime diagnostics.
+install -m 0644 "$PIN_SRC" "${INSTALL_DIR}/filebrowser-quantum.pin"
+
+test -x "${INSTALL_DIR}/${INSTALL_NAME}"
+echo "STICKLLM: FileBrowser Quantum $VERSION installed at ${INSTALL_DIR}/${INSTALL_NAME}"
+rm -rf "$WORKDIR"

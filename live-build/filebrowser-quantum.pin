@@ -1,0 +1,17 @@
+# StickLLM FileBrowser Quantum pin for bake (v0.8.19+)
+# Do NOT commit the binary into git — the live-build hook downloads it.
+#
+# Lab stick 10.0.0.165 hot-install matched this GitHub release asset bit-for-bit
+# (2026-12-07 America/Toronto).
+#
+VERSION=v2.1.0-stable
+COMMIT=487e52a
+UPSTREAM=gtsteffaniak/filebrowser
+ASSET=linux-amd64-filebrowser
+URL=https://github.com/gtsteffaniak/filebrowser/releases/download/v2.1.0-stable/linux-amd64-filebrowser
+SHA256=d63373fdb96c0b466f28a06a87bf4694c78c59cbe1830f8b36b091c9e367687a
+SIZE_BYTES=29290060
+LICENSE=Apache-2.0
+# Install path inside the squash (firstboot seeds DATA from here when missing).
+INSTALL_DIR=/usr/local/lib/stickllm/filebrowser-quantum
+INSTALL_NAME=filebrowser

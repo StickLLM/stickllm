@@ -1,14 +1,15 @@
 [Unit]
-Description=StickLLM FileBrowser Quantum (loopback; pair via gateway /fb)
-After=local-fs.target network-online.target
+Description=StickLLM FileBrowser Quantum (loopback; pair via gateway /apps/files)
+After=local-fs.target network-online.target stickllm-usb.service stickllm-firstboot.service
 Wants=network-online.target
-# Binary + DB live on DATA (lab hot-install / future product data path).
-ConditionPathExists=/mnt/stickllm-data/stickllm/filebrowser-quantum/filebrowser
+# Baked binary is always in the squash; seed copies it to DATA when mounted.
+ConditionPathExists=/usr/local/lib/stickllm/filebrowser-quantum/filebrowser
 
 [Service]
 Type=simple
 WorkingDirectory=/mnt/stickllm-data/stickllm/filebrowser-quantum
-# Refresh sources (data location / USB / vault) before start; never fails the unit.
+# Seed baked binary → DATA, then refresh sources (never fail the unit on sync).
+ExecStartPre=/usr/local/bin/stickllm-filebrowser-seed
 ExecStartPre=-/usr/local/bin/stickllm-filebrowser-sync --write-only --force
 ExecStart=/mnt/stickllm-data/stickllm/filebrowser-quantum/filebrowser -c /mnt/stickllm-data/stickllm/filebrowser-quantum/config.yaml
 Restart=on-failure

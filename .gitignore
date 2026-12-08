@@ -57,3 +57,7 @@ sticklink-server/worker/.dev.vars
 sticklink-server/sidecar/dist/
 
 
+
+# FileBrowser Quantum binary (fetched at bake; pin/NOTICE/LICENSE stay in git)
+third_party/filebrowser-quantum/linux-amd64-filebrowser
+third_party/filebrowser-quantum/linux-amd64-filebrowser.partial

@@ -32,6 +32,20 @@ model baked into the ISO is listed below.
   (same folder; `licenses/Spark-X2.6-4B-GGUF-SOURCE.txt` in the repo).
 - Not endorsed by the authors; "AS IS", no warranty (Apache-2.0 sections 7 and 8).
 
+## FileBrowser Quantum v2.1.0-stable (baked Files app)
+
+- Used for: the Files app at `/apps/files` (pair-gated via StickLLM gateway)
+- Upstream: https://github.com/gtsteffaniak/filebrowser release **v2.1.0-stable**
+  (commit `487e52a`), asset `linux-amd64-filebrowser`
+- Licence: Apache License 2.0 — pin + NOTICE + LICENSE under
+  `third_party/filebrowser-quantum/`; baked to
+  `/usr/local/lib/stickllm/filebrowser-quantum/`
+- Modifications: **none**. Fetched and SHA-256 verified at bake time
+  (`live-build/filebrowser-quantum.pin`, sha256
+  `d63373fdb96c0b466f28a06a87bf4694c78c59cbe1830f8b36b091c9e367687a`).
+  StickLLM policy stays in the gateway / sync helpers.
+- Analytics / tip-ware: left **disabled** in generated config.
+
 ## Agent Zero logo
 
 The official Agent Zero “A0” mark is used on the StickLLM desktop icon and

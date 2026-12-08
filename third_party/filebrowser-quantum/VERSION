@@ -1,0 +1,7 @@
+v2.1.0-stable
+commit 487e52a
+upstream https://github.com/gtsteffaniak/filebrowser
+asset linux-amd64-filebrowser
+sha256 d63373fdb96c0b466f28a06a87bf4694c78c59cbe1830f8b36b091c9e367687a
+size_bytes 29290060
+license Apache-2.0
