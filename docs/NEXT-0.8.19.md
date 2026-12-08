@@ -16,6 +16,8 @@ Source for VS3/UPB1 is already on **`main`** (merged with PR #9 tip). Do **not**
 | # | Item | Status | Notes |
 |---|------|--------|-------|
 | **FB1** | Sticky firstboot fail lies on About (ISS-244 / FB1) | Agreed → implement → bake v0.8.19 | 128 GB stick: DATA already full + A0 running, but `grow.json` `failed`/retries=3 republishes “Storage could not be expanded; Agent Zero not installed.” Clear/re-verify when already full; harden last-partition check. |
+| **ULOC1** | Single Check-for-updates location (ISS-242) | Agreed → implement → bake v0.8.19 | Recommend **About → Updates** as the only Check/Install/progress home; Settings → System becomes a link to About. Both `#checkUpd` / `#updCheck` share `updStart` today. |
+| **USTAT1** | Check result shows `vX.Y.Z, up to date` (ISS-243) | Agreed → implement → bake v0.8.19 | Replace bare “Current Version” placeholder in `updPaint` with running version + up to date. |
 | **UPB1** | OS update progress bar (ISS-239) | In tree → bake v0.8.19 | On `main` after #9; missing from shipped 0.8.18 image |
 | **VS3** | Capacity-aware vault default (ISS-233) | In tree → bake v0.8.19 | On `main` after #9; missing from shipped 0.8.18 image |
 | **ML1** | Exclude ngram/PLE from model picker + auto-restore (ISS-241) | In tree → bake v0.8.19 | Filename/`ngram/` path + metadata |

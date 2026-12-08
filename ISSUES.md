@@ -19,46 +19,68 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | | |
 |---|---|
 | **Date** | 2026-12-07 |
-| **Mode** | Local / kiosk (3090 lab `10.0.0.165`) |
-| **Status** | Open — In tree → bake **v0.8.19** (no ISO/bake without Nink OK) |
+| **Mode** | Local / kiosk (3090 lab 10.0.0.165) |
+| **Status** | Open — In tree → bake **v0.8.19** |
 | **Found by** | Nink on RTX 3090: Qwen4-35B-A3B GSQ IQ3_S + ngram USB; kiosk loaded ngram BF16 as main; Strata Set default missing CUDA pack; downloads aimed at nearly-full model USB. |
-| **ML1** | Exclude n-gram/PLE GGUFs (name `ngram` / metadata) from model list + auto-restore. |
-| **ML2** | Auto `--ple` on every load stage; `-00001-of-00002` without `-00002` OK when matching ngram present. |
-| **ML3** | `/api/health` + `model.env` show the weights actually loaded; `argv_preview` keeps `--model` path. |
+| **ML1** | Exclude n-gram/PLE GGUFs (name 
+gram / metadata) from model list + auto-restore. |
+| **ML2** | Auto --ple on every load stage; -00001-of-00002 without -00002 OK when matching ngram present. |
+| **ML3** | /api/health + model.env show the weights actually loaded; rgv_preview keeps --model path. |
 | **ML4** | Separate **data location** (downloads) from **model sources** (read-only scan). Free-space warn before download. |
-| **ML5** | Strata download includes `strata-q4-lite`/`strata-engine` CUDA pack + checksum; plain-words driver min (575.51); rebuild components from data location at boot; bake pin **575.57.08** (`.run` via `live-build/nvidia-driver.pin`). **ML5b alesha-pro swap DECLINED** — stay Niko1221/Strata ([docs/STRATA-ALESHA-VS-NIKO.md](docs/STRATA-ALESHA-VS-NIKO.md)). |
-| **ML6** | Partial offload via `--fit` then smaller ctx → q8_0 KV → CPU; plain-words mode (builds on ISS-236 / PO1). Keep 3090 full offload when it fits. |
+| **ML5** | Strata download includes strata-q4-lite/strata-engine CUDA pack + checksum; plain-words driver min (575.51); rebuild components from data location at boot; bake pin **575.57.08**. **ML5b alesha-pro swap DECLINED** — stay Niko1221/Strata. |
+| **ML6** | Partial offload via --fit then smaller ctx → q8_0 KV → CPU; plain-words mode. |
 | **ML7** | Settings → Advanced override: allowlisted flags only; reset; auto-drop after failed load. |
-| **Tests** | `tests/test_kiosk_model_loading_fixes.py` (+ existing partial-offload / Strata asset tests). |
-| **Short ids** | **ML1**…**ML8** |
+| **ML8 / ML8b** | PLE badge click-to-download; Strata Compact also queues MTP.strata + Drafting→MTP. |
+| **Tests** | 	ests/test_kiosk_model_loading_fixes.py, 	ests/test_ple_companion.py. |
+| **Short ids** | **ML1**…**ML8b** |
 
-### ISS-244 — About shows sticky firstboot fail on About (FB1)
+### ISS-244 — About shows sticky firstboot fail (“Storage could not be expanded…”) (FB1)
 
 | | |
 |---|---|
 | **Date** | 2026-12-07 |
-| **Mode** | A/B firstboot (`stickllm_firstboot.py`) / About |
-| **Status** | Open — Agreed → implement → bake **v0.8.19** (docs queued; **no** stick hotfix until Nink asks) |
-| **Found by** | Nink on 128 GB stick (`10.0.0.165`) after reboot onto committed slot A (prod-2026-12 / 0.8.18). About falsely shows the grow-fail string. |
-| **Not a prior ISS** | ISS-186 / ISS-189 fixed grow parse / stale GPT `already_full`; they do **not** clear a sticky `grow.json` `failed` once retries are exhausted. No existing fix in tree for this About lie. |
-| **Live facts (read-only)** | DATA `/dev/sdb5` is already last and full-size (~103 GiB / `after_bytes`≈110930952704). GPT has 5 parts; DATA has highest start. `/api/agent/status`: **running**, `image_present`, `preinstalled` — Agent Zero **is** installed. `grow.json` under DATA `.stickllm/firstboot/`: `state=failed`, `step=verify`, `retries=3`, `detail=data partition is not the last partition; refusing to grow` (mtime 2026-12-06). Each boot `stickllm-firstboot` short-circuits on failed+max-retries and republishes `/run/stickllm/firstboot.json` → About. Slot B→A switch did **not** create the fail (state predated it); reboot only resurfaced it. |
-| **Cause** | (1) `Grow.execute()` returns permanently once `state=failed` and `retries >= MAX_RETRIES`, so a past verify glitch never re-checks a healthy disk. (2) `_data_geometry` identifies “last” only via `max(start)` + `node.endswith(str(partn))`, which can raise “not the last partition” even when DATA is already correct (sticky detail left in `grow.json`). |
-| **Fix (planned)** | On boot: if DATA already fills the disk (end within slack of real last LBA) or `require_ready`/size checks pass, treat grow as **verified** and clear/rewrite sticky `failed` + About status; do not leave retries-exhausted failure immortal. Harden `_data_geometry` to match the known DATA path/label, not only `endswith(partn)`. Unit tests for sticky-failed + already-full. Short id **FB1**. |
-| **Related** | ISS-181 / ISS-186 / ISS-189 (grow path). |
+| **Mode** | A/B firstboot (stickllm_firstboot.py) / About |
+| **Status** | Open — Agreed → implement → bake **v0.8.19** (docs queued) |
+| **Found by** | Nink on 128 GB stick after reboot onto committed slot A. About falsely shows the grow-fail string while DATA is already full and Agent Zero is running. |
+| **Cause** | Sticky grow.json ailed + max retries never re-checks a healthy disk; _data_geometry last-partition check can leave a permanent fail. |
+| **Fix (planned)** | Re-verify when DATA already fills the disk; clear sticky failed; harden geometry. Short id **FB1**. |
+| **Related** | ISS-181 / ISS-186 / ISS-189. |
 
-### ISS-240 — Trial commit requires a loaded model via `/health` 503 (HC1)
+### ISS-243 — Check for updates should show “vX.Y.Z, up to date” (USTAT1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-07 |
+| **Mode** | Kiosk About / Settings update status paint |
+| **Status** | Open — Agreed → implement → bake **v0.8.19** |
+| **Found by** | Nink: after Check, status should show e.g. **0.8.18, up to date** instead of bare “Current Version”. |
+| **Cause** | updPaint forces idle/up-to-date messages to literal **Current Version**. |
+| **Fix (planned)** | Use {running}, up to date. Short id **USTAT1**. |
+| **Related** | ISS-242 / ULOC1; ISS-224 / SU1. |
+
+### ISS-242 — Check for updates lives in two places; pick one (ULOC1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-07 |
+| **Mode** | Kiosk Settings → System / About → Updates |
+| **Status** | Open — Agreed → implement → bake **v0.8.19** |
+| **Found by** | Nink: Check exists under both System and About. |
+| **Recommendation** | Keep Check/Install/progress under **About → Updates**; Settings → System links there. |
+| **Fix (planned)** | Implement recommendation; one paint path. Short id **ULOC1**. |
+| **Related** | ISS-224 / SU1, ISS-230 / SU2, ISS-243 / USTAT1. |
+
+### ISS-240 — Trial commit requires a loaded model via /health 503 (HC1)
 
 | | |
 |---|---|
 | **Date** | 2026-12-06 |
-| **Mode** | Updater `os_commit` / gateway `/health` |
+| **Mode** | Updater os_commit / gateway /health |
 | **Status** | **Decided for v0.8.19: (1) leave as is** — model still required for /health 200; TRIAL1 kick stays. Options (2)/(3) deferred. |
-| **Found by** | Nink: Lexar trial slot B booted (lab allow-relabel 0.8.19); screen 0.8.18; `/health` 503 “no model” while `/api/health` 200; `os-commit` stayed activating / cannot confirm. |
-| **Facts — what the check requires** | `health_ok` needs `data_mounted`, `ui`, `gateway`, `control`. **`ui` and `gateway` both GET `http://127.0.0.1:80/health` and demand HTTP 200.** Gateway: `/health` → **503 unless `llama_ok`**; `/api/health` → always **200**. `ensure_trial_default_model` (ISS-226 / TRIAL1) one-shot activates Spark so `/health` can go 200. |
-| **Facts — timeout** | `wait_s=480` (~8 min), poll every **5 s**. Timeout writes `state=trial` + `unhealthy` — does **not** clear `trial_slot` or burn tries. |
-| **Facts — tries_left** | Burned by **GRUB** (`boot/grub-ab.cfg` / `stickllm_layout.boot_choice`) **once per boot into the trial**, before the kernel: 3→2→1→0 across three trial boots; when `tries_left` is already 0 at GRUB, sets `failed_slot`, clears trial, boots committed `slot`. `os_commit` never decrements tries. If health never greens: commit never runs; tries eventually exhaust → **fallback to committed A**. Not an immediate rollback on one 503. |
-| **Options (Nink picks)** | **(1)** Leave as is (model required for `/health` 200; TRIAL1 kick stays). **(2)** Commit on OS/services health only (e.g. `/api/health` + control + DATA; ignore `llama_ok`). **(3)** Keep the model requirement but surface it in the UI (clear “waiting for model / load default to confirm update”). Short id **HC1**. |
-| **Related** | ISS-226 / TRIAL1 is the current workaround for option (1). |
+| **Found by** | Nink: Lexar trial slot B; /health 503 “no model” while /api/health 200. |
+| **Facts** | ui/gateway require /health 200 (llama_ok). TRIAL1 kicks Spark. GRUB burns 	ries_left per trial boot. |
+| **Options** | (1) leave as is · (2) OS/services health only · (3) keep model requirement but surface in UI. |
+| **Related** | ISS-226 / TRIAL1. |
 
 ### ISS-239 — OS update progress bar stalls mid-download then vanishes during Install (UPB1)
 
