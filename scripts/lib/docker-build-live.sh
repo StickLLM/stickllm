@@ -103,6 +103,28 @@ find config/includes.chroot/etc/systemd -type f \( -name '*.service' -o -name '*
 find config/includes.chroot/usr/local/bin -type f -exec chmod 755 {} +
 find config/includes.chroot/etc/sudoers.d -type f -exec chmod 440 {} +
 
+# Chroot hooks (0120/0130) run *inside* the lb chroot — /stickllm is not mounted
+# there. Stage pin files + NVIDIA bake-gate script into includes.chroot so the
+# hooks can read them (ISS-245 class: pin in git but invisible to the hook).
+mkdir -p config/includes.chroot/usr/share/stickllm
+install -m 644 /stickllm/live-build/nvidia-driver.pin \
+  config/includes.chroot/usr/share/stickllm/nvidia-driver.pin
+install -m 644 /stickllm/live-build/filebrowser-quantum.pin \
+  config/includes.chroot/usr/share/stickllm/filebrowser-quantum.pin
+mkdir -p config/includes.chroot/usr/local/lib/stickllm
+install -m 644 /stickllm/scripts/lib/nvidia_bake_gate.py \
+  config/includes.chroot/usr/local/lib/stickllm/nvidia_bake_gate.py
+# Prefer a previously downloaded .run under OUT_DIR/cache (saves ~390 MiB fetch).
+NV_VER="$(grep '^VERSION=' /stickllm/live-build/nvidia-driver.pin | head -n1 | cut -d= -f2 | tr -d '\r')"
+NV_RUN="NVIDIA-Linux-x86_64-${NV_VER}.run"
+if [[ -n "$NV_VER" && -f "/stickllm-out/cache/${NV_RUN}" ]]; then
+  mkdir -p config/includes.chroot/tmp/stickllm-nvidia-pin-staged
+  cp -f "/stickllm-out/cache/${NV_RUN}" \
+    "config/includes.chroot/tmp/stickllm-nvidia-pin-staged/${NV_RUN}"
+  echo "[stickllm] staged cached ${NV_RUN} into chroot for 0120 hook"
+fi
+echo "[stickllm] staged nvidia-driver.pin + filebrowser-quantum.pin + nvidia_bake_gate.py for chroot hooks"
+
 # ISS-099 build gate: strip UTF-8 BOM and CRLF from all overlay scripts/units/libs
 # and fail the build loudly on any broken shebang, bash syntax error, Python syntax
 # error, or Agent Zero startup regression before lb build starts.
