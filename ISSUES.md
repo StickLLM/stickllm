@@ -14,6 +14,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-246 — Storage picker lists OSA/OSB/experimental + stale unplugged mounts (DRV1)
+
+| | |
+|---|---|
+| **Status** | Open — In tree → next bake; lab verify on `10.0.0.167` |
+| **Short id** | DRV1 |
+| **Found by** | Nink (2026-12-08): Settings → Storage & Vault “Choose data location” showed Host SSD, StickLLM stick, Other mount STICKLLM-OSA/OSB, experimental, Other USB |
+| **Cause** | `list_devices` walked all `findmnt` ordinary FS mounts; only `/` `/boot` `/efi` counted as system. Second-stick OSA/OSB under `/mnt/stickllm-host` and `/var/lib/stickllm/experimental` were selectable. Unplugged USBs left mounts (e.g. `/dev/sdc*` gone, mount still listed). |
+| **Fix (in tree)** | Hide StickLLM system labels/paths; lazy-unmount stale `/mnt/stickllm-host/*`; refuse Mount of OSA/OSB/BT/SETTINGS; UI belt filter. |
+| **Related** | ISS-241 data location picker |
+
 ### ISS-245 — v0.8.19 baked without NVIDIA proprietary driver (NVPIN1)
 
 | | |
