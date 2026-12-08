@@ -215,24 +215,17 @@ if [[ "$LAYOUT" == "ab" ]]; then
 fi
 # CRED1: scan built ISO (and update-shaped source ISO) for hardcoded/default creds.
 echo "=== CRED1 credential gate on build outputs ==="
-# Git Bash /e/foo paths break native Windows Python + 7-Zip; map to E:/foo.
-to_win_path() {
-  local p="$1"
-  if [[ "$p" =~ ^/([a-zA-Z])/(.*)$ ]]; then
-    echo "${BASH_REMATCH[1]^}:/${BASH_REMATCH[2]}"
-  else
-    echo "$p"
-  fi
-}
 CRED_ARGS=(--overlay overlay --grub boot/grub-ab.cfg)
 if [[ -f "${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}" ]]; then
-  CRED_ARGS+=(--iso "$(to_win_path "${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}")")
+  # Windows python.exe + 7z cannot open MSYS paths (/e/...) when MSYS_NO_PATHCONV=1; hand them a mixed path.
+  CRED_ISO="${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}"
+  if command -v cygpath >/dev/null 2>&1; then CRED_ISO="$(cygpath -m "$CRED_ISO")"; fi
+  CRED_ARGS+=(--iso "$CRED_ISO")
 fi
 # Extracting ~2 GB squashfs needs free temp space; prefer OUT_HOST when C: is tight.
 CRED_TMP="${OUT_HOST}/_cred1-tmp"
 mkdir -p "$CRED_TMP"
-CRED_TMP_NATIVE="$(to_win_path "$CRED_TMP")"
-export TMPDIR="$CRED_TMP_NATIVE" TEMP="$CRED_TMP_NATIVE" TMP="$CRED_TMP_NATIVE"
+export TMPDIR="$CRED_TMP" TEMP="$CRED_TMP" TMP="$CRED_TMP"
 if [[ -x /c/Python314/python.exe ]]; then
   /c/Python314/python.exe scripts/check-release-creds.py "${CRED_ARGS[@]}"
 elif command -v python3 >/dev/null 2>&1; then

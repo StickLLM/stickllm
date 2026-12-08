@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -36,24 +35,6 @@ INTERACTIVE = ("root", "stickllm", "user")
 
 class CredFail(Exception):
     pass
-
-
-def native_path(p: Path | str) -> Path:
-    """Map Git Bash / MSYS paths (/e/foo) to Win32 paths for native Python/7z."""
-    s = os.fspath(p)
-    if os.name == "nt" and len(s) >= 3 and s[0] in "/\\" and s[2] in "/\\" and s[1].isalpha():
-        return Path(f"{s[1].upper()}:{os.sep}{s[3:].replace('/', os.sep)}")
-    return Path(s)
-
-
-def fix_temp_env() -> None:
-    """TMPDIR from Git Bash is often /e/...; Win32 tempfile/7z need E:\\..."""
-    if os.name != "nt":
-        return
-    for key in ("TMPDIR", "TEMP", "TMP"):
-        val = os.environ.get(key)
-        if val:
-            os.environ[key] = str(native_path(val))
 
 
 def _read(path: Path) -> bytes:
@@ -200,16 +181,16 @@ def scan_iso(path: Path, label: str) -> list[str]:
     if not Path(seven).is_file() and not shutil.which("7z"):
         raise CredFail("7z required to scan ISO")
     exe = seven if Path(seven).is_file() else "7z"
-    iso = native_path(path)
-    if not iso.is_file():
-        raise CredFail(f"{label}: ISO not found at {iso} (from {path})")
+    if not path.is_file():
+        raise CredFail(f"ISO not found: {path}")
     with tempfile.TemporaryDirectory(prefix="cred1-iso-") as tmp:
         tdir = Path(tmp)
         # Windows 7-Zip often wants backslash member paths; try both.
+        last_rc = 0
         last_err = ""
         for member in ("live/filesystem.squashfs", r"live\filesystem.squashfs"):
             proc = subprocess.run(
-                [exe, "e", "-y", f"-o{tdir}", str(iso), member],
+                [exe, "e", "-y", f"-o{tdir}", str(path), member],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -217,13 +198,13 @@ def scan_iso(path: Path, label: str) -> list[str]:
             hits = list(tdir.glob("filesystem.squashfs"))
             if hits:
                 return scan_squashfs(hits[0], label)
+            last_rc = proc.returncode
             last_err = (proc.stderr or proc.stdout or "").strip()
-        detail = f" ({last_err[-200:]})" if last_err else ""
+        detail = f" (7z rc={last_rc}: {last_err[-300:]})" if last_err else f" (7z rc={last_rc})"
         raise CredFail(f"{label}: could not extract live/filesystem.squashfs{detail}")
 
 
 def main() -> int:
-    fix_temp_env()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--overlay", type=Path, default=ROOT / "overlay")
     ap.add_argument("--grub", type=Path, default=ROOT / "boot" / "grub-ab.cfg")
@@ -243,11 +224,11 @@ def main() -> int:
 
     try:
         for p in args.squashfs:
-            bad.extend(scan_squashfs(native_path(p), f"squashfs:{Path(p).name}"))
+            bad.extend(scan_squashfs(p, f"squashfs:{p.name}"))
         for p in args.tar:
-            bad.extend(scan_tar(native_path(p), f"tar:{Path(p).name}"))
+            bad.extend(scan_tar(p, f"tar:{p.name}"))
         for p in args.iso:
-            bad.extend(scan_iso(native_path(p), f"iso:{Path(p).name}"))
+            bad.extend(scan_iso(p, f"iso:{p.name}"))
     except CredFail as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 1
