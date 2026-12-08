@@ -24,6 +24,30 @@ def test_b2_simpledrm_does_not_block_nvidia_kms():
     assert "is_weak_drm" in body and "card_connected" in body
     # The old any-connector loop (simpledrm counted as a monitor) is gone.
     assert "/sys/class/drm/card*-*/status" not in body
+    # v0.8.19+: never remount modeset 0→1 under a painted console (575 hang).
+    assert "STICKLLM_KIOSK_NVIDIA_SKIP_REMOUNT" in body
+    assert "rmmod nvidia_drm" not in body
+    assert "modprobe nvidia_drm modeset=1" not in body
+
+
+def test_nvidia_kms_boot_modeset_one():
+    grub = (ROOT / "boot/grub-ab.cfg").read_text(encoding="utf-8")
+    conf = (ROOT / "overlay/etc/modprobe.d/stickllm-nvidia-drm.conf").read_text(
+        encoding="utf-8"
+    )
+    common = [
+        ln for ln in grub.splitlines() if ln.strip().startswith("set stickllm_common=")
+    ]
+    assert common and "nvidia-drm.modeset=1" in common[0]
+    assert "nvidia-drm.modeset=0" not in common[0]
+    opts = [
+        ln
+        for ln in conf.splitlines()
+        if ln.strip().startswith("options nvidia-drm ")
+        or ln.strip().startswith("options nvidia-current-drm ")
+    ]
+    assert opts and all("modeset=1" in ln for ln in opts)
+    assert all("modeset=0" not in ln for ln in opts)
 
 
 def test_b2_xorg_never_binds_second_gpu():

@@ -50,7 +50,7 @@ Parked with security (do not build yet):
 - [x] Boot menu: Server / Local, Terminal, Test - SSH Enabled (chat UI + SSH); Secure Client deferred until available
 - [x] NVIDIA GPU support (CUDA)
 - [x] Keyboard input in kiosk (cage + Chromium)
-- [x] Boot vs Local KMS split: boot nvidia-drm modeset=0 (HDMI/console survives); runtime NVIDIA KMS for Local cage/browser
+- [x] NVIDIA KMS at boot: `nvidia-drm.modeset=1` via GRUB `stickllm_common` + `modprobe.d` (no 0→1 remount in `stickllm-kiosk`; that hung proprietary 575 on v0.8.19)
 - [x] Real-HW kiosk input: WLR_BACKENDS=drm,libinput; never WLR_LIBINPUT_NO_DEVICES=1 on real hardware (QEMU proofs only)
 - [ ] P0 Keyboard-only navigation across the whole UI
   - Note: chat autofocus + NumLock best-effort
