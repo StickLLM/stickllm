@@ -6991,6 +6991,82 @@ def _strata_sync_download_dir(mod, nat: dict | None, doc: dict | None = None) ->
     return cur or mdir
 
 
+def _strata_loaded_instances(nat: dict | None) -> list[dict]:
+    """Strata host instances that are loaded or mid-load (would be ejected by install)."""
+    held: list[dict] = []
+    for inst in (nat or {}).get("instances") or []:
+        if not isinstance(inst, dict):
+            continue
+        st = str(inst.get("status") or "").lower()
+        if st in ("ready", "loading", "starting", "unloading"):
+            held.append(inst)
+    return held
+
+
+def _strata_requests_busy(nat: dict | None) -> bool:
+    """True when Strata reports an in-flight / queued generation request."""
+    for req in (nat or {}).get("requests") or []:
+        if not isinstance(req, dict):
+            continue
+        st = str(req.get("state") or "").lower()
+        if st in (
+            "queued",
+            "generating",
+            "streaming",
+            "reading",
+            "thinking",
+            "answering",
+            "prefill",
+            "decoding",
+        ):
+            return True
+    return False
+
+
+def _strata_held_label(held: list[dict]) -> str:
+    for inst in held:
+        label = str(inst.get("label") or inst.get("model") or "").strip()
+        if label:
+            return label
+    return ""
+
+
+def _strata_refuse_install_while_loaded(
+    nat: dict | None,
+    *,
+    display: str = "",
+) -> dict | None:
+    """ISS-248: Strata's install job unloads every loaded model before setup.
+
+    Companion downloads (``ple_download`` / MTP enqueue) never go through install
+    and are safe. Catalog/model install must refuse while anything is loaded so a
+    PLE badge click or Compact download cannot eject a running chat model.
+    """
+    held = _strata_loaded_instances(nat)
+    if not held:
+        return None
+    label = _strata_held_label(held) or "the loaded model"
+    what = (display or "That download").strip() or "That download"
+    busy = _strata_requests_busy(nat)
+    extra = (
+        " A chat is still generating — finish or cancel it first."
+        if busy
+        else ""
+    )
+    return {
+        "ok": False,
+        "error": (
+            f"{what} would unload {label} (Strata's installer stops every loaded "
+            f"model before preparing files), so it was not started.{extra} "
+            f"{label} stays loaded. Unload it from Models first, or use the PLE "
+            f"badge for companion files — that path never unloads."
+        ),
+        "unload_blocked": True,
+        "kept_model": label,
+        "generation_busy": busy,
+    }
+
+
 def _ensure_strata_mtp_drafting(mod, target_id: str, config_path: str = "") -> dict:
     """If MTP.strata sits beside Compact weights, turn Drafting → MTP before Load.
 
@@ -7092,18 +7168,18 @@ def experimental_strata_model_download(params: dict | None = None) -> dict:
                 break
     if not (fam and quant):
         return {"ok": False, "error": f"unknown Strata model: {mid or '(empty)'}"}
+    # ISS-248: refuse before Strata install can unload a running model (lab:
+    # Compact install during Qwen4 chat ejected the loaded model; activate then
+    # stuck on "Finish or cancel the current engine operation").
+    blocked = _strata_refuse_install_while_loaded(nat, display=display or mid)
+    if blocked is not None:
+        return blocked
     # Strata's installer unloads every loaded model before setup. Inkling needs
     # a separate engine the update feed does not have, so refuse before that
     # unload (ISS-108). The model that is already on the GPU stays loaded.
     shape = mod.strata_shape_for_family(fam) if hasattr(mod, "strata_shape_for_family") else ""
     if shape and not mod.strata_shape_engine_installed(shape):
-        held = ""
-        for inst in nat.get("instances") or []:
-            if not isinstance(inst, dict):
-                continue
-            if str(inst.get("status") or "").lower() in ("ready", "loading", "starting"):
-                held = str(inst.get("label") or inst.get("model") or "").strip()
-                break
+        held = _strata_held_label(_strata_loaded_instances(nat))
         title = display if display and display != mid else (
             "Inkling-2-Mini" if shape == "inkling2" else (fam or "This model")
         )
@@ -7341,7 +7417,9 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
         # Compact+PLE is still slow until Drafting → MTP; enable when MTP.strata is present.
         mtp_enable = _ensure_strata_mtp_drafting(mod, target_id, config_path)
         # Unload any OTHER active Strata instance first so VRAM doesn't OOM.
+        # ISS-248: never eject another model while a generation is in flight.
         already_ready = False
+        others: list[tuple[str, str]] = []
         for inst in nat_fresh.get("instances") or []:
             if not isinstance(inst, dict):
                 continue
@@ -7351,22 +7429,44 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
             if imod == target_id and ist == "ready":
                 already_ready = True
             elif iid and imod != target_id:
-                mod.strata_host_request(
-                    "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
-                )
+                others.append((iid, imod or iid))
+        if others and _strata_requests_busy(nat_fresh):
+            held = others[0][1]
+            return {
+                "ok": False,
+                "error": (
+                    f"Finish or cancel the current chat on {held} before loading "
+                    f"{display}. The running model was left loaded."
+                ),
+                "unload_blocked": True,
+                "kept_model": held,
+                "generation_busy": True,
+            }
+        for iid, _imod in others:
+            mod.strata_host_request(
+                "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+            )
         # Settings patch marks restartNeeded — force reload so --mtp/--spec take effect.
+        # ISS-248: defer reload while a generation is running (keep model loaded).
         if already_ready and isinstance(mtp_enable, dict) and mtp_enable.get("enabled"):
-            for inst in nat_fresh.get("instances") or []:
-                if not isinstance(inst, dict):
-                    continue
-                if str(inst.get("model") or "").strip() != target_id:
-                    continue
-                iid = str(inst.get("id") or "").strip()
-                if iid:
-                    mod.strata_host_request(
-                        "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
-                    )
-            already_ready = False
+            if _strata_requests_busy(nat_fresh):
+                mtp_enable = {
+                    **mtp_enable,
+                    "reload_deferred": True,
+                    "note": "Drafting→MTP saved; reload after the current chat finishes.",
+                }
+            else:
+                for inst in nat_fresh.get("instances") or []:
+                    if not isinstance(inst, dict):
+                        continue
+                    if str(inst.get("model") or "").strip() != target_id:
+                        continue
+                    iid = str(inst.get("id") or "").strip()
+                    if iid:
+                        mod.strata_host_request(
+                            "POST", f"/api/native/instances/{iid}/unload", {}, timeout=30.0
+                        )
+                already_ready = False
         job_id = ""
         if not already_ready:
             res = mod.strata_host_request(
@@ -7578,6 +7678,10 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
             "free_bytes": scratch.get("free_bytes") or 0,
             "path": path,
         }
+    # ISS-248: registering a new pack uses Strata install, which unloads others.
+    blocked = _strata_refuse_install_while_loaded(nat_fresh, display=display or mid)
+    if blocked is not None:
+        return blocked
     strata_data = str(scratch.get("data_dir") or "")
     res2 = mod.strata_host_request(
         "POST",

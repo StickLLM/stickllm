@@ -14,6 +14,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-248 — Strata Compact/PLE install unloads running model (SD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-08 |
+| **Mode** | Local / kiosk Strata (lab Lexar 10.0.0.167) |
+| **Status** | Open — In tree → next bake; lab-hotfixed on `.167` |
+| **Short id** | SD1 |
+| **Found by** | Nink: Qwen4 UD-IQ4_XS unloaded mid-generation during ML8/ML8b B17 PLE badge / Compact install; afterward Load failed (`Finish or cancel the current engine operation` / stale activate) while Compact `setup.py` + PLE curl held the host. |
+| **Cause** | Strata's native `install` job **unloads every loaded model** before setup (`native-control.mjs`). StickLLM `experimental_strata_model_download` (and activate's register-via-install path) posted that install without refusing when a model was already loaded. Companion `ple_download` itself is safe (HF enqueue only); the Compact Strata install job that started ~00:46 was the eject. Stuck install then blocked re-activate until cancelled; PLE curl on the same Host SSD also starved the reload. |
+| **Fix (in tree)** | Refuse Strata install/download (and activate register-install) while any instance is loaded (`unload_blocked`); refuse switching/unload while generation is busy; defer MTP reload when `restartNeeded` during a chat. PLE badge path unchanged (never install). |
+| **Lab restore** | Cancelled Compact install job; paused PLE curl briefly; re-activated `qwen4-35b-a3b-ud-iq4_xs` — `:8080` health ok / `llama_ok`. |
+| **Related** | ISS-241 / ML8; ISS-108 (missing-engine refuse-before-unload). |
+
 ### ISS-245 — v0.8.19 baked without NVIDIA proprietary driver (NVPIN1)
 
 | | |
