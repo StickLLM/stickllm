@@ -381,70 +381,22 @@ ensure_nvidia_kms() {
   fi
   modeset="$(tr -d '[:space:]' </sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
   if [[ "$modeset" == "Y" || "$modeset" == "1" ]]; then
-    # Module claims modeset but connectors not up yet — wait briefly.
+    # Already KMS-on (GRUB nvidia-drm.modeset=1 / modprobe.d). Wait for connectors;
+    # never rmmod/remount — that 0→1 (or 1→unload→1) path can hang proprietary 575.
     local _w
-    for _w in 1 2 3 4 5 6 7 8 9 10; do
+    for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
       nvidia_connector_connected && { touch "$RUN/kiosk-kms-ok" 2>/dev/null || true; return 0; }
       sleep 1
     done
     fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_ON_BUT_NO_CONN"
-    # Fall through and try a full reload once.
+    serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_ON_BUT_NO_CONN"
+    return 1
   fi
-  fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_RELOAD"
-  serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_RELOAD"
-  paint "  Enabling NVIDIA KMS for display…"
-  local llama_was_active=0 pers_was_active=0
-  if systemctl is-active --quiet stickllm-llama.service; then
-    llama_was_active=1
-    systemctl stop stickllm-llama.service 2>/dev/null || true
-  fi
-  if systemctl is-active --quiet nvidia-persistenced.service 2>/dev/null; then
-    pers_was_active=1
-    systemctl stop nvidia-persistenced.service 2>/dev/null || true
-  fi
-  sleep 1
-  # drm must unload before modeset; ignore failures and keep going.
-  rmmod nvidia_drm 2>>"$FAIL_LOG" || rmmod nvidia-current-drm 2>>"$FAIL_LOG" || true
-  sleep 0.5
-  # Conf file defaults modeset=0 — pass modeset=1 on the command line (wins).
-  local loaded=0
-  local modprobe_out=""
-  if modprobe_out="$(modprobe nvidia_drm modeset=1 fbdev=0 2>&1)"; then
-    loaded=1
-  elif modprobe_out="$(modprobe nvidia-current-drm modeset=1 fbdev=0 2>&1)"; then
-    loaded=1
-  fi
-  printf '%s\n' "$modprobe_out" >>"$FAIL_LOG" 2>/dev/null || true
-  if [[ "$loaded" -eq 1 ]]; then
-    local _w
-    for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-      modeset="$(tr -d '[:space:]' </sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
-      if nvidia_connector_connected; then
-        fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_OK now=$modeset wait=${_w}s"
-        serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_OK"
-        touch "$RUN/kiosk-kms-ok" 2>/dev/null || true
-        [[ "$pers_was_active" -eq 1 ]] && systemctl start --no-block nvidia-persistenced.service 2>/dev/null || true
-        [[ "$llama_was_active" -eq 1 ]] && systemctl start --no-block stickllm-llama.service 2>/dev/null || true
-        return 0
-      fi
-      sleep 1
-    done
-    fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_LOADED_NO_CONN now=$(cat /sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
-  else
-    fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_FAIL"
-    serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_FAIL"
-    if printf '%s\n' "$modprobe_out" | grep -qi 'Key was rejected by service\| Lockdown:.*nvidia\|Secure boot'; then
-      touch "$RUN/kiosk-kms-secureboot-block" 2>/dev/null || true
-      fail_note "STICKLLM_KIOSK_NVIDIA_SECUREBOOT_BLOCK"
-      serial_note "STICKLLM_KIOSK_NVIDIA_SECUREBOOT_BLOCK"
-      paint "  NVIDIA blocked by Secure Boot (unsigned driver)."
-      paint "  Firmware setup → Secure Boot → Disabled → Save → reboot USB-first."
-    else
-      modprobe nvidia_drm 2>/dev/null || modprobe nvidia-current-drm 2>/dev/null || true
-    fi
-  fi
-  [[ "$pers_was_active" -eq 1 ]] && systemctl start --no-block nvidia-persistenced.service 2>/dev/null || true
-  [[ "$llama_was_active" -eq 1 ]] && systemctl start --no-block stickllm-llama.service 2>/dev/null || true
+  # modeset still 0: do not remount under a painted console (v0.8.19 hang).
+  # Next boot should pick up GRUB/modprobe modeset=1. Mark and continue without DRM.
+  fail_note "STICKLLM_KIOSK_NVIDIA_SKIP_REMOUNT modeset=$modeset"
+  serial_note "STICKLLM_KIOSK_NVIDIA_SKIP_REMOUNT"
+  paint "  NVIDIA KMS not active yet (no remount). Reboot if the display stays blank."
   return 1
 }
 

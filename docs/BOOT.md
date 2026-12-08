@@ -43,8 +43,8 @@ SSH is **off** unless you pick menu **2** or **3**.
 
 | Do | Don’t |
 |---|---|
-| Keep boot cmdline `nvidia-drm.modeset=0` so HDMI/console survives | Force `nvidia-drm.modeset=1` on **all** boot entries — blanks HDMI on this profile |
-| Let Local enable NVIDIA KMS at **runtime** for cage | Assume QEMU-only flags belong on hardware |
+| Boot with `nvidia-drm.modeset=1` (GRUB `stickllm_common` + modprobe.d) so KMS is on before kiosk | Remount 0→1 inside `stickllm-kiosk` after the password screen — hangs proprietary **575** (v0.8.19) |
+| Keep cage on real NVIDIA HDMI with modeset already 1 | Assume QEMU-only flags belong on hardware |
 | Real HW kiosk: `WLR_BACKENDS=drm,libinput` | Set `WLR_LIBINPUT_NO_DEVICES=1` on real hardware (QEMU proofs only) |
 
 ## Boot sequence (expected)
