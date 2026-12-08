@@ -47,3 +47,8 @@ def test_check_shipped_kernel_script_shape():
     assert "live/vmlinuz" in text or "live_vmlinuz" in text
     assert "--live-dir" in text and "--iso" in text
     assert "SHIPPED_KVER" in text
+    # Bake2 lesson: cmp boot/vmlinuz-$KVER ↔ live/vmlinuz; never bare `file -b`.
+    assert "cmp -s" in text
+    assert f"vmlinuz-${{SHIPPED_KVER}}" in text or "vmlinuz-${SHIPPED_KVER}" in text
+    assert "file -b" not in text
+    assert "vmlinuz_version" not in text

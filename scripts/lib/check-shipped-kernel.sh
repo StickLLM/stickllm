@@ -72,20 +72,9 @@ if [[ "${REAL_KVERS[0]}" != "${SHIPPED_KVER}" ]]; then
   exit 1
 fi
 
-vmlinuz_version() {
-  local vz="$1"
-  local ver=""
-  if command -v file >/dev/null 2>&1; then
-    ver="$(file -b "$vz" 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^ ,]*deb13[^ ,]*' | head -1 || true)"
-  fi
-  if [[ -z "$ver" ]] && command -v strings >/dev/null 2>&1; then
-    ver="$(strings "$vz" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\+deb13-amd64$' | head -1 || true)"
-  fi
-  # Some builds embed "6.12.121+deb13-amd64 (debian-kernel@…)" — take first token.
-  ver="${ver%% *}"
-  printf '%s' "$ver"
-}
-
+# Byte-compare chroot boot kernel ↔ live/vmlinuz (no `file`/`strings` parsing —
+# bake2 failed when `file` was missing and version stayed <unparsed>).
+CHROOT_VZ="${ROOT}/boot/vmlinuz-${SHIPPED_KVER}"
 LIVE_VZ=""
 TMP_ISO_EXTRACT=""
 cleanup() {
@@ -119,18 +108,22 @@ else
   exit 2
 fi
 
-LIVE_VER="$(vmlinuz_version "$LIVE_VZ")"
+echo "STICKLLM shipped-kernel check: chroot_vmlinuz=${CHROOT_VZ}"
 echo "STICKLLM shipped-kernel check: live_vmlinuz=${LIVE_VZ}"
-echo "STICKLLM shipped-kernel check: live_vmlinuz_version=${LIVE_VER:-<unparsed>}"
 
-if [[ -z "$LIVE_VER" ]]; then
-  echo "STICKLLM ERROR: could not parse version from live vmlinuz" >&2
-  file -b "$LIVE_VZ" >&2 || true
+if [[ ! -f "${CHROOT_VZ}" ]]; then
+  echo "STICKLLM ERROR: missing chroot kernel image ${CHROOT_VZ}" >&2
+  ls -la "${ROOT}/boot" >&2 || true
   exit 1
 fi
-if [[ "$LIVE_VER" != "$SHIPPED_KVER" ]]; then
-  echo "STICKLLM ERROR: live/ vmlinuz version '${LIVE_VER}' != shipped '${SHIPPED_KVER}'" >&2
+if [[ ! -f "${LIVE_VZ}" ]]; then
+  echo "STICKLLM ERROR: missing live vmlinuz ${LIVE_VZ}" >&2
+  exit 1
+fi
+if ! cmp -s "${CHROOT_VZ}" "${LIVE_VZ}"; then
+  echo "STICKLLM ERROR: live/vmlinuz differs from ${CHROOT_VZ}" >&2
+  ls -la "${CHROOT_VZ}" "${LIVE_VZ}" >&2 || true
   exit 1
 fi
 
-echo "STICKLLM shipped-kernel check: OK (exactly one kernel ${SHIPPED_KVER}; live/ matches)"
+echo "STICKLLM shipped-kernel check: OK (exactly one kernel ${SHIPPED_KVER}; live/vmlinuz cmp-equal to boot/vmlinuz-${SHIPPED_KVER})"
