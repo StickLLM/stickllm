@@ -7,6 +7,10 @@ OUT_BIN="/work/overlay/opt/stickllm/bin/llama-server"
 OUT_LIB="/work/overlay/opt/stickllm/lib"
 mkdir -p "$(dirname "$OUT_BIN")" "$OUT_LIB"
 
+# Devel image already ships the CUDA toolkit. Drop NVIDIA's apt list so a mid-
+# sync Packages.gz size mismatch cannot fail apt-get update (set -e).
+rm -f /etc/apt/sources.list.d/cuda*.list
+
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   git cmake build-essential curl ca-certificates
@@ -158,6 +162,7 @@ curl -fsSL https://packages.lunarg.com/lunarg-signing-key-pub.asc \
   | gpg --dearmor -o /usr/share/keyrings/lunarg.gpg
 echo "deb [signed-by=/usr/share/keyrings/lunarg.gpg] https://packages.lunarg.com/vulkan jammy main" \
   >/etc/apt/sources.list.d/lunarg-vulkan.list
+rm -f /etc/apt/sources.list.d/cuda*.list
 apt-get update
 # vulkan-headers is required: LunarG libvulkan-dev is loader-only (no vulkan.h).
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
