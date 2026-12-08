@@ -1,11 +1,38 @@
-"""NVIDIA .run bake pin must be present and fail-loud (v0.8.19 regression)."""
+"""NVIDIA .run bake pin must be present and fail-loud (v0.8.19 / NVPIN1).
+
+Also gates Strata cuda12 floor: driver >= 575.51 and nvidia.ko for the
+shipped kernel (ISS-245 extension, Nink 2026-12-08).
+"""
+from __future__ import annotations
+
+import importlib.util
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "live-build/nvidia-driver.pin"
 HOOK = ROOT / "live-build/hooks/normal/0120-nvidia-run-pin.hook.chroot"
 DOCKER = ROOT / "scripts/lib/docker-build-live.sh"
 SMOKE = ROOT / "scripts/lib/smoke-iso-verify.sh"
+GATE_PY = ROOT / "scripts/lib/nvidia_bake_gate.py"
+
+
+def _load_gate():
+    import sys
+
+    spec = importlib.util.spec_from_file_location("nvidia_bake_gate", GATE_PY)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    # dataclasses need the module registered before exec (Py3.14).
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def gate():
+    return _load_gate()
 
 
 def test_nvidia_driver_pin_file_committed_shape():
@@ -14,6 +41,7 @@ def test_nvidia_driver_pin_file_committed_shape():
     for key in ("VERSION=", "URL=", "SHA256=", "MODULE_TYPE="):
         assert key in text, key
     assert "575.57.08" in text
+    assert "575.51" in text
     assert "proprietary" in text
     # Never embed the .run blob path as a committed binary expectation.
     assert ".run" in text
@@ -25,14 +53,118 @@ def test_nvidia_pin_hook_fails_if_pin_missing():
     assert "exit 0" not in hook.split("nvidia-driver.pin", 1)[1].split("VERSION=", 1)[0]
     assert "bake cannot continue without the NVIDIA pin" in hook
     assert "exit 1" in hook
-    assert "/usr/bin/nvidia-smi" in hook
-    assert "nvidia.ko" in hook
+    assert "nvidia_bake_gate.py" in hook
+    assert "--min 575.51" in hook
 
 
 def test_docker_build_and_smoke_gate_nvidia_in_image():
     docker = DOCKER.read_text(encoding="utf-8")
     assert "chroot missing /usr/bin/nvidia-smi" in docker
     assert "chroot missing nvidia.ko" in docker
+    assert "nvidia_bake_gate.py" in docker
+    assert "--min 575.51" in docker
     smoke = SMOKE.read_text(encoding="utf-8")
     assert "nvidia-smi missing from squashfs" in smoke
     assert "nvidia.ko missing from squashfs" in smoke
+    assert "nvidia_bake_gate.py" in smoke
+    assert "--min 575.51" in smoke
+
+
+def test_driver_meets_min_pass_575_57_08(gate):
+    assert gate.driver_meets_min("575.57.08") is True
+    assert gate.driver_meets_min("575.51") is True
+    assert gate.driver_meets_min("575.51.0") is True
+    assert gate.driver_meets_min("580.65.01") is True
+
+
+def test_driver_meets_min_fail_550_and_missing(gate):
+    assert gate.driver_meets_min("550.54.14") is False
+    assert gate.driver_meets_min("550.163.01") is False
+    assert gate.driver_meets_min("575.50") is False
+    assert gate.driver_meets_min("574.99") is False
+    assert gate.driver_meets_min("") is False
+    assert gate.driver_meets_min(None) is False
+    assert gate.driver_meets_min("not-a-version") is False
+
+
+def _fake_image(tmp_path: Path, *, kver: str, driver: str | None, with_ko: bool, with_smi: bool = True):
+    """Minimal fake squash/chroot tree for the bake gate."""
+    kdir = tmp_path / "lib" / "modules" / kver
+    kdir.mkdir(parents=True)
+    (kdir / "modules.dep").write_text("# fake\n", encoding="utf-8")
+    if with_ko:
+        updates = kdir / "updates" / "dkms"
+        updates.mkdir(parents=True)
+        (updates / "nvidia.ko").write_bytes(b"fake-ko")
+    if with_smi:
+        smi = tmp_path / "usr" / "bin" / "nvidia-smi"
+        smi.parent.mkdir(parents=True)
+        smi.write_text("#!/bin/sh\necho fake\n", encoding="utf-8")
+    if driver is not None:
+        env = tmp_path / "usr" / "share" / "stickllm" / "nvidia-driver.pin.env"
+        env.parent.mkdir(parents=True)
+        env.write_text(
+            f"nvidia_driver_version={driver}\n"
+            "nvidia_driver_module_type=proprietary\n"
+            "strata_cuda12_min_driver=575.51\n",
+            encoding="utf-8",
+        )
+    return tmp_path
+
+
+def test_verify_root_pass_575_57_08(gate, tmp_path):
+    root = _fake_image(tmp_path, kver="6.12.57+deb13-amd64", driver="575.57.08", with_ko=True)
+    result = gate.verify_nvidia_bake_root(root)
+    assert result.ok is True, result.errors
+    assert result.driver_version == "575.57.08"
+    assert "6.12.57+deb13-amd64" in result.kernel_versions
+    assert "6.12.57+deb13-amd64" in result.modules
+    log = "\n".join(result.log_lines())
+    assert "kernel=6.12.57+deb13-amd64" in log
+    assert "driver=575.57.08" in log
+    assert "min 575.51" in log
+
+
+def test_verify_root_fail_550_x(gate, tmp_path):
+    root = _fake_image(tmp_path, kver="6.12.57+deb13-amd64", driver="550.163.01", with_ko=True)
+    result = gate.verify_nvidia_bake_root(root)
+    assert result.ok is False
+    assert any("550.163.01" in e and "575.51" in e for e in result.errors)
+
+
+def test_verify_root_fail_missing_ko(gate, tmp_path):
+    root = _fake_image(tmp_path, kver="6.12.57+deb13-amd64", driver="575.57.08", with_ko=False)
+    result = gate.verify_nvidia_bake_root(root)
+    assert result.ok is False
+    assert any("no nvidia.ko for shipped kernel" in e for e in result.errors)
+
+
+def test_verify_root_fail_missing_driver_version(gate, tmp_path):
+    root = _fake_image(tmp_path, kver="6.12.57+deb13-amd64", driver=None, with_ko=True)
+    result = gate.verify_nvidia_bake_root(root)
+    assert result.ok is False
+    assert any("driver version missing" in e for e in result.errors)
+
+
+def test_verify_root_fail_missing_smi(gate, tmp_path):
+    root = _fake_image(
+        tmp_path,
+        kver="6.12.57+deb13-amd64",
+        driver="575.57.08",
+        with_ko=True,
+        with_smi=False,
+    )
+    result = gate.verify_nvidia_bake_root(root)
+    assert result.ok is False
+    assert any("nvidia-smi missing" in e for e in result.errors)
+
+
+def test_cli_exit_codes(gate, tmp_path):
+    ok_root = _fake_image(
+        tmp_path / "ok", kver="6.12.0", driver="575.57.08", with_ko=True
+    )
+    bad_root = _fake_image(
+        tmp_path / "bad", kver="6.12.0", driver="550.54.14", with_ko=True
+    )
+    assert gate.main(["--root", str(ok_root), "--min", "575.51"]) == 0
+    assert gate.main(["--root", str(bad_root), "--min", "575.51"]) == 1
