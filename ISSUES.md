@@ -18,12 +18,23 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 | | |
 |---|---|
-| **Status** | Open — In tree → next bake; lab verify on `10.0.0.167` |
+| **Status** | Open — In tree → next bake; lab `.167` hotfixed (vault `list_devices` + `storage_targets` + Files sources) |
 | **Short id** | DRV1 |
 | **Found by** | Nink (2026-12-08): Settings → Storage & Vault “Choose data location” showed Host SSD, StickLLM stick, Other mount STICKLLM-OSA/OSB, experimental, Other USB |
-| **Cause** | `list_devices` walked all `findmnt` ordinary FS mounts; only `/` `/boot` `/efi` counted as system. Second-stick OSA/OSB under `/mnt/stickllm-host` and `/var/lib/stickllm/experimental` were selectable. Unplugged USBs left mounts (e.g. `/dev/sdc*` gone, mount still listed). |
-| **Fix (in tree)** | Hide StickLLM system labels/paths; lazy-unmount stale `/mnt/stickllm-host/*`; refuse Mount of OSA/OSB/BT/SETTINGS; UI belt filter. |
-| **Related** | ISS-241 data location picker |
+| **Cause** | `list_devices` treated almost every `findmnt` mount as selectable; `storage_targets` listed every `/mnt/stickllm-host/*` child including A/B; Files Quantum hosted USB mounts the same way until filtered. Unplugged USBs left ghost mounts. |
+| **Fix (in tree)** | Hide StickLLM system labels/paths; lazy-unmount stale host mounts; refuse Mount of OSA/OSB/BT/SETTINGS; UI belt filter; **`list_storage_targets` + Files `host_mount_points` skip OSA/OSB** |
+| **Related** | ISS-241 data location; ISS-247 Files sources |
+
+### ISS-247 — Files app down: Quantum binary missing from v0.8.19 squash (FBQ1)
+
+| | |
+|---|---|
+| **Status** | Open — In tree → next bake; lab Lexar hot-installed binary on `.167` |
+| **Short id** | FBQ1 |
+| **Found by** | Nink (2026-12-08): “files doesnt work” on Local v0.8.19 |
+| **Cause** | `/usr/local/lib/stickllm/filebrowser-quantum/filebrowser` absent; unit skipped; gateway 503 `filebrowser_down`. Bake hook soft-skipped when pin not in mount (same class as NVPIN1). Not DRV1/KMS. Secondary: Quantum indexes a few seconds before listen. |
+| **Fix (in tree)** | Hook fails without pin; smoke/docker gates; DATA-or-baked ConditionPathExists; seed DATA-only OK; gateway connect retries; skip OSA/OSB in Files sources. |
+| **Related** | FileBrowser Quantum pin `baea867`; NVPIN1 |
 
 ### ISS-245 — v0.8.19 baked without NVIDIA proprietary driver (NVPIN1)
 

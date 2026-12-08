@@ -548,6 +548,16 @@ if [[ -d chroot ]]; then
     exit 1
   fi
   echo "[stickllm] NVIDIA pin present in chroot (nvidia-smi + nvidia.ko)"
+  # FileBrowser Quantum pin gate (v0.8.19 lab squash missed the binary → Files 503).
+  if [[ ! -f /stickllm/live-build/filebrowser-quantum.pin ]]; then
+    echo "[stickllm] ERROR: live-build/filebrowser-quantum.pin missing from bake mount" >&2
+    exit 1
+  fi
+  if [[ ! -x chroot/usr/local/lib/stickllm/filebrowser-quantum/filebrowser ]]; then
+    echo "[stickllm] ERROR: chroot missing FileBrowser Quantum binary after lb build" >&2
+    exit 1
+  fi
+  echo "[stickllm] FileBrowser Quantum binary present in chroot"
 else
   echo "[stickllm] ERROR: chroot/ missing after lb build; cannot run lab secret check" >&2
   exit 1

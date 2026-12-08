@@ -7739,31 +7739,72 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(413, {"ok": False, "error": "too_large", "message": "That upload is over the limit."})
             return
         body = self.rfile.read(length) if length else None
-        conn = http.client.HTTPConnection("127.0.0.1", FILEBROWSER_PORT, timeout=300)
+        headers = {
+            # Must be the browser-facing host (not 127.0.0.1:8088).
+            "Host": public_host,
+            # Never forward a client-supplied identity header.
+            "X-Forwarded-User": FILEBROWSER_USER,
+            "X-Forwarded-Proto": proto,
+            "X-Forwarded-Host": public_host,
+            "X-Forwarded-For": self._ui_client_ip(),
+            "X-Real-IP": self._ui_client_ip(),
+            # StickApp mux mishandles Content-Encoding; force plain bodies.
+            "Accept-Encoding": "identity",
+        }
+        if body is not None:
+            headers["Content-Length"] = str(len(body))
+        for key in ("Content-Type", "Accept", "Range", "If-None-Match", "If-Modified-Since", "Cookie", "Origin", "Referer"):
+            val = self.headers.get(key)
+            if val:
+                headers[key] = val
+        # Quantum indexes sources before listen (~few seconds after start/restart).
+        # Brief retries avoid a one-shot 503 "filebrowser_down" on first Files open.
+        resp = None
+        data = b""
+        ctype = ""
+        encoding = None
+        for attempt in range(8):
+            conn = http.client.HTTPConnection("127.0.0.1", FILEBROWSER_PORT, timeout=300)
+            try:
+                conn.request(method, target, body=body, headers=headers)
+                resp = conn.getresponse()
+                ctype = (resp.getheader("Content-Type") or "").lower()
+                encoding = resp.getheader("Content-Encoding")
+                data = b"" if method == "HEAD" else resp.read()
+                break
+            except (ConnectionRefusedError, TimeoutError, OSError):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if attempt == 7:
+                    self._json(
+                        503,
+                        {
+                            "ok": False,
+                            "error": "filebrowser_down",
+                            "message": "The file manager is not running.",
+                        },
+                    )
+                    return
+                time.sleep(0.5)
+                continue
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                self._json(
+                    503,
+                    {
+                        "ok": False,
+                        "error": "filebrowser_down",
+                        "message": "The file manager is not running.",
+                    },
+                )
+                return
+        assert resp is not None
         try:
-            headers = {
-                # Must be the browser-facing host (not 127.0.0.1:8088).
-                "Host": public_host,
-                # Never forward a client-supplied identity header.
-                "X-Forwarded-User": FILEBROWSER_USER,
-                "X-Forwarded-Proto": proto,
-                "X-Forwarded-Host": public_host,
-                "X-Forwarded-For": self._ui_client_ip(),
-                "X-Real-IP": self._ui_client_ip(),
-                # StickApp mux mishandles Content-Encoding; force plain bodies.
-                "Accept-Encoding": "identity",
-            }
-            if body is not None:
-                headers["Content-Length"] = str(len(body))
-            for key in ("Content-Type", "Accept", "Range", "If-None-Match", "If-Modified-Since", "Cookie", "Origin", "Referer"):
-                val = self.headers.get(key)
-                if val:
-                    headers[key] = val
-            conn.request(method, target, body=body, headers=headers)
-            resp = conn.getresponse()
-            ctype = (resp.getheader("Content-Type") or "").lower()
-            encoding = resp.getheader("Content-Encoding")
-            data = b"" if method == "HEAD" else resp.read()
             data, unzipped = self._filebrowser_maybe_decompress(data, encoding)
             # Inject App-agent bridge into Quantum HTML (needs uncompressed body).
             # Quantum's SPA shell often has no </body>; fall back to </html> / append.
@@ -7807,7 +7848,10 @@ class Handler(SimpleHTTPRequestHandler):
                 },
             )
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def _system_status(self) -> None:
         if not self._desktop_allowed():

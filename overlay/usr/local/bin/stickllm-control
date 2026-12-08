@@ -12506,6 +12506,20 @@ def _mount_source_kind(mount_path: str) -> str:
     return "ssd"
 
 
+def _is_stick_system_storage_path(path: Path | str) -> bool:
+    """Hide StickLLM A/B / BT / settings mounts from storage_targets (ISS-246 / DRV1)."""
+    name = Path(path).name.upper()
+    if name.startswith("STICKLLM-OS"):
+        return True
+    for prefix in ("STICKLLM-OSA", "STICKLLM-OSB", "STICKLLM-BT", "STICKLLM-SETTING"):
+        if name == prefix or name.startswith(prefix + "-"):
+            return True
+    text = str(path).replace("\\", "/").lower()
+    if text.startswith("/var/lib/stickllm/") or text == "/var/lib/stickllm":
+        return True
+    return False
+
+
 def list_storage_targets() -> dict:
     """Drives for the setup wizard: stick DATA, mounted host volumes, and
     unmounted ordinary filesystems (internal SSD *and* external USB HDD).
@@ -12551,6 +12565,8 @@ def list_storage_targets() -> dict:
         try:
             for ent in sorted(host.iterdir()):
                 if not ent.is_dir():
+                    continue
+                if _is_stick_system_storage_path(ent):
                     continue
                 p = str(ent)
                 if p in seen:
@@ -12617,6 +12633,11 @@ def list_storage_targets() -> dict:
                         continue
                     model = str(n.get("model") or disk_model or name).strip()
                     vol = str(n.get("label") or n.get("partlabel") or "").strip()
+                    # Never offer StickLLM A/B / BT / settings partitions (ISS-246 / DRV1).
+                    if _is_stick_system_storage_path(vol) or _is_stick_system_storage_path(plab):
+                        walk(kids, disk_name=disk_name, disk_model=disk_model,
+                             disk_tran=disk_tran, parent_usb=is_usb)
+                        continue
                     size_gb = round(size_b / (1024**3), 1) if size_b else None
                     size_s = f"{size_gb} GB" if size_gb is not None else (str(n.get("size") or "?") + " B")
                     kind = "usb_unmounted" if is_usb else "ssd_unmounted"

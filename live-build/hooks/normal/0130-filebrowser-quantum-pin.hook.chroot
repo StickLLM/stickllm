@@ -5,8 +5,8 @@ set -euo pipefail
 
 PIN_SRC="/stickllm/live-build/filebrowser-quantum.pin"
 if [[ ! -f "$PIN_SRC" ]]; then
-  echo "STICKLLM: missing $PIN_SRC — skipping FileBrowser Quantum pin" >&2
-  exit 0
+  echo "STICKLLM ERROR: missing $PIN_SRC — FileBrowser Quantum bake requires the pin" >&2
+  exit 1
 fi
 
 VERSION=""; URL=""; SHA256=""; INSTALL_DIR="/usr/local/lib/stickllm/filebrowser-quantum"

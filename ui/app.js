@@ -3688,15 +3688,28 @@ function pleTag(m, id) {
   if (!(m.needs_ple || m.ple_file || m.ple_repo)) return "";
   const gb = Number(m.ple_approx_size_gb || (Number(m.ple_bytes || 0) / (1024 ** 3)) || 0);
   const sizeBit = gb >= 1 ? `~${gb.toFixed(0)} GB ` : "";
-  const ready = !!(m.ple_ready || m.ple);
+  const needsMtp = !!(m.needs_mtp || m.mtp_file);
+  const mtpGb = Number(m.mtp_approx_size_gb || (Number(m.mtp_bytes || 0) / (1024 ** 3)) || 0);
+  const mtpBit = needsMtp ? (mtpGb >= 0.1 ? `~${mtpGb.toFixed(1)} GB ` : "~0.4 GB ") : "";
+  const ready = !!(m.ple_ready || m.ple) && (!needsMtp || !!(m.mtp_ready || m.mtp));
   const qst = queueState("ple:" + id);
+  const mtpQ = needsMtp ? queueState("mtp:" + id) : "";
+  const downloading = qst === "active" || qst === "pending" || mtpQ === "active" || mtpQ === "pending";
   if (ready) {
-    return `<span class="pill acc" title="PLE file is on disk — Load this model for faster speculative decoding">PLE</span>`;
+    const tip = needsMtp
+      ? "PLE + MTP draft layer are on disk — Load for full speculative speedup"
+      : "PLE file is on disk — Load this model for faster speculative decoding";
+    return `<span class="pill acc" title="${esc(tip)}">PLE</span>`;
   }
-  if (qst === "active" || qst === "pending") {
-    return `<span class="pill warn" title="Downloading this model's ${sizeBit}PLE file">PLE…</span>`;
+  if (downloading) {
+    const tip = needsMtp
+      ? `Downloading ${sizeBit}PLE then ${mtpBit}MTP draft layer`
+      : `Downloading this model's ${sizeBit}PLE file`;
+    return `<span class="pill warn" title="${esc(tip)}">PLE…</span>`;
   }
-  const tip = `This model uses a ${sizeBit}PLE file for faster speculative decoding. Click to download.`;
+  const tip = needsMtp
+    ? `This model needs a ${sizeBit}PLE table plus a ${mtpBit}MTP draft layer for full speedup. Click to download both.`
+    : `This model uses a ${sizeBit}PLE file for faster speculative decoding. Click to download.`;
   return `<button type="button" class="pill visionOff" data-ple="${esc(id)}" title="${esc(tip)}">PLE</button>`;
 }
 function modelSees(m) {
@@ -4916,7 +4929,10 @@ function startDlPoll() {
       lastStrataState = curStrataState || lastStrataState;
       lastActiveIds = curActiveIds;
       if (itemFinished) {
-        if (!going) {
+        const mtpFollowOn = pendingPleModelId
+          && (queueState("mtp:" + pendingPleModelId) === "active"
+            || queueState("mtp:" + pendingPleModelId) === "pending");
+        if (!going && !mtpFollowOn) {
           keepPolling = false;
           stopDlPoll();
         }
@@ -4932,16 +4948,19 @@ function startDlPoll() {
           } else {
             toast("Vision download finished — open Models and Load the vision model to use images");
           }
-        } else if (pendingPleModelId && !going) {
+        } else if (pendingPleModelId && mtpFollowOn && !didFail) {
+          toast("PLE ready — downloading MTP draft layer next");
+        } else if (pendingPleModelId && !going && !mtpFollowOn) {
           const mid = pendingPleModelId;
           pendingPleModelId = "";
           const row = findModel(mid) || m;
+          const wantsMtp = !!(row && (row.needs_mtp || row.mtp_file));
           if (didFail) {
-            toast("PLE download failed — check Download queue for details");
-          } else if (row && (row.ple_ready || row.ple)) {
-            toast("PLE file is ready — tap Load on the model");
+            toast(wantsMtp ? "PLE/MTP download failed — check Download queue" : "PLE download failed — check Download queue for details");
+          } else if (row && (row.ple_ready || row.ple) && (!wantsMtp || row.mtp_ready || row.mtp)) {
+            toast(wantsMtp ? "PLE + MTP ready — tap Load for full speedup" : "PLE file is ready — tap Load on the model");
           } else {
-            toast("PLE download finished — open Models and Load the model");
+            toast(wantsMtp ? "Companion download finished — open Models and Load" : "PLE download finished — open Models and Load the model");
           }
         } else if (didFail) {
           const label = (m && (m.name || m.id)) || endedFailedQ?.name || st?.download?.name || "Model";
@@ -5680,12 +5699,6 @@ $("#activate").onclick = async () => {
   const m = findModel(selectedModelId);
   if (!m) return toast("Select a model");
   const name = m.name || m.id;
-  // Catalog PLE companions (Strata Compact / llama GSQ): refuse Load until the
-  // companion is on disk — same message as control's load gate.
-  if ((m.needs_ple || m.ple_file || m.ple_repo) && !(m.ple_ready || m.ple)) {
-    toast(m.ple_missing_message || "This model needs its PLE file first. Tap the PLE badge to download it.");
-    return;
-  }
   if (state.activeEngine === "strata") {
     await loadStrataModel(m.id, name);
     return;
@@ -5831,11 +5844,17 @@ async function downloadPle(id, extra) {
   const trust = modelTrust(m);
   const gb = Number(m.ple_approx_size_gb || (Number(m.ple_bytes || 0) / (1024 ** 3)) || 0);
   const sizeBit = gb >= 1 ? `~${gb.toFixed(0)} GB ` : "";
+  const needsMtp = !!(m.needs_mtp || m.mtp_file);
+  const mtpGb = Number(m.mtp_approx_size_gb || (Number(m.mtp_bytes || 0) / (1024 ** 3)) || 0);
+  const mtpBit = needsMtp ? (mtpGb >= 0.1 ? `~${mtpGb.toFixed(1)} GB ` : "~0.4 GB ") : "";
+  const confirmExtra = needsMtp
+    ? `This downloads the ${sizeBit}PLE table and ${mtpBit}MTP draft layer from Hugging Face (same folder).`
+    : `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`;
   if (!extra?.accept_unverified && !path && trust !== "verified") {
     downloadPolicyConfirm({
       trust,
-      title: "Download a PLE file that is not verified?",
-      extra: `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`,
+      title: needsMtp ? "Download PLE + MTP that are not verified?" : "Download a PLE file that is not verified?",
+      extra: confirmExtra,
       cb: () => downloadPle(id, { accept_unverified: true }),
     });
     return;
@@ -5859,8 +5878,8 @@ async function downloadPle(id, extra) {
           trust: res.error === "blocked" ? "blocked" : trust,
           error: res.error,
           message: res.message || UNVERIFIED_WARNING,
-          title: "Download a PLE file that is not verified?",
-          extra: `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`,
+          title: needsMtp ? "Download PLE + MTP that are not verified?" : "Download a PLE file that is not verified?",
+          extra: confirmExtra,
           cb: () => downloadPle(id, { accept_unverified: true }),
         });
         return;
@@ -5870,20 +5889,22 @@ async function downloadPle(id, extra) {
     applyDownloadView(res);
     renderModelsList();
     if (res.already) {
-      toast(res.note || "This model's PLE file is already next to it");
+      toast(res.note || (needsMtp ? "PLE and MTP are already next to this model" : "This model's PLE file is already next to it"));
       return;
     }
     pendingPleModelId = id;
     startDlPoll();
-    toast(res.note || `Downloading ${sizeBit}PLE — Load the model when the download finishes`);
+    toast(res.note || (needsMtp
+      ? `Downloading ${sizeBit}PLE then ${mtpBit}MTP — Load when both finish`
+      : `Downloading ${sizeBit}PLE — Load the model when the download finishes`));
   } catch (e) {
     const msg = String((e && e.message) || e || "");
     if (isDownloadPolicyGate(msg) && !extra?.accept_unverified) {
       downloadPolicyConfirm({
         trust,
         message: msg,
-        title: "Download a PLE file that is not verified?",
-        extra: `This downloads the ${sizeBit}PLE companion for this model from Hugging Face.`,
+        title: needsMtp ? "Download PLE + MTP that are not verified?" : "Download a PLE file that is not verified?",
+        extra: confirmExtra,
         cb: () => downloadPle(id, { accept_unverified: true }),
       });
       return;
