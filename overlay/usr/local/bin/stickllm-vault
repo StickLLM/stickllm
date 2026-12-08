@@ -725,9 +725,16 @@ PY
 list_devices() {
   python3 <<'PY'
 import json, os, subprocess
+from pathlib import Path
 
 DATA_MNT = os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data")
 VAULT_MNT = os.environ.get("STICKLLM_VAULT_MNT", "/var/lib/stickllm/vault")
+HOST_MNT_ROOT = "/mnt/stickllm-host"
+# StickLLM A/B layout + settings — never offer as downloads/vault targets.
+STICK_SYSTEM_LABELS = {
+    "STICKLLM-OSA", "STICKLLM-OSB", "STICKLLM-BT",
+    "STICKLLM-SETTINGS", "STICKLLM-SETTING",
+}
 
 def sh(*a):
     p = subprocess.run(a, capture_output=True, text=True, check=False)
@@ -744,8 +751,50 @@ def first_line(s: str, default: str = "") -> str:
         return line.strip()
     return default
 
+def source_dev(src: str) -> str:
+    # findmnt bind sources look like /dev/sdb5[/experimental/lib]
+    return (src or "").split("[", 1)[0].strip()
+
+def part_label(src: str) -> str:
+    dev = source_dev(src)
+    if not dev:
+        return ""
+    return first_line(sh("lsblk", "-no", "LABEL", dev))
+
+def is_stick_system_label(label: str, tgt: str = "") -> bool:
+    lab = (label or "").strip().upper()
+    if lab in STICK_SYSTEM_LABELS or lab.startswith("STICKLLM-OS"):
+        return True
+    # Mountpoint basename still encodes the label after the device vanishes.
+    base = Path(tgt or "").name.upper()
+    for prefix in ("STICKLLM-OSA", "STICKLLM-OSB", "STICKLLM-BT", "STICKLLM-SETTING"):
+        if base.startswith(prefix):
+            return True
+    return False
+
+def is_stale_source(src: str) -> bool:
+    """True when the backing block device is gone (unplugged USB, etc.)."""
+    dev = source_dev(src)
+    if not dev.startswith("/dev/"):
+        return False
+    # Device-mapper nodes for live settings/vault are fine while present.
+    return not Path(dev).exists()
+
+def drop_stale_mount(tgt: str) -> None:
+    """Best-effort lazy unmount so unplugged drives leave the picker."""
+    if not tgt.startswith(HOST_MNT_ROOT + "/"):
+        return
+    subprocess.run(["umount", "-l", tgt], capture_output=True, text=True, check=False)
+    try:
+        Path(tgt).rmdir()
+    except OSError:
+        pass
+
 def disk_for_source(src: str) -> dict:
-    name = sh("lsblk", "-no", "PKNAME", src) or sh("lsblk", "-no", "NAME", src)
+    dev = source_dev(src)
+    if not dev or not Path(dev).exists():
+        return {}
+    name = sh("lsblk", "-no", "PKNAME", dev) or sh("lsblk", "-no", "NAME", dev)
     if not name:
         return {}
     # Walk up to disk
@@ -777,20 +826,38 @@ def is_stick_usb(mnt: str, src: str) -> bool:
         return True
     if mnt.startswith(("/run/live", "/usr/lib/live/mount/medium", "/lib/live/mount/medium")):
         return True
-    label = sh("lsblk", "-no", "LABEL", src) or ""
+    label = part_label(src)
     if label in ("STICKLLM-DATA", "STICKLLM"):
         return True
     boot = sh("findmnt", "-n", "-o", "SOURCE", "--target", "/run/live/medium") or \
            sh("findmnt", "-n", "-o", "SOURCE", "--target", "/lib/live/mount/medium")
     if boot and src:
-        bd = sh("lsblk", "-no", "PKNAME", boot) or sh("lsblk", "-no", "NAME", boot)
-        sd = sh("lsblk", "-no", "PKNAME", src) or sh("lsblk", "-no", "NAME", src)
+        bdev = source_dev(boot)
+        sdev = source_dev(src)
+        bd = sh("lsblk", "-no", "PKNAME", bdev) or sh("lsblk", "-no", "NAME", bdev)
+        sd = sh("lsblk", "-no", "PKNAME", sdev) or sh("lsblk", "-no", "NAME", sdev)
         if bd and sd and bd.split()[0] == sd.split()[0]:
             return True
     return False
 
+def is_hidden_system_mount(tgt: str, src: str, label: str) -> bool:
+    """Paths / labels that must never appear in the downloads/vault picker."""
+    if tgt in ("/", "/usr", "/var", "/etc"):
+        return True
+    if tgt.startswith((
+        "/boot", "/efi", "/rofs",
+        "/run/live", "/usr/lib/live", "/lib/live",
+        "/mnt/stickllm-settings",
+        "/var/lib/stickllm",
+    )):
+        return True
+    if is_stick_system_label(label, tgt):
+        return True
+    return False
+
 devices = []
 seen = set()
+dropped_stale = []
 mnt_out = sh("findmnt", "-J", "-o", "TARGET,SOURCE,FSTYPE,OPTIONS,AVAIL,SIZE")
 try:
     mdata = json.loads(mnt_out or "{}")
@@ -809,16 +876,23 @@ def walk(node):
         ("/proc", "/sys", "/dev", "/run/credentials", "/run/user")
     ):
         seen.add(tgt)
-        # Skip the unlocked LUKS vault itself — picker is for Stick USB / host SSD.
-        skip_vault = tgt == VAULT_MNT or tgt.startswith(VAULT_MNT + "/")
-        if not skip_vault:
+        # Skip unlocked vault, internal binds, A/B system partitions, and ghosts.
+        label = part_label(src) if src else ""
+        if tgt == VAULT_MNT or tgt.startswith(VAULT_MNT + "/"):
+            pass
+        elif is_stale_source(src):
+            drop_stale_mount(tgt)
+            dropped_stale.append({"mount_path": tgt, "source": src})
+        elif is_hidden_system_mount(tgt, src, label):
+            pass
+        else:
             stick = is_stick_usb(tgt, src)
             system = tgt in ("/", "/usr", "/var", "/etc") or tgt.startswith(("/boot", "/efi", "/rofs"))
             disk = disk_for_source(src) if src else {}
             selectable = ordinary(fst) and not ro and not system
             if stick:
                 kind = "usb_stick"
-                label = "StickLLM USB (boot stick / STICKLLM-DATA)"
+                label_ui = "StickLLM USB (boot stick / STICKLLM-DATA)"
                 warn = (
                     "This is the StickLLM USB — data leaves when you remove the stick. "
                     "Intended vault target is a mounted host SSD folder."
@@ -827,19 +901,19 @@ def walk(node):
                 recommended = False
             elif disk.get("rm") or (disk.get("tran") or "").lower() == "usb":
                 kind = "other_usb"
-                label = f"Other USB — {disk.get('model') or disk.get('name') or src}"
+                label_ui = f"Other USB — {disk.get('model') or disk.get('name') or src}"
                 warn = "Removable USB drive (not the StickLLM stick)."
                 recommended = selectable
             elif (disk.get("tran") or "").lower() in ("nvme", "sata", "ata", "scsi") or (
                 disk.get("name") or ""
             ).startswith("nvme"):
                 kind = "host_ssd"
-                label = f"Host SSD/internal — {disk.get('model') or disk.get('name') or src}"
+                label_ui = f"Host SSD/internal — {disk.get('model') or disk.get('name') or src}"
                 warn = ""
                 recommended = selectable
             else:
                 kind = "other"
-                label = f"Other mount — {tgt}"
+                label_ui = f"Other mount — {tgt}"
                 warn = "Unclear device type; confirm this is the drive you intend."
                 recommended = selectable
             if not selectable:
@@ -849,7 +923,7 @@ def walk(node):
             devices.append({
                 "id": tgt,
                 "kind": kind,
-                "label": label,
+                "label": label_ui,
                 "mount_path": tgt,
                 "source": src,
                 "fstype": fst,
@@ -869,7 +943,6 @@ for fs in mdata.get("filesystems") or []:
 # Unmounted clear FS volumes (Mount action) + blocked encrypted/unknown disks.
 blocked_disks = []
 mountable = []
-HOST_MNT_ROOT = "/mnt/stickllm-host"
 BAD_FS = {
     "crypto_LUKS", "BitLocker", "linux_raid_member", "LVM2_member", "zfs_member",
     "swap", "iso9660", "squashfs",
@@ -974,6 +1047,19 @@ for d in blk.get("blockdevices") or []:
         if mp:
             offered_any = True
             continue  # already in devices via findmnt
+        # Never Mount StickLLM A/B / ESP / settings partitions (this stick or another).
+        if is_stick_system_label(label):
+            blocked_disks.append({
+                "path": cpath,
+                "model": model,
+                "size_gb": round(size_b / (1024**3), 2),
+                "tran": tran,
+                "rm": rm,
+                "reason": f"StickLLM system partition ({label}) — don't use for downloads/vault.",
+                "selectable": False,
+                "mountable": False,
+            })
+            continue
         # Unmounted clear ordinary FS → Mount (host SSD, SATA, or other USB data drives).
         # USB bridges often omit TRAN; treat RM=1 as removable USB.
         if rm or tran == "usb":
@@ -1043,6 +1129,7 @@ print(json.dumps({
     "devices": devices,
     "mountable": mountable,
     "blocked_disks": blocked_disks,
+    "dropped_stale": dropped_stale,
 }))
 PY
 }
@@ -1136,6 +1223,13 @@ if fst == "vfat" and (size_b < 2 * 1024**3 or "EFI" in plab or "ESP" in plab):
     fail("refusing EFI/system vfat partition")
 
 label = (sh("lsblk", "-no", "LABEL", dev)[0] or "").strip()
+# Refuse StickLLM A/B / ESP / settings even on a second plugged stick.
+_sys_labels = {
+    "STICKLLM-OSA", "STICKLLM-OSB", "STICKLLM-BT",
+    "STICKLLM-SETTINGS", "STICKLLM-SETTING",
+}
+if label.upper() in _sys_labels or label.upper().startswith("STICKLLM-OS"):
+    fail(f"refusing StickLLM system partition ({label}) — not a host Mount target")
 model = ""
 if pk:
     model = (sh("lsblk", "-no", "MODEL", f"/dev/{pk}")[0] or "").strip()

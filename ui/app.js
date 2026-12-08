@@ -6278,7 +6278,10 @@ async function refreshDrivesLive() {
       const path = d.mount_path || d.path || "";
       const norm = String(path).replace(/\/+$/, "");
       if (!path || seenMount.has(norm)) continue;
+      // Hide settings / vault binds / StickLLM A/B system partitions (backend also filters).
       if (norm === "/mnt/stickllm-settings" || norm.includes("stickllm-settings")) continue;
+      if (norm.startsWith("/var/lib/stickllm") || /STICKLLM-OS[AB]|STICKLLM-BT|STICKLLM-SETTING/i.test(norm)) continue;
+      if (/STICKLLM-OS[AB]|STICKLLM-BT|STICKLLM-SETTING/i.test(String(d.label || ""))) continue;
       seenMount.add(norm);
       const isStick = stickPaths.has(norm) || d.kind === "usb_stick" || /STICKLLM-DATA/i.test(String(d.label || ""));
       const label = isStick ? "StickLLM stick" : (d.label || path);
@@ -6388,6 +6391,8 @@ async function renderPickerSide() {
       const norm = String(path).replace(/\/+$/, "");
       if (!path || seen.has(norm)) continue;
       if (norm === "/mnt/stickllm-settings" || norm.includes("stickllm-settings") || norm.startsWith("/dev/mapper/")) continue;
+      if (norm.startsWith("/var/lib/stickllm") || /STICKLLM-OS[AB]|STICKLLM-BT|STICKLLM-SETTING/i.test(norm)) continue;
+      if (/STICKLLM-OS[AB]|STICKLLM-BT|STICKLLM-SETTING/i.test(String(d.label || ""))) continue;
       seen.add(norm);
       const isStick = norm === "/mnt/stickllm-data" || d.kind === "usb_stick" || /STICKLLM-DATA/i.test(String(d.label || ""));
       const free = d.free_gb != null
