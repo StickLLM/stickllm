@@ -192,7 +192,8 @@ def test_bake_hook_fails_when_pin_missing():
     hook = (ROOT / "live-build/hooks/normal/0130-filebrowser-quantum-pin.hook.chroot").read_text(
         encoding="utf-8"
     )
-    assert "missing $PIN_SRC — FileBrowser Quantum bake requires the pin" in hook
+    assert "FileBrowser Quantum bake requires the pin" in hook
+    assert "/usr/share/stickllm/filebrowser-quantum.pin" in hook
     assert "exit 1" in hook
     assert "skipping FileBrowser Quantum pin" not in hook
 

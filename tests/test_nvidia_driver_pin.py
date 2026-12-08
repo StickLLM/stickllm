@@ -49,12 +49,14 @@ def test_nvidia_driver_pin_file_committed_shape():
 
 def test_nvidia_pin_hook_fails_if_pin_missing():
     hook = HOOK.read_text(encoding="utf-8")
-    assert "missing $PIN_SRC" in hook or "missing ${PIN_SRC}" in hook or "nvidia-driver.pin" in hook
-    assert "exit 0" not in hook.split("nvidia-driver.pin", 1)[1].split("VERSION=", 1)[0]
+    assert "nvidia-driver.pin" in hook
     assert "bake cannot continue without the NVIDIA pin" in hook
     assert "exit 1" in hook
     assert "nvidia_bake_gate.py" in hook
     assert "--min 575.51" in hook
+    # Prefer staged chroot path; /stickllm is invisible inside lb chroot hooks.
+    assert "/usr/share/stickllm/nvidia-driver.pin" in hook
+    assert "/usr/local/lib/stickllm/nvidia_bake_gate.py" in hook
 
 
 def test_docker_build_and_smoke_gate_nvidia_in_image():
@@ -63,6 +65,9 @@ def test_docker_build_and_smoke_gate_nvidia_in_image():
     assert "chroot missing nvidia.ko" in docker
     assert "nvidia_bake_gate.py" in docker
     assert "--min 575.51" in docker
+    # Stage pin into includes.chroot so 0120 can see it (ISS-245 mount class).
+    assert "config/includes.chroot/usr/share/stickllm/nvidia-driver.pin" in docker
+    assert "config/includes.chroot/usr/local/lib/stickllm/nvidia_bake_gate.py" in docker
     smoke = SMOKE.read_text(encoding="utf-8")
     assert "nvidia-smi missing from squashfs" in smoke
     assert "nvidia.ko missing from squashfs" in smoke

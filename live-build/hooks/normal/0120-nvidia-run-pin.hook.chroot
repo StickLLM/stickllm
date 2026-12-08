@@ -5,11 +5,17 @@
 # committed to the public tree.
 set -euo pipefail
 
-PIN_SRC="/stickllm/live-build/nvidia-driver.pin"
-if [[ ! -f "$PIN_SRC" ]]; then
+# live-build runs this hook *inside* the chroot: /stickllm is not mounted there.
+# docker-build-live.sh stages the pin into /usr/share/stickllm/ before lb build.
+PIN_SRC=""
+for cand in /usr/share/stickllm/nvidia-driver.pin /stickllm/live-build/nvidia-driver.pin; do
+  if [[ -f "$cand" ]]; then PIN_SRC="$cand"; break; fi
+done
+if [[ -z "$PIN_SRC" ]]; then
   # v0.8.19 lab bake silently skipped the pin (file missing from the bake
   # mount) and shipped with no nvidia.ko / nvidia-smi. Never soft-skip again.
-  echo "STICKLLM ERROR: missing $PIN_SRC — bake cannot continue without the NVIDIA pin" >&2
+  echo "STICKLLM ERROR: missing nvidia-driver.pin — bake cannot continue without the NVIDIA pin" >&2
+  echo "STICKLLM ERROR: looked in /usr/share/stickllm/ and /stickllm/live-build/" >&2
   exit 1
 fi
 
@@ -49,8 +55,15 @@ WORKDIR=/tmp/stickllm-nvidia-pin
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
 RUN_FILE="NVIDIA-Linux-x86_64-${VERSION}.run"
-curl -fL --retry 3 -o "${RUN_FILE}.partial" "$URL"
-mv "${RUN_FILE}.partial" "$RUN_FILE"
+# Prefer .run staged from /stickllm-out/cache into includes.chroot (no re-download).
+if [[ -f "${WORKDIR}/${RUN_FILE}" ]]; then
+  echo "STICKLLM: using staged ${RUN_FILE}"
+elif [[ -f "/tmp/stickllm-nvidia-pin-staged/${RUN_FILE}" ]]; then
+  cp -f "/tmp/stickllm-nvidia-pin-staged/${RUN_FILE}" "${WORKDIR}/${RUN_FILE}"
+else
+  curl -fL --retry 3 -o "${RUN_FILE}.partial" "$URL"
+  mv "${RUN_FILE}.partial" "$RUN_FILE"
+fi
 echo "${SHA256}  ${RUN_FILE}" | sha256sum -c -
 
 chmod +x "$RUN_FILE"
@@ -108,9 +121,12 @@ depmod -a || true
 
 # Fail the bake if userspace/DKMS modules did not land, or driver < 575.51.
 # Prints detected kernel + driver versions into the build log (NVPIN1 / Strata).
-GATE_PY="/stickllm/scripts/lib/nvidia_bake_gate.py"
-if [[ ! -f "$GATE_PY" ]]; then
-  echo "STICKLLM ERROR: missing $GATE_PY — cannot verify NVIDIA bake gate" >&2
+GATE_PY=""
+for cand in /usr/local/lib/stickllm/nvidia_bake_gate.py /stickllm/scripts/lib/nvidia_bake_gate.py; do
+  if [[ -f "$cand" ]]; then GATE_PY="$cand"; break; fi
+done
+if [[ -z "$GATE_PY" ]]; then
+  echo "STICKLLM ERROR: missing nvidia_bake_gate.py — cannot verify NVIDIA bake gate" >&2
   exit 1
 fi
 if ! python3 "$GATE_PY" --root / --min 575.51; then
@@ -119,5 +135,7 @@ if ! python3 "$GATE_PY" --root / --min 575.51; then
   exit 1
 fi
 
-rm -rf "$WORKDIR"
+rm -rf "$WORKDIR" /tmp/stickllm-nvidia-pin-staged
+# Do not leave the raw pin text in the shipped squash (env summary is enough).
+rm -f /usr/share/stickllm/nvidia-driver.pin
 echo "STICKLLM: NVIDIA $VERSION pin installed (bake gate OK)"

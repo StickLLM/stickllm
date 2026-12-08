@@ -3,9 +3,13 @@
 # See live-build/filebrowser-quantum.pin. No fork/patch — upstream binary only.
 set -euo pipefail
 
-PIN_SRC="/stickllm/live-build/filebrowser-quantum.pin"
-if [[ ! -f "$PIN_SRC" ]]; then
-  echo "STICKLLM ERROR: missing $PIN_SRC — FileBrowser Quantum bake requires the pin" >&2
+# Chroot hooks cannot see /stickllm; pin is staged into /usr/share/stickllm/.
+PIN_SRC=""
+for cand in /usr/share/stickllm/filebrowser-quantum.pin /stickllm/live-build/filebrowser-quantum.pin; do
+  if [[ -f "$cand" ]]; then PIN_SRC="$cand"; break; fi
+done
+if [[ -z "$PIN_SRC" ]]; then
+  echo "STICKLLM ERROR: missing filebrowser-quantum.pin — FileBrowser Quantum bake requires the pin" >&2
   exit 1
 fi
 
