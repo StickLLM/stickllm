@@ -14,7 +14,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-### ISS-241 — Kiosk model loading: ngram exclude, PLE, data location, Strata pack, override (ML1–ML7)
+### ISS-241 — Kiosk model loading: ngram exclude, PLE, data location, Strata pack, override (ML1–ML8)
 
 | | |
 |---|---|
@@ -30,7 +30,21 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **ML6** | Partial offload via `--fit` then smaller ctx → q8_0 KV → CPU; plain-words mode (builds on ISS-236 / PO1). Keep 3090 full offload when it fits. |
 | **ML7** | Settings → Advanced override: allowlisted flags only; reset; auto-drop after failed load. |
 | **Tests** | `tests/test_kiosk_model_loading_fixes.py` (+ existing partial-offload / Strata asset tests). |
-| **Short ids** | **ML1**…**ML7** |
+| **Short ids** | **ML1**…**ML8** |
+
+### ISS-244 — About shows sticky firstboot fail on About (FB1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-07 |
+| **Mode** | A/B firstboot (`stickllm_firstboot.py`) / About |
+| **Status** | Open — Agreed → implement → bake **v0.8.19** (docs queued; **no** stick hotfix until Nink asks) |
+| **Found by** | Nink on 128 GB stick (`10.0.0.165`) after reboot onto committed slot A (prod-2026-12 / 0.8.18). About falsely shows the grow-fail string. |
+| **Not a prior ISS** | ISS-186 / ISS-189 fixed grow parse / stale GPT `already_full`; they do **not** clear a sticky `grow.json` `failed` once retries are exhausted. No existing fix in tree for this About lie. |
+| **Live facts (read-only)** | DATA `/dev/sdb5` is already last and full-size (~103 GiB / `after_bytes`≈110930952704). GPT has 5 parts; DATA has highest start. `/api/agent/status`: **running**, `image_present`, `preinstalled` — Agent Zero **is** installed. `grow.json` under DATA `.stickllm/firstboot/`: `state=failed`, `step=verify`, `retries=3`, `detail=data partition is not the last partition; refusing to grow` (mtime 2026-12-06). Each boot `stickllm-firstboot` short-circuits on failed+max-retries and republishes `/run/stickllm/firstboot.json` → About. Slot B→A switch did **not** create the fail (state predated it); reboot only resurfaced it. |
+| **Cause** | (1) `Grow.execute()` returns permanently once `state=failed` and `retries >= MAX_RETRIES`, so a past verify glitch never re-checks a healthy disk. (2) `_data_geometry` identifies “last” only via `max(start)` + `node.endswith(str(partn))`, which can raise “not the last partition” even when DATA is already correct (sticky detail left in `grow.json`). |
+| **Fix (planned)** | On boot: if DATA already fills the disk (end within slack of real last LBA) or `require_ready`/size checks pass, treat grow as **verified** and clear/rewrite sticky `failed` + About status; do not leave retries-exhausted failure immortal. Harden `_data_geometry` to match the known DATA path/label, not only `endswith(partn)`. Unit tests for sticky-failed + already-full. Short id **FB1**. |
+| **Related** | ISS-181 / ISS-186 / ISS-189 (grow path). |
 
 ### ISS-240 — Trial commit requires a loaded model via `/health` 503 (HC1)
 
@@ -38,7 +52,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-06 |
 | **Mode** | Updater `os_commit` / gateway `/health` |
-| **Status** | Open — awaiting Nink’s decision (do **not** implement until he chooses). Queued on [NEXT-0.8.19.md](docs/NEXT-0.8.19.md) as **HC1** (decision item, not a bake change until he picks). |
+| **Status** | **Decided for v0.8.19: (1) leave as is** — model still required for /health 200; TRIAL1 kick stays. Options (2)/(3) deferred. |
 | **Found by** | Nink: Lexar trial slot B booted (lab allow-relabel 0.8.19); screen 0.8.18; `/health` 503 “no model” while `/api/health` 200; `os-commit` stayed activating / cannot confirm. |
 | **Facts — what the check requires** | `health_ok` needs `data_mounted`, `ui`, `gateway`, `control`. **`ui` and `gateway` both GET `http://127.0.0.1:80/health` and demand HTTP 200.** Gateway: `/health` → **503 unless `llama_ok`**; `/api/health` → always **200**. `ensure_trial_default_model` (ISS-226 / TRIAL1) one-shot activates Spark so `/health` can go 200. |
 | **Facts — timeout** | `wait_s=480` (~8 min), poll every **5 s**. Timeout writes `state=trial` + `unhealthy` — does **not** clear `trial_slot` or burn tries. |

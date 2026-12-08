@@ -15,6 +15,7 @@ Source for VS3/UPB1 is already on **`main`** (merged with PR #9 tip). Do **not**
 
 | # | Item | Status | Notes |
 |---|------|--------|-------|
+| **FB1** | Sticky firstboot fail lies on About (ISS-244 / FB1) | Agreed → implement → bake v0.8.19 | 128 GB stick: DATA already full + A0 running, but `grow.json` `failed`/retries=3 republishes “Storage could not be expanded; Agent Zero not installed.” Clear/re-verify when already full; harden last-partition check. |
 | **UPB1** | OS update progress bar (ISS-239) | In tree → bake v0.8.19 | On `main` after #9; missing from shipped 0.8.18 image |
 | **VS3** | Capacity-aware vault default (ISS-233) | In tree → bake v0.8.19 | On `main` after #9; missing from shipped 0.8.18 image |
 | **ML1** | Exclude ngram/PLE from model picker + auto-restore (ISS-241) | In tree → bake v0.8.19 | Filename/`ngram/` path + metadata |
