@@ -1,4 +1,12 @@
-## Unreleased (→ v0.8.19)
+## Unreleased (→ v0.8.20)
+
+- **Manuals + audio bake-in (Nink CHANGES-FOR-CURSOR, 2026-12-08).** PipeWire stack (`pipewire`/`pipewire-pulse`/`pipewire-alsa`/`wireplumber`/`alsa-utils`) with `stickllm-pipewire.service` before kiosk; WirePlumber priority rules; `~/.asoundrc` + pulse `client.conf`; browser-app `XDG_RUNTIME_DIR`; chat mic `deviceId` ideal (not exact). Whisper **ggml-base.en** (tiny kept as fallback). Kokoro-82M HF cache + spaCy `en_core_web_sm` wheel seeded from host cache (checksummed) into `/opt/stickllm/seed` and vault on A0 start. App manuals + solitaire/notepad/files adapters + A0 `SKILL.md`/`app_act` prompts baked; Files playable; A0 `max_tokens: 6144`; docs missing-image exits 0 + flock; vault design table 64→8/128→32/256→64/512→128. CRED1 cygpath (#20) + BUILD-RUNBOOK (#21) on tip.
+
+## v0.8.19 — lab cycle (see Unreleased history below / NEXT-BAKE-FIXES)
+
+Shipped lab bake artifacts under `E:\stickllm-v0819-out\v0.8.19\` (CRED1 host-path RCA accepted). Not a Drive golden rename.
+
+## Prior unreleased notes rolled into v0.8.19 line
 
 - **Bake gates after `.165` live-hotfix mistakes (ISS-250/IDX1, ISS-251/FBQ2, ISS-252/NVCP1).** (1) `check-desk-ui.sh` fails if `ui/index.html` is the Files page or lacks `app.js`/`desktop.js`. (2) `check-files-quantum.sh` requires Quantum binary + **enabled** `stickllm-filebrowser-quantum.service` + gateway `/apps/files`→`8088`; 0130 now `systemctl enable`s the unit. (3) `scripts/live-hotfix-stick.py` maps exact remote paths, sha-verifies after copy, optional served-title checks (no flat basename overwrite). (4) NVIDIA install skips self-`cp` when `.run` already in WORKDIR (bake1 failure). Wired into docker-build + smoke; unit tests cover pass/fail cases. Lab: desk index overwrite + Files without gateway/unit restored live on `.165`.
 - **Strata context Reload actually changes --max-context (ISS-249 / CTX2).** Extends e043ca6 (Activate reload when the context slider changes) to Strata: same-model Load with a new ctx unloads and reloads with `context`/`contextChosen`, patches the run-config JSON, and writes both `STICKLLM_CTX` and `STICKLLM_CTX_SIZE`. Lab: slider/Load had only rewritten `model.env` while the engine stayed at 64K.

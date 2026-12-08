@@ -1,0 +1,49 @@
+#!/bin/bash
+# First-boot / every-boot ALC897 defaults after WirePlumber has started.
+# Find the analog HDA card by PCI path (not by Generic/_1 probe order).
+set -euo pipefail
+
+USER_NAME="${STICKLLM_AUDIO_USER:-stickllm}"
+UID_NUM="$(id -u "$USER_NAME" 2>/dev/null || echo 1000)"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID_NUM}}"
+
+find_analog_card() {
+  local c link
+  for c in /sys/class/sound/card*; do
+    [[ -e "$c/device" ]] || continue
+    link="$(readlink -f "$c/device" 2>/dev/null || true)"
+    case "$link" in
+      *0000:30:00.6*|*0300:00.6*|*::00.6*)
+        basename "$c" | sed 's/^card//'
+        return 0
+        ;;
+    esac
+  done
+  # Fallback: first non-HDMI card with a Front control.
+  local i
+  for i in $(seq 0 8); do
+    if amixer -c "$i" sget Front >/dev/null 2>&1; then
+      echo "$i"
+      return 0
+    fi
+  done
+  return 1
+}
+
+CARD="$(find_analog_card || true)"
+if [[ -n "${CARD}" ]]; then
+  amixer -c "$CARD" sset 'Auto-Mute Mode' Disabled >/dev/null 2>&1 || true
+  for c in Master Front Surround Center LFE; do
+    amixer -c "$CARD" sset "$c" 84% unmute >/dev/null 2>&1 || true
+  done
+  amixer -c "$CARD" sset PCM 100% >/dev/null 2>&1 || true
+  amixer -c "$CARD" sset Front 100% unmute >/dev/null 2>&1 || true
+fi
+
+if command -v wpctl >/dev/null 2>&1; then
+  runuser -u "$USER_NAME" -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 >/dev/null 2>&1 || true
+  runuser -u "$USER_NAME" -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.65 >/dev/null 2>&1 || true
+fi
+exit 0

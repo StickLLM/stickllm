@@ -22,14 +22,16 @@ repo = https://github.com/ggml-org/whisper.cpp
 license = MIT
 why_this_tag = Last release before Parakeet landed in v1.9.0. CPU build only.
 binary = /usr/local/bin/whisper-cli
-model = /opt/stickllm/speech/ggml-tiny.en.bin
+model = /opt/stickllm/speech/ggml-base.en.bin
 model_license = MIT
-model_sha1 = c78c86eb1a8faa21b369bcd33207cc90d64ae9df
-model_sha256 = 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
-model_url = https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin
+model_sha1 =
+model_sha256 = a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
+model_url = https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+fallback_model = /opt/stickllm/speech/ggml-tiny.en.bin
+fallback_model_sha256 = 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
 source_url = https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.8.7.tar.gz
 source_sha256 = 0b988ba5053cfa720f6d399f3f21885b01c4222178be435ca2272d6872717554
-model_note = About 75 MB. English tiny. Image build copies this file into /opt/stickllm/speech. Not the SSD vault. Do not fetch it from the gateway.
+model_note = About 148 MB. English base (0.8.20). tiny.en still shipped as fallback. Image build copies from host cache with sha256 check. Not the SSD vault. Do not fetch it from the gateway.
 build = cmake -B build -DGGML_NATIVE=OFF -DGGML_CUDA=OFF -DWHISPER_SDL2=OFF && cmake --build build --target whisper-cli && install -m 0755 build/bin/whisper-cli /usr/local/bin/whisper-cli
 
 [tts]

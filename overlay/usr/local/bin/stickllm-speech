@@ -57,7 +57,9 @@ KITTEN_FAIL = {
     "espeak": "Text to speech is not installed (espeak-ng).",
     "infer": "Text to speech failed.",
 }
-WHISPER_MODEL_NAME = "ggml-tiny.en.bin"
+# Prefer base.en (0.8.20); fall back to tiny.en if base is absent on older images.
+WHISPER_MODEL_NAME = "ggml-base.en.bin"
+WHISPER_MODEL_FALLBACK = "ggml-tiny.en.bin"
 KITTEN_MODEL_NAME = "kitten_tts_mini_v0_8.onnx"
 KITTEN_VOICES_NAME = "voices.npz"
 
@@ -106,7 +108,13 @@ def whisper_bin() -> str:
 
 
 def whisper_model() -> str:
-    return os.environ.get("STICKLLM_WHISPER_MODEL", str(speech_dir() / WHISPER_MODEL_NAME))
+    env = os.environ.get("STICKLLM_WHISPER_MODEL")
+    if env:
+        return env
+    preferred = speech_dir() / WHISPER_MODEL_NAME
+    if preferred.is_file():
+        return str(preferred)
+    return str(speech_dir() / WHISPER_MODEL_FALLBACK)
 
 
 def kitten_model() -> str:

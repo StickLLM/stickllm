@@ -6,7 +6,8 @@ After=local-fs.target
 Type=simple
 User=stickllm
 Group=stickllm
-ExecStart=/usr/local/bin/whisper-server -m /opt/stickllm/speech/ggml-tiny.en.bin --host 127.0.0.1 --port 8178 -l en -nt -ng -t 4
+# 0.8.20: prefer base.en; tiny remains on disk as fallback for stickllm-speech CLI.
+ExecStart=/usr/local/bin/whisper-server -m /opt/stickllm/speech/ggml-base.en.bin --host 127.0.0.1 --port 8178 -l en -nt -ng -t 4
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true

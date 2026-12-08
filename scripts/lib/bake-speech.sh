@@ -41,6 +41,7 @@ read_section_key() {
 }
 
 WHISPER_SHA="$(read_section_key stt model_sha256)"
+WHISPER_FALLBACK_SHA="$(read_section_key stt fallback_model_sha256)"
 KITTEN_SHA="$(read_section_key tts model_sha256)"
 VOICES_SHA="$(read_section_key tts voices_sha256)"
 CONFIG_SHA="$(read_section_key tts config_sha256)"
@@ -48,7 +49,32 @@ SOURCE_SHA="$(read_section_key stt source_sha256)"
 ONNX_SHA="$(read_section_key onnx sha256)"
 ONNX_NAME="$(read_section_key onnx wheel)"
 
-require_sha "ggml-tiny.en.bin" "$WHISPER_SHA"
+# Prefer host out-cache for base.en (large; not always under models/speech).
+BASE_SRC=""
+for cand in \
+  "$SRC/ggml-base.en.bin" \
+  /stickllm-out/cache/whisper/ggml-base.en.bin \
+  /stickllm/models/speech/ggml-base.en.bin
+do
+  if [[ -f "$cand" ]]; then
+    BASE_SRC="$cand"
+    break
+  fi
+done
+if [[ -z "$BASE_SRC" ]]; then
+  echo "ERROR: ggml-base.en.bin missing (stage under models/speech or out/cache/whisper)" >&2
+  exit 1
+fi
+got_base="$(sha256sum "$BASE_SRC" | awk '{print $1}')"
+if [[ -z "$WHISPER_SHA" || "$got_base" != "$WHISPER_SHA" ]]; then
+  echo "ERROR: ggml-base.en.bin sha256 mismatch" >&2
+  echo "  expected: ${WHISPER_SHA:-<missing pin>}" >&2
+  echo "  got:      $got_base" >&2
+  exit 1
+fi
+echo "OK ggml-base.en.bin ($BASE_SRC)"
+
+require_sha "ggml-tiny.en.bin" "${WHISPER_FALLBACK_SHA:-921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f}"
 require_sha "kitten_tts_mini_v0_8.onnx" "$KITTEN_SHA"
 require_sha "voices.npz" "$VOICES_SHA"
 require_sha "config.json" "$CONFIG_SHA"
@@ -56,11 +82,12 @@ require_sha "whisper.cpp-v1.8.7.tar.gz" "$SOURCE_SHA"
 require_sha "$ONNX_NAME" "$ONNX_SHA"
 
 mkdir -p "$DEST/py" "$BIN_DIR"
+cp -f "$BASE_SRC" "$DEST/ggml-base.en.bin"
 cp -f "$SRC/ggml-tiny.en.bin" "$DEST/ggml-tiny.en.bin"
 cp -f "$SRC/kitten_tts_mini_v0_8.onnx" "$DEST/kitten_tts_mini_v0_8.onnx"
 cp -f "$SRC/voices.npz" "$DEST/voices.npz"
 cp -f "$SRC/config.json" "$DEST/config.json"
-chmod 644 "$DEST/ggml-tiny.en.bin" "$DEST/kitten_tts_mini_v0_8.onnx" "$DEST/voices.npz" "$DEST/config.json"
+chmod 644 "$DEST/ggml-base.en.bin" "$DEST/ggml-tiny.en.bin" "$DEST/kitten_tts_mini_v0_8.onnx" "$DEST/voices.npz" "$DEST/config.json"
 
 python3 -m zipfile -e "$SRC/$ONNX_NAME" "$DEST/py"
 test -f "$DEST/py/onnxruntime/__init__.py"
@@ -114,6 +141,7 @@ echo "bake-speech: installed whisper-server from $WHISPER_SRV"
 
 test -x "$BIN_DIR/whisper-cli"
 test -x "$BIN_DIR/whisper-server"
+test -f "$DEST/ggml-base.en.bin"
 test -f "$DEST/ggml-tiny.en.bin"
 test -f "$DEST/kitten_tts_mini_v0_8.onnx"
 test -f "$DEST/voices.npz"

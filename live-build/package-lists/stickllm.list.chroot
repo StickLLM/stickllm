@@ -31,6 +31,14 @@ poppler-utils
 espeak-ng
 python3-numpy
 python3-onnxruntime
+# 0.8.20: PipeWire stack (shared mic/speaker, live volume). No systemd --user session —
+# stickllm-pipewire.service starts pipewire/wireplumber/pipewire-pulse for uid 1000.
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+libspa-0.2-modules
+alsa-utils
 jq
 iproute2
 iputils-ping

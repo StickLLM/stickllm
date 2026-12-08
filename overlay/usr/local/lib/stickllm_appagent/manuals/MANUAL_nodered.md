@@ -16,7 +16,9 @@ Edits are deployed automatically. There is no deploy step.
 | change what the page says | `set <template id> text="new text"` |
 | on a new tab X / on X | `tab X` first, then add nodes there |
 | put F between A and B | `unwire A B`, `add F ...`, `wire A F`, `wire F B` |
-| doubles the payload | function `code="msg.payload = msg.payload * 2; return msg;"` |
+| doubles the payload | `add f1 function code="msg.payload = msg.payload * 2; return msg;"` (type is `function`, never debug) |
+| a page / endpoint that replies with the time, date or anything computed | http-in -> function -> http-response (a template only repeats fixed text); see the second example plan |
+| a question about the flows (what does it do, which tabs) | answer in "understanding"; plan `[]` |
 | slower / faster with a number | `set <inject id> every=N` |
 | get rid of / remove the tab X | `delete_tab X` |
 
@@ -26,6 +28,7 @@ Edits are deployed automatically. There is no deploy step.
 3. "actually ...", "no, ...", "instead" right after a change: change the SAME node again with `set`. Never add a second node.
 4. "undo that", "go back": `undo` (it reverts the whole previous request).
 5. New node ids must not exist yet. Use short ids such as `t1`, `d1`, `f1`, `w1`.
+6. Which tab? `add` needs a current tab. When the user names no tab, start the plan with `tab` and the FIRST tab name in FLOWS. Names with spaces go in quotes: `tab "Flow 1"`.
 
 ## Rules for the executor
 - Send exactly ONE action per reply, copied from the plan.
@@ -35,3 +38,6 @@ Edits are deployed automatically. There is no deploy step.
 ## Example plan
 Request "on a tab Demo, send the number 7 to the debug sidebar every 2 seconds":
 {"understanding": "new tab Demo with an inject (7, every 2 s) wired to a debug node", "plan": ["tab Demo", "add t1 inject every=2 payload=7", "add d1 debug", "wire t1 d1"]}
+
+Request "make an endpoint /now that replies with the current time":
+{"understanding": "GET /now computed by a function", "plan": ["tab \"Flow 1\"", "add w1 http-in method=get url=/now", "add f1 function code=\"msg.payload = new Date().toString(); return msg;\"", "add w3 http-response", "wire w1 f1", "wire f1 w3"]}

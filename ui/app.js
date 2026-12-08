@@ -6928,13 +6928,15 @@ function formatFsLabel(fstype) {
   if (FAT32_FSTYPES.has(f)) return "FAT32";
   return f ? f.toUpperCase() : "";
 }
-/** ISS-233 / VS3: recommended vault on stick DATA scales with USB capacity (picker stays 8/16/32). */
+/** ISS-233 / VS3: design table (64→8, 128→32, 256→64, 512→128). Min stick 64 GB. */
 function stickVaultDefaultGiB(capacityGiB) {
   const c = Number(capacityGiB);
   if (!(c > 0)) return VAULT_STICK_DEFAULT_GIB;
-  if (c <= 32) return 8;
-  if (c <= 64) return 16;
-  return 32;
+  if (c < 64) return 8; // under-spec stick: smallest vault; flasher should warn
+  if (c < 128) return 8;
+  if (c < 256) return 32;
+  if (c < 512) return 64;
+  return 128;
 }
 function stickCapacityGiBFromDrive(drv) {
   if (!drv || typeof drv !== "object") return NaN;
@@ -13233,13 +13235,14 @@ async function startMic() {
     };
     try {
       const preferId = await realMicId();
-      const withId = preferId ? Object.assign({ deviceId: { exact: preferId } }, micAudio) : micAudio;
+      // Prefer ideal (not exact) so PipeWire/default mic can convert channels; fall back to default.
+      const withId = preferId ? Object.assign({ deviceId: { ideal: preferId } }, micAudio) : micAudio;
       try {
         stream = await getUserMediaAudio(withId, gumOpts);
       } catch (err) {
         const name = err && err.name;
-        if (name !== "OverconstrainedError" && name !== "NotSupportedError" && name !== "ConstraintNotSatisfiedError") throw err;
-        stream = await getUserMediaAudio(true, gumOpts);
+        if (name !== "OverconstrainedError" && name !== "NotSupportedError" && name !== "ConstraintNotSatisfiedError" && name !== "NotReadableError") throw err;
+        stream = await getUserMediaAudio(Object.assign({}, micAudio), gumOpts);
       }
       const opened = stream.getAudioTracks()[0];
       if (opened && virtualMic(opened.label)) {
@@ -13247,12 +13250,18 @@ async function startMic() {
         if (id) {
           try {
             const next = await getUserMediaAudio(
-              Object.assign({ deviceId: { exact: id } }, micAudio),
+              Object.assign({ deviceId: { ideal: id } }, micAudio),
               { retries: 0, shouldAbort: gumOpts.shouldAbort }
             );
             stream.getTracks().forEach((t) => t.stop());
             stream = next;
-          } catch (_) {}
+          } catch (_) {
+            try {
+              const next = await getUserMediaAudio(Object.assign({}, micAudio), { retries: 0, shouldAbort: gumOpts.shouldAbort });
+              stream.getTracks().forEach((t) => t.stop());
+              stream = next;
+            } catch (_) {}
+          }
         }
       }
       clearMicNeedsAllow();

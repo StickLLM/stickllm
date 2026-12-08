@@ -4,16 +4,16 @@
 **Audience:** maintainers following this for the next cut (Nink will treat that bake as the runbook test).  
 **Do not** invent steps mid-bake. If something fails, stop, write `BAKE-REPORT.md`, apply the 2-bake rule.
 
-Related: [BUILD.md](BUILD.md) (cold clone overview), [FLASH.md](FLASH.md), [DEV-WORKFLOW.md](DEV-WORKFLOW.md), [NEXT-0.8.19.md](NEXT-0.8.19.md), [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) (running list from stick testing).
+Related: [BUILD.md](BUILD.md) (cold clone overview), [FLASH.md](FLASH.md), [DEV-WORKFLOW.md](DEV-WORKFLOW.md), [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) (running list from stick testing).
 
-**Provenance legend** (as of 2026-12-08 America/Toronto, cycle-2 v0.8.19 work):
+**Provenance legend** (as of 2026-12-08 America/Toronto, v0.8.20 manuals/audio cut):
 
 | Tag | Meaning |
 |-----|---------|
 | **proven** | Exercised this cycle by a real command/log (gate, isolated proof, or full bake log). |
-| **unproven** | Documented from code/intent; not re-verified end-to-end after the latest tip, or only works once a pending PR lands. |
+| **unproven** | Documented from code/intent; not re-verified end-to-end after the latest tip. |
 
-> **Hard dependency before a Windows one-bake:** merge [PR #20](https://github.com/StickLLM/stickllm/pull/20) (`cygpath -m` for CRED1). On `main` tip `62871e5` without that fix, CRED1 still fails under `MSYS_NO_PATHCONV=1`. **unproven** as a full green bake after the fix; gate-only proof is **proven**.
+> **CRED1:** [PR #20](https://github.com/StickLLM/stickllm/pull/20) (`cygpath -m`) is on `main`. Voice weights for v0.8.20 must be staged under `$STICKLLM_OUT_DIR/cache/{kokoro,whisper,spacy}` with checksum verify before bake (never blind-fetch in chroot).
 
 Never print Stick SSH / vault passwords. Never flash Disk 0 (NVMe) or Disk 2 (Seagate Backup Hub). Never overwrite a published shipping ISO/tag name.
 
@@ -25,8 +25,9 @@ Never print Stick SSH / vault passwords. Never flash Disk 0 (NVMe) or Disk 2 (Se
 |------|----------------|--------|
 | Worktree | Local disk only (e.g. `C:\Users\peter\stickllm-kiosk-model-wt`). **Never OneDrive.** | **proven** (lab practice) |
 | Branch tip | Intended bake tip; for CRED1-on-Windows include PR #20 | #20 **proven** gate-only; full bake with #20 **unproven** |
-| Version name | New name only (`STICKLLM_VERSION=0.8.19` already used for this cycle’s artifacts). Next cut → new version. | **proven** policy |
-| Out dir | Absolute Git-Bash path on a large drive, e.g. `/e/stickllm-v0XYZ-out` | **proven** (cycle2 used `/e/stickllm-v0819-out`) |
+| Version name | New name only (`STICKLLM_VERSION=0.8.20` for this cut; do not reuse 0.8.19). | **proven** policy |
+| Out dir | Absolute Git-Bash path on a large drive, e.g. `/e/stickllm-v0820-out` | **proven** path chosen for this cut |
+| Voice cache | `$STICKLLM_OUT_DIR/cache/kokoro` + `whisper/ggml-base.en.bin` + spaCy wheel (sha256 pinned) | **proven** host checksums before bake |
 | Bake budget | **Max 2 bakes** per cycle. Bake 2 fail → STOP, no bake 3. | **proven** (HARD rule used) |
 | Report path | `$STICKLLM_OUT_DIR/BAKE-REPORT.md` | **proven** |
 
@@ -112,13 +113,14 @@ Do **not** burn bake #1 debugging mirrors. Preflight in a short container first.
 Example (adapt version/out; keep structure):
 
 ```bash
-export STICKLLM_VERSION=0.8.19          # or next unused version
+export STICKLLM_VERSION=0.8.20
 export STICKLLM_BUILD_KIND=release
-export STICKLLM_OUT_DIR=/e/stickllm-v0819-out
+export STICKLLM_OUT_DIR=/e/stickllm-v0820-out
 export STICKLLM_LAYOUT=ab                 # default: source ISO + StickLLM-vX.Y.Z.img
 export MSYS_NO_PATHCONV=1
 cd /c/Users/peter/stickllm-kiosk-model-wt   # local worktree
 
+# Voice host cache must already exist (Kokoro + Whisper base.en + spaCy); bake verifies sha256.
 mkdir -p "$STICKLLM_OUT_DIR"
 LOG="$STICKLLM_OUT_DIR/bake-1.log"
 {
@@ -128,7 +130,7 @@ LOG="$STICKLLM_OUT_DIR/bake-1.log"
 } 2>&1 | tee -a "$LOG"
 ```
 
-**Status:** this wrapper pattern **proven** (`bake-cycle2-2-run.sh`). Full green `END rc=0` after CRED1 fix **unproven**.
+**Status:** wrapper pattern **proven**. v0.8.20 full green bake status updated after this cut.
 
 Optional pre-bake (cold machine):
 

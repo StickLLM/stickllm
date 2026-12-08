@@ -9,17 +9,23 @@ STATE shows the whole document text (long documents are shortened in the middle)
 | write a list / poem / note about X | `settext "..."` with the text you write; use \n between lines |
 | add / append / also write T, add a line T | `append "T"` |
 | replace / change A to B, fix the spelling of A | `replace "A" "B"` |
+| replace every comma / dash / symbol with another | `replace "," ";"` (each text in its own quotes, even one character) |
 | clear it, start over, delete everything | `clear` |
 | save, save as, save it to a file | `saveas` (the user picks the name in the dialog) |
+| number / sort / reorder the lines, add a heading at the top, remove blank lines, reformat | ONE `settext "..."` with the whole new document (copy every other line from STATE unchanged) |
+| delete / remove a line or item | `replace "LINE\n" ""` with the exact line from STATE, or one `settext` without that line |
+| a question about the text (how many, what time, what does it say) | answer it in "understanding"; plan `[]` (do not change the document) |
 
 ## Which text? (resolve every reference against STATE)
 1. "it", "that line", "the last line": text in STATE; copy it exactly into `replace`.
 2. "instead" right after a change: replace the text you wrote last time with the new text. Never add it a second time.
-3. "undo that", "never mind", "put it back": `undo` (it reverts the whole previous request).
+3. "undo that", "never mind", "put it back", "oops", "go back": `undo` (it reverts the whole previous request).
 
 ## Rules for the executor
 - Send exactly ONE action per reply, copied from the plan.
 - `replace` needs OLD text that is in STATE exactly (same case and spaces).
+- One action per plan item. Never join actions with ";" in one item.
+- "save as NAME": still just `saveas`; the user types the name.
 
 ## Example plan
 Request "write a shopping list with eggs, milk and bread":

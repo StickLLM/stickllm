@@ -457,5 +457,16 @@ if patched:
     print("a0-entrypoint: softened Local TTS/spaCy hard-fails:", ", ".join(patched[:8]))
 PY
 
+# 0.8.20: offline spaCy model for Kokoro/misaki G2P (no github download).
+# Wheel is seeded into the vault at /a0/usr/seed/spacy/ by stickllm_agent.seed_spacy_wheel.
+SPACY_WHEEL="/a0/usr/seed/spacy/en_core_web_sm-3.8.0-py3-none-any.whl"
+if [[ -f "$SPACY_WHEEL" ]]; then
+  if ! "$A0_PY" -c "import en_core_web_sm" >/dev/null 2>&1; then
+    echo "a0-entrypoint: installing en_core_web_sm from vault wheel (offline)"
+    "$A0_PY" -m pip install --no-index --no-deps --disable-pip-version-check "$SPACY_WHEEL" \
+      >>/tmp/a0-init.log 2>&1 || true
+  fi
+fi
+
 echo "a0-entrypoint $(date -u +%Y-%m-%dT%H:%M:%SZ) starting initialize.sh"
 exec /exe/initialize.sh main

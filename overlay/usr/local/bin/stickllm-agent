@@ -470,6 +470,7 @@ cache_embedding() {
     return 0
   fi
   if "$PYBIN" "$LIB" seed-embedding; then
+    "$PYBIN" "$LIB" seed-kokoro >/dev/null 2>&1 || true
     return 0
   fi
   if ! image_present; then
@@ -734,6 +735,8 @@ cmd_run_container() {
     fi
   fi
   "$PYBIN" "$LIB" prepare-portable
+  # 0.8.20: Kokoro HF cache + spaCy wheel into the vault (offline A0 TTS).
+  "$PYBIN" "$LIB" seed-kokoro >/dev/null 2>&1 || true
   # ISS-172: A0 keys live only on settings/vault/tmpfs; drop any stray copy on plain DATA.
   "$PYBIN" "$LIB" scrub-secrets >/dev/null 2>&1 || true
   # llama may still be loading: finish the preset once it reports its id.

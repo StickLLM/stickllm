@@ -375,19 +375,36 @@ print("default model verified:", base)
 PYV
 
 # Voice weights live in /opt/stickllm/speech (a normal folder). Not the SSD vault.
-echo "[stickllm] bake speech (whisper.cpp CPU + KittenTTS mini 0.8)…"
+echo "[stickllm] bake speech (whisper.cpp CPU + KittenTTS mini 0.8 + base.en)…"
 bash /stickllm/scripts/lib/bake-speech.sh /work
+echo "[stickllm] bake voice seed (Kokoro HF cache + spaCy wheel from host cache)…"
+bash /stickllm/scripts/lib/bake-voice-seed.sh /work
 test -x config/includes.chroot/usr/local/bin/whisper-cli
 test -x config/includes.chroot/usr/local/bin/whisper-server
+test -f config/includes.chroot/opt/stickllm/speech/ggml-base.en.bin
 test -f config/includes.chroot/opt/stickllm/speech/ggml-tiny.en.bin
 test -f config/includes.chroot/opt/stickllm/speech/kitten_tts_mini_v0_8.onnx
 test -f config/includes.chroot/opt/stickllm/speech/voices.npz
 test -f config/includes.chroot/opt/stickllm/speech/py/onnxruntime/__init__.py
+test -f config/includes.chroot/opt/stickllm/seed/hf-kokoro/snapshots/f3ff3571791e39611d31c381e3a41a3af07b4987/kokoro-v1_0.pth
+test -f config/includes.chroot/opt/stickllm/seed/hf-kokoro/snapshots/f3ff3571791e39611d31c381e3a41a3af07b4987/voices/am_adam.pt
+test -f config/includes.chroot/opt/stickllm/seed/spacy/en_core_web_sm-3.8.0-py3-none-any.whl
+test -f config/includes.chroot/etc/wireplumber/wireplumber.conf.d/51-stick-audio.conf
+test -f config/includes.chroot/etc/systemd/system/stickllm-pipewire.service
+test -x config/includes.chroot/usr/local/bin/stickllm-start-pipewire
+test -f config/includes.chroot/etc/pulse/client.conf.d/01-stickllm.conf
+grep -q '^pipewire$' /stickllm/live-build/package-lists/stickllm.list.chroot
+grep -q '^wireplumber$' /stickllm/live-build/package-lists/stickllm.list.chroot
+# Loopback-only speech / A0 / docs binds (no 0.0.0.0 listeners in unit files).
+if grep -R --include='*.service' -E '0\.0\.0\.0:(8178|5099|8083|8091)' config/includes.chroot/etc/systemd/system; then
+  echo "ERROR: speech/control service must not bind 0.0.0.0" >&2
+  exit 1
+fi
 test -x config/includes.chroot/usr/local/bin/stickllm-usb-claim
 test -x config/includes.chroot/usr/local/bin/stickllm-usb-settings
 test -f config/includes.chroot/usr/local/lib/stickllm_usb_settings.py
-if find config/includes.chroot -path '*vault*' \( -name 'ggml-tiny.en.bin' -o -name 'kitten_tts_mini_v0_8.onnx' -o -name 'voices.npz' \) | grep -q .; then
-  echo "ERROR: voice weights must not be inside the vault" >&2
+if find config/includes.chroot -path '*vault*' \( -name 'ggml-tiny.en.bin' -o -name 'ggml-base.en.bin' -o -name 'kitten_tts_mini_v0_8.onnx' -o -name 'voices.npz' -o -name 'kokoro-v1_0.pth' \) | grep -q .; then
+  echo "ERROR: voice weights must not be inside the vault image path" >&2
   exit 1
 fi
 test -x config/includes.chroot/usr/local/bin/stickllm-kiosk

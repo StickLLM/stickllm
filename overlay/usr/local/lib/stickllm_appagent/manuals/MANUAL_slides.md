@@ -19,7 +19,10 @@ Always use these values. Do not invent others.
 | bigger, larger, grow it | `scale ID 1.25` |
 | a bit bigger / slightly bigger | `scale ID 1.1` |
 | much bigger, a lot bigger | `scale ID 1.5` |
-| smaller, shrink it | `scale ID 0.8`. A bit smaller = 0.9. Much smaller = 0.6 |
+| a bit smaller, slightly smaller, a little smaller | `scale ID 0.9` |
+| smaller, shrink it | `scale ID 0.8` |
+| much smaller, a lot smaller | `scale ID 0.6` |
+| (rule) | scale above 1 grows, below 1 shrinks. "smaller" always needs a number below 1 |
 | twice / three times as big | `scale ID 2` / `scale ID 3` (both sides). Half the size = `scale ID 0.5` |
 | make it fill most of the page (existing object) | `resize ID w=860 h=480` |
 | same size as X | `resize ID w=<X.w> h=<X.h>` (copy the numbers from state) |

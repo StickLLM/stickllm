@@ -179,6 +179,8 @@ class NodeRed:
     def run(self, line):
         """returns (ok, text)"""
         line = line.strip()
+        # manual test 2026-12-08: the 4B model often ends a command with a stray list comma: code="...;",
+        while line.endswith(","): line = line[:-1].rstrip()
         try:
             parts = shlex.split(line)
         except ValueError as e:
@@ -188,6 +190,8 @@ class NodeRed:
         self.notes = []
         try:
             if c == "tab":
+                # manual test 2026-12-08: Node-RED's default tab is "Flow 1"; accept an unquoted name with spaces
+                if len(a) > 1: a = [" ".join(a)]
                 if len(a) != 1: raise ValueError("usage: tab NAME")
                 tid = self.tab_id(a[0])
                 if tid is None:
@@ -203,6 +207,10 @@ class NodeRed:
                 if self.cur == tid: self.cur = None
                 return True, "ok: deleted tab %s (deploy to apply)" % a[0]
             if c == "add":
+                if self.cur is None:
+                    # manual test 2026-12-08: no tab chosen -> use the first existing tab (as the editor does)
+                    tabs = [n for n in self.flows if n["type"] == "tab"]
+                    if tabs: self.cur = tabs[0]["id"]; self.notes.append("using tab %s" % tabs[0].get("label"))
                 if self.cur is None: raise ValueError("no current tab; use `tab NAME` first")
                 if len(a) < 2: raise ValueError("usage: add ID TYPE key=value ...")
                 nid, t = a[0], a[1].lower()

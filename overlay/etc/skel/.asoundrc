@@ -1,0 +1,16 @@
+# Prefer PipeWire; keep named direct fallbacks.
+pcm.!default { type pipewire }
+ctl.!default { type pipewire }
+pcm.stick_out {
+    type plug
+    slave.pcm "dmix:CARD=Generic_1,DEV=0"
+}
+pcm.stick_mic {
+    type plug
+    slave.pcm "dsnoop:CARD=Device,DEV=0"
+}
+pcm.stick_direct {
+    type asym
+    playback.pcm "stick_out"
+    capture.pcm "stick_mic"
+}

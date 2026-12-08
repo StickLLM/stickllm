@@ -7,7 +7,8 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 
 | ID | Found | Symptom | Suspected / known cause | Status |
 |----|-------|---------|-------------------------|--------|
-| CRED1-MSYS | 2026-12-08 | CRED1 refuse squash extract after good ISO/img | MSYS `/e` path + `MSYS_NO_PATHCONV=1` | Fix in [PR #20](https://github.com/StickLLM/stickllm/pull/20) — merge before next bake |
+| CRED1-MSYS | 2026-12-08 | CRED1 refuse squash extract after good ISO/img | MSYS `/e` path + `MSYS_NO_PATHCONV=1` | **Closed on main** (merge `7a709fb` / tip includes #20) |
+| MAN1/AUD1 | 2026-12-08 | Fresh flash missing manuals, PipeWire, Kokoro, Whisper base.en | Live-only stick changes | **In tree → v0.8.20 bake** |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row

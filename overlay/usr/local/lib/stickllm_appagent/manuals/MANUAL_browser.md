@@ -18,6 +18,8 @@ Only http and https pages open. There is no file browsing in the browser.
 ## Which window?
 1. "it" or "that" with one window in STATE: that window's id.
 2. Several windows: match the title or the url the user named. If two still match, do not guess.
+3. "close it" / "hide it" with SEVERAL windows and none named: plan `[]` and ask which one in "understanding".
+4. A question (which pages are open, what is this page): answer in "understanding"; plan `[]`. Never focus or open on a question.
 
 ## Rules for the executor
 - Send exactly ONE action per reply, copied from the plan.

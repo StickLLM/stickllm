@@ -542,9 +542,9 @@ def read_file(root_id: str, rel: str, mounts_text: str | None = None) -> tuple[P
 
 
 def write_text(root_id: str, rel: str, text: str, mounts_text: str | None = None) -> dict:
-    """Notepad save. Plain UTF-8 ``.txt`` under home or the unlocked vault only."""
-    if root_id not in NOTEPAD_ROOTS:
-        raise FilesError("bad_root", "Notepad saves only in Home or the unlocked vault.")
+    """Notepad/agent text save. Home, unlocked vault, or storage roots (when writable)."""
+    if root_id not in (NOTEPAD_ROOTS | STORAGE_ROOTS):
+        raise FilesError("bad_root", "Text saves only in Home, vault, or storage roots.")
     if not isinstance(text, str):
         raise FilesError("bad_text", "Notepad saves plain text only.")
     if len(text.encode("utf-8")) > TEXT_MAX:

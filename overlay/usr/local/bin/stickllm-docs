@@ -257,6 +257,10 @@ cleanup() {
 }
 
 cmd_run() {
+  mkdir -p "$RUN"
+  exec 9>"$LOCK"
+  # Share the install lock so run cannot race prepare_image (rm -f stickllm-docs-prep).
+  flock -n 9 || { echo "stickllm-docs: install/run already running" >&2; exit 0; }
   gate || exit 0
   if ! lib installed; then
     status not_installed
@@ -266,11 +270,10 @@ cmd_run() {
   lib prepare-vault
   "$DOCKERD" ensure docs 9>&- || { status error "Docker did not start."; exit 1; }
   if ! docker_cli image inspect "$(lib prepared-ref)" >/dev/null 2>&1; then
-    # An older prepared image (earlier PREP_REV) is re-prepared from the pinned image.
-    if ! docker_cli image inspect "$(lib image-ref)" >/dev/null 2>&1 || ! prepare_image; then
-      status error "The Office image is missing from the host drive. Install Office again from Apps."
-      exit 1
-    fi
+    # Never pull/prepare from run — that races install and Restart=on-failure loops forever.
+    # Missing prepared image: exit 0 so systemd does not restart (RestartPreventExitStatus=0).
+    status error "The Office image is missing from the host drive. Install Office again from Apps."
+    exit 0
   fi
   seed_vault
   ensure_network

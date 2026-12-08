@@ -1,35 +1,53 @@
-# Solitaire (StickLLM Klondike card game) - knowledge pack
+# Solitaire (Klondike) - manual
 
-STATE lists the piles: waste, foundations f1-f4, tableau t1-t7. The top card is LAST. # is a face-down card.
-Cards: rank A 2 3 4 5 6 7 8 9 T J Q K, suit S H D C. Red: H D. Black: S C.
-Rank order going up: A, 2, 3, 4, 5, 6, 7, 8, 9, T, J, Q, K.
+## Reading the STATE
+- Each pile line lists cards bottom to top. The TOP card is the LAST card on the line.
+- `#` is one face-down card. "### AH" = three face-down cards with AH face up on top. AH can be moved.
+- `-` = empty pile. waste: only the LAST card on the waste line can be played.
+- f1-f4 are foundations. t1-t7 are the tableau.
+- LEGAL MOVES (last line of STATE) lists the moves the game accepts now, best first.
+- Ranks low to high: A 2 3 4 5 6 7 8 9 T J Q K. H and D are red. S and C are black.
 
-## Rules of the game (a move that breaks one is illegal; do not send it)
-- Foundation (f1-f4): one card, same suit, next rank up. An empty foundation takes only an ace. 2S goes on AS. 2H does not go on AS. TH does not go on 9S.
-- Tableau (t1-t7): the card you set down is the other colour and the next rank down. A red 9 goes on a black T. A red 9 does not go on a red T, and it does not go on a black 8. An empty tableau pile takes only a king.
-- You may move a face-up run (the named card and the cards on top of it) only onto a tableau card that accepts the bottom card of that run.
-- A face-down card (#) cannot be moved. Draw turns the next stock card onto the waste. Do not move from stock.
-- If no move is legal, send `draw`. If the stock is empty too, say so and send nothing else.
+## Start "understanding" with the top cards
+Always begin with `tops: waste <c>, t1 <c>, t2 <c>, t3 <c>, t4 <c>, t5 <c>, t6 <c>, t7 <c>; found: <f1-f4 tops>.` then one short sentence.
 
-## Fixed meanings for vague words
-| user says | actions |
+## What the user says -> plan
+| user says | plan |
 |---|---|
-| draw, deal, next card, flip the deck | `draw` |
-| put the ace up, move the ace to the foundation | `move FROM->fN` only when that card is an ace and that foundation is empty, or it continues the same suit |
-| move the 9 of hearts onto the black ten | `move FROM->TO 9H` only when TO's top card is a black T |
-| play the waste card | `move waste->TO` only when the waste's top card is legal on TO |
-| a good move, help me, what can I do | the first legal move: waste or tableau onto a foundation, then tableau onto tableau, else `draw` |
-| new game, deal again, start over | `newgame` |
-| undo that, take it back | `undo` |
+| draw, deal, next card, flip | `["draw"]` |
+| put the ace up / send the ace home | `["move FROM->fN"]`: FROM is the pile whose top is an ace, fN the first empty foundation |
+| move/put CARD onto CARD2 | `["move FROM->TO CARD"]`: FROM = the pile line that contains CARD, TO = the pile whose top is CARD2 ("the black ten" = TS or TC, "the red ten" = TH or TD). Send it; the game itself refuses an illegal move. |
+| play the waste card | the first LEGAL MOVE that starts with `move waste->`; if there is none, `[]` |
+| play, help me, a good move, your turn, keep playing, play until you win | the FIRST move in LEGAL MOVES, copied exactly; if it says none, `["draw"]` |
+| new game, start over | `["newgame"]` |
+| undo, take it back, go back | `["undo"]` |
+If the user names a card that is not face up anywhere, the plan is `[]`. Never `draw` unless the user asked to draw or no move fits.
 
-## Rules for the executor
-- Send exactly ONE action per reply, copied from the plan.
-- Before a `move`, name the card and the destination top card and check colour and rank. If the check fails, do not send that move.
-- Do not send `click`. It drops a card on a pile you did not choose.
+## Move search order (every turn, before drawing)
+Go through this order and play the first move that is legal. Prefer the first LEGAL MOVES item when it agrees.
+1. Foundations: try the waste top card and every tableau top card onto the foundations.
+2. Waste: try the waste top card onto each tableau pile.
+3. Runs that flip a card: for every tableau pile, take the face-up card sitting directly on a face-down card (the bottom of the face-up run) and try moving that whole run onto every other pile's top card. This turns over a hidden card. It is the key move, so prefer it over step 4.
+4. Single cards: try each single tableau top card onto other piles.
+5. Draw: only when steps 1-4 find nothing, `["draw"]`. An empty stock with cards in the waste is fine: `draw` turns the waste back into the stock.
+Never say the deal cannot be won, is unwinnable or is stuck while LEGAL MOVES lists a move, or while the stock or waste still has cards to draw.
 
-## Example plan
-Request "put the ace of spades up" with t4: "## AS" and f1: "-":
-{"understanding": "AS is a face-up ace and f1 is empty, so it may start that foundation", "plan": ["move t4->f1"]}
+## Fixed meanings
+1. "undo", "take it back", "go back", "oops" -> `undo`
 
-Request "move the 9 of hearts onto the ten of hearts" with t1: "9H" and t3: "TH":
-{"understanding": "9H on TH is the same colour, which is illegal, so no move", "plan": ["draw"]}
+## Where a card fits (for checking a move the user names)
+- Foundation: an ace on an empty foundation; else the next rank up of the SAME suit (2H on AH, 5C on 4C).
+- Tableau: one rank LOWER and the OTHER colour (9H on TS or TC). Only a K goes on an empty pile.
+
+## Examples
+Request "put the ace up" (t4: "## AS", f1: "-"):
+{"understanding": "tops: waste -, t1 9S, t2 TC, t3 8S, t4 AS, t5 2S, t6 2H, t7 KH; found: - - - -. AS on t4 starts f1", "plan": ["move t4->f1"]}
+
+Request "move the 9 of hearts onto the ten of spades" (t1: "# 9H", t3: "## TS"):
+{"understanding": "tops: waste 4C, t1 9H, t2 3D, t3 TS, t4 KC, t5 5S, t6 8D, t7 2C; found: - - - -. 9H is on t1, TS tops t3", "plan": ["move t1->t3 9H"]}
+
+Request "help me" (STATE ends "LEGAL MOVES (best first): move t7->f1, move waste->t6"):
+{"understanding": "tops: waste 8D, t1 3C, t2 QH, t3 5D, t4 JS, t5 2H, t6 9S, t7 2C; found: f1 AC, f2 -, f3 -, f4 -. first legal move is t7->f1", "plan": ["move t7->f1"]}
+
+Request "play something" (STATE ends "LEGAL MOVES (best first): none, so draw"):
+{"understanding": "tops: waste 4D, t1 3C, t2 QH, t3 5D, t4 JS, t5 2H, t6 9S, t7 6C; found: - - - -. no legal move", "plan": ["draw"]}

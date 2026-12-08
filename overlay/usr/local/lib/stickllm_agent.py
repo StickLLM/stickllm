@@ -3082,7 +3082,8 @@ APP_ACTIONS_TEXT = (
     "{\"draw\":true}, {\"click\":\"t4\"}, {\"undo\":true}, or {\"new_game\":true}. "
     "Piles are stock, waste, f1-f4 (foundations), t1-t7 (tableau). "
     "Cards are rank A 2-9 T J Q K plus suit S H D C; # is face down; the last card is on top. "
-    "An illegal move returns ok false and changes nothing.\n"
+    "An illegal move returns ok false and changes nothing. "
+    "When playing, copy the FIRST item of state.legal_moves into app_act; read legal_moves fresh after every move.\n"
     "Tetris: {\"new_game\":true}, then {\"place\":\"suggested\"} or "
     "{\"place\":{\"col\":3,\"rot\":1}} (rotate, shift so the piece's leftmost cell is in col, hard drop). "
     "Also {\"left\":2}, {\"right\":1}, {\"rotate\":1}, {\"soft_drop\":1}, {\"hard_drop\":true}, "
@@ -3092,13 +3093,21 @@ APP_ACTIONS_TEXT = (
     "state has board (20 rows x 10 cols, # settled), view (@ = falling piece), current, next, "
     "rotations (cols each rotation can use), and suggest (a good placement). "
     "Cols are 0-9.\n"
-    "Notepad: {\"set_text\":\"...\"} or {\"save_as\":\"notes.txt\"}.\n"
+    "Notepad: {\"set_text\":\"...\"}, {\"append\":\"...\"}, {\"replace\":{\"find\":\"a\",\"with\":\"b\"}}, "
+    "or {\"save_as\":\"notes.txt\"} (literal \\n becomes a newline).\n"
     "Calculator: {\"expr\":\"12+3=\"}.\n"
-    "Files: {\"root\":\"data\"}, {\"list\":true}, {\"open\":\"models\"}, {\"up\":true}, "
+    "Files: prefer {\"root\":\"home\"} then data; {\"list\":true}, {\"open\":\"models\"}, {\"up\":true}, "
     "{\"mkdir\":\"name\"}, {\"write\":{\"path\":\"a.txt\",\"text\":\"...\"}}, {\"read\":\"a.txt\"}, "
     "{\"rename\":{\"path\":\"a.txt\",\"name\":\"b.txt\"}}, {\"move\":{\"path\":\"a.txt\",\"dest\":\"dir/a.txt\"}}, "
-    "{\"search\":\"query\"}, {\"delete\":\"a.txt\"} (Files shows Yes/No; hard excludes stay protected).\n"
+    "{\"search\":\"query\"}, {\"delete\":\"a.txt\",\"confirm\":true} (no window.confirm; confirm in the action).\n"
 )
+BAKED_APPS_SKILL = Path(
+    "/usr/local/share/stickllm/agent-zero-skills/stickllm-apps/SKILL.md"
+)
+BAKED_APP_ACT_PROMPT = Path(
+    "/usr/local/share/stickllm/agent-zero-skills/stickllm-apps/prompts/agent.system.tool.app_act.md"
+)
+BAKED_A0_MANUALS = Path("/usr/local/share/stickllm/agent-zero-manuals")
 
 
 APP_LABELS = {
@@ -3135,7 +3144,80 @@ def apps_list_lines(installed: tuple[str, ...] | list[str] | None = None) -> lis
     return lines
 
 
+def _read_baked_text(path: Path) -> str:
+    try:
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    except OSError:
+        pass
+    # Host/tests: resolve relative to the overlay share next to this file.
+    alt = Path(__file__).resolve().parents[2] / "share" / "stickllm" / path.name
+    if "agent-zero-skills" in str(path):
+        alt = (
+            Path(__file__).resolve().parents[2]
+            / "share"
+            / "stickllm"
+            / "agent-zero-skills"
+            / "stickllm-apps"
+            / ("prompts/" + path.name if path.name.startswith("agent.system") else path.name)
+        )
+        if path.name == "SKILL.md":
+            alt = (
+                Path(__file__).resolve().parents[2]
+                / "share"
+                / "stickllm"
+                / "agent-zero-skills"
+                / "stickllm-apps"
+                / "SKILL.md"
+            )
+        if path.name == "agent.system.tool.app_act.md":
+            alt = (
+                Path(__file__).resolve().parents[2]
+                / "share"
+                / "stickllm"
+                / "agent-zero-skills"
+                / "stickllm-apps"
+                / "prompts"
+                / "agent.system.tool.app_act.md"
+            )
+    try:
+        if alt.is_file():
+            return alt.read_text(encoding="utf-8")
+    except OSError:
+        pass
+    return ""
+
+
+def _a0_manual_append() -> str:
+    parts: list[str] = []
+    root = BAKED_A0_MANUALS
+    alt = Path(__file__).resolve().parents[2] / "share" / "stickllm" / "agent-zero-manuals"
+    for base in (root, alt):
+        if not base.is_dir():
+            continue
+        for name in (
+            "MANUAL_files.agent-zero.md",
+            "MANUAL_notepad.agent-zero.md",
+            "MANUAL_docs.agent-zero.md",
+        ):
+            p = base / name
+            try:
+                if p.is_file():
+                    parts.append(p.read_text(encoding="utf-8").rstrip() + "\n")
+            except OSError:
+                pass
+        if parts:
+            break
+    return ("\n".join(parts) + "\n") if parts else ""
+
+
 def apps_skill_text(installed: tuple[str, ...] | list[str] | None = None) -> str:
+    baked = _read_baked_text(BAKED_APPS_SKILL).rstrip()
+    if baked:
+        extra = _a0_manual_append()
+        if extra and "MANUAL_files" not in baked and "## Files" not in baked:
+            return baked + "\n\n" + extra
+        return baked + ("\n" if not baked.endswith("\n") else "")
     body = "\n".join(apps_list_lines(installed)) + "\n\n" + apps_prompt_text().split("## StickLLM apps\n", 1)[1]
     # Quote description: unquoted YAML breaks on "Ids: minesweeper, ..." (colon+space).
     description = (
@@ -3160,6 +3242,7 @@ def apps_skill_text(installed: tuple[str, ...] | list[str] | None = None) -> str
         + APP_ACTIONS_TEXT
         + "\n"
         + body
+        + _a0_manual_append()
     )
 
 
@@ -3539,7 +3622,7 @@ class OpenApp(Tool):
             with opener.open(request, timeout=2) as resp:
                 raw = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:300]
+            detail = exc.read().decode("utf-8", "replace")[:6000]
             return Response(
                 message=f"open_app failed: HTTP {exc.code} {detail}",
                 break_loop=False,
@@ -3746,11 +3829,6 @@ def ensure_open_app_plugin(root: Path | None = None) -> None:
                 os.chmod(path, 0o644)
             except OSError:
                 pass
-
-
-BAKED_APPS_SKILL = Path(
-    "/usr/local/share/stickllm/agent-zero-skills/stickllm-apps/SKILL.md"
-)
 
 
 def ensure_apps_instructions() -> None:
@@ -4001,6 +4079,11 @@ def app_state_tool_prompt() -> str:
 
 
 def app_act_tool_prompt() -> str:
+    baked = _read_baked_text(BAKED_APP_ACT_PROMPT).rstrip()
+    if baked:
+        if not baked.startswith("###"):
+            baked = "### app_act\n" + baked
+        return baked + ("\n" if not baked.endswith("\n") else "")
     return (
         "### app_act\n"
         "Act in the visible StickLLM app tab. Do not use the browser tool.\n"
@@ -4061,7 +4144,7 @@ class {class_name}(Tool):
             with urllib.request.urlopen(request, timeout=8) as resp:
                 raw = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:300]
+            detail = exc.read().decode("utf-8", "replace")[:6000]
             return Response(message=f"{class_name} failed: HTTP {{exc.code}} {{detail}}", break_loop=False)
         except Exception as exc:
             return Response(message=f"{class_name} failed: {{exc}}", break_loop=False)
@@ -5019,6 +5102,7 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
         f"      api_base: {LLAMA_BASE}\n"
         "      api_key: dummy\n"
         f"      timeout: {MODEL_TIMEOUT}\n"
+        "      max_tokens: 6144\n"
         "  utility:\n"
         f"    provider: {LOCAL_PROVIDER}\n"
         f"    name: {name}\n"
@@ -5068,6 +5152,12 @@ def embedding_cached(root: Path | None = None) -> bool:
 
 
 MINILM_REPO = "sentence-transformers/all-MiniLM-L6-v2"
+KOKORO_REPO = "hexgrad/Kokoro-82M"
+KOKORO_REV = "f3ff3571791e39611d31c381e3a41a3af07b4987"
+KOKORO_SEED = Path("/opt/stickllm/seed/hf-kokoro")
+SPACY_SEED_WHEEL = Path(
+    "/opt/stickllm/seed/spacy/en_core_web_sm-3.8.0-py3-none-any.whl"
+)
 
 
 def minilm_bundle_dir(dirs: tuple[Path, ...] | None = None) -> Path | None:
@@ -5118,6 +5208,72 @@ def seed_embedding(root: Path | None = None, hf_home: Path | None = None,
         except OSError as exc:
             print(f"seed-embedding: {base}: {exc}", file=sys.stderr)
     return ok and embedding_cached(root)
+
+
+def kokoro_seed_dir() -> Path | None:
+    """Read-only HF cache layout for Kokoro-82M baked into the ISO."""
+    snap = KOKORO_SEED / "snapshots" / KOKORO_REV
+    if (snap / "kokoro-v1_0.pth").is_file() and (snap / "voices" / "am_adam.pt").is_file():
+        return KOKORO_SEED
+    return None
+
+
+def seed_kokoro(hf_home: Path | None = None) -> bool:
+    """Copy baked Kokoro-82M into the vault HF hub cache (A0 HF_HUB_OFFLINE)."""
+    src = kokoro_seed_dir()
+    if src is None:
+        return False
+    folder = "models--" + KOKORO_REPO.replace("/", "--")
+    hub = (hf_home or (addon_root() / "state" / ".cache" / "huggingface")) / "hub"
+    repo = hub / folder
+    snap = repo / "snapshots" / KOKORO_REV
+    try:
+        for f in (src / "snapshots" / KOKORO_REV).rglob("*"):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(src / "snapshots" / KOKORO_REV)
+            dest = snap / rel
+            if dest.is_file() and dest.stat().st_size == f.stat().st_size:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(dest.name + ".tmp")
+            shutil.copyfile(f, tmp)
+            os.replace(tmp, dest)
+            try:
+                os.chmod(dest, 0o644)
+            except OSError:
+                pass
+        (repo / "refs").mkdir(parents=True, exist_ok=True)
+        (repo / "refs" / "main").write_text(KOKORO_REV, encoding="utf-8")
+        try:
+            os.chmod(repo / "refs" / "main", 0o644)
+        except OSError:
+            pass
+    except OSError as exc:
+        print(f"seed-kokoro: {exc}", file=sys.stderr)
+        return False
+    return (snap / "kokoro-v1_0.pth").is_file() and (snap / "voices" / "am_adam.pt").is_file()
+
+
+def seed_spacy_wheel() -> bool:
+    """Copy the spaCy en_core_web_sm wheel into the vault so the A0 entrypoint
+    can pip-install it offline (misaki/Kokoro G2P). Survives container recreate."""
+    if not SPACY_SEED_WHEEL.is_file():
+        return False
+    dest_dir = addon_root() / "state" / "seed" / "spacy"
+    dest = dest_dir / SPACY_SEED_WHEEL.name
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        if dest.is_file() and dest.stat().st_size == SPACY_SEED_WHEEL.stat().st_size:
+            return True
+        tmp = dest.with_name(dest.name + ".tmp")
+        shutil.copyfile(SPACY_SEED_WHEEL, tmp)
+        os.replace(tmp, dest)
+        os.chmod(dest, 0o644)
+    except OSError as exc:
+        print(f"seed-spacy: {exc}", file=sys.stderr)
+        return False
+    return dest.is_file()
 
 
 def _sync_plugin_model_config(root: Path, model_name: str, *, vision: bool | None = None) -> None:
@@ -6246,6 +6402,14 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "seed-embedding":
         return 0 if seed_embedding() else 1
+    if cmd == "seed-kokoro":
+        ok_k = seed_kokoro()
+        ok_s = seed_spacy_wheel()
+        return 0 if (ok_k and ok_s) else 1
+    if cmd == "kokoro-seeded":
+        hub = addon_root() / "state" / ".cache" / "huggingface" / "hub"
+        snap = hub / ("models--" + KOKORO_REPO.replace("/", "--")) / "snapshots" / KOKORO_REV
+        return 0 if (snap / "kokoro-v1_0.pth").is_file() else 1
     if cmd == "install-progress":
         print(install_progress(argv[2] if len(argv) > 2 else "", float(argv[3]) if len(argv) > 3 else 0))
         return 0

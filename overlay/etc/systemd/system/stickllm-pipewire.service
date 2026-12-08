@@ -1,0 +1,20 @@
+[Unit]
+Description=StickLLM PipeWire audio stack (kiosk user, no systemd --user)
+DefaultDependencies=no
+After=local-fs.target sound.target
+Before=stickllm-kiosk.service stickllm-local.service
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/mkdir -p /run/user/1000
+ExecStartPre=/bin/sh -c 'chown stickllm:stickllm /run/user/1000 2>/dev/null; chmod 700 /run/user/1000; true'
+ExecStart=/usr/local/bin/stickllm-start-pipewire
+ExecStartPost=/bin/sleep 1
+ExecStartPost=/usr/local/bin/stickllm-audio-mixer
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=STICKLLM_AUDIO_USER=stickllm
+
+[Install]
+WantedBy=multi-user.target

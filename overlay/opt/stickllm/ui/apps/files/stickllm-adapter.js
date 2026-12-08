@@ -54,7 +54,8 @@
     return api("/api/files/roots").then(function (rootsDoc) {
       const roots = rootsDoc.roots || [];
       if (!root) {
-        const prefer = roots.find(function (item) { return item.id === "data" && item.available; })
+        const prefer = roots.find(function (item) { return item.id === "home" && item.available; })
+          || roots.find(function (item) { return item.id === "data" && item.available; })
           || roots.find(function (item) { return item.id === "ssd_drive" && item.available; })
           || roots.find(function (item) { return item.available; });
         if (prefer) root = prefer.id;
@@ -171,10 +172,11 @@
       const msg = isDir
         ? "Delete folder \"" + path + "\" and everything inside?"
         : "Delete file \"" + path + "\"?";
-      if (!window.confirm(msg)) {
-        lastMsg = "Delete cancelled.";
+      // No window.confirm (freezes under the agent). Caller confirms with "confirm": true.
+      if (!(action.confirm === true || action.yes === true)) {
+        lastMsg = msg + " Send the delete again with \"confirm\": true to do it.";
         return refresh().then(function (st) {
-          return { ok: false, error: "cancelled", state: st.state };
+          return { ok: false, error: "confirm_required", hint: "add \"confirm\": true", state: st.state };
         });
       }
       return api("/api/files/delete", {

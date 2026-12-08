@@ -2,7 +2,7 @@
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 
-**Current ship:** **v0.8.18** (N) · **N-1** **v0.8.15** · next bake [docs/NEXT-0.8.19.md](docs/NEXT-0.8.19.md). Historical NEXT files remain for inventory only.
+**Current ship:** **v0.8.18** (N) · lab **v0.8.19** accepted img · next bake **v0.8.20** (manuals/audio). See [docs/NEXT-BAKE-FIXES.md](docs/NEXT-BAKE-FIXES.md). Historical NEXT files remain for inventory only.
 
 **How to add an entry**
 1. Pick the next `ISS-NNN` ID.
@@ -13,6 +13,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ---
 
 ## Open
+
+### ISS-253 — Stick manuals/audio/voice bake-in (MAN1 / AUD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-08 |
+| **Mode** | Local kiosk + bake |
+| **Status** | Open — In tree → v0.8.20 bake |
+| **Short id** | MAN1 / AUD1 |
+| **Found by** | Nink manual test stick + `E:\stickllm-manuals\CHANGES-FOR-CURSOR.md` |
+| **Summary** | Live PipeWire/Kokoro/Whisper base.en + app manuals/adapters + Files A0 bridge + vault size table + docs restart loop must bake into the image. |
+| **Fix (in tree)** | PipeWire unit, voice seed from host cache, manuals/SKILL/app_act, XDG on browser_open, max_tokens 6144, docs exit 0. |
 
 ### ISS-252 — NVIDIA pin install self-copies .run in WORKDIR (NVCP1)
 

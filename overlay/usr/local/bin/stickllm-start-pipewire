@@ -1,0 +1,37 @@
+#!/bin/bash
+# Start PipeWire + WirePlumber + pipewire-pulse for the kiosk user.
+# The stick has no systemd user session (no linger / no logind seat for stickllm),
+# so this is a system helper that runs the stack under XDG_RUNTIME_DIR.
+set -euo pipefail
+
+USER_NAME="${STICKLLM_AUDIO_USER:-stickllm}"
+UID_NUM="$(id -u "$USER_NAME" 2>/dev/null || echo 1000)"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID_NUM}}"
+mkdir -p "$XDG_RUNTIME_DIR"
+chown "${USER_NAME}:${USER_NAME}" "$XDG_RUNTIME_DIR" 2>/dev/null || true
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+
+LOG="${XDG_RUNTIME_DIR}/pipewire-stack.log"
+start() {
+  if pgrep -u "$USER_NAME" -x "$1" >/dev/null 2>&1; then
+    return 0
+  fi
+  # runuser keeps the process owned by stickllm (audio group).
+  runuser -u "$USER_NAME" -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    setsid nohup "$@" >>"$LOG" 2>&1 </dev/null &
+}
+
+start /usr/bin/pipewire
+sleep 1
+start /usr/bin/wireplumber
+start /usr/bin/pipewire-pulse
+
+# Wait briefly for the Pulse socket so Chromium can attach.
+for _ in $(seq 1 50); do
+  if [[ -S "${XDG_RUNTIME_DIR}/pulse/native" ]]; then
+    exit 0
+  fi
+  sleep 0.1
+done
+# Soft-fail: kiosk can still start; mixer script will retry wpctl later.
+exit 0

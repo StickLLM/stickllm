@@ -46,6 +46,55 @@
     return null;
   }
 
+  /* StickLLM manual test (2026-12-08): list the legal moves, best first, as exact app_act actions.
+   * Same rules as stickllm_appagent/adapters/browser.py _solitaire_legal(). Lets a small model
+   * choose a move instead of computing Klondike rules itself (like Tetris's `suggest`). */
+  const RK = "A23456789TJQK";
+  function cardsOf(s) {
+    s = String(s || "").trim();
+    if (!s || s === "-") return [];
+    const out = [];
+    s.split(/\s+/).forEach(function (t) {
+      if (/^#+$/.test(t)) { for (let i = 0; i < t.length; i++) out.push("#"); }
+      else if (/^[A2-9TJQK][SHDC]$/.test(t)) out.push(t);
+    });
+    return out;
+  }
+  function isRed(c) { return c[1] === "H" || c[1] === "D"; }
+  function topUp(p) { const f = p.filter(function (c) { return c !== "#"; }); return f.length ? f[f.length - 1] : ""; }
+  function fits(card, dst, piles) {
+    const d = cardsOf(piles[dst]); const t = topUp(d);
+    if (dst.charAt(0) === "f") {
+      if (!t) return card[0] === "A";
+      return card[1] === t[1] && RK.indexOf(card[0]) === RK.indexOf(t[0]) + 1;
+    }
+    if (!t) return card[0] === "K";
+    return isRed(card) !== isRed(t) && RK.indexOf(card[0]) === RK.indexOf(t[0]) - 1;
+  }
+  function legalMoves(piles) {
+    const F = ["f1", "f2", "f3", "f4"], T = ["t1", "t2", "t3", "t4", "t5", "t6", "t7"];
+    const found = [], waste = [], tab = [];
+    const w = cardsOf(piles.waste).filter(function (c) { return c !== "#"; });
+    if (w.length) {
+      const c = w[w.length - 1];
+      for (const f of F) if (fits(c, f, piles)) { found.push({ move: "waste->" + f }); break; }
+      for (const t of T) if (fits(c, t, piles)) { waste.push({ move: "waste->" + t }); break; }
+    }
+    for (const s of T) {
+      const cards = cardsOf(piles[s]); const face = cards.filter(function (c) { return c !== "#"; });
+      if (!face.length) continue;
+      const down = cards.length - face.length; const top = face[face.length - 1];
+      for (const f of F) if (fits(top, f, piles)) { found.push({ move: s + "->" + f }); break; }
+      if (down > 0) {           // moving the whole face-up run turns over a card
+        for (const t of T) if (t !== s && fits(face[0], t, piles)) {
+          tab.push(face.length > 1 ? { move: s + "->" + t, card: face[0] } : { move: s + "->" + t }); break;
+        }
+      }
+    }
+    const all = found.concat(waste, tab);
+    return all.length ? all.slice(0, 8) : [{ draw: true }];
+  }
+
   function snapshot() {
     const piles = layout();
     const out = {};
@@ -62,7 +111,8 @@
       stock_count: stock ? stock.cards.length : 0,
       won: !!document.querySelector(".card.won"),
       score: score ? String(score.textContent || "").trim() : "",
-      help: "Top card is last. f1-f4 are foundations, t1-t7 tableau. #=face down.",
+      legal_moves: legalMoves(out),
+      help: "legal_moves = moves the game accepts now, best first. Top card is last. f1-f4 are foundations, t1-t7 tableau. #=face down.",
     };
   }
 
@@ -107,10 +157,11 @@
   async function settle(value) {
     await sleep(SETTLE_MS);
     let last = fingerprint();
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 40; i++) {
       await sleep(150);
       const now = fingerprint();
-      if (now === last) break;
+      // StickLLM manual test: a card still flying (class "dragging") is left out of layout(), so wait for it.
+      if (now === last && !document.querySelector(".card.dragging")) break;
       last = now;
     }
     return value();
@@ -151,6 +202,10 @@
       if (landed) return snapshot();
       const still = find(piles, parts[0]).cards.some(function (c) { return c.el === moving; });
       if (!still) {
+        // StickLLM manual test: on a busy kiosk the drop animation can outlast settle(); look again first.
+        await sleep(700); await settle(function () { return null; });
+        piles = layout(); to = find(piles, parts[1]);
+        if (to && to.cards.some(function (c) { return c.el === moving || cardName(c.el) === cardName(moving); })) return snapshot();
         // The game drops an illegal card on the nearest legal pile instead.
         // That is not the move asked for, so take it back.
         const undo = document.getElementById("undoButton");

@@ -12442,6 +12442,8 @@ def browser_open(params: dict) -> dict:
         env = {
             "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "HOME": f"/home/{user}", "USER": user, "LOGNAME": user, "LANG": os.environ.get("LANG", "C.UTF-8"),
+            # PipeWire/Pulse needs the user runtime dir (browser windows were silent without it).
+            "XDG_RUNTIME_DIR": f"/run/user/{_kiosk_uid(user)}",
             **env_w,
         }
         cmd = browser_command(bin_path, profile, url, app, geo, bid)
