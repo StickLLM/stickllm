@@ -54,7 +54,8 @@ lb config \
   --iso-application "StickLLM" \
   --iso-volume "STICKLLM" \
   --iso-publisher "Nink Inc." \
-  --linux-packages "linux-image linux-headers" \
+  --linux-flavours amd64 \
+  --linux-packages "linux-image-6.12.121+deb13 linux-headers-6.12.121+deb13" \
   --chroot-squashfs-compression-type xz
 
 echo "[stickllm] mirrors: $MIRROR / $SEC_MIRROR"
@@ -84,8 +85,17 @@ grep -q '^xfwm4$' config/package-lists/stickllm.list.chroot
 grep -q '^seatd$' config/package-lists/stickllm.list.chroot
 # v0.8.19+: NVIDIA comes from live-build/nvidia-driver.pin + 0120 hook (not apt 550.x).
 grep -q '^dkms$' config/package-lists/stickllm.list.chroot
+grep -q '^linux-image-6.12.121+deb13-amd64$' config/package-lists/stickllm.list.chroot
+grep -q '^linux-headers-6.12.121+deb13-amd64$' config/package-lists/stickllm.list.chroot
+# Refuse floating meta packages that would pull a second / newer kernel.
+if grep -E '^(linux-image-amd64|linux-headers-amd64)$' config/package-lists/stickllm.list.chroot; then
+  echo "[stickllm] ERROR: stickllm.list.chroot must not list linux-*-amd64 meta packages" >&2
+  exit 1
+fi
 test -f /stickllm/live-build/nvidia-driver.pin
 test -f /stickllm/live-build/hooks/normal/0120-nvidia-run-pin.hook.chroot
+test -f /stickllm/scripts/lib/nvidia-run-pin-install.sh
+test -f /stickllm/scripts/lib/check-shipped-kernel.sh
 
 mkdir -p config/hooks/normal
 for h in /stickllm/live-build/hooks/normal/*.hook.chroot; do
@@ -114,6 +124,9 @@ install -m 644 /stickllm/live-build/filebrowser-quantum.pin \
 mkdir -p config/includes.chroot/usr/local/lib/stickllm
 install -m 644 /stickllm/scripts/lib/nvidia_bake_gate.py \
   config/includes.chroot/usr/local/lib/stickllm/nvidia_bake_gate.py
+# Same install script as the isolated proof (0120 calls this exact file).
+install -m 755 /stickllm/scripts/lib/nvidia-run-pin-install.sh \
+  config/includes.chroot/usr/local/lib/stickllm/nvidia-run-pin-install.sh
 # Prefer a previously downloaded .run under OUT_DIR/cache (saves ~390 MiB fetch).
 NV_VER="$(grep '^VERSION=' /stickllm/live-build/nvidia-driver.pin | head -n1 | cut -d= -f2 | tr -d '\r')"
 NV_RUN="NVIDIA-Linux-x86_64-${NV_VER}.run"
@@ -123,7 +136,7 @@ if [[ -n "$NV_VER" && -f "/stickllm-out/cache/${NV_RUN}" ]]; then
     "config/includes.chroot/tmp/stickllm-nvidia-pin-staged/${NV_RUN}"
   echo "[stickllm] staged cached ${NV_RUN} into chroot for 0120 hook"
 fi
-echo "[stickllm] staged nvidia-driver.pin + filebrowser-quantum.pin + nvidia_bake_gate.py for chroot hooks"
+echo "[stickllm] staged nvidia-driver.pin + filebrowser-quantum.pin + nvidia_bake_gate.py + nvidia-run-pin-install.sh for chroot hooks"
 
 # ISS-099 build gate: strip UTF-8 BOM and CRLF from all overlay scripts/units/libs
 # and fail the build loudly on any broken shebang, bash syntax error, Python syntax
@@ -579,6 +592,20 @@ if [[ -d chroot ]]; then
     exit 1
   fi
   echo "[stickllm] NVIDIA pin present in chroot (bake gate OK: nvidia-smi + nvidia.ko + driver >= 575.51)"
+  # Exactly one shipped kernel; live/ vmlinuz must match (floating meta packages forbidden).
+  LIVE_DIR=""
+  for cand in binary/live /work/binary/live; do
+    if [[ -f "${cand}/vmlinuz" ]]; then LIVE_DIR="$cand"; break; fi
+  done
+  if [[ -z "$LIVE_DIR" ]]; then
+    echo "[stickllm] ERROR: binary/live/vmlinuz missing after lb build" >&2
+    exit 1
+  fi
+  export STICKLLM_SHIPPED_KVER="${STICKLLM_SHIPPED_KVER:-6.12.121+deb13-amd64}"
+  if ! bash /stickllm/scripts/lib/check-shipped-kernel.sh --root chroot --live-dir "$LIVE_DIR"; then
+    echo "[stickllm] ERROR: shipped-kernel check failed (need exactly ${STICKLLM_SHIPPED_KVER} in lib/modules + matching live/vmlinuz)" >&2
+    exit 1
+  fi
   # FileBrowser Quantum pin gate (v0.8.19 lab squash missed the binary → Files 503).
   if [[ ! -f /stickllm/live-build/filebrowser-quantum.pin ]]; then
     echo "[stickllm] ERROR: live-build/filebrowser-quantum.pin missing from bake mount" >&2
@@ -599,6 +626,14 @@ shopt -s nullglob
 for f in /work/*.hybrid.iso /work/*.iso; do
   # Verify on the Docker volume first (source of truth).
   bash /stickllm/scripts/lib/iso-integrity-check.sh "$f"
+  # Final: ISO live/ kernel must match the single shipped chroot kernel.
+  export STICKLLM_SHIPPED_KVER="${STICKLLM_SHIPPED_KVER:-6.12.121+deb13-amd64}"
+  if [[ -d chroot ]]; then
+    if ! bash /stickllm/scripts/lib/check-shipped-kernel.sh --root chroot --iso "$f"; then
+      echo "[stickllm] ERROR: ISO live/ kernel does not match shipped ${STICKLLM_SHIPPED_KVER}" >&2
+      exit 1
+    fi
+  fi
   if [[ "${STICKLLM_A0_SEED:-1}" != "0" ]]; then
     echo "[stickllm] A0 docker graph expected in filesystem.squashfs at /opt/stickllm/docker"
   fi

@@ -296,6 +296,17 @@ if [[ -f "$GATE_PY" ]]; then
 else
   bad "nvidia_bake_gate.py missing beside smoke-iso-verify.sh"
 fi
+# Exactly one shipped kernel in squash; ISO live/vmlinuz must match.
+export STICKLLM_SHIPPED_KVER="${STICKLLM_SHIPPED_KVER:-6.12.121+deb13-amd64}"
+if [[ -f "$SCRIPT_DIR/check-shipped-kernel.sh" ]]; then
+  if bash "$SCRIPT_DIR/check-shipped-kernel.sh" --root "$work/sq" --iso "$ISO"; then
+    pass "shipped kernel exactly ${STICKLLM_SHIPPED_KVER}; live/vmlinuz matches"
+  else
+    bad "shipped-kernel check failed (need exactly one ${STICKLLM_SHIPPED_KVER} + matching live/vmlinuz)"
+  fi
+else
+  bad "check-shipped-kernel.sh missing beside smoke-iso-verify.sh"
+fi
 if grep -Rsl 'alias nvidia_drm nvidia-current' "$work/sq/etc/modprobe.d" 2>/dev/null; then
   bad "squashfs still soft-aliases nvidia_drm → nvidia-current-drm"
 else

@@ -57,9 +57,12 @@ wireless-tools
 # Debian trixie apt still only ships 550.x; that is below Strata cuda12 min 575.51.
 # Keep build tools + dkms here so the hook can compile the pin without re-adding
 # the 550 metapackages. nvidia-smi/libcuda come from the .run.
+# Pin the exact shipped kernel (no linux-image-amd64 / linux-headers-amd64 meta —
+# those float to whatever is newest in trixie and break the NVIDIA .run build).
 build-essential
 dkms
-linux-headers-amd64
+linux-image-6.12.121+deb13-amd64
+linux-headers-6.12.121+deb13-amd64
 # Optional: firmware helpers used by stickllm-nvidia-prep / persistenced path.
 # (nvidia-persistenced ships inside the .run; no apt package required.)
 # 0.5.6 on-stick desktop: stock Debian Xfce (GPL/LGPL, unmodified, configured

@@ -3,10 +3,13 @@
 # Replaces Debian trixie 550.x packages so the baked image meets Strata's
 # cuda12 minimum (575.51). The .run is downloaded at bake time — never
 # committed to the public tree.
+#
+# Kernel modules are built by scripts/lib/nvidia-run-pin-install.sh (exact
+# shipped kernel, make SYSSRC/SYSOUT — same script as the isolated proof).
 set -euo pipefail
 
 # live-build runs this hook *inside* the chroot: /stickllm is not mounted there.
-# docker-build-live.sh stages the pin into /usr/share/stickllm/ before lb build.
+# docker-build-live.sh stages the pin + install script into /usr/share|/local/…
 PIN_SRC=""
 for cand in /usr/share/stickllm/nvidia-driver.pin /stickllm/live-build/nvidia-driver.pin; do
   if [[ -f "$cand" ]]; then PIN_SRC="$cand"; break; fi
@@ -19,7 +22,6 @@ if [[ -z "$PIN_SRC" ]]; then
   exit 1
 fi
 
-# shellcheck disable=SC1090
 VERSION=""; URL=""; SHA256=""; MODULE_TYPE=proprietary
 while IFS= read -r line || [[ -n "$line" ]]; do
   case "$line" in
@@ -39,8 +41,6 @@ fi
 echo "STICKLLM: installing NVIDIA $VERSION ($MODULE_TYPE) from pin…"
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get install -y build-essential dkms "linux-headers-amd64" curl ca-certificates
-
 # Drop Debian packaged driver so the .run owns userspace + kernel modules.
 apt-get remove -y --purge \
   'nvidia-driver*' 'nvidia-kernel-*' 'nvidia-smi' 'nvidia-persistenced' \
@@ -48,12 +48,9 @@ apt-get remove -y --purge \
   'nvidia-vulkan-*' 'nvidia-vdpau-driver' 'nvidia-alternative' \
   'nvidia-modprobe' 'nvidia-settings' 'firmware-nvidia-gsp' 2>/dev/null || true
 apt-get autoremove -y || true
-# Keep dkms for the .run registration
-apt-get install -y dkms build-essential "linux-headers-amd64" || true
 
 WORKDIR=/tmp/stickllm-nvidia-pin
 mkdir -p "$WORKDIR"
-cd "$WORKDIR"
 RUN_FILE="NVIDIA-Linux-x86_64-${VERSION}.run"
 # Prefer .run staged from /stickllm-out/cache into includes.chroot (no re-download).
 if [[ -f "${WORKDIR}/${RUN_FILE}" ]]; then
@@ -61,35 +58,33 @@ if [[ -f "${WORKDIR}/${RUN_FILE}" ]]; then
 elif [[ -f "/tmp/stickllm-nvidia-pin-staged/${RUN_FILE}" ]]; then
   cp -f "/tmp/stickllm-nvidia-pin-staged/${RUN_FILE}" "${WORKDIR}/${RUN_FILE}"
 else
-  curl -fL --retry 3 -o "${RUN_FILE}.partial" "$URL"
-  mv "${RUN_FILE}.partial" "$RUN_FILE"
+  apt-get install -y curl ca-certificates
+  curl -fL --retry 3 -o "${WORKDIR}/${RUN_FILE}.partial" "$URL"
+  mv "${WORKDIR}/${RUN_FILE}.partial" "${WORKDIR}/${RUN_FILE}"
 fi
-echo "${SHA256}  ${RUN_FILE}" | sha256sum -c -
 
-chmod +x "$RUN_FILE"
-./"$RUN_FILE" \
-  --silent \
-  --accept-license \
-  --no-questions \
-  --ui=none \
-  --no-x-check \
-  --no-nouveau-check \
-  --dkms \
-  --install-libglvnd \
-  --no-cc-version-check \
-  --disable-nouveau \
-  --kernel-module-type="${MODULE_TYPE}" \
-  --tmpdir="$WORKDIR/tmp" \
-  || {
-    # In chroot, module load often fails (no GPU). Accept if files installed.
-    if [[ -x /usr/bin/nvidia-smi ]] || [[ -e /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]]; then
-      echo "STICKLLM: nvidia-installer reported load failure in chroot (expected); userspace present"
-    else
-      echo "STICKLLM ERROR: NVIDIA pin install failed" >&2
-      tail -n 80 /var/log/nvidia-installer.log || true
-      exit 1
-    fi
-  }
+INSTALL_SH=""
+for cand in \
+  /usr/local/lib/stickllm/nvidia-run-pin-install.sh \
+  /stickllm/scripts/lib/nvidia-run-pin-install.sh; do
+  if [[ -f "$cand" ]]; then INSTALL_SH="$cand"; break; fi
+done
+if [[ -z "$INSTALL_SH" ]]; then
+  echo "STICKLLM ERROR: missing nvidia-run-pin-install.sh — bake cannot continue" >&2
+  echo "STICKLLM ERROR: looked in /usr/local/lib/stickllm/ and /stickllm/scripts/lib/" >&2
+  exit 1
+fi
+
+export STICKLLM_NVIDIA_VERSION="$VERSION"
+export STICKLLM_NVIDIA_SHA256="$SHA256"
+export STICKLLM_NVIDIA_MODULE_TYPE="$MODULE_TYPE"
+export STICKLLM_NVIDIA_RUN="${WORKDIR}/${RUN_FILE}"
+export STICKLLM_NVIDIA_WORKDIR="$WORKDIR"
+# Exact shipped kernel — must match image; install script fails if missing (no fallback).
+export STICKLLM_SHIPPED_KVER="${STICKLLM_SHIPPED_KVER:-6.12.121+deb13-amd64}"
+
+# Same script as the isolated proof — not a rewritten copy.
+bash "$INSTALL_SH"
 
 # Alias Debian DKMS names → .run modules for stickllm-nvidia-prep.
 # Remove the old overlay soft-aliases (nvidia_* → nvidia-current-*): those break
@@ -116,8 +111,6 @@ mkdir -p /usr/share/stickllm
   echo "nvidia_driver_url=${URL}"
   echo "strata_cuda12_min_driver=575.51"
 } >/usr/share/stickllm/nvidia-driver.pin.env
-
-depmod -a || true
 
 # Fail the bake if userspace/DKMS modules did not land, or driver < 575.51.
 # Prints detected kernel + driver versions into the build log (NVPIN1 / Strata).

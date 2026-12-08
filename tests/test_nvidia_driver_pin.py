@@ -16,6 +16,7 @@ HOOK = ROOT / "live-build/hooks/normal/0120-nvidia-run-pin.hook.chroot"
 DOCKER = ROOT / "scripts/lib/docker-build-live.sh"
 SMOKE = ROOT / "scripts/lib/smoke-iso-verify.sh"
 GATE_PY = ROOT / "scripts/lib/nvidia_bake_gate.py"
+INSTALL_SH = ROOT / "scripts/lib/nvidia-run-pin-install.sh"
 
 
 def _load_gate():
@@ -57,6 +58,26 @@ def test_nvidia_pin_hook_fails_if_pin_missing():
     # Prefer staged chroot path; /stickllm is invisible inside lb chroot hooks.
     assert "/usr/share/stickllm/nvidia-driver.pin" in hook
     assert "/usr/local/lib/stickllm/nvidia_bake_gate.py" in hook
+    # Hook must invoke the exact shared install script (no rewritten copy).
+    assert "nvidia-run-pin-install.sh" in hook
+    assert 'bash "$INSTALL_SH"' in hook
+    assert "/usr/local/lib/stickllm/nvidia-run-pin-install.sh" in hook
+
+
+def test_nvidia_run_pin_install_script_pinned_kernel_and_make():
+    assert INSTALL_SH.is_file()
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    assert "linux-image-${KVER}" in text or 'linux-image-${KVER}' in text
+    assert "6.12.121+deb13-amd64" in text
+    assert "SYSSRC=" in text
+    assert "SYSOUT=" in text
+    assert "linux-headers-6.12.121+deb13-common" in text
+    assert "no newest" in text.lower() or "no fallback" in text.lower() or "Never" in text
+    assert "vermagic" in text
+    assert "nvidia-uvm" in text and "nvidia-modeset" in text and "nvidia-drm" in text
+    # Must not dkms-add the unfilled .run template.
+    assert "unfilled template" in text
+    assert "__VERSION_STRING" in text
 
 
 def test_docker_build_and_smoke_gate_nvidia_in_image():
@@ -68,6 +89,8 @@ def test_docker_build_and_smoke_gate_nvidia_in_image():
     # Stage pin into includes.chroot so 0120 can see it (ISS-245 mount class).
     assert "config/includes.chroot/usr/share/stickllm/nvidia-driver.pin" in docker
     assert "config/includes.chroot/usr/local/lib/stickllm/nvidia_bake_gate.py" in docker
+    assert "nvidia-run-pin-install.sh" in docker
+    assert "config/includes.chroot/usr/local/lib/stickllm/nvidia-run-pin-install.sh" in docker
     smoke = SMOKE.read_text(encoding="utf-8")
     assert "nvidia-smi missing from squashfs" in smoke
     assert "nvidia.ko missing from squashfs" in smoke
