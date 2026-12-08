@@ -7242,6 +7242,34 @@ def experimental_strata_model_activate(params: dict | None = None) -> dict:
     if inst_entry is not None:
         target_id = str(inst_entry.get("model") or mid)
         display = str(inst_entry.get("display_name") or display or target_id)
+        # Catalog-flagged companions (Strata Compact PLE): refuse Load when missing.
+        # Strata still starts with --ple-gguf and runs slowly if the file is absent;
+        # block here with the same clear badge message as llama.cpp Activate.
+        config_path = str(inst_entry.get("configPath") or path or "").strip()
+        ple_row = {
+            "id": target_id,
+            "name": display,
+            "path": config_path,
+            "engine": "strata",
+            "format": "strata",
+            "family": str(
+                inst_entry.get("family")
+                or inst_entry.get("base_family")
+                or inst_entry.get("strata_family")
+                or ""
+            ),
+            "strata_family": str(inst_entry.get("strata_family") or inst_entry.get("family") or ""),
+            "model": str(
+                inst_entry.get("base_model")
+                or inst_entry.get("model_name")
+                or inst_entry.get("strata_model")
+                or target_id
+            ),
+            "strata_model": str(inst_entry.get("base_model") or inst_entry.get("strata_model") or ""),
+        }
+        ple_gate = _require_ple_if_flagged(ple_row, config_path)
+        if ple_gate is not None:
+            return ple_gate
         # Unload any OTHER active Strata instance first so VRAM doesn't OOM.
         already_ready = False
         for inst in nat_fresh.get("instances") or []:

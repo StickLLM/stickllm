@@ -5680,6 +5680,12 @@ $("#activate").onclick = async () => {
   const m = findModel(selectedModelId);
   if (!m) return toast("Select a model");
   const name = m.name || m.id;
+  // Catalog PLE companions (Strata Compact / llama GSQ): refuse Load until the
+  // companion is on disk — same message as control's load gate.
+  if ((m.needs_ple || m.ple_file || m.ple_repo) && !(m.ple_ready || m.ple)) {
+    toast(m.ple_missing_message || "This model needs its PLE file first. Tap the PLE badge to download it.");
+    return;
+  }
   if (state.activeEngine === "strata") {
     await loadStrataModel(m.id, name);
     return;
