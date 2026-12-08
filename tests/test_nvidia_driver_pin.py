@@ -78,6 +78,20 @@ def test_nvidia_run_pin_install_script_pinned_kernel_and_make():
     # Must not dkms-add the unfilled .run template.
     assert "unfilled template" in text
     assert "__VERSION_STRING" in text
+    # Bake1: hook places .run in WORKDIR then install.sh must not self-cp.
+    assert "-ef" in text
+    assert "skip self-copy" in text
+
+
+def test_nvidia_hook_and_install_tolerate_workdir_staged_run():
+    """Bake staging: docker → pin-staged → hook copies into WORKDIR → install.sh."""
+    hook = HOOK.read_text(encoding="utf-8")
+    install = INSTALL_SH.read_text(encoding="utf-8")
+    assert "stickllm-nvidia-pin-staged" in hook
+    assert "skip self-copy" in install or "-ef" in install
+    # Hook must export RUN inside WORKDIR (the layout that triggered bake1).
+    assert 'STICKLLM_NVIDIA_RUN="${WORKDIR}/${RUN_FILE}"' in hook
+    assert "STICKLLM_NVIDIA_WORKDIR" in hook
 
 
 def test_docker_build_and_smoke_gate_nvidia_in_image():

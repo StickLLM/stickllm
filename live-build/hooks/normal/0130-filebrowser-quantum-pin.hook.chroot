@@ -46,7 +46,12 @@ cd "$WORKDIR"
 CACHE="/stickllm/third_party/filebrowser-quantum/${ASSET}"
 if [[ -f "$CACHE" ]]; then
   echo "STICKLLM: using cached $CACHE"
-  cp -f "$CACHE" "$ASSET"
+  # Guard same-file class (bake1 NVIDIA cp bug): never cp onto self.
+  if [[ "$CACHE" -ef "$ASSET" ]] || [[ "$(readlink -f "$CACHE")" == "$(readlink -f "$ASSET" 2>/dev/null || true)" ]]; then
+    echo "STICKLLM: cache path already is workdir asset (skip self-copy)"
+  else
+    cp -f "$CACHE" "$ASSET"
+  fi
 else
   curl -fL --retry 5 --retry-delay 2 -o "${ASSET}.partial" "$URL"
   mv -f "${ASSET}.partial" "$ASSET"
@@ -77,5 +82,17 @@ fi
 install -m 0644 "$PIN_SRC" "${INSTALL_DIR}/filebrowser-quantum.pin"
 
 test -x "${INSTALL_DIR}/${INSTALL_NAME}"
-echo "STICKLLM: FileBrowser Quantum $VERSION installed at ${INSTALL_DIR}/${INSTALL_NAME}"
+# Unit ships in overlay; enable now that the binary exists (ConditionPathExists).
+# Lab .165 hotfix shipped UI pointing at /apps/files/ without this unit → legacy Files.
+if [[ ! -f /etc/systemd/system/stickllm-filebrowser-quantum.service ]]; then
+  echo "STICKLLM ERROR: missing stickllm-filebrowser-quantum.service in image" >&2
+  exit 1
+fi
+systemctl enable stickllm-filebrowser-quantum.service
+systemctl enable stickllm-filebrowser-sync.timer 2>/dev/null || true
+if [[ ! -e /etc/systemd/system/multi-user.target.wants/stickllm-filebrowser-quantum.service ]]; then
+  echo "STICKLLM ERROR: failed to enable stickllm-filebrowser-quantum.service" >&2
+  exit 1
+fi
+echo "STICKLLM: FileBrowser Quantum $VERSION installed at ${INSTALL_DIR}/${INSTALL_NAME} (unit enabled)"
 rm -rf "$WORKDIR"

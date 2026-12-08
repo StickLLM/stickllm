@@ -320,5 +320,25 @@ else
   bad "FileBrowser Quantum binary missing from squashfs (filebrowser-quantum.pin bake required)"
 fi
 
+# Desk UI ≠ Files page; Quantum unit enabled; gateway proxies /apps/files → 8088.
+if [[ -f "$SCRIPT_DIR/check-desk-ui.sh" ]]; then
+  if bash "$SCRIPT_DIR/check-desk-ui.sh" --root "$work/sq"; then
+    pass "desk UI is StickLLM desk (not Files page); app.js/desktop.js sane"
+  else
+    bad "desk-ui check failed (index.html overwritten by Files?)"
+  fi
+else
+  bad "check-desk-ui.sh missing beside smoke-iso-verify.sh"
+fi
+if [[ -f "$SCRIPT_DIR/check-files-quantum.sh" ]]; then
+  if bash "$SCRIPT_DIR/check-files-quantum.sh" --root "$work/sq"; then
+    pass "Quantum unit enabled + gateway /apps/files→8088"
+  else
+    bad "files-quantum check failed (unit/gateway)"
+  fi
+else
+  bad "check-files-quantum.sh missing beside smoke-iso-verify.sh"
+fi
+
 rm -rf "$work"
 exit "$fail"

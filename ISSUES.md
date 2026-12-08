@@ -14,6 +14,42 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-252 — NVIDIA pin install self-copies .run in WORKDIR (NVCP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-08 |
+| **Mode** | Bake (live-build chroot hook 0120) |
+| **Status** | Open — In tree → bake 2; isolated bake-layout proof required before bake |
+| **Short id** | NVCP1 |
+| **Found by** | Bake 1 of 2 for v0.8.19: `cp: '.../NVIDIA-….run' and '.../NVIDIA-….run' are the same file` |
+| **Cause** | Hook 0120 copies staged `.run` into `/tmp/stickllm-nvidia-pin/` and sets `STICKLLM_NVIDIA_RUN` to that path; `nvidia-run-pin-install.sh` always `cp`’d into the same WORKDIR filename → self-copy. Prior isolated proof used `/cache/…` (different path) so it passed. Not network. |
+| **Fix (in tree)** | Skip `cp` when source `-ef` dest; hook logs staged copy; 0130 same-file guard; unit tests + bake-layout proof. |
+
+### ISS-251 — Live Files hotfix shipped UI without gateway/Quantum unit (FBQ2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-08 |
+| **Mode** | Local kiosk `.165` + bake wiring |
+| **Status** | Open — In tree → bake 2 |
+| **Short id** | FBQ2 |
+| **Found by** | Nink: after “Files/Quantum” live hotfix, Files opened old UI / stuck; Quantum binary existed but no unit + old gateway (no `/apps/files`→8088). |
+| **Cause** | Partial hotfix: `app.js` opened `/apps/files/` expecting Quantum; image/gateway on stick lacked 8088 proxy and `stickllm-filebrowser-quantum.service` was never enabled in bake (0130 installed binary only). |
+| **Fix (in tree)** | 0130 `systemctl enable` Quantum unit; `check-files-quantum.sh` (binary + enabled wants + gateway `/apps/files`+`8088`) in docker-build + smoke; live restore of gateway+unit on `.165`. |
+
+### ISS-250 — Live hotfix flat-backup overwrote desk `index.html` with Files (IDX1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-08 |
+| **Mode** | Local kiosk `.165` |
+| **Status** | Open — In tree → bake 2 |
+| **Short id** | IDX1 |
+| **Found by** | Nink: kiosk full-screen old Files page; F5 could not escape |
+| **Cause** | Hotfix backup/install used basename-only paths; `apps/files/index.html` replaced `/opt/stickllm/ui/index.html`. Chromium `--app=http://127.0.0.1/` served Files as the whole desk. |
+| **Fix (in tree)** | Restored desk UI on stick; `check-desk-ui.sh` fails bake if desk index is Files / missing app.js·desktop.js; committed `scripts/live-hotfix-stick.py` (exact remote maps + sha verify + served title checks). |
+
 ### ISS-249 — Strata context slider Load does not change --max-context (CTX2)
 
 | | |

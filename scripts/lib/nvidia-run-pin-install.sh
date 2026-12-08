@@ -86,8 +86,19 @@ echo "${SHA256}  ${RUN_FILE}" | sha256sum -c -
 mkdir -p "${WORKDIR}/tmp"
 rm -rf "${WORKDIR}/extract"
 cd "${WORKDIR}"
-cp -f "${RUN_FILE}" "${WORKDIR}/NVIDIA-Linux-x86_64-${VERSION}.run"
-chmod +x "${WORKDIR}/NVIDIA-Linux-x86_64-${VERSION}.run"
+# Bake hook 0120 already copies the staged .run into WORKDIR and sets
+# STICKLLM_NVIDIA_RUN to that path. A blind cp then hits:
+#   cp: '.../NVIDIA-….run' and '.../NVIDIA-….run' are the same file
+# (bake1 2026-12-08). Skip when source and dest are already the same inode/path.
+DEST_RUN="${WORKDIR}/NVIDIA-Linux-x86_64-${VERSION}.run"
+if [[ -e "${RUN_FILE}" && -e "${DEST_RUN}" && "${RUN_FILE}" -ef "${DEST_RUN}" ]]; then
+  echo "STICKLLM NVIDIA install: .run already in workdir (skip self-copy)"
+elif [[ "$(readlink -f "${RUN_FILE}")" == "$(readlink -f "${DEST_RUN}" 2>/dev/null || true)" ]]; then
+  echo "STICKLLM NVIDIA install: .run already in workdir (skip self-copy)"
+else
+  cp -f "${RUN_FILE}" "${DEST_RUN}"
+fi
+chmod +x "${DEST_RUN}"
 
 echo "STICKLLM NVIDIA install: extract-only"
 ./"NVIDIA-Linux-x86_64-${VERSION}.run" --extract-only --target "${WORKDIR}/extract"

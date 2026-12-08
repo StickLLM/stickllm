@@ -615,7 +615,16 @@ if [[ -d chroot ]]; then
     echo "[stickllm] ERROR: chroot missing FileBrowser Quantum binary after lb build" >&2
     exit 1
   fi
-  echo "[stickllm] FileBrowser Quantum binary present in chroot"
+  # Desk UI must not be the Files page; Quantum unit enabled + gateway /apps/files→8088.
+  if ! bash /stickllm/scripts/lib/check-desk-ui.sh --root chroot; then
+    echo "[stickllm] ERROR: desk-ui check failed (index.html must be StickLLM desk, not Files)" >&2
+    exit 1
+  fi
+  if ! bash /stickllm/scripts/lib/check-files-quantum.sh --root chroot; then
+    echo "[stickllm] ERROR: files-quantum check failed (binary + enabled unit + gateway proxy)" >&2
+    exit 1
+  fi
+  echo "[stickllm] FileBrowser Quantum binary present in chroot (unit+gateway+desk-ui OK)"
 else
   echo "[stickllm] ERROR: chroot/ missing after lb build; cannot run lab secret check" >&2
   exit 1

@@ -53,9 +53,13 @@ WORKDIR=/tmp/stickllm-nvidia-pin
 mkdir -p "$WORKDIR"
 RUN_FILE="NVIDIA-Linux-x86_64-${VERSION}.run"
 # Prefer .run staged from /stickllm-out/cache into includes.chroot (no re-download).
+# docker-build-live.sh places the cache copy at /tmp/stickllm-nvidia-pin-staged/;
+# we copy into WORKDIR here. install.sh must tolerate RUN already == WORKDIR path
+# (do not self-cp — bake1 failed with "are the same file").
 if [[ -f "${WORKDIR}/${RUN_FILE}" ]]; then
-  echo "STICKLLM: using staged ${RUN_FILE}"
+  echo "STICKLLM: using staged ${RUN_FILE} already in ${WORKDIR}"
 elif [[ -f "/tmp/stickllm-nvidia-pin-staged/${RUN_FILE}" ]]; then
+  echo "STICKLLM: copying staged ${RUN_FILE} into ${WORKDIR}"
   cp -f "/tmp/stickllm-nvidia-pin-staged/${RUN_FILE}" "${WORKDIR}/${RUN_FILE}"
 else
   apt-get install -y curl ca-certificates
