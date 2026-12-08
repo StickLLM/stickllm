@@ -210,9 +210,8 @@ if [[ "$LAYOUT" == "ab" ]]; then
     sha256sum -b "${IMG_NAME}" "${ISO_NAME}" > SHA256SUMS
     cat SHA256SUMS
   )
-  if [[ "$OUT_DIR" == "out" ]]; then
-    cp -f "${OUT_HOST}/${VERSION_DIR}/SHA256SUMS" "$CHECKSUM_FILE"
-  fi
+  # Always refresh checksums/vX.Y.Z.sha256 for this VERSION (never overwrites other ships).
+  cp -f "${OUT_HOST}/${VERSION_DIR}/SHA256SUMS" "$CHECKSUM_FILE"
 fi
 # CRED1: scan built ISO (and update-shaped source ISO) for hardcoded/default creds.
 echo "=== CRED1 credential gate on build outputs ==="
@@ -220,6 +219,10 @@ CRED_ARGS=(--overlay overlay --grub boot/grub-ab.cfg)
 if [[ -f "${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}" ]]; then
   CRED_ARGS+=(--iso "${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}")
 fi
+# Extracting ~2 GB squashfs needs free temp space; prefer OUT_HOST when C: is tight.
+CRED_TMP="${OUT_HOST}/_cred1-tmp"
+mkdir -p "$CRED_TMP"
+export TMPDIR="$CRED_TMP" TEMP="$CRED_TMP" TMP="$CRED_TMP"
 if [[ -x /c/Python314/python.exe ]]; then
   /c/Python314/python.exe scripts/check-release-creds.py "${CRED_ARGS[@]}"
 elif command -v python3 >/dev/null 2>&1; then
