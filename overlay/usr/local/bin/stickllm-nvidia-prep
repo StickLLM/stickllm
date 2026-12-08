@@ -10,14 +10,23 @@ fi
 # Prefer .run module names (v0.8.19+ pin 575.x); fall back to Debian DKMS
 # nvidia-current-*. Soft-alias leftovers from a purged DKMS package can make
 # bare ``modprobe nvidia`` resolve to a missing nvidia_current — try both.
+# Load nvidia_drm with modeset=1 (cmdline/modprobe.d); never leave KMS off for Local.
 for m in \
   nvidia nvidia-current \
   nvidia_modeset nvidia-current-modeset \
-  nvidia_uvm nvidia-current-uvm \
-  nvidia_drm nvidia-current-drm
+  nvidia_uvm nvidia-current-uvm
 do
   modprobe "$m" 2>/dev/null || true
 done
+if [[ ! -e /sys/module/nvidia_drm && ! -e /sys/module/nvidia_current_drm ]]; then
+  modprobe nvidia_drm modeset=1 2>/dev/null \
+    || modprobe nvidia-current-drm modeset=1 2>/dev/null \
+    || modprobe nvidia_drm 2>/dev/null \
+    || modprobe nvidia-current-drm 2>/dev/null \
+    || true
+else
+  modprobe nvidia_drm 2>/dev/null || modprobe nvidia-current-drm 2>/dev/null || true
+fi
 
 if command -v nvidia-modprobe >/dev/null 2>&1; then
   # Creates /dev/nvidia-uvm (required for CUDA; nvidia-smi alone is not enough)

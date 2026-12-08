@@ -343,10 +343,9 @@ nvidia_connector_connected() {
   return 1
 }
 
-# Cage/Weston need KMS connectors. Boot keeps nvidia-drm modeset=0 so text
-# console survives; when the monitor is on a 3090, reload with modeset=1 so
-# HDMI/DP connectors appear. The "No monitor connected" tty text is often
-# painted *on* that same monitor via efifb while KMS still sees nothing.
+# Cage/Weston need NVIDIA KMS connectors on the dGPU HDMI path.
+# Proprietary 575 hangs on rmmod/remount 0→1 under a painted console — never do that.
+# Safe path (lab): fresh modprobe nvidia_drm modeset=1 while the module is absent.
 ensure_nvidia_kms() {
   local modeset="" has_conn=0 force="${1:-}"
   # PCI NVIDIA present even when modeset=0 left no usable DRM connectors.
@@ -379,6 +378,39 @@ ensure_nvidia_kms() {
   if [[ -e "$RUN/kiosk-kms-secureboot-block" ]]; then
     return 1
   fi
+
+  # Module missing (broken Debian→nvidia-current aliases after .run pin, or
+  # modules-load lost the race): fresh-load with modeset=1 — same as lab hotfix.
+  if [[ ! -d /sys/module/nvidia_drm ]]; then
+    fail_note "STICKLLM_KIOSK_NVIDIA_FRESH_LOAD"
+    serial_note "STICKLLM_KIOSK_NVIDIA_FRESH_LOAD"
+    paint "  Loading NVIDIA KMS…"
+    modprobe nvidia 2>>"$FAIL_LOG" || true
+    modprobe nvidia_modeset 2>>"$FAIL_LOG" || true
+    if ! modprobe nvidia_drm modeset=1 2>>"$FAIL_LOG"; then
+      modprobe nvidia_drm 2>>"$FAIL_LOG" || true
+    fi
+    local _w
+    for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+      modeset="$(tr -d '[:space:]' </sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
+      if [[ "$modeset" == "Y" || "$modeset" == "1" ]] && nvidia_connector_connected; then
+        touch "$RUN/kiosk-kms-ok" 2>/dev/null || true
+        return 0
+      fi
+      sleep 1
+    done
+    modeset="$(tr -d '[:space:]' </sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
+    if [[ "$modeset" != "Y" && "$modeset" != "1" ]]; then
+      fail_note "STICKLLM_KIOSK_NVIDIA_LOAD_NO_MODESET modeset=${modeset:-none}"
+      serial_note "STICKLLM_KIOSK_NVIDIA_LOAD_NO_MODESET"
+      paint "  NVIDIA KMS did not load. Check driver / Secure Boot."
+      return 1
+    fi
+    fail_note "STICKLLM_KIOSK_NVIDIA_MODESET_ON_BUT_NO_CONN"
+    serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_ON_BUT_NO_CONN"
+    return 1
+  fi
+
   modeset="$(tr -d '[:space:]' </sys/module/nvidia_drm/parameters/modeset 2>/dev/null || true)"
   if [[ "$modeset" == "Y" || "$modeset" == "1" ]]; then
     # Already KMS-on (GRUB nvidia-drm.modeset=1 / modprobe.d). Wait for connectors;
@@ -392,8 +424,7 @@ ensure_nvidia_kms() {
     serial_note "STICKLLM_KIOSK_NVIDIA_MODESET_ON_BUT_NO_CONN"
     return 1
   fi
-  # modeset still 0: do not remount under a painted console (v0.8.19 hang).
-  # Next boot should pick up GRUB/modprobe modeset=1. Mark and continue without DRM.
+  # Module loaded with modeset still 0: do not remount under a painted console.
   fail_note "STICKLLM_KIOSK_NVIDIA_SKIP_REMOUNT modeset=$modeset"
   serial_note "STICKLLM_KIOSK_NVIDIA_SKIP_REMOUNT"
   paint "  NVIDIA KMS not active yet (no remount). Reboot if the display stays blank."

@@ -77,6 +77,9 @@ chmod +x "$RUN_FILE"
   }
 
 # Alias Debian DKMS names → .run modules for stickllm-nvidia-prep.
+# Remove the old overlay soft-aliases (nvidia_* → nvidia-current-*): those break
+# modules-load.d after the .run pin because nvidia-current-*.ko is gone.
+rm -f /etc/modprobe.d/stickllm-nvidia-alias.conf
 cat >/etc/modprobe.d/stickllm-nvidia-run-aliases.conf <<'EOF'
 # NVIDIA .run pin: modules are nvidia.ko (not debian nvidia-current).
 alias nvidia_current nvidia

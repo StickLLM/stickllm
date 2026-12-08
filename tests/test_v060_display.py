@@ -25,9 +25,27 @@ def test_b2_simpledrm_does_not_block_nvidia_kms():
     # The old any-connector loop (simpledrm counted as a monitor) is gone.
     assert "/sys/class/drm/card*-*/status" not in body
     # v0.8.19+: never remount modeset 0→1 under a painted console (575 hang).
+    # Fresh modprobe when the module is absent is OK (lab path).
     assert "STICKLLM_KIOSK_NVIDIA_SKIP_REMOUNT" in body
+    assert "STICKLLM_KIOSK_NVIDIA_FRESH_LOAD" in body
     assert "rmmod nvidia_drm" not in body
-    assert "modprobe nvidia_drm modeset=1" not in body
+    assert "modprobe nvidia_drm modeset=1" in body
+
+
+def test_run_pin_drops_debian_nvidia_aliases():
+    alias = (ROOT / "overlay/etc/modprobe.d/stickllm-nvidia-alias.conf").read_text(
+        encoding="utf-8"
+    )
+    run_al = (
+        ROOT / "overlay/etc/modprobe.d/stickllm-nvidia-run-aliases.conf"
+    ).read_text(encoding="utf-8")
+    # Must not soft-alias nvidia_drm → missing nvidia-current-drm after .run pin.
+    assert "alias nvidia_drm" not in alias
+    assert "alias nvidia_current_drm nvidia_drm" in run_al
+    hook = (
+        ROOT / "live-build/hooks/normal/0120-nvidia-run-pin.hook.chroot"
+    ).read_text(encoding="utf-8")
+    assert "rm -f /etc/modprobe.d/stickllm-nvidia-alias.conf" in hook
 
 
 def test_nvidia_kms_boot_modeset_one():
