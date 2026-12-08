@@ -8123,7 +8123,9 @@ def _discover_partial_jobs() -> list[dict]:
     seen: set[str] = set()
     for d in model_dirs():
         try:
-            sidecars = list(d.glob("*.gguf.stickllm.json"))
+            sidecars = list(d.glob("*.gguf.stickllm.json")) + list(
+                d.glob("*.strata.stickllm.json")
+            )
         except OSError:
             continue
         for sc in sidecars:
@@ -8166,6 +8168,36 @@ def _merge_discovered(items: list[dict]) -> list[dict]:
     return _order_queue(items)
 
 
+def _maybe_enable_mtp_after_job(job: dict) -> None:
+    """When an mtp:<model> companion download finishes, turn Drafting → MTP."""
+    jid = str((job or {}).get("id") or "")
+    if not jid.startswith("mtp:"):
+        return
+    mid = jid[4:].strip()
+    if not mid:
+        return
+    exp = _experimental_mod()
+    if exp is None:
+        return
+    dest = str(job.get("dest") or "").strip()
+    cfg = ""
+    # Prefer installed Strata configPath; fall back to dest folder.
+    try:
+        nat = exp.strata_host_native(refresh=False, timeout=3.0) or {}
+        for m in ((nat.get("installed") or {}).get("models") or []):
+            if isinstance(m, dict) and str(m.get("model") or "") == mid:
+                cfg = str(m.get("configPath") or "")
+                break
+    except Exception:
+        cfg = ""
+    if not cfg and dest:
+        cfg = dest
+    try:
+        _ensure_strata_mtp_drafting(exp, mid, cfg)
+    except Exception:
+        pass
+
+
 def _drop_finished(items: list[dict]) -> list[dict]:
     prog = read_json(RUN / "download-progress.json")
     prog_id = str(prog.get("id") or "")
@@ -8179,11 +8211,19 @@ def _drop_finished(items: list[dict]) -> list[dict]:
                 maybe_stage_after_download(_final_path(j))
             except Exception:
                 pass
+            try:
+                _maybe_enable_mtp_after_job(j)
+            except Exception:
+                pass
             continue
         if prog_id and _same_job(j, {"id": prog_id, "file": prog.get("file") or ""}) and prog_state == "done":
             changed = True
             try:
                 maybe_stage_after_download(_final_path(j))
+            except Exception:
+                pass
+            try:
+                _maybe_enable_mtp_after_job(j)
             except Exception:
                 pass
             continue
@@ -8549,11 +8589,15 @@ def _build_download_job(params: dict) -> dict:
             return {"ok": False, "error": "repo and file are both required"}
         low_file = hf_file.lower()
         if (
-            not (low_file.endswith(".gguf") or low_file.endswith(".ninfer"))
+            not (
+                low_file.endswith(".gguf")
+                or low_file.endswith(".ninfer")
+                or low_file.endswith(".strata")
+            )
             or ".." in hf_file
             or hf_file.startswith("/")
         ):
-            return {"ok": False, "error": "only a GGUF or .ninfer file path is allowed"}
+            return {"ok": False, "error": "only a GGUF, .ninfer, or .strata file path is allowed"}
         if "/" not in repo:
             return {"ok": False, "error": "repo must look like org/name"}
         if nbytes <= 0:
@@ -8945,6 +8989,7 @@ def download_ple(params: dict) -> dict:
     dest = ""
     parent_on_disk = bool(model_path and Path(model_path).is_file())
     weights_on_disk = bool(str(anchor.get("weights_path") or "") and Path(str(anchor["weights_path"])).is_file())
+    ple_found = ""
     # Already present beside weights / --ple-gguf (even when configPath is under /root).
     if mod is not None and model_path:
         try:
@@ -8952,12 +8997,7 @@ def download_ple(params: dict) -> dict:
             if found and Path(found).is_file():
                 try:
                     if Path(found).stat().st_size >= int(nbytes * 0.98):
-                        return {
-                            "ok": True,
-                            "already": True,
-                            "note": "This model's PLE file is already next to it.",
-                            "path": found,
-                        }
+                        ple_found = found
                 except OSError:
                     pass
         except Exception:
@@ -8994,12 +9034,7 @@ def download_ple(params: dict) -> dict:
         already = dest_dir / Path(hf_file).name
         try:
             if already.is_file() and already.stat().st_size >= int(nbytes * 0.98):
-                return {
-                    "ok": True,
-                    "already": True,
-                    "note": "This model's PLE file is already next to it.",
-                    "path": str(already),
-                }
+                ple_found = ple_found or str(already)
         except OSError:
             pass
     else:
@@ -9026,18 +9061,155 @@ def download_ple(params: dict) -> dict:
     try:
         gb = nbytes / (1024**3)
     except Exception:
-        gb = float(comp.get("approx_size_gb") or 0)
-    payload = {
-        "id": str(params.get("id") or "") or ("ple:" + (mid or Path(hf_file).name)),
-        "repo": repo,
-        "file": hf_file,
-        "bytes": nbytes,
-        "name": f"PLE · {Path(hf_file).name} (~{gb:.0f} GB)",
-        "accept_unverified": True if accepted else False,
+        gb = float((comp or {}).get("approx_size_gb") or 0)
+
+    # Strata Compact: same click also queues MTP.strata (~0.4 GB) beside PLE.
+    # llama.cpp GSQ ngram has no separate draft companion — leave it.
+    mtp_file = ""
+    mtp_repo = ""
+    mtp_bytes = 0
+    mtp_gb = 0.0
+    if comp is not None and mod is not None and getattr(mod, "companion_has_mtp", lambda _c: False)(comp):
+        mtp_file = str(comp.get("mtp_file") or "").strip()
+        mtp_repo = str(comp.get("mtp_repo") or repo or "").strip()
+        try:
+            mtp_bytes = int(comp.get("mtp_bytes") or 0)
+        except (TypeError, ValueError):
+            mtp_bytes = 0
+        try:
+            mtp_gb = float(comp.get("approx_mtp_size_gb") or 0) or (
+                round(mtp_bytes / (1024**3), 2) if mtp_bytes else 0
+            )
+        except (TypeError, ValueError):
+            mtp_gb = round(mtp_bytes / (1024**3), 2) if mtp_bytes else 0.0
+
+    mtp_found = ""
+    if mtp_file and mod is not None and model_path:
+        try:
+            mtp_found = str(mod.find_mtp_on_disk(model_path) or "")
+        except Exception:
+            mtp_found = ""
+    if mtp_file and not mtp_found and dest:
+        cand = Path(dest) / Path(mtp_file).name
+        try:
+            if cand.is_file() and cand.stat().st_size >= max(50_000_000, int(mtp_bytes * 0.98) if mtp_bytes else 0):
+                mtp_found = str(cand)
+        except OSError:
+            pass
+
+    need_ple = not ple_found
+    need_mtp = bool(mtp_file) and not mtp_found
+    # Combined free-space gate (PLE + MTP + spare) before either enqueue.
+    if dest and (need_ple or need_mtp):
+        need_total = (nbytes if need_ple else 0) + (mtp_bytes if need_mtp else 0)
+        free_b = _free_bytes(Path(dest))
+        padded = int(need_total * 1.05) + DOWNLOAD_SPARE_BYTES
+        if free_b >= 0 and padded > free_b:
+            bits = []
+            if need_ple:
+                bits.append(f"PLE ~{gb:.0f} GB")
+            if need_mtp:
+                bits.append(f"MTP ~{mtp_gb:.2f} GB".rstrip("0").rstrip("."))
+            return {
+                "ok": False,
+                "error": (
+                    f"Not enough free space on {dest}. "
+                    f"Need {' + '.join(bits)} plus {_fmt_gb(DOWNLOAD_SPARE_BYTES)} spare; "
+                    f"{_fmt_gb(free_b)} is free."
+                ),
+            }
+
+    ple_res: dict | None = None
+    mtp_res: dict | None = None
+    if need_ple:
+        payload = {
+            "id": str(params.get("id") or "") or ("ple:" + (mid or Path(hf_file).name)),
+            "repo": repo,
+            "file": hf_file,
+            "bytes": nbytes,
+            "name": f"PLE · {Path(hf_file).name} (~{gb:.0f} GB)",
+            "accept_unverified": True if accepted else False,
+        }
+        if dest:
+            payload["beside"] = dest
+        ple_res = enqueue_download(payload)
+        if not isinstance(ple_res, dict) or ple_res.get("ok") is False:
+            return ple_res if isinstance(ple_res, dict) else {"ok": False, "error": "PLE enqueue failed"}
+    if need_mtp and mtp_repo and mtp_file and mtp_bytes > 0:
+        mtp_payload = {
+            "id": "mtp:" + (mid or Path(mtp_file).name),
+            "repo": mtp_repo,
+            "file": mtp_file,
+            "bytes": mtp_bytes,
+            "name": f"MTP · {Path(mtp_file).name} (~{mtp_gb:.2f} GB)",
+            "accept_unverified": True if accepted else False,
+        }
+        if dest:
+            mtp_payload["beside"] = dest
+        mtp_res = enqueue_download(mtp_payload)
+        if not isinstance(mtp_res, dict) or mtp_res.get("ok") is False:
+            # PLE may already be queued; surface MTP failure clearly.
+            err = (mtp_res.get("error") if isinstance(mtp_res, dict) else "") or "MTP enqueue failed"
+            return {
+                "ok": False,
+                "error": str(err),
+                "ple_queued": bool(ple_res and ple_res.get("ok")),
+                "mtp": mtp_res,
+            }
+
+    drafting: dict = {}
+    if mtp_file and mtp_found and mid:
+        exp = _experimental_mod()
+        if exp is not None:
+            drafting = _ensure_strata_mtp_drafting(exp, mid, model_path)
+
+    both_ready = (not need_ple) and (not need_mtp)
+    if both_ready:
+        note = "PLE and MTP are ready — Load the model for full speculative speedup."
+        if isinstance(drafting, dict) and drafting.get("enabled"):
+            note = "PLE and MTP are ready; Drafting set to MTP — Load the model."
+        elif mtp_file and mtp_found:
+            note = "PLE and MTP are ready — Load enables Drafting→MTP."
+        elif not mtp_file:
+            note = "This model's PLE file is already next to it."
+        return {
+            "ok": True,
+            "already": True,
+            "note": note,
+            "path": ple_found,
+            "mtp_path": mtp_found,
+            "drafting": drafting,
+        }
+
+    parts = []
+    if need_ple:
+        parts.append(f"PLE (~{gb:.0f} GB)")
+    if need_mtp:
+        parts.append(f"MTP (~{mtp_gb:.2f} GB)")
+    note = (
+        f"Downloading {' then '.join(parts)} — Load when both finish for full speedup."
+        if parts
+        else "Queued companion download."
+    )
+    out = {
+        "ok": True,
+        "already": False,
+        "note": note,
+        "queued_ple": need_ple,
+        "queued_mtp": need_mtp,
+        "needs_mtp": bool(mtp_file),
     }
-    if dest:
-        payload["beside"] = dest
-    return enqueue_download(payload)
+    if ple_res:
+        out["ple"] = ple_res
+        out["queue"] = ple_res.get("queue")
+    if mtp_res:
+        out["mtp"] = mtp_res
+        out["queue"] = mtp_res.get("queue") or out.get("queue")
+    if ple_found:
+        out["path"] = ple_found
+    if mtp_found:
+        out["mtp_path"] = mtp_found
+    return out
 
 
 def _require_ple_if_flagged(m: dict, path: str = "") -> dict | None:

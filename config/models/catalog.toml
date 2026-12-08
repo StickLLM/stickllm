@@ -272,7 +272,11 @@ ple_repo = "strata-engine/Qwen4-35B-A3B-Strata"
 ple_file = "Qwen4-35B-A3B-PLE-Q8_0.gguf"
 ple_bytes = 21700000000
 approx_size_gb = 20.2
-notes = "PLE companion for Strata Compact Qwen4-35B-A3B when using --gguf-dir."
+mtp_repo = "strata-engine/Qwen4-35B-A3B-Strata"
+mtp_file = "Qwen4-35B-A3B-MTP.strata"
+mtp_bytes = 375226368
+approx_mtp_size_gb = 0.35
+notes = "PLE + MTP draft layer for Strata Compact Qwen4-35B-A3B (PLE click downloads both; Drafting→MTP)."
 
 [usb_data]
 label = "STICKLLM-DATA"

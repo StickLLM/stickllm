@@ -25,6 +25,13 @@ def test_catalog_ple_rows_parse():
     ids = {r["id"] for r in rows}
     assert "qwen4-35b-a3b-ngram-bf16" in ids
     assert "qwen4-35b-a3b-strata-ple-q8" in ids
+    by_id = {r["id"]: r for r in rows}
+    strata = by_id["qwen4-35b-a3b-strata-ple-q8"]
+    assert strata["mtp_file"].endswith("MTP.strata")
+    assert int(strata["mtp_bytes"]) > 50_000_000
+    assert m.companion_has_mtp(strata) is True
+    llama = by_id["qwen4-35b-a3b-ngram-bf16"]
+    assert m.companion_has_mtp(llama) is False
 
 
 def test_match_iq3s_and_compact():
@@ -147,6 +154,8 @@ def test_enrich_sets_needs_ple_on_strata_compact():
     m.enrich_model_ple_fields(row, companions=rows, model_path="")
     assert row.get("needs_ple") is True
     assert str(row.get("ple_file") or "").endswith("PLE-Q8_0.gguf")
+    assert row.get("needs_mtp") is True
+    assert str(row.get("mtp_file") or "").endswith("MTP.strata")
 
 
 def test_ple_ready_on_disk(tmp_path):

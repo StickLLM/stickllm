@@ -42,7 +42,11 @@ _BUILTIN_PLE: list[dict[str, Any]] = [
         "ple_file": "Qwen4-35B-A3B-PLE-Q8_0.gguf",
         "ple_bytes": 21_700_000_000,
         "approx_size_gb": 20.2,
-        "notes": "PLE companion for Strata Compact Qwen4-35B-A3B (--gguf-dir).",
+        "mtp_repo": "strata-engine/Qwen4-35B-A3B-Strata",
+        "mtp_file": "Qwen4-35B-A3B-MTP.strata",
+        "mtp_bytes": 375_226_368,
+        "approx_mtp_size_gb": 0.35,
+        "notes": "PLE + MTP draft layer for Strata Compact (--gguf-dir + Drafting→MTP).",
     },
 ]
 
@@ -104,6 +108,16 @@ def parse_ple_catalog(catalog_text: str = "", *, catalog_path: str | Path = "") 
                 size_gb = 0.0
             if nbytes <= 0 and size_gb > 0:
                 nbytes = int(size_gb * (1024**3))
+            try:
+                mtp_bytes = int(g("mtp_bytes", "0") or 0)
+            except ValueError:
+                mtp_bytes = 0
+            try:
+                mtp_gb = float(g("approx_mtp_size_gb", "0") or 0)
+            except ValueError:
+                mtp_gb = 0.0
+            if mtp_bytes <= 0 and mtp_gb > 0:
+                mtp_bytes = int(mtp_gb * (1024**3))
             rows.append(
                 {
                     "id": pid,
@@ -114,6 +128,11 @@ def parse_ple_catalog(catalog_text: str = "", *, catalog_path: str | Path = "") 
                     "ple_file": g("ple_file"),
                     "ple_bytes": nbytes,
                     "approx_size_gb": size_gb or (round(nbytes / (1024**3), 1) if nbytes else 0),
+                    "mtp_repo": g("mtp_repo"),
+                    "mtp_file": g("mtp_file"),
+                    "mtp_bytes": mtp_bytes,
+                    "approx_mtp_size_gb": mtp_gb
+                    or (round(mtp_bytes / (1024**3), 2) if mtp_bytes else 0),
                     "notes": g("notes"),
                 }
             )
@@ -494,6 +513,15 @@ def missing_ple_message(companion: dict[str, Any] | None) -> str:
     )
 
 
+def companion_has_mtp(companion: dict[str, Any] | None) -> bool:
+    """True when this catalog PLE row also ships a separate Strata MTP.strata draft layer.
+
+    llama.cpp GSQ ngram uses the same PLE file for draft-MTP — no separate companion.
+    """
+    c = companion or {}
+    return bool(str(c.get("mtp_file") or "").strip()) and int(c.get("mtp_bytes") or 0) > 0
+
+
 def enrich_model_ple_fields(
     m: dict[str, Any],
     *,
@@ -507,10 +535,19 @@ def enrich_model_ple_fields(
         m.setdefault("needs_ple", False)
         m.setdefault("ple_ready", False)
         m.setdefault("ple", "")
+        m.setdefault("needs_mtp", False)
+        m.setdefault("mtp_ready", False)
+        m.setdefault("mtp", "")
         return m
     ready_path = find_ple_on_disk(path, comp) if path else ""
     ready = bool(ready_path) and ple_ready(path, comp) if path else False
     size_gb = float(comp.get("approx_size_gb") or 0) or round(int(comp.get("ple_bytes") or 0) / (1024**3), 1)
+    mtp_path = find_mtp_on_disk(path) if path and companion_has_mtp(comp) else ""
+    mtp_ready = bool(mtp_path)
+    mtp_bytes = int(comp.get("mtp_bytes") or 0) if companion_has_mtp(comp) else 0
+    mtp_gb = float(comp.get("approx_mtp_size_gb") or 0) or (
+        round(mtp_bytes / (1024**3), 2) if mtp_bytes else 0
+    )
     m.update(
         {
             "needs_ple": True,
@@ -524,6 +561,13 @@ def enrich_model_ple_fields(
             "ple": ready_path,
             "ple_ready": ready,
             "ple_missing_message": missing_ple_message(comp) if not ready else "",
+            "needs_mtp": companion_has_mtp(comp),
+            "mtp_repo": str(comp.get("mtp_repo") or comp.get("ple_repo") or "") if companion_has_mtp(comp) else "",
+            "mtp_file": str(comp.get("mtp_file") or "") if companion_has_mtp(comp) else "",
+            "mtp_bytes": mtp_bytes,
+            "mtp_approx_size_gb": mtp_gb if companion_has_mtp(comp) else 0,
+            "mtp": mtp_path,
+            "mtp_ready": mtp_ready,
         }
     )
     return m
