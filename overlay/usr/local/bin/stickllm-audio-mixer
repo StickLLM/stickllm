@@ -46,4 +46,16 @@ if command -v wpctl >/dev/null 2>&1; then
   runuser -u "$USER_NAME" -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
     wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.65 >/dev/null 2>&1 || true
 fi
+# Apply persisted sink/source/volume from the settings partition when present.
+if [[ -x /usr/local/bin/stickllm-control ]]; then
+  /usr/bin/python3 - <<'PY' >/dev/null 2>&1 || true
+import json, urllib.request
+try:
+    body = json.dumps({"action": "audio_apply", "params": {}}).encode()
+    req = urllib.request.Request("http://127.0.0.1:8765/action", data=body, headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=3).read()
+except Exception:
+    pass
+PY
+fi
 exit 0

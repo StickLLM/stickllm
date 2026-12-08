@@ -751,6 +751,17 @@ cmd_run_container() {
   else
     echo "stickllm-agent: shared chat folder unavailable; Agent Zero keeps its own chats" >&2
   fi
+  # 0.8.20: mount vault/Documents so A0 office_artifact files open in ONLYOFFICE.
+  local DOCS_ARGS=()
+  local vault_docs="/var/lib/stickllm/vault/Documents"
+  mkdir -p "$vault_docs" 2>/dev/null || true
+  if [[ -d "$vault_docs" ]]; then
+    mkdir -p "${ADDON}/work/documents" 2>/dev/null || true
+    DOCS_ARGS=(
+      -v "${vault_docs}:/a0/usr/Documents"
+      -v "${vault_docs}:/a0/usr/workdir/documents"
+    )
+  fi
   # Read-only /a0/usr/plugins: our plugin + allowlisted plugins baked into the
   # ISO. Anything else in the old plugins dir goes to vault quarantine.
   if ! "$PYBIN" "$LIB" assemble-plugins; then
@@ -895,6 +906,7 @@ cmd_run_container() {
       -v "${ADDON}/state:/a0/usr" \
       "${CHATS_ARGS[@]}" \
       -v "${ADDON}/work:/a0/usr/workdir" \
+      "${DOCS_ARGS[@]}" \
       -v "${ADDON}/memory:/a0/usr/memory" \
       -v "${ADDON}/logs:/a0/usr/logs" \
       -v "${PORTABLE}/.env:/a0/usr/.env" \

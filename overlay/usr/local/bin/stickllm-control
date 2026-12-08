@@ -12996,6 +12996,179 @@ def mount_host_partition(device: str, mountpoint: str | None = None) -> dict:
     return last
 
 
+def _audio_runtime_env() -> dict:
+    user = _kiosk_user()
+    uid = _kiosk_uid(user)
+    return {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME": f"/home/{user}",
+        "USER": user,
+        "LOGNAME": user,
+        "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+    }
+
+
+def _wpctl(args: list[str], timeout: float = 8.0) -> dict:
+    """Run wpctl as the kiosk user with PipeWire's runtime dir."""
+    user = _kiosk_user()
+    env = _audio_runtime_env()
+    cmd = ["wpctl", *args]
+    if os.geteuid() == 0 and user != "root":
+        cmd = ["runuser", "-u", user, "--", "env", f"XDG_RUNTIME_DIR={env['XDG_RUNTIME_DIR']}", "wpctl", *args]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False, env=env)
+    except Exception as e:
+        return {"ok": False, "error": str(e), "stdout": "", "stderr": ""}
+    return {
+        "ok": p.returncode == 0,
+        "code": p.returncode,
+        "stdout": p.stdout or "",
+        "stderr": p.stderr or "",
+    }
+
+
+def _audio_prefs_path() -> Path:
+    return SETTINGS_MNT / "audio-prefs.json"
+
+
+def audio_prefs_load() -> dict:
+    path = _audio_prefs_path()
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
+
+
+def audio_prefs_save(doc: dict) -> dict:
+    path = _audio_prefs_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(path)
+        return {"ok": True, "path": str(path)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _parse_wpctl_status(text: str) -> dict:
+    sinks, sources = [], []
+    section = ""
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        if "Sinks:" in line:
+            section = "sinks"
+            continue
+        if "Sources:" in line:
+            section = "sources"
+            continue
+        if "Filters:" in line or "Streams:" in line:
+            section = ""
+            continue
+        if section not in ("sinks", "sources"):
+            continue
+        m = re.search(r"([*]?)\s*(\d+)\.\s+(.+?)(?:\s+\[|$)", line)
+        if not m:
+            continue
+        default = "*" in m.group(1) or "*" in line[:8]
+        entry = {"id": int(m.group(2)), "name": m.group(3).strip(), "default": default}
+        (sinks if section == "sinks" else sources).append(entry)
+    return {"sinks": sinks, "sources": sources}
+
+
+def audio_status() -> dict:
+    st = _wpctl(["status"])
+    parsed = _parse_wpctl_status(st.get("stdout") or "")
+    vol = _wpctl(["get-volume", "@DEFAULT_AUDIO_SINK@"])
+    volume = 0.65
+    muted = False
+    vm = re.search(r"Volume:\s*([0-9.]+)", vol.get("stdout") or "")
+    if vm:
+        try:
+            volume = float(vm.group(1))
+        except ValueError:
+            pass
+    if "MUTED" in (vol.get("stdout") or "").upper():
+        muted = True
+    prefs = audio_prefs_load()
+    return {
+        "ok": True,
+        "volume": volume,
+        "muted": muted,
+        "sinks": parsed.get("sinks") or [],
+        "sources": parsed.get("sources") or [],
+        "prefs": prefs,
+        "wpctl": bool(st.get("ok")),
+    }
+
+
+def audio_set(params: dict) -> dict:
+    out = {"ok": True}
+    if "volume" in params:
+        try:
+            v = max(0.0, min(1.5, float(params.get("volume"))))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad_volume"}
+        r = _wpctl(["set-volume", "@DEFAULT_AUDIO_SINK@", f"{v:.3f}"])
+        if not r.get("ok"):
+            return {"ok": False, "error": "volume_failed", "detail": (r.get("stderr") or "")[-200:]}
+        out["volume"] = v
+    if "mute" in params:
+        want = bool(params.get("mute"))
+        r = _wpctl(["set-mute", "@DEFAULT_AUDIO_SINK@", "1" if want else "0"])
+        if not r.get("ok"):
+            return {"ok": False, "error": "mute_failed"}
+        out["muted"] = want
+    if params.get("sink_id") not in (None, ""):
+        r = _wpctl(["set-default", str(int(params.get("sink_id")))])
+        if not r.get("ok"):
+            return {"ok": False, "error": "sink_failed"}
+        out["sink_id"] = int(params.get("sink_id"))
+    if params.get("source_id") not in (None, ""):
+        r = _wpctl(["set-default", str(int(params.get("source_id")))])
+        if not r.get("ok"):
+            return {"ok": False, "error": "source_failed"}
+        out["source_id"] = int(params.get("source_id"))
+    prefs = audio_prefs_load()
+    for k in ("volume", "muted", "sink_id", "source_id"):
+        if k in out:
+            prefs[k] = out[k]
+    audio_prefs_save(prefs)
+    out["status"] = audio_status()
+    return out
+
+
+def audio_apply_prefs() -> dict:
+    prefs = audio_prefs_load()
+    if not prefs:
+        return {"ok": True, "applied": False}
+    return audio_set(prefs)
+
+
+def audio_test_sound() -> dict:
+    """Play a short system beep through PipeWire (loopback speaker check)."""
+    user = _kiosk_user()
+    env = _audio_runtime_env()
+    # 0.4 s 880 Hz sine via pw-play if present; else speaker-test briefly.
+    script = (
+        "if command -v pw-play >/dev/null 2>&1 && command -v ffmpeg >/dev/null 2>&1; then "
+        "ffmpeg -f lavfi -i sine=frequency=880:duration=0.35 -f wav - 2>/dev/null | pw-play -; "
+        "elif command -v speaker-test >/dev/null 2>&1; then "
+        "timeout 1 speaker-test -t sine -f 880 -l 1 >/dev/null 2>&1; "
+        "else exit 2; fi"
+    )
+    cmd = ["bash", "-lc", script]
+    if os.geteuid() == 0 and user != "root":
+        cmd = ["runuser", "-u", user, "--", "env", f"XDG_RUNTIME_DIR={env['XDG_RUNTIME_DIR']}", "bash", "-lc", script]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False, env=env)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": p.returncode == 0, "code": p.returncode}
+
+
 def handle(action: str, params: dict) -> dict:
     """ISS-148: drop the GGUF index before AND after storage-changing actions.
 
@@ -13013,6 +13186,14 @@ def handle(action: str, params: dict) -> dict:
 
 
 def _handle_action(action: str, params: dict) -> dict:
+    if action == "audio_status":
+        return audio_status()
+    if action == "audio_set":
+        return audio_set(params)
+    if action == "audio_apply":
+        return audio_apply_prefs()
+    if action == "audio_test":
+        return audio_test_sound()
     if action == "status_light":
         params = dict(params)
         params["light"] = True

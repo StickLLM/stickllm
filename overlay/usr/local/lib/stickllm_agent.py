@@ -2886,6 +2886,35 @@ def _read_request(client: socket.socket, limit: int = 4 * 1024 * 1024) -> bytes:
         return data
 
 
+_RELAY_LIVE: set[socket.socket] = set()
+_RELAY_LOCK = threading.Lock()
+_RELAY_CANCEL_PATH = Path("/run/stickllm/llama-relay.cancel")
+
+
+def cancel_llama_relay() -> int:
+    """Close in-flight A0→llama relay sockets so pause actually stops generation."""
+    closed = 0
+    with _RELAY_LOCK:
+        socks = list(_RELAY_LIVE)
+        _RELAY_LIVE.clear()
+    for s in socks:
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            s.close()
+            closed += 1
+        except OSError:
+            pass
+    try:
+        _RELAY_CANCEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _RELAY_CANCEL_PATH.write_text(str(time.time()), encoding="utf-8")
+    except OSError:
+        pass
+    return closed
+
+
 def run_tcp_relay(listen_host: str, listen_port: int, target_host: str, target_port: int) -> None:
     """Copy bytes between a bridge listener and llama-server. Does not bind 0.0.0.0."""
     if listen_host in ("0.0.0.0", "::", ""):
@@ -2910,6 +2939,8 @@ def run_tcp_relay(listen_host: str, listen_port: int, target_host: str, target_p
             pass
 
     def handle(client: socket.socket) -> None:
+        with _RELAY_LOCK:
+            _RELAY_LIVE.add(client)
         try:
             upstream = socket.create_connection((target_host, target_port), timeout=10)
         except OSError:
@@ -2921,8 +2952,15 @@ def run_tcp_relay(listen_host: str, listen_port: int, target_host: str, target_p
                     client.sendall(no_model_reply(req))
             except OSError:
                 pass
-            client.close()
+            try:
+                client.close()
+            except OSError:
+                pass
+            with _RELAY_LOCK:
+                _RELAY_LIVE.discard(client)
             return
+        with _RELAY_LOCK:
+            _RELAY_LIVE.add(upstream)
         upstream.settimeout(None)
         left = threading.Thread(target=pump, args=(client, upstream), daemon=True)
         right = threading.Thread(target=pump, args=(upstream, client), daemon=True)
@@ -2930,15 +2968,27 @@ def run_tcp_relay(listen_host: str, listen_port: int, target_host: str, target_p
         right.start()
         left.join()
         right.join()
-        try:
-            client.close()
-        except OSError:
-            pass
-        try:
-            upstream.close()
-        except OSError:
-            pass
+        for s in (client, upstream):
+            try:
+                s.close()
+            except OSError:
+                pass
+            with _RELAY_LOCK:
+                _RELAY_LIVE.discard(s)
 
+    def watch_cancel() -> None:
+        last = ""
+        while True:
+            time.sleep(0.2)
+            try:
+                cur = _RELAY_CANCEL_PATH.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if cur and cur != last:
+                last = cur
+                cancel_llama_relay()
+
+    threading.Thread(target=watch_cancel, daemon=True).start()
     while True:
         try:
             conn, _addr = srv.accept()
@@ -5667,6 +5717,23 @@ def prepare_vault_dirs() -> None:
         return
     for sub in ("state", "work", "memory", "logs"):
         (root / sub).mkdir(parents=True, exist_ok=True)
+    # Office + A0 office_artifact share vault/Documents (ONLYOFFICE can open these).
+    try:
+        (VAULT_MNT / "Documents").mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+
+def vault_documents_dir() -> Path | None:
+    """Host path for vault/Documents when the vault is mounted."""
+    if not vault_mounted():
+        return None
+    d = VAULT_MNT / "Documents"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return d if d.is_dir() else None
 
 
 # --- Agent Zero plugin lockdown -------------------------------------------
@@ -6288,6 +6355,9 @@ def main(argv: list[str]) -> int:
         return nft_delete()
     if cmd == "llama-relay":
         run_tcp_relay(LLAMA_BRIDGE_HOST, LLAMA_BRIDGE_PORT, "127.0.0.1", LLAMA_BRIDGE_PORT)
+    if cmd == "cancel-llama-relay":
+        n = cancel_llama_relay()
+        print(json.dumps({"ok": True, "closed": n}))
         return 0
     if cmd == "apps-bridge":
         run_apps_bridge(LLAMA_BRIDGE_HOST, APPS_BRIDGE_PORT)

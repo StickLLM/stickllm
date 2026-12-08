@@ -24,7 +24,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Short id** | MAN1 / AUD1 |
 | **Found by** | Nink manual test stick + `E:\stickllm-manuals\CHANGES-FOR-CURSOR.md` |
 | **Summary** | Live PipeWire/Kokoro/Whisper base.en + app manuals/adapters + Files A0 bridge + vault size table + docs restart loop must bake into the image. |
-| **Fix (in tree)** | PipeWire unit, voice seed from host cache, manuals/SKILL/app_act, XDG on browser_open, max_tokens 6144, docs exit 0. |
+| **Fix (in tree)** | PipeWire unit, voice seed from host cache, manuals/SKILL/app_act, XDG on browser_open, max_tokens 6144, docs exit 0. Plus StickLLM Kokoro `:8179`, conversation mode, speaker tray, Quantum follow, appagent A–G, pause→relay cancel, Documents mount, OO poll doc_key. |
 
 ### ISS-252 — NVIDIA pin install self-copies .run in WORKDIR (NVCP1)
 

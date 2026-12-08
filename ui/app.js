@@ -12730,6 +12730,9 @@ const VOICE_MIN_SPEECH_MS = 400;
 // Quiet on purpose. Remote Desktop mics are often well below a normal laptop mic.
 const VOICE_SPEECH_RMS = 0.006;
 let voiceMode = false;
+let conversationMode = false;
+let conversationIdleTimer = null;
+const CONVERSATION_IDLE_MS = 45000;
 let voiceMuted = false;
 let voiceHold = false;
 let voiceHeard = false;
@@ -13382,10 +13385,39 @@ function toggleMic() {
   abandonReplyForMic();
   startMic();
 }
+function setVoiceState(kind) {
+  const el = $("#voiceState");
+  if (!el) return;
+  const labels = { listening: "Listening…", thinking: "Thinking…", speaking: "Speaking…", "": "" };
+  const text = labels[kind] || "";
+  el.textContent = text;
+  el.hidden = !text || !conversationMode;
+  el.dataset.state = kind || "";
+}
+function armConversationIdle() {
+  if (conversationIdleTimer) clearTimeout(conversationIdleTimer);
+  conversationIdleTimer = null;
+  if (!conversationMode) return;
+  conversationIdleTimer = setTimeout(() => {
+    if (!conversationMode) return;
+    conversationMode = false;
+    const btn = $("#conversationBtn");
+    if (btn) {
+      btn.setAttribute("aria-pressed", "false");
+      btn.title = "Conversation off — mic re-arms after each reply";
+    }
+    setVoiceState("");
+    setMicNote("Conversation ended after silence.");
+  }, CONVERSATION_IDLE_MS);
+}
 function resumeVoiceListen() {
-  // Voice on shows the mic. Recording starts only on the next press.
+  // Voice alone shows the mic. Conversation mode re-arms recording after TTS.
   if (!voiceMode || voiceMuted || voiceHold || sendBusy || speakAudio || speakQ.length || speakPumping) return;
   if (micState !== "idle") return;
+  if (!conversationMode) return;
+  setVoiceState("listening");
+  armConversationIdle();
+  try { startMic(); } catch (_) {}
 }
 function setVoiceMute(on) {
   voiceMuted = !!on;
@@ -13407,6 +13439,7 @@ function voiceControls(on) {
   const mic = micNode || (micNode = document.getElementById("micBtn"));
   const stopSpeech = $("#stopSpeechBtn");
   const btn = $("#voiceModeBtn");
+  const talk = $("#conversationBtn");
   if (mic) {
     if (!on) {
       if (mic.parentNode) {
@@ -13422,6 +13455,14 @@ function voiceControls(on) {
     }
   }
   if (stopSpeech) stopSpeech.hidden = !on;
+  if (talk) {
+    talk.hidden = !on;
+    if (!on) {
+      conversationMode = false;
+      talk.setAttribute("aria-pressed", "false");
+      setVoiceState("");
+    }
+  }
   if (btn) {
     btn.setAttribute("aria-pressed", on ? "true" : "false");
     if (!on) btn.title = "Voice off";
@@ -13542,6 +13583,7 @@ async function speakVoiceReply(text) {
       return;
     }
     setMicNote("Speaking the reply…");
+    setVoiceState("speaking");
     audio.onended = () => {
       if (speakAudio !== audio) return;
       stopSpeak();
@@ -13899,6 +13941,28 @@ if ($("#voiceModeBtn")) $("#voiceModeBtn").onclick = () => {
     return;
   }
   setVoiceMode(!voiceMode);
+};
+if ($("#conversationBtn")) $("#conversationBtn").onclick = () => {
+  if (!voiceMode) {
+    toast("Turn Voice on first.");
+    return;
+  }
+  conversationMode = !conversationMode;
+  const btn = $("#conversationBtn");
+  if (btn) {
+    btn.setAttribute("aria-pressed", conversationMode ? "true" : "false");
+    btn.title = conversationMode
+      ? "Conversation on — mic re-arms after each reply; tap mic or say stop to exit"
+      : "Conversation off — mic re-arms after each reply";
+  }
+  if (conversationMode) {
+    setVoiceState("listening");
+    armConversationIdle();
+    resumeVoiceListen();
+  } else {
+    setVoiceState("");
+    if (conversationIdleTimer) clearTimeout(conversationIdleTimer);
+  }
 };
 loadVoicePower();
 if ($("#stopSpeechBtn")) $("#stopSpeechBtn").onclick = () => { stopCurrentSpeech(); };

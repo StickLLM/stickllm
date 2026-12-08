@@ -9,6 +9,7 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 |----|-------|---------|-------------------------|--------|
 | CRED1-MSYS | 2026-12-08 | CRED1 refuse squash extract after good ISO/img | MSYS `/e` path + `MSYS_NO_PATHCONV=1` | **Closed on main** (merge `7a709fb` / tip includes #20) |
 | MAN1/AUD1 | 2026-12-08 | Fresh flash missing manuals, PipeWire, Kokoro, Whisper base.en | Live-only stick changes | **In tree → v0.8.20 bake** |
+| KOK1/TALK1/AUD2 | 2026-12-08 | StickLLM Kokoro + conversation + speaker tray + Quantum follow + A–G + pause-cancel + Documents + OO poll | Remaining CHANGES after aborted bake-1 | **In tree → single v0.8.20 bake** (aborted bake-1 does not count) |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row

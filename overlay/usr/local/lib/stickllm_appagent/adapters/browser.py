@@ -134,17 +134,28 @@ def _solitaire_legal(piles, src, dst, card):
     """Klondike check. Returns (ok, error). Empty destination piles may be missing from STATE."""
     if src in ("stock",) or dst in ("stock", "waste") or src == dst:
         return False, "ERROR: move from waste or a tableau pile onto a foundation or a tableau pile"
+    # Bug B: foundation → foundation is never legal in Klondike.
+    if src.startswith("f") and dst.startswith("f"):
+        return False, "ERROR: cannot move from one foundation to another"
     src_cards = _pile_cards(piles.get(src, ""))
     face = [c for c in src_cards if c != "#"]
     if not face:
         return False, "ERROR: %s has no face-up card" % src
-    if card:
+    # Bug C: waste may only move its top (last) card — never a buried waste card.
+    if src == "waste":
+        top = face[-1]
+        if card and card != top:
+            return False, "ERROR: only the top waste card (%s) can be played, not %s" % (top, card)
+        moving = [top]
+        bottom = top
+    elif card:
         if card not in face:
             return False, "ERROR: %s is not face up on %s" % (card, src)
         moving = face[face.index(card):]
+        bottom = moving[0]
     else:
         moving = [face[-1]]
-    bottom = moving[0]
+        bottom = moving[0]
     dest_top = ""
     for c in _pile_cards(piles.get(dst, "")):
         if c != "#":
@@ -182,7 +193,27 @@ class SolitaireApp(ClientApp):
         st = self.client_state; piles = st.get("piles") or {}
         if not piles: return "SOLITAIRE: no state (is the game open?)"
         lines = ["SOLITAIRE score=%s stock=%s%s" % (st.get("score", ""), st.get("stock_count", "?"), " WON" if st.get("won") else "")]
-        lines += ["%s: %s" % (k, piles[k]) for k in ["waste", "f1", "f2", "f3", "f4", "t1", "t2", "t3", "t4", "t5", "t6", "t7"] if k in piles]
+        for k in ["waste", "f1", "f2", "f3", "f4", "t1", "t2", "t3", "t4", "t5", "t6", "t7"]:
+            if k not in piles:
+                continue
+            text = piles[k]
+            # Bug J: show only the waste top to the model (buried waste cards confuse it).
+            if k == "waste":
+                cards = _pile_cards(text)
+                face = [c for c in cards if c != "#"]
+                text = face[-1] if face else "-"
+            lines.append("%s: %s" % (k, text))
+        legal = st.get("legal_moves") or []
+        if legal:
+            # Bug K: surface auto-suggested legal moves (best first) like the browser adapter.
+            shown = []
+            for m in legal[:12]:
+                if isinstance(m, dict) and m.get("move"):
+                    shown.append("move " + m["move"] + ((" " + m["card"]) if m.get("card") else ""))
+                elif isinstance(m, dict) and m.get("draw"):
+                    shown.append("draw")
+            if shown:
+                lines.append("LEGAL MOVES (best first): " + ", ".join(shown))
         return "\n".join(lines) + "\nTop card is last. # = face down."
     def do(self, line):
         tk = _toks(line.strip()); v = tk[0].lower() if tk else ""

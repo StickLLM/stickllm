@@ -145,6 +145,37 @@ test -f "$DEST/ggml-base.en.bin"
 test -f "$DEST/ggml-tiny.en.bin"
 test -f "$DEST/kitten_tts_mini_v0_8.onnx"
 test -f "$DEST/voices.npz"
+
+# StickLLM-owned Kokoro ONNX (127.0.0.1:8179). Host cache only — no Hub in chroot.
+KOKORO_CACHE=""
+for cand in \
+  /stickllm-out/cache/kokoro-onnx \
+  /stickllm/models/voice-seed/kokoro-onnx
+do
+  if [[ -f "$cand/onnx/model_quantized.onnx" && -f "$cand/tokenizer.json" && -f "$cand/voices/am_adam.bin" ]]; then
+    KOKORO_CACHE="$cand"
+    break
+  fi
+done
+if [[ -z "$KOKORO_CACHE" ]]; then
+  echo "ERROR: Kokoro ONNX host cache missing (onnx/model_quantized.onnx + voices/am_adam.bin)" >&2
+  exit 1
+fi
+KOKORO_DEST="$DEST/kokoro"
+rm -rf "$KOKORO_DEST"
+mkdir -p "$KOKORO_DEST/onnx" "$KOKORO_DEST/voices"
+cp -f "$KOKORO_CACHE/onnx/model_quantized.onnx" "$KOKORO_DEST/onnx/model_quantized.onnx"
+cp -f "$KOKORO_CACHE/tokenizer.json" "$KOKORO_DEST/tokenizer.json"
+cp -f "$KOKORO_CACHE/config.json" "$KOKORO_DEST/config.json" 2>/dev/null || printf '%s\n' '{"model_type":"style_text_to_speech_2"}' >"$KOKORO_DEST/config.json"
+for v in am_adam af_heart af_bella am_michael bf_emma; do
+  test -f "$KOKORO_CACHE/voices/$v.bin" || { echo "ERROR: missing Kokoro voice $v.bin" >&2; exit 1; }
+  cp -f "$KOKORO_CACHE/voices/$v.bin" "$KOKORO_DEST/voices/$v.bin"
+done
+chmod -R u=rwX,go=rX "$KOKORO_DEST"
+test -f "$KOKORO_DEST/onnx/model_quantized.onnx"
+test -f "$KOKORO_DEST/voices/am_adam.bin"
+echo "OK Kokoro ONNX → $KOKORO_DEST"
+
 # The base model bake (0.8.16: Spark X2.6 4B Q8_0) is separate and must still be present.
 compgen -G "$ROOT/config/includes.chroot/opt/stickllm/models/appagent/*.gguf" >/dev/null
 echo "bake-speech: OK (/opt/stickllm/speech, not the vault)"

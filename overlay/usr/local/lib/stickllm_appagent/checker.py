@@ -208,7 +208,11 @@ class PlanChecker:
         undos = [i for i, c in enumerate(plan) if verb(c) == "undo"]
         work = [c for c in plan if verb(c) != "undo"]
         # 1. syntax / ids / verbs: every line must be a known verb and succeed in a dry run
-        if not plan and not self.has(req, "undo"):
+        # Bug F: empty plan is a valid refusal — do not flag when the user asked to refuse /
+        # "can't" / "no" without asking for an undo.
+        refuse_words = ("can't", "cannot", "refuse", "not allowed", "illegal", "no move", "nothing to do")
+        is_refuse = any(w in req.lower() for w in refuse_words) and not self.has(req, "undo")
+        if not plan and not self.has(req, "undo") and not is_refuse:
             out.append("The plan is empty, but the request asks for a change.")
         for c in plan:
             if verb(c) not in self.verbs:

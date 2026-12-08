@@ -72,6 +72,18 @@ def parse_plan(text):
 def convo_text(prev):
     return "\n".join("%d. %s" % (i + 1, u) for i, u in enumerate(prev)) or "(this is the first request)"
 
+
+def last_result_text(sess):
+    """Bug G: feed the last execution result back so the model does not loop."""
+    prev_rec = (sess or {}).get("last_rec") or {}
+    results = prev_rec.get("results") or []
+    if not results:
+        return "(no previous result)"
+    bits = []
+    for r in results[-6:]:
+        bits.append("%s -> %s" % (r.get("cmd"), "OK" if r.get("ok") else (r.get("out") or "ERROR")[:160]))
+    return "\n".join(bits)
+
 def count_tokens(llm_url, text):
     """runtime tokenizer of the loaded model (llama-server /tokenize); raises when it cannot answer"""
     r = urllib.request.Request(llm_url.rstrip("/") + "/tokenize", data=json.dumps({"content": text}).encode(),
@@ -91,10 +103,11 @@ def retrieved_notes(cfg, app, req):
     except Exception:
         return ""
 
-def intent(cfg, app, prev, req, extra=None):
+def intent(cfg, app, prev, req, extra=None, sess=None):
     """prompt order = stable prefix (actions + manual, cached by llama-server) -> state -> history -> request"""
     sysm = INTENT_SYS % (app.list_actions(), app.manual)
-    user = "CURRENT STATE:\n%s\n\nEARLIER REQUESTS IN THIS CONVERSATION:\n%s\n\nNEW REQUEST: %s" % (app.state(), convo_text(prev), req)
+    user = "CURRENT STATE:\n%s\n\nEARLIER REQUESTS IN THIS CONVERSATION:\n%s\n\nLAST RESULT:\n%s\n\nNEW REQUEST: %s" % (
+        app.state(), convo_text(prev), last_result_text(sess), req)
     notes = retrieved_notes(cfg, app, req)
     if notes: user += "\n\nNOTES FOR THIS REQUEST (from the manual):\n" + notes
     msgs = [{"role": "system", "content": sysm}, {"role": "user", "content": user}] + (extra or [])
@@ -102,21 +115,40 @@ def intent(cfg, app, prev, req, extra=None):
     plan, err = parse_plan(txt)
     return plan, err, dt, use, txt
 
+_CARD_RE = re.compile(r"\b([A2-9TJQK][SHDC])\b")
+
+def _same_card_intent(failed, repaired):
+    """Bug A: repair must not silently substitute a different card."""
+    a = set(_CARD_RE.findall(failed.upper().replace("10", "T")))
+    b = set(_CARD_RE.findall(repaired.upper().replace("10", "T")))
+    if a and b and a != b:
+        return False
+    return True
+
 def hybrid(cfg, app, plan, tries=2):
     """the harness runs each plan line; the LLM is only asked to repair a line that returned ERROR"""
     g = exec_grammar(app.verbs); log = []; tt = 0.0
     for i, step in enumerate(plan):
-        ok, out = app.do(step); log.append({"cmd": step, "ok": ok, "out": out[:300], "by": "plan"})
+        # Bug D: refresh/check against current state before each step of a multi-step plan.
+        if hasattr(app, "client_state") and callable(getattr(app, "refresh_state", None)):
+            try:
+                app.refresh_state()
+            except Exception:
+                pass
+        ok, out = app.do(step); log.append({"cmd": step, "ok": ok, "out": out[:6000], "by": "plan"})
         cur = step
         for _ in range(tries if not ok else 0):
             msgs = [{"role": "system", "content": REPAIR_SYS % app.list_actions()},
-                    {"role": "user", "content": "STATE:\n%s\n\nFULL PLAN: %s\nFAILED ACTION: %s\nRESULT: %s\n\nCorrected action:" % (app.state(), plan, cur, out)}]
+                    {"role": "user", "content": "STATE:\n%s\n\nFULL PLAN: %s\nFAILED ACTION: %s\nRESULT: %s\n\nCorrected action (same card/object as the failed action; do not substitute a different card):" % (app.state(), plan, cur, out)}]
             try: txt, _, dt = chat(cfg["llm_url"], msgs, temperature=cfg.get("temperature", 0.0), grammar=g, max_tokens=120)
             except Exception as e: log.append({"cmd": None, "out": "server_error %s" % e}); break
             tt += dt; cur = txt.strip().splitlines()[0].strip() if txt.strip() else ""
             if cur in ("done", "skip", ""): log.append({"cmd": cur or "skip", "by": "repair"}); break
             if cur in plan[i + 1:] or cur == step: log.append({"cmd": "skip", "out": "repair proposed a plan step; skipped", "by": "repair"}); break
-            ok, out = app.do(cur); log.append({"cmd": cur, "ok": ok, "out": out[:300], "by": "repair"})
+            if not _same_card_intent(step, cur):
+                log.append({"cmd": cur, "ok": False, "out": "repair substituted a different card; skipped", "by": "repair"})
+                break
+            ok, out = app.do(cur); log.append({"cmd": cur, "ok": ok, "out": out[:6000], "by": "repair"})
             if ok: break
     return log, tt
 
@@ -165,7 +197,7 @@ def act(cfg, app, sess, req, checker):
     t0 = time.time(); rec = {"request": req}
     app.begin_request(req)
     try:
-        try: plan, err, ti, use, raw = intent(cfg, app, sess["prev"], req)
+        try: plan, err, ti, use, raw = intent(cfg, app, sess["prev"], req, sess=sess)
         except NoModel as e:
             rec.update(error="no_model", message=str(e), understanding="", plan=[], results=[], state=app.state())
             return rec
@@ -175,7 +207,7 @@ def act(cfg, app, sess, req, checker):
         if flags and not err.startswith("llm_error"):
             extra = [{"role": "assistant", "content": raw}, {"role": "user", "content": RECHECK % ("\n".join("- " + f for f in flags), req)}]
             try:
-                plan2, err2, ti2, _, raw2 = intent(cfg, app, sess["prev"], req, extra=extra); ti += ti2
+                plan2, err2, ti2, _, raw2 = intent(cfg, app, sess["prev"], req, extra=extra, sess=sess); ti += ti2
                 flags2 = checker.check(app, plan2["plan"], req, sess["tlog"]) if plan2 else ["invalid"]
                 rec.update(reask=True, first_plan=plan, flags_after=flags2)
                 if plan2 is not None and len(flags2) <= len(flags): plan, err = plan2, err2
@@ -191,4 +223,5 @@ def act(cfg, app, sess, req, checker):
     sess["tlog"].add(req, log, app); sess["prev"].append(req)
     rec.update(understanding=(plan or {}).get("understanding", ""), plan=pl, plan_err=err, results=log,
                t_intent=round(ti, 2), t_repair=round(tex, 2), t_total=round(time.time() - t0, 2), state=app.state())
+    sess["last_rec"] = rec
     return rec

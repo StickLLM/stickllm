@@ -155,6 +155,7 @@ systemctl enable stickllm-experimental-host.service || true
 systemctl enable stickllm-bootstatus.service || true
 systemctl enable stickllm-local.service || true
 systemctl enable stickllm-pipewire.service || true
+systemctl enable stickllm-kokoro.service || true
 systemctl enable stickllm-kiosk.service || true
 systemctl enable stickllm-web-mode.service || true
 systemctl enable seatd.service 2>/dev/null || true

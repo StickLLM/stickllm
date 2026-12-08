@@ -1,0 +1,27 @@
+[Unit]
+Description=StickLLM Kokoro TTS (127.0.0.1:8179, CPU)
+After=network-pre.target stickllm-pipewire.service
+Before=stickllm-ui.service stickllm-kiosk.service
+ConditionPathExists=/opt/stickllm/speech/kokoro/onnx/model_quantized.onnx
+
+[Service]
+Type=simple
+User=stickllm
+Group=stickllm
+Environment=STICKLLM_SPEECH_DIR=/opt/stickllm/speech
+Environment=STICKLLM_KOKORO_DIR=/opt/stickllm/speech/kokoro
+Environment=STICKLLM_KOKORO_PORT=8179
+Environment=STICKLLM_KOKORO_VOICE=am_adam
+Environment=STICKLLM_ESPEAK_BIN=/usr/bin/espeak-ng
+# CPU only — leave the GPU for the LLM.
+Environment=CUDA_VISIBLE_DEVICES=
+Environment=ORT_TENSORRT_UNAVAILABLE=1
+ExecStart=/usr/bin/python3 /usr/local/bin/stickllm-kokoro --host 127.0.0.1 --port 8179
+Restart=on-failure
+RestartSec=3
+# No LAN: the process itself refuses non-loopback binds.
+MemoryMax=1500M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

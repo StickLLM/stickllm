@@ -130,7 +130,9 @@ def handler(svc):
                 if u.path == "/apps": return self.send(200, svc.list_apps())
                 if u.path == "/state": return self.send(200, svc.state(q))
                 if u.path == "/oo/poll":
-                    j = svc.bridge.poll(q.get("client"))
+                    j = svc.bridge.poll(q.get("client"), doc_key=q.get("doc") or q.get("key"))
+                    if isinstance(j, dict) and j.get("error") == "session_busy":
+                        return self.send(409, j)
                     return self.send(200, j) if j else self.send(204, b"")
                 if u.path.startswith("/oo/plugin/"):
                     name = u.path[len("/oo/plugin/"):]; c = plugin_file(svc, name) if "/" not in name and ".." not in name else None

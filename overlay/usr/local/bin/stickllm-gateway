@@ -4138,11 +4138,43 @@ def a0client():
     return _A0CLIENT_LIB.CLIENT
 
 
+def stickllm_kokoro_tts(text: str, voice: str = "am_adam") -> dict | None:
+    """StickLLM-owned Kokoro on 127.0.0.1:8179. Preferred over A0 and Kitten."""
+    text = str(text or "").strip()
+    if not text:
+        return None
+    try:
+        body = json.dumps({"text": text[:4000], "voice": voice or "am_adam"}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:8179/v1/audio/speech",
+            data=body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            doc = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+        if isinstance(doc, dict) and doc.get("ok") and doc.get("audio_base64"):
+            return {
+                "ok": True,
+                "audio_base64": str(doc["audio_base64"]),
+                "mime": str(doc.get("mime") or "audio/wav"),
+                "engine": "stickllm-kokoro",
+            }
+    except Exception as e:
+        print(
+            f"stickllm-gateway: StickLLM Kokoro unavailable ({e.__class__.__name__}); trying A0/Kitten",
+            file=sys.stderr,
+            flush=True,
+        )
+    return None
+
+
 def a0_speech(kind: str, value: str) -> dict | None:
     """Use Agent Zero's speech when A0 runs and its model is ready.
 
     Returns None to mean "use the built-in engine" (A0 off, plugin disabled,
-    model not downloaded, or any error)."""
+    model not downloaded, or any error). StickLLM Kokoro is tried first by
+    the /api/speech/speak handler; this is the A0 fallback."""
     if not _agent_http_ready(5099):
         return None
     try:
@@ -6156,8 +6188,18 @@ class Handler(SimpleHTTPRequestHandler):
                     except Exception:
                         pass
             else:
+                # Pause A0 and cancel the in-flight llama relay so generation stops.
                 client.pause(ctx)
-                out = {}
+                closed = 0
+                try:
+                    closed = int(agent_lib().cancel_llama_relay())
+                except Exception:
+                    try:
+                        Path("/run/stickllm/llama-relay.cancel").write_text(str(time.time()), encoding="utf-8")
+                        closed = -1
+                    except Exception:
+                        closed = 0
+                out = {"stopped": True, "paused": True, "relay_closed": closed}
         except Exception as e:
             self._json(502, {"ok": False, "error": "agent_error", "message": f"Agent Zero did not answer ({e.__class__.__name__}: {e})"[:300]})
             return
@@ -10841,10 +10883,17 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             voice = str(req.get("voice") or "Bella")
             text = str(req.get("text") or "")
-            a0 = a0_speech("tts", text) if text.strip() and not req.get("builtin") else None
-            if a0:
-                self._json(200, {"ok": True, "audio_base64": a0["audio_base64"], "mime": "audio/wav", "engine": "agent-zero"})
-                return
+            # Prefer StickLLM Kokoro (127.0.0.1:8179), then A0 Kokoro, then Kitten.
+            if text.strip() and not req.get("builtin"):
+                k_voice = "am_adam" if voice in ("Bella", "am_adam", "") else voice
+                sk = stickllm_kokoro_tts(text, voice=k_voice)
+                if sk:
+                    self._json(200, {"ok": True, "audio_base64": sk["audio_base64"], "mime": "audio/wav", "engine": "stickllm-kokoro"})
+                    return
+                a0 = a0_speech("tts", text)
+                if a0:
+                    self._json(200, {"ok": True, "audio_base64": a0["audio_base64"], "mime": "audio/wav", "engine": "agent-zero"})
+                    return
             body = json.dumps({"text": text, "voice": voice}).encode("utf-8")
             result = run_speech("tts", body)
             if result.get("ok") and result.get("audio_base64"):

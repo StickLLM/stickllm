@@ -50,6 +50,44 @@
     };
   }
 
+  function quantumSourceName(id) {
+    const map = {
+      home: "Home",
+      data: "Data",
+      strata_data: "Strata-data",
+      experimental: "Experimental",
+      ssd_drive: "SSD Data drive",
+      ssd: "SSD",
+      vault: "Vault",
+      a0work: "Agent Zero",
+    };
+    return map[id] || id;
+  }
+
+  function followQuantumView() {
+    /* Drive FileBrowser Quantum's SPA to the adapter's root/path after each act. */
+    try {
+      const source = quantumSourceName(root);
+      const pathPart = String(rel || "").replace(/^\/+/, "");
+      const targetPath = "/files/" + encodeURIComponent(source) + "/" + pathPart;
+      const router = window.__filebrowserRouter
+        || (window.$nuxt && window.$nuxt.$router)
+        || (window.__VUE_ROUTER__);
+      if (router && typeof router.push === "function") {
+        router.push(targetPath);
+        return;
+      }
+      const base = (window.location.pathname || "/apps/files/").replace(/\/files\/.*$/, "/");
+      const next = (base.replace(/\/?$/, "/")) + "files/" + encodeURIComponent(source) + (pathPart ? "/" + pathPart : "");
+      if (window.history && typeof window.history.pushState === "function") {
+        window.history.pushState({}, "", next);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      } else {
+        window.location.hash = "#/files/" + encodeURIComponent(source) + "/" + pathPart;
+      }
+    } catch (e) { /* view-follow is best-effort */ }
+  }
+
   function refresh() {
     return api("/api/files/roots").then(function (rootsDoc) {
       const roots = rootsDoc.roots || [];
@@ -66,6 +104,7 @@
       }
       return api("/api/files/list?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(rel)).then(function (doc) {
         lastMsg = "";
+        followQuantumView();
         return { ok: true, state: stateFrom(doc) };
       });
     });

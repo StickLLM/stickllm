@@ -182,6 +182,8 @@
     lockShut: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>',
     net: '<svg viewBox="0 0 24 24"><path d="M2 8.5a15 15 0 0120 0M5 12a10 10 0 0114 0M8.5 15.5a5 5 0 017 0"/><circle cx="12" cy="19" r="1.2" fill="currentColor"/></svg>',
     web: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>',
+    speaker: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a4.5 4.5 0 010 7M18.5 6a8 8 0 010 12"/></svg>',
+    speakerMute: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 9l5 6M21 9l-5 6"/></svg>',
     netOff: '<svg viewBox="0 0 24 24"><path d="M2 8.5a15 15 0 0120 0M5 12a10 10 0 0114 0M8.5 15.5a5 5 0 017 0"/><circle cx="12" cy="19" r="1.2" fill="currentColor"/><path d="M4 4l16 16"/></svg>',
     gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>',
     apps: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>',
@@ -475,6 +477,13 @@
     net.type = "button";
     net.id = "trayNet";
     net.addEventListener("click", () => openSettings("network"));
+    const audio = el("button", "trayBtn trayAudio");
+    audio.type = "button";
+    audio.id = "trayAudio";
+    audio.innerHTML = SVG.speaker;
+    audio.title = "Sound";
+    audio.setAttribute("aria-label", "Sound");
+    audio.addEventListener("click", (e) => { e.stopPropagation(); toggleAudioPop(); });
     const web = el("button", "trayBtn trayWeb");
     web.type = "button";
     web.id = "trayWeb";
@@ -489,11 +498,13 @@
     clock.id = "trayClock";
     tray.append(mode, el("span", "traySep"), model, el("span", "traySep"));
     if (pair) tray.appendChild(pair);
-    tray.append(net, web, theme, clock);
+    tray.append(audio, net, web, theme, clock);
     buildVaultPop();
     buildWebPop();
+    buildAudioPop();
     syncTray();
     refreshWebTray();
+    refreshAudioTray();
     const obs = new MutationObserver(syncTray);
     ["#popVault", "#popUplink", "#statusChip", "#popModel", "#popCtx", "#popBackend", "#unlockMsg"].forEach((s) => {
       const n = $(s);
@@ -607,6 +618,106 @@
     const api = appApi();
     const go = api.refreshWebMode ? api.refreshWebMode() : Promise.resolve(null);
     Promise.resolve(go).then((j) => { if (j) syncWebMode(j); }).catch(() => {});
+  }
+  let audioState = { volume: 0.65, muted: false, sinks: [], sources: [] };
+  function buildAudioPop() {
+    const pop = el("div", "webPop audioPop");
+    pop.id = "audioPop";
+    pop.hidden = true;
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", "Sound");
+    pop.innerHTML =
+      '<div class="wpHead"><span class="wpIcon"></span><div><b class="wpTitle">Sound</b><small class="wpSub">Speakers and mic</small></div></div>' +
+      '<label class="apRow"><span>Volume</span><input type="range" id="apVol" min="0" max="100" step="1" value="65"></label>' +
+      '<label class="apRow"><input type="checkbox" id="apMute"> Mute</label>' +
+      '<label class="apRow"><span>Output</span><select id="apSink"></select></label>' +
+      '<label class="apRow"><span>Input</span><select id="apSource"></select></label>' +
+      '<div class="apActs"><button type="button" class="btn sm" id="apTest">Test sound</button></div>' +
+      '<small class="wpNote">Choices persist on the settings partition and apply through PipeWire.</small>';
+    pop.addEventListener("mousedown", (e) => e.stopPropagation());
+    pop.querySelector(".wpIcon").innerHTML = SVG.speaker;
+    const vol = pop.querySelector("#apVol");
+    const mute = pop.querySelector("#apMute");
+    const sink = pop.querySelector("#apSink");
+    const source = pop.querySelector("#apSource");
+    const apply = (extra) => {
+      const api = appApi();
+      if (!api.control) return;
+      const body = Object.assign({
+        volume: Number(vol.value) / 100,
+        mute: !!mute.checked,
+        sink_id: sink.value ? Number(sink.value) : undefined,
+        source_id: source.value ? Number(source.value) : undefined,
+      }, extra || {});
+      api.control("audio_set", body).then((j) => {
+        if (j && j.status) syncAudioState(j.status);
+        else refreshAudioTray();
+      }).catch(() => {});
+    };
+    vol.addEventListener("change", () => apply());
+    mute.addEventListener("change", () => apply({ mute: mute.checked }));
+    sink.addEventListener("change", () => apply({ sink_id: Number(sink.value) }));
+    source.addEventListener("change", () => apply({ source_id: Number(source.value) }));
+    pop.querySelector("#apTest").addEventListener("click", () => {
+      const api = appApi();
+      if (api.control) api.control("audio_test", {}).catch(() => {});
+    });
+    document.body.appendChild(pop);
+    ui.audioPop = pop;
+  }
+  function toggleAudioPop(force) {
+    if (!ui || !ui.audioPop) return false;
+    const pop = ui.audioPop;
+    const open = force == null ? pop.hidden : !!force;
+    pop.hidden = !open;
+    if (open) {
+      toggleWebPop(false);
+      toggleVaultPop(false);
+      toggleLauncher(false);
+      refreshAudioTray(true);
+    }
+    return true;
+  }
+  function syncAudioState(j) {
+    if (!j || typeof j !== "object") return;
+    audioState = {
+      volume: typeof j.volume === "number" ? j.volume : audioState.volume,
+      muted: !!j.muted,
+      sinks: j.sinks || audioState.sinks || [],
+      sources: j.sources || audioState.sources || [],
+    };
+    const btn = $("#trayAudio");
+    if (btn) {
+      btn.innerHTML = audioState.muted ? SVG.speakerMute : SVG.speaker;
+      btn.title = audioState.muted ? "Sound (muted)" : "Sound";
+      btn.classList.toggle("muted", !!audioState.muted);
+    }
+    const pop = ui && ui.audioPop;
+    if (!pop || pop.hidden) return;
+    const vol = pop.querySelector("#apVol");
+    const mute = pop.querySelector("#apMute");
+    const sink = pop.querySelector("#apSink");
+    const source = pop.querySelector("#apSource");
+    if (vol) vol.value = String(Math.round((audioState.volume || 0) * 100));
+    if (mute) mute.checked = !!audioState.muted;
+    const fill = (sel, rows) => {
+      if (!sel) return;
+      const cur = sel.value;
+      sel.innerHTML = (rows || []).map((r) =>
+        `<option value="${r.id}"${r.default ? " selected" : ""}>${(r.name || ("Device " + r.id)).replace(/[<>&]/g, "")}</option>`
+      ).join("");
+      if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
+    };
+    fill(sink, audioState.sinks);
+    fill(source, audioState.sources);
+  }
+  function refreshAudioTray(fillPop) {
+    const api = appApi();
+    if (!api.control) return;
+    api.control("audio_status", {}).then((j) => {
+      if (j && j.ok !== false) syncAudioState(j);
+      if (fillPop) syncAudioState(j || audioState);
+    }).catch(() => {});
   }
   const MODE_ICON = {
     ephemeral: '<svg viewBox="0 0 24 24"><path d="M12 3c3 4 6 7 6 11a6 6 0 01-12 0c0-4 3-7 6-11z"/></svg>',
@@ -1968,6 +2079,7 @@
       ui.layer.remove(); ui.bar.remove(); ui.launcher.remove(); ui.hold.remove();
       if (ui.vaultPop) ui.vaultPop.remove();
       if (ui.webPop) ui.webPop.remove();
+      if (ui.audioPop) ui.audioPop.remove();
     }
     ui = null;
     wm = null;
@@ -2013,6 +2125,9 @@
     if (e.key === "Escape" && ui && ui.webPop && !ui.webPop.hidden) {
       e.preventDefault(); e.stopImmediatePropagation(); toggleWebPop(false); return;
     }
+    if (e.key === "Escape" && ui && ui.audioPop && !ui.audioPop.hidden) {
+      e.preventDefault(); e.stopImmediatePropagation(); toggleAudioPop(false); return;
+    }
     if (e.key === "Escape" && ui && ui.vaultPop && !ui.vaultPop.hidden) {
       e.preventDefault(); e.stopImmediatePropagation(); toggleVaultPop(false); return;
     }
@@ -2033,6 +2148,7 @@
   }, true);
   document.addEventListener("pointerdown", (e) => {
     if (ui && ui.webPop && !ui.webPop.hidden && !ui.webPop.contains(e.target) && !e.target.closest("#trayWeb")) toggleWebPop(false);
+    if (ui && ui.audioPop && !ui.audioPop.hidden && !ui.audioPop.contains(e.target) && !e.target.closest("#trayAudio")) toggleAudioPop(false);
     if (ui && ui.vaultPop && !ui.vaultPop.hidden && !ui.vaultPop.contains(e.target) && !e.target.closest("#trayMode")) toggleVaultPop(false);
     if (!ui || ui.launcher.hidden) return;
     if (!ui.launcher.contains(e.target) && !ui.start.contains(e.target)) toggleLauncher(false);
