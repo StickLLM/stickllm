@@ -7,11 +7,6 @@ BAKED="${STICKLLM_FILEBROWSER_BAKED:-/usr/local/lib/stickllm/filebrowser-quantum
 DATA_ROOT="${STICKLLM_FILEBROWSER_ROOT:-/mnt/stickllm-data/stickllm/filebrowser-quantum}"
 DATA_BIN="${DATA_ROOT}/filebrowser"
 
-if [[ ! -x "$BAKED" ]]; then
-  echo "stickllm-filebrowser-seed: baked binary missing: $BAKED" >&2
-  exit 1
-fi
-
 # DATA may not be mounted yet on early boot — fail soft so systemd can retry.
 if [[ ! -d /mnt/stickllm-data ]] || ! findmnt -n /mnt/stickllm-data >/dev/null 2>&1; then
   echo "stickllm-filebrowser-seed: /mnt/stickllm-data not mounted yet" >&2
@@ -19,15 +14,22 @@ if [[ ! -d /mnt/stickllm-data ]] || ! findmnt -n /mnt/stickllm-data >/dev/null 2
 fi
 
 mkdir -p "$DATA_ROOT"
-if [[ ! -e "$DATA_BIN" ]]; then
-  install -m 0755 "$BAKED" "$DATA_BIN"
-  echo "stickllm-filebrowser-seed: installed $DATA_BIN from baked copy"
-elif [[ ! -x "$DATA_BIN" ]]; then
-  install -m 0755 "$BAKED" "$DATA_BIN"
-  echo "stickllm-filebrowser-seed: replaced non-executable $DATA_BIN"
+if [[ -x "$BAKED" ]]; then
+  if [[ ! -e "$DATA_BIN" ]]; then
+    install -m 0755 "$BAKED" "$DATA_BIN"
+    echo "stickllm-filebrowser-seed: installed $DATA_BIN from baked copy"
+  elif [[ ! -x "$DATA_BIN" ]]; then
+    install -m 0755 "$BAKED" "$DATA_BIN"
+    echo "stickllm-filebrowser-seed: replaced non-executable $DATA_BIN"
+  else
+    # Same pin → leave alone (lab hot-installs / upgrades stay intact).
+    :
+  fi
+elif [[ -x "$DATA_BIN" ]]; then
+  echo "stickllm-filebrowser-seed: using existing DATA binary (baked copy missing)"
 else
-  # Same pin → leave alone (lab hot-installs / upgrades stay intact).
-  :
+  echo "stickllm-filebrowser-seed: no Quantum binary at $BAKED or $DATA_BIN" >&2
+  exit 1
 fi
 
 # Attribution next to the DATA copy when missing.

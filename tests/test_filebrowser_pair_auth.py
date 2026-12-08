@@ -166,3 +166,41 @@ def test_no_upstream_quantum_patches_in_tree():
         name = path.name.lower()
         if "filebrowser" in name and path.suffix in {".go", ".patch", ".diff"}:
             raise AssertionError(f"unexpected Quantum patch/source: {path}")
+
+
+def test_stick_system_mount_filter_skips_osa_osb():
+    fb = _load_fb()
+    from pathlib import Path
+
+    assert fb._is_stick_system_mount(Path("/mnt/stickllm-host/STICKLLM-OSA-sde2"))
+    assert fb._is_stick_system_mount(Path("/mnt/stickllm-host/STICKLLM-OSB-sdc3"))
+    assert fb._is_stick_system_mount(Path("/mnt/stickllm-host/STICKLLM-BT-sdb1"))
+    assert not fb._is_stick_system_mount(Path("/mnt/stickllm-host/QWEN4-sdd1"))
+    assert not fb._is_stick_system_mount(Path("/mnt/stickllm-host/Basic-data-partition-sda2"))
+    assert not fb._is_stick_system_mount(Path("/mnt/stickllm-host/STICKLLM-DATA-sde5"))
+
+
+def test_storage_targets_hides_osa_osb():
+    """list_storage_targets must skip StickLLM A/B mounts (ISS-246 / DRV1)."""
+    ctrl = (ROOT / "overlay/usr/local/bin/stickllm-control").read_text(encoding="utf-8")
+    assert "_is_stick_system_storage_path" in ctrl
+    assert "STICKLLM-OSA" in ctrl and "STICKLLM-OSB" in ctrl
+    assert "if _is_stick_system_storage_path(ent):" in ctrl
+
+
+def test_bake_hook_fails_when_pin_missing():
+    hook = (ROOT / "live-build/hooks/normal/0130-filebrowser-quantum-pin.hook.chroot").read_text(
+        encoding="utf-8"
+    )
+    assert "missing $PIN_SRC — FileBrowser Quantum bake requires the pin" in hook
+    assert "exit 1" in hook
+    assert "skipping FileBrowser Quantum pin" not in hook
+
+
+def test_gateway_retries_filebrowser_connect_refused():
+    proxy = GATEWAY.read_text(encoding="utf-8").split("def _proxy_filebrowser", 1)[1].split(
+        "def _system_status", 1
+    )[0]
+    assert "for attempt in range(8):" in proxy
+    assert "ConnectionRefusedError" in proxy
+    assert "time.sleep(0.5)" in proxy

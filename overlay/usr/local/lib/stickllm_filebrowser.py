@@ -145,6 +145,21 @@ def vault_is_open(mounts_text: str | None = None) -> bool:
     return False
 
 
+# StickLLM A/B / ESP / settings — never expose as Files sources (DRV1 / ISS-246).
+_STICK_SYSTEM_MOUNT_RE = re.compile(
+    r"(?i)(^|/)(STICKLLM-OSA|STICKLLM-OSB|STICKLLM-BT|STICKLLM-SETTINGS?)([-/]|$)"
+)
+
+
+def _is_stick_system_mount(path: Path) -> bool:
+    name = path.name
+    if _STICK_SYSTEM_MOUNT_RE.search(name):
+        return True
+    if name.upper().startswith("STICKLLM-OS"):
+        return True
+    return False
+
+
 def host_mount_points(mounts_text: str | None = None) -> list[Path]:
     root = str(HOST_MNT)
     found: list[Path] = []
@@ -159,6 +174,8 @@ def host_mount_points(mounts_text: str | None = None) -> list[Path]:
             continue
         p = _usable_dir(Path(mp))
         if p is None:
+            continue
+        if _is_stick_system_mount(p):
             continue
         if p not in found:
             found.append(p)

@@ -108,9 +108,10 @@ def test_tag_helpers(exp):
     assert exp.parse_llama_commit_output("version: 12617 (44c20b1c0)") == "44c20b1c0"
 
 
-def test_baked_pin_is_b12617(exp):
-    assert exp.LLAMA_CPP_BAKED_TAG == "b12617"
-    assert exp.LLAMA_CPP_BAKED_COMMIT == "44c20b1c0"
+def test_baked_pin_is_b13026(exp):
+    # ISS-237 / LLAMA1: shipped bake pin is b13026+ (not the older b12617).
+    assert exp.LLAMA_CPP_BAKED_TAG == "b13026"
+    assert exp.LLAMA_CPP_BAKED_COMMIT == "4f96610ea"
     assert exp.LLAMA_CPP_BAKED_DATE == "2026-11-21"
 
 

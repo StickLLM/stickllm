@@ -291,5 +291,12 @@ else
   pass "no debian nvidia_drm soft-alias in squashfs"
 fi
 
+# FileBrowser Quantum must be in the squashfs (v0.8.19 lab bake missed it → Files 503).
+if [[ -x "$work/sq/usr/local/lib/stickllm/filebrowser-quantum/filebrowser" ]]; then
+  pass "FileBrowser Quantum binary present in squashfs"
+else
+  bad "FileBrowser Quantum binary missing from squashfs (filebrowser-quantum.pin bake required)"
+fi
+
 rm -rf "$work"
 exit "$fail"

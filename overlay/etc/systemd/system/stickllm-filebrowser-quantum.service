@@ -2,8 +2,9 @@
 Description=StickLLM FileBrowser Quantum (loopback; pair via gateway /apps/files)
 After=local-fs.target network-online.target stickllm-usb.service stickllm-firstboot.service
 Wants=network-online.target
-# Baked binary is always in the squash; seed copies it to DATA when mounted.
-ConditionPathExists=/usr/local/lib/stickllm/filebrowser-quantum/filebrowser
+# Baked squash copy OR DATA lab/hotfix copy (OR triggering conditions).
+ConditionPathExists=|/usr/local/lib/stickllm/filebrowser-quantum/filebrowser
+ConditionPathExists=|/mnt/stickllm-data/stickllm/filebrowser-quantum/filebrowser
 
 [Service]
 Type=simple

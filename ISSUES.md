@@ -14,6 +14,28 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-246 — Storage picker lists OSA/OSB/experimental + stale unplugged mounts (DRV1)
+
+| | |
+|---|---|
+| **Status** | Open — In tree → next bake; lab `.167` hotfixed (vault `list_devices` + `storage_targets` + Files sources) |
+| **Short id** | DRV1 |
+| **Found by** | Nink (2026-12-08): Settings → Storage “Choose data location” showed OSA/OSB/experimental/stale unplugs |
+| **Cause** | `list_devices` treated almost every `findmnt` mount as selectable; `storage_targets` listed every `/mnt/stickllm-host/*` child including A/B; Files Quantum hosted USB mounts the same way until filtered |
+| **Fix (in tree)** | Hide StickLLM system labels/paths; lazy-unmount stale host mounts; refuse Mount of OSA/OSB/BT/SETTINGS; UI belt filter; **`list_storage_targets` + Files `host_mount_points` skip OSA/OSB** |
+| **Related** | ISS-241 data location; ISS-247 Files sources |
+
+### ISS-247 — Files app down: Quantum binary missing from v0.8.19 squash (FBQ1)
+
+| | |
+|---|---|
+| **Status** | Open — In tree → next bake; lab Lexar hot-installed binary on `.167` |
+| **Short id** | FBQ1 |
+| **Found by** | Nink (2026-12-08): “files doesnt work” on Local v0.8.19 |
+| **Cause** | `/usr/local/lib/stickllm/filebrowser-quantum/filebrowser` absent; unit skipped; gateway 503 `filebrowser_down`. Bake hook soft-skipped when pin not in mount (same class as NVPIN1). Not DRV1/KMS. Secondary: Quantum indexes a few seconds before listen. |
+| **Fix (in tree)** | Hook fails without pin; smoke/docker gates; DATA-or-baked ConditionPathExists; seed DATA-only OK; gateway connect retries; skip OSA/OSB in Files sources. |
+| **Related** | FileBrowser Quantum pin `baea867`; NVPIN1 |
+
 ### ISS-245 — v0.8.19 baked without NVIDIA proprietary driver (NVPIN1)
 
 | | |
