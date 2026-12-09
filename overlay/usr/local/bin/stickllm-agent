@@ -280,8 +280,21 @@ image_present() {
   run_ref >/dev/null
 }
 
-# Load the ISO bundle into dockerd: parts are sha256-checked while streaming,
+# Wipe a poisoned DATA docker graph (A/B bundle path). Halt dockerd first.
+a0_wipe_graph() {
+  local reason="${1:-smoke_failed}"
+  echo "stickllm-agent: wiping docker graph (${reason})" | tee -a "$PULL_LOG" >&2
+  stop_container || true
+  release_dockerd agent || true
+  release_dockerd agent-install || true
+  "$DOCKERD" halt 9>&- 2>/dev/null || true
+  sleep 1
+  "$PYBIN" "$LIB" wipe-docker-graph --reason "$reason" >/tmp/stickllm-a0-wipe.json 2>/tmp/stickllm-a0-wipe.err || true
+}
+
+# Load the ISO/DATA bundle into dockerd: parts are sha256-checked while streaming,
 # and the loaded image id must equal the pinned config digest.
+# After load: sync so the first smoke/run is not blocked for minutes in ovl_sync_fs.
 load_bundle() {
   local tag cfg id
   tag="$("$PYBIN" "$LIB" local-tag)"
@@ -289,6 +302,12 @@ load_bundle() {
   "$PYBIN" "$LIB" write-status --state installing --phase loading --progress 0 --step 1 --steps 6 --image_present false --low_space false \
     --message "Step 1 of 6: loading Agent Zero from the stick…" >/dev/null || true
   echo "loading the Agent Zero image bundled on the stick" | tee -a "$PULL_LOG"
+  "$PYBIN" "$LIB" mark-load-incomplete >/dev/null 2>&1 || true
+  # Cap dirty writeback so USB DATA does not accumulate ~8 GB then stall on first run.
+  if [[ -w /proc/sys/vm/dirty_background_bytes ]]; then
+    echo 67108864 >/proc/sys/vm/dirty_background_bytes 2>/dev/null || true
+    echo 268435456 >/proc/sys/vm/dirty_bytes 2>/dev/null || true
+  fi
   if ! "$PYBIN" "$LIB" bundle-stream | docker_cli load 2>&1 | tee -a "$PULL_LOG"; then
     echo "bundled image did not load" | tee -a "$PULL_LOG" >&2
     return 1
@@ -298,14 +317,21 @@ load_bundle() {
     echo "bundled image id ${id:-missing} is not the pinned ${cfg}" | tee -a "$PULL_LOG" >&2
     return 1
   fi
+  "$PYBIN" "$LIB" write-status --state installing --phase unpacking --progress 60 \
+    --message "Step 2 of 6: syncing Agent Zero layers to the stick…" >/dev/null || true
+  echo "syncing docker layers to disk (avoids 8+ min stall on first run)" | tee -a "$PULL_LOG"
+  sync || true
   return 0
 }
 
 # The new image must answer /bin/sh and contain bash and python3 before the
-# installer starts it or touches the previous image.
+# installer starts it or touches the previous image. Bound so a wedged dockerd
+# cannot hang the oneshot for 8+ minutes (ovl_sync_fs).
 smoke_image() {
   local ref="$1"
-  docker_cli run --rm --entrypoint /bin/sh "$ref" -c 'test -x /bin/bash && test -x /usr/bin/python3'
+  # Prefer /usr/bin/bash if /bin/sh is a broken usrmerge link; still require sh.
+  timeout 120 docker_cli run --rm --entrypoint /bin/sh "$ref" -c \
+    'test -s /bin/sh && test -s /bin/bash && test -x /bin/bash && test -x /usr/bin/python3'
 }
 
 ensure_network() {
@@ -589,10 +615,22 @@ cmd_install() {
       --message "Agent Zero is waiting for storage setup (${why})." >/dev/null || true
     exit 0
   fi
+  # Power-cut mid-load leaves 0-byte layer files; docker load then reuses them.
+  # load-was-interrupted exits 1 when the DATA marker is present.
+  if ! "$PYBIN" "$LIB" load-was-interrupted >/dev/null 2>&1; then
+    echo "stickllm-agent: previous Agent Zero load was interrupted; wiping graph before reload" | tee -a "$PULL_LOG" >&2
+    a0_wipe_graph "load_interrupted"
+  else
+    why="$("$PYBIN" "$LIB" graph-corrupt-reason 2>/dev/null || true)"
+    if [[ -n "${why:-}" ]]; then
+      echo "stickllm-agent: docker graph looks corrupt (${why}); wiping before reload" | tee -a "$PULL_LOG" >&2
+      a0_wipe_graph "$why"
+    fi
+  fi
   ensure_dockerd agent-install
   # Success or failure, the installer's own hold on dockerd ends with it.
   trap 'release_dockerd agent-install' EXIT
-  local ref previous tag loaded=0
+  local ref previous tag loaded=0 smoke_ok=0 attempt
   ref="$("$PYBIN" "$LIB" image-ref)"
   tag="$("$PYBIN" "$LIB" local-tag)"
   # Remember the image that is already installed. Load or pull and smoke the
@@ -600,30 +638,48 @@ cmd_install() {
   previous="$(docker_cli image inspect -f '{{.Id}}' "$tag" 2>/dev/null || docker_cli image inspect -f '{{.Id}}' "$ref" 2>/dev/null || true)"
   mkdir -p "$RUN_DIR"
   : >"$PULL_LOG"
-  # 0.6.0 (A1): offline first. The ISO carries the pinned image (legacy tar).
-  if "$PYBIN" "$LIB" bundle-info >/dev/null 2>&1; then
-    if load_bundle; then
+  for attempt in 1 2; do
+    loaded=0
+    # 0.6.0 (A1): offline first. The ISO/DATA carries the pinned image (legacy tar).
+    if "$PYBIN" "$LIB" bundle-info >/dev/null 2>&1; then
+      if load_bundle; then
+        loaded=1
+      else
+        echo "falling back to a network pull" | tee -a "$PULL_LOG" >&2
+      fi
+    fi
+    if [[ "$loaded" -ne 1 ]]; then
+      "$PYBIN" "$LIB" write-status --state installing --phase downloading --image_present false --low_space false \
+        --message "Downloading Agent Zero (3.2 GB)…" >/dev/null || true
+      if ! docker_cli pull "$ref" 2>&1 | tee -a "$PULL_LOG"; then
+        "$PYBIN" "$LIB" write-status --state pull_failed --image_present false --low_space false >/dev/null || true
+        echo "agent image pull failed" >&2
+        exit 1
+      fi
+      docker_cli tag "$ref" "$tag"
       loaded=1
-    else
-      echo "falling back to a network pull" | tee -a "$PULL_LOG" >&2
     fi
-  fi
-  if [[ "$loaded" -ne 1 ]]; then
-    "$PYBIN" "$LIB" write-status --state installing --phase downloading --image_present false --low_space false \
-      --message "Downloading Agent Zero (3.2 GB)…" >/dev/null || true
-    if ! docker_cli pull "$ref" 2>&1 | tee -a "$PULL_LOG"; then
-      "$PYBIN" "$LIB" write-status --state pull_failed --image_present false --low_space false >/dev/null || true
-      echo "agent image pull failed" >&2
-      exit 1
+    "$PYBIN" "$LIB" write-status --state installing --phase checking --progress "$("$PYBIN" "$LIB" install-progress checking 0)" \
+      --step 3 --steps 6 --image_present false --low_space false \
+      --message "Step 3 of 6: checking the Agent Zero image…" >/dev/null || true
+    if smoke_image "$tag"; then
+      smoke_ok=1
+      "$PYBIN" "$LIB" clear-load-incomplete >/dev/null 2>&1 || true
+      break
     fi
-    docker_cli tag "$ref" "$tag"
-  fi
-  "$PYBIN" "$LIB" write-status --state installing --phase checking --progress "$("$PYBIN" "$LIB" install-progress checking 0)" \
-    --step 3 --steps 6 --image_present false --low_space false \
-    --message "Step 3 of 6: checking the Agent Zero image…" >/dev/null || true
-  if ! smoke_image "$tag"; then
-    echo "agent image smoke test failed; previous image left in place" | tee -a "$PULL_LOG" >&2
-    "$PYBIN" "$LIB" write-status --state pull_failed --image_present false --low_space false >/dev/null || true
+    echo "agent image smoke test failed (attempt ${attempt})" | tee -a "$PULL_LOG" >&2
+    if [[ "$attempt" -eq 1 ]]; then
+      echo "wiping poisoned graph and reloading once" | tee -a "$PULL_LOG" >&2
+      a0_wipe_graph "smoke_failed"
+      ensure_dockerd agent-install
+      previous=""
+      continue
+    fi
+  done
+  if [[ "$smoke_ok" -ne 1 ]]; then
+    echo "agent image smoke test failed after reload; graph wiped" | tee -a "$PULL_LOG" >&2
+    "$PYBIN" "$LIB" write-status --state pull_failed --image_present false --low_space false \
+      --message "Agent Zero image failed its smoke test. Reflash or retry install." >/dev/null || true
     exit 1
   fi
   if [[ -n "$previous" ]]; then

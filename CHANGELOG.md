@@ -1,3 +1,7 @@
+## Unreleased (→ v0.8.22)
+
+- **v0.8.21 stick-test bugs (ISS-254–258 / A0L1, KIOSK1, SSHPW1, FBCH1, WIFI1).** A0 incomplete-load marker + graph wipe on interrupt/corrupt/smoke-fail, post-load `sync`/dirty_bytes, 120s smoke timeout, bake `a0_seed` nonempty `/bin/sh` gate; kiosk gateway wait + F5 soft-reload + Chromium stderr log; SSH password removed from HTML/API inject (local OSD + clipboard); FileBrowser Quantum no early `WorkingDirectory` (mkdir + `RequiresMountsFor`); Wi-Fi psk confirmed vault + live NM only (no code change). Source only — no bake/flash.
+
 ## Unreleased (→ v0.8.20)
 
 - **Remaining CHANGES (Nink 2026-12-08, America/Toronto).** StickLLM-owned Kokoro TTS on `127.0.0.1:8179` (ONNX, CPU; A0 Kokoro then Kitten as fallbacks); conversation/Talk mode re-arms mic after TTS; bottom-bar speaker picker (`wpctl` + settings persist); Quantum Files view-follow after agent acts; appagent bugs A–G (card repair, foundation/waste legality, multi-step refresh, empty refusal, last-result feedback); A0 pause cancels llama relay; vault/Documents mounted into A0; ONLYOFFICE `/oo/poll` bound to doc key. Aborted early bake-1 does **not** count toward the 2-bake budget.

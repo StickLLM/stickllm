@@ -157,6 +157,7 @@ systemctl enable stickllm-local.service || true
 systemctl enable stickllm-pipewire.service || true
 systemctl enable stickllm-kokoro.service || true
 systemctl enable stickllm-kiosk.service || true
+systemctl enable stickllm-ssh-osd.service || true
 systemctl enable stickllm-web-mode.service || true
 systemctl enable seatd.service 2>/dev/null || true
 systemctl enable stickllm-ssh.service || true

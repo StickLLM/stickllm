@@ -42,7 +42,13 @@ common+=(
   --check-for-update-interval=31536000
   --user-data-dir="$PROFILE"
   --disk-cache-dir="$PROFILE/cache"
+  # Capture white-screen / JS failures for the next boot diagnosis.
+  --enable-logging=stderr
+  --v=0
 )
+# Chromium chrome_debug.log under the kiosk profile (also mirrored below).
+export CHROME_LOG_FILE="${CHROME_LOG_FILE:-/run/stickllm/chromium-kiosk.log}"
+mkdir -p "$(dirname "$CHROME_LOG_FILE")" 2>/dev/null || true
 
 # Make the desktop window the backdrop: no frame, full screen, kept below the
 # Browser and app windows, out of Alt+Tab and taskbars; then give it focus.
@@ -123,6 +129,33 @@ os.replace(tmp, p)
 PY
 }
 
+# Wait until the local gateway serves / (avoids first-paint white screen).
+wait_gateway_ready() {
+  local i code
+  for i in $(seq 1 60); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "$BASE/" 2>/dev/null || true)"
+    [[ "$code" == "200" ]] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+# Soft reload once if the first paint looks empty (blank documentElement).
+schedule_home_reload() {
+  local pid="$1" i
+  (
+    sleep 8
+    kill -0 "$pid" 2>/dev/null || exit 0
+    # xdotool F5 into the stickllm-desktop window if it still looks wedged.
+    # Always one delayed reload: gateway 200 can precede usable JS/assets.
+    wid="$(wmctrl -lx 2>/dev/null | awk 'tolower($3) ~ /stickllm-desktop/ {print $1; exit}')"
+    if [[ -n "$wid" ]] && command -v xdotool >/dev/null 2>&1; then
+      xdotool key --window "$wid" F5 2>/dev/null || true
+      echo "STICKLLM_KIOSK_AUTORELOAD F5" >>/run/stickllm/kiosk.log 2>/dev/null || true
+    fi
+  ) &
+}
+
 case "$id" in
   home)
     # Plain BASE/ (no ?shell=xfce): the page uses its desktop layout.
@@ -130,15 +163,23 @@ case "$id" in
     # unless "Use system title bar" is set; set it so the WM hints above make
     # the desktop window borderless with no buttons.
     system_frame_pref
+    wait_gateway_ready || true
+    # Local-only SSH OSD (password never travels over HTTP).
+    if command -v stickllm-ssh-osd >/dev/null 2>&1; then
+      stickllm-ssh-osd >/dev/null 2>&1 &
+    fi
     while true; do
-      "$BROWSER" "${common[@]}" --class=stickllm-desktop --start-maximized --app="$BASE/" &
+      "$BROWSER" "${common[@]}" --class=stickllm-desktop --start-maximized --app="$BASE/" \
+        >>"${CHROME_LOG_FILE}" 2>&1 &
       pid=$!
       dress_desktop
       _wid="$(wmctrl -lx 2>/dev/null | awk 'tolower($3) ~ /stickllm-desktop/ {print $1; exit}')"
       [[ -n "$_wid" ]] && { keep_desktop_bare "$_wid" "$pid" & }
+      schedule_home_reload "$pid"
       wait "$pid"
       sleep 2
       system_frame_pref
+      wait_gateway_ready || true
     done ;;
   browser)
     bp="${XDG_RUNTIME_DIR:-/tmp}/stickllm-web"

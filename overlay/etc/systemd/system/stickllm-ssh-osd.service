@@ -1,0 +1,15 @@
+[Unit]
+Description=StickLLM local SSH password OSD (X11 screen only; never HTTP)
+After=stickllm-kiosk.service graphical.target
+Wants=stickllm-kiosk.service
+ConditionPathExists=/run/stickllm/ssh-password.txt
+ConditionKernelCommandLine=|stickllm.ssh
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 8
+ExecStart=/usr/local/bin/stickllm-ssh-osd
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical.target

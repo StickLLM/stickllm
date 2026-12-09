@@ -777,9 +777,15 @@ def repair_reference_store(seed_image: Path, root_image: Path) -> list[str]:
 
 
 def _layer_file_executable(path: Path) -> bool:
-    """True when any owner/group/other execute bit is set (Linux seed chmod)."""
+    """True when execute bits are set and the file has content.
+
+    A power-cut mid-``docker load`` can leave 0-byte layer files with the
+    original mode/mtime (ext4 journalled metadata only). Those look
+    \"executable\" by mode but give ``exec format error`` at ``docker run``.
+    """
     try:
-        return bool(path.stat().st_mode & 0o111)
+        st = path.stat()
+        return bool(st.st_mode & 0o111) and st.st_size > 0
     except OSError:
         return False
 
@@ -800,10 +806,10 @@ def _overlay_layer_dirs(overlay: Path) -> list[Path]:
 
 
 def overlay_bash_state(root: Path | None = None) -> str:
-    """Bash presence under ``root/overlay2/*/diff``.
+    """Bash/sh presence under ``root/overlay2/*/diff``.
 
-    Returns ``ok``, ``not_exec``, ``missing`` (layers present, no bash),
-    or ``no_overlay``.
+    Returns ``ok``, ``not_exec`` (mode or empty), ``missing`` (layers present,
+    no bash), or ``no_overlay``.
     """
     root = root or SEED_DIR
     overlay = Path(root) / "overlay2"
@@ -811,17 +817,36 @@ def overlay_bash_state(root: Path | None = None) -> str:
     if not layers:
         return "no_overlay"
     bash_ok: bool | None = None
+    empty_hit = False
     try:
         for ent in layers:
-            for rel in ("diff/usr/bin/bash", "diff/bin/bash"):
+            for rel in (
+                "diff/usr/bin/bash",
+                "diff/bin/bash",
+                "diff/usr/bin/dash",
+                "diff/usr/bin/sh",
+                "diff/bin/sh",
+            ):
                 bash = ent / rel
+                if bash.is_symlink():
+                    continue
                 if bash.is_file():
+                    try:
+                        if bash.stat().st_size <= 0:
+                            empty_hit = True
+                            continue
+                    except OSError:
+                        continue
                     bash_ok = _layer_file_executable(bash) or bool(bash_ok)
     except OSError:
         return "missing"
+    if bash_ok:
+        return "ok"
+    if empty_hit:
+        return "not_exec"
     if bash_ok is None:
         return "missing"
-    return "ok" if bash_ok else "not_exec"
+    return "not_exec"
 
 
 def overlay_link_farm_broken(root: Path | None = None) -> bool:
@@ -908,6 +933,8 @@ def seed_layers_executable(seed: Path | None = None) -> bool:
 # docker run / runc failures that mean the writable DATA graph is unusable.
 _CORRUPT_GRAPH_ERR = re.compile(
     r"stat /bin/(?:ba)?sh: no such file"
+    r"|exec /bin/(?:ba)?sh: exec format error"
+    r"|exec format error"
     r"|error creating overlay mount"
     r"|error mounting.*overlay"
     r"|failed to create shim"
@@ -1088,6 +1115,88 @@ def reseed_corrupt_graph(root: Path | None = None, *, reason: str = "") -> dict:
         out["ok"] = False
         out["error"] = out.get("error") or why
         out["still_corrupt"] = why
+    return out
+
+
+LOAD_INCOMPLETE_NAME = "a0-load.inprogress"
+
+
+def load_incomplete_marker(data_mnt: Path | None = None) -> Path:
+    base = Path(data_mnt) if data_mnt is not None else DATA_MNT
+    return base / "stickllm" / LOAD_INCOMPLETE_NAME
+
+
+def mark_load_incomplete() -> None:
+    """Write DATA marker before docker load; cleared only after smoke passes."""
+    path = load_incomplete_marker()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def clear_load_incomplete() -> None:
+    try:
+        load_incomplete_marker().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def load_was_interrupted() -> bool:
+    return load_incomplete_marker().is_file()
+
+
+def wipe_docker_graph(root: Path | None = None, *, reason: str = "") -> dict:
+    """Quarantine/wipe the writable docker graph without needing an ISO seed.
+
+    Used on A/B images that load from the DATA bundle: a failed smoke must
+    not leave a poisoned layer store for the next boot to reuse.
+    """
+    out: dict = {"ok": False, "reason": (reason or "")[:200], "root": ""}
+    if root is None:
+        root = choose_docker_root()
+    if root is None:
+        out["error"] = "no_docker_root"
+        return out
+    root = Path(root)
+    out["root"] = str(root)
+    out["unmounted"] = unmount_overlay_binds(root)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    broken = root.parent / f"{root.name}.broken.{stamp}"
+    try:
+        if root.exists():
+            root.rename(broken)
+            out["quarantined"] = str(broken)
+        root.mkdir(parents=True, exist_ok=True)
+        out["ok"] = True
+    except OSError as exc:
+        out["rename_error"] = f"{exc.__class__.__name__}: {exc}"[:200]
+        for name in ("overlay2", "image", "containers", "containerd", "runtimes", "tmp", "network"):
+            path = root / name
+            if not path.exists():
+                continue
+            unmount_overlay_binds(root)
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                continue
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            out["ok"] = True
+            out["wiped_in_place"] = True
+        except OSError as exc2:
+            out["error"] = f"{exc2.__class__.__name__}: {exc2}"[:200]
+            return out
+    if out.get("ok"):
+        _prune_broken_graphs(root.parent, keep=broken if broken.exists() else None, limit=1)
+        clear_load_incomplete()
     return out
 
 
@@ -6474,6 +6583,28 @@ def main(argv: list[str]) -> int:
             print(why)
             return 1
         return 0
+    if cmd == "mark-load-incomplete":
+        mark_load_incomplete()
+        print(json.dumps({"ok": True, "path": str(load_incomplete_marker())}))
+        return 0
+    if cmd == "clear-load-incomplete":
+        clear_load_incomplete()
+        print(json.dumps({"ok": True}))
+        return 0
+    if cmd == "load-was-interrupted":
+        hit = load_was_interrupted()
+        print("1" if hit else "0")
+        return 0 if not hit else 1
+    if cmd == "wipe-docker-graph":
+        reason = ""
+        args = sys.argv[2:]
+        if "--reason" in args:
+            i = args.index("--reason")
+            if i + 1 < len(args):
+                reason = args[i + 1]
+        res = wipe_docker_graph(reason=reason)
+        print(json.dumps(res))
+        return 0 if res.get("ok") else 3
     if cmd == "reseed-corrupt-graph":
         reason = ""
         args = argv[2:]

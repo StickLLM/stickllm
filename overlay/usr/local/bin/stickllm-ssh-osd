@@ -1,0 +1,62 @@
+#!/bin/bash
+# Show the per-boot SSH password on the local X11 screen only.
+# Reads /run/stickllm/ssh-password.txt as root, paints via stickllm user.
+# Never prints the password to stdout/journal. Not served over HTTP.
+set -euo pipefail
+
+PASS_FILE="${STICKLLM_SSH_PASSWORD_FILE:-/run/stickllm/ssh-password.txt}"
+USER_NAME="${STICKLLM_KIOSK_USER:-stickllm}"
+DISPLAY_NUM="${DISPLAY:-:0}"
+LOG=/run/stickllm/ssh-osd.log
+
+if [[ ! -f /proc/cmdline ]] || ! grep -qw 'stickllm.ssh' /proc/cmdline 2>/dev/null; then
+  # Only when test/term mode enabled SSH.
+  if [[ ! -f "$PASS_FILE" ]]; then
+    exit 0
+  fi
+fi
+if [[ ! -f "$PASS_FILE" ]]; then
+  exit 0
+fi
+
+# Wait for X briefly (kiosk may start after us).
+for _ in $(seq 1 60); do
+  if [[ -S "/tmp/.X11-unix/X${DISPLAY_NUM#:}" ]] || [[ -S "/tmp/.X11-unix/X0" ]]; then
+    break
+  fi
+  sleep 1
+done
+
+PASS="$(tr -d '\r\n' <"$PASS_FILE" 2>/dev/null || true)"
+[[ -n "$PASS" ]] || exit 0
+HOST="$(hostname -I 2>/dev/null | awk '{print $1}')"
+HOST="${HOST:-(no LAN IP yet)}"
+# Message without embedding into any HTTP path.
+MSG="SSH  stickllm@${HOST}
+Password (this boot only — do not share):
+${PASS}
+
+Shown on this screen only. Not in the browser page or any API."
+
+# Prefer zenity/yad if present; fall back to xmessage.
+run_osd() {
+  local bin="$1"; shift
+  runuser -u "$USER_NAME" -- env DISPLAY="$DISPLAY_NUM" HOME="/home/$USER_NAME" \
+    XDG_RUNTIME_DIR="/run/user/$(id -u "$USER_NAME")" "$@"
+}
+
+{
+  if command -v zenity >/dev/null 2>&1; then
+    run_osd zenity zenity --info --title="StickLLM SSH" --width=520 --text="$MSG" || true
+  elif command -v yad >/dev/null 2>&1; then
+    run_osd yad yad --info --title="StickLLM SSH" --width=520 --text="$MSG" || true
+  elif command -v xmessage >/dev/null 2>&1; then
+    run_osd xmessage xmessage -center -buttons OK:0 -default OK "$MSG" || true
+  else
+    echo "STICKLLM_SSH_OSD_NO_TOOL" >>"$LOG" 2>/dev/null || true
+    exit 0
+  fi
+  echo "STICKLLM_SSH_OSD_SHOWN host=${HOST}" >>"$LOG" 2>/dev/null || true
+} >/dev/null 2>&1
+
+exit 0

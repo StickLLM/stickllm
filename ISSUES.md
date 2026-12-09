@@ -14,6 +14,65 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-258 — Wi-Fi psk vault + live NM only (WIFI1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Local kiosk `.165` (v0.8.21 Lexar) |
+| **Status** | Closed — by design (confirmed read-only; no code change) |
+| **Short id** | WIFI1 |
+| **Found by** | Grok / TEST-RESULTS-v0.8.21.md |
+| **Summary** | Confirm Wi-Fi `psk=` is not stored on unencrypted media. |
+| **Findings** | Live NM `0600` + LUKS vault copy only. Settings partition: no psk. DATA `*.nmconnection` hits are only under `stickllm-docker/overlay2/…/var/run/live/overlay/rw/…` (container-visible live overlay paths), not product Wi-Fi persistence. |
+
+### ISS-257 — FileBrowser Quantum CHDIR loop before DATA dir exists (FBCH1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Boot / Files |
+| **Status** | Open — In tree → bake v0.8.22 |
+| **Short id** | FBCH1 |
+| **Found by** | Grok TEST-RESULTS: 24× “Changing to the requested working directory failed” |
+| **Cause** | Unit set `WorkingDirectory=` under DATA; systemd chdirs before `ExecStartPre`, so missing dir → status 200/CHDIR every `RestartSec`. |
+| **Fix (in tree)** | Drop `WorkingDirectory`; `RequiresMountsFor` + `mkdir -p` in `ExecStartPre`; absolute `ExecStart` paths. |
+
+### ISS-256 — SSH password embedded in loopback kiosk HTML (SSHPW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Test / Terminal (stickllm.ssh) |
+| **Status** | Open — In tree → bake v0.8.22 |
+| **Short id** | SSHPW1 |
+| **Found by** | Grok: `__stickllmKioskSsh.ssh_password` plaintext on `http://127.0.0.1/` (LAN `/` and `/api/health` already clean) |
+| **Fix (in tree)** | Inject status only (`ssh_password: null`); local X11 `stickllm-ssh-osd` + control clipboard/paste; UI never reads password from page/health. |
+
+### ISS-255 — First-boot white kiosk until F5 (KIOSK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Local kiosk first boot |
+| **Status** | Open — In tree → bake v0.8.22 |
+| **Short id** | KIOSK1 |
+| **Found by** | Nink + Grok TEST-RESULTS |
+| **Cause** | Chromium opened before usable JS/assets; no wait/reload; no Chromium log for forensics. |
+| **Fix (in tree)** | `wait_gateway_ready`, delayed F5 soft-reload, `--enable-logging` → `/run/stickllm/chromium-kiosk.log`; kick SSH OSD from xfce-open. |
+
+### ISS-254 — A0 install exec-format + 11 min load after power-cut (A0L1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Boot `stickllm-agent-install` (A/B DATA bundle) |
+| **Status** | Open — In tree → bake v0.8.22 |
+| **Short id** | A0L1 |
+| **Found by** | Grok TEST-RESULTS: `exec /bin/sh: exec format error`; 0-byte overlay layers after mid-load power loss |
+| **Cause** | Power-cut mid-`docker load` left 0-byte layer files; next boot reused them; smoke hung ~8 min in `ovl_sync_fs`; failed smoke did not wipe graph. |
+| **Fix (in tree)** | Incomplete-load marker + wipe on interrupt/corrupt/smoke-fail; zero-byte bash → corrupt; `sync` + dirty_bytes after load; `timeout 120` smoke; bake `a0_seed` `test -s /bin/sh` gate. |
+
 ### ISS-253 — Stick manuals/audio/voice bake-in (MAN1 / AUD1)
 
 | | |

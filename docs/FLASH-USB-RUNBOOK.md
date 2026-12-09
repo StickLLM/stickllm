@@ -145,6 +145,10 @@ FLASH_EXIT=0
 
 Logs: `E:\stickllm-v0820-out\flash-lexar-v0821-reflash.out`, `flash-v0821-reflash-elev.log`; first-flash archive `firstflash-flash-lexar-v0821.out`.
 
+### 2026-12-09 — post-reflash stick bugs (software; not flash media)
+
+After healthy reflash verify (`804cfe71…1c3f`), Grok/Nink boot check on `10.0.0.165` found: A0 install smoke `exec /bin/sh: exec format error` (0-byte layers after mid-load power-cut), ~11 min `stickllm-agent-install`, white kiosk until F5, SSH password in loopback HTML inject, filebrowser-quantum CHDIR loop, Wi-Fi psk vault+NM only (OK). **Not** a flash/readback failure — fixes are source-only on PR #25 for **v0.8.22** bake (ISS-254–258). Do not reflash the same img expecting these to clear.
+
 ---
 
 ## Standing rule (LAST)

@@ -288,6 +288,10 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 | Bake without NVIDIA in squash (historical) | Pin/hook not wired | `nvidia-driver.pin` + 0120 + bake gate | Gate **proven** |
 | Flash Access Denied / not elevated | Raw disk needs admin | Elevated `flash-image-win.py` / RunAs | **proven** after elevation |
 | No Explorer letter after flash | Normal for this layout | Use `Get-Disk` / size / serial | **proven** (lab rule) |
+| A0 `exec /bin/sh: exec format error` after power-cut mid-load | 0-byte overlay layers reused; smoke stalled in `ovl_sync_fs` | Incomplete-load marker + wipe; `sync`/dirty_bytes; `timeout 120` smoke; bake `test -s /bin/sh` (ISS-254/A0L1) | Isolated unit tests — **proven** in tree; stick needs next bake |
+| White kiosk until F5 | Chromium before usable page; no reload/log | `wait_gateway_ready` + delayed F5 + Chromium log (ISS-255/KIOSK1) | Source + unittest — **proven** in tree |
+| SSH password in loopback HTML | Inject embedded passwd | `ssh_password: null` + `stickllm-ssh-osd` (ISS-256/SSHPW1) | Stick still shows old inject; source fixed — bake required |
+| filebrowser-quantum CHDIR ×N at boot | `WorkingDirectory` before DATA dir | No WorkingDirectory; mkdir ExecStartPre (ISS-257/FBCH1) | Unit text + unittest — **proven** in tree |
 
 ---
 

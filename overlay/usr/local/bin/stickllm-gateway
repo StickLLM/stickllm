@@ -3017,8 +3017,8 @@ def ssh_password_for_loopback() -> dict:
     """SSH status for on-stick UI only. Never include the password in any API.
 
     HARD RULE (v0.8.21): no credentials in /api/health or other status JSON,
-    even on loopback. The password is painted into the kiosk HTML page only
-    (see _serve_kiosk_index_with_ssh) and never returned as JSON.
+    even on loopback. Password is local X11 OSD + clipboard bridge only —
+    never in HTML inject, HTTP, or JSON (see _serve_kiosk_index_with_ssh).
     """
     if not ssh_enabled():
         return {"ssh_enabled": False}
@@ -7185,9 +7185,11 @@ class Handler(SimpleHTTPRequestHandler):
 
 
     def _serve_kiosk_index_with_ssh(self) -> bool:
-        """Serve /index.html with SSH password embedded for the stick screen only.
+        """Serve /index.html with SSH *status* for the stick screen only.
 
-        Never put the password in /api/health or other JSON. Loopback HTML only.
+        HARD RULE: never put the password in HTML, HTTP, API, or logs.
+        Inject only enabled/user/host. The password is shown by the local
+        X11 OSD (stickllm-ssh-osd) and copied via control clipboard actions.
         """
         index = UI_ROOT / "index.html"
         if not index.is_file():
@@ -7198,12 +7200,12 @@ class Handler(SimpleHTTPRequestHandler):
             return False
         payload: dict = {"ssh_enabled": False}
         if ssh_enabled():
-            passwd = read_text_safe(RUN_DIR / "ssh-password.txt").strip()
             payload = {
                 "ssh_enabled": True,
                 "ssh_user": "stickllm",
                 "ssh_host": discover_lan_ip() or "",
-                "ssh_password": passwd or None,
+                # Explicitly absent — never embed the password in page source.
+                "ssh_password": None,
             }
         blob = json.dumps(payload, separators=(",", ":"))
         inject = "<script>window.__stickllmKioskSsh=" + blob + ";</script>"

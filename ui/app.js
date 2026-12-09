@@ -9219,10 +9219,10 @@ function paintSshDetails(connect, opts) {
   const line = $("#sshLine");
   if (!box || !line) return;
   const c = connect || {};
-  // v0.8.21: password is never in /api/health. Prefer HTML-injected kiosk blob.
+  // HARD RULE: password is never in /api/health or page source. Status only
+  // from inject/health; password lives on the local X11 OSD + clipboard bridge.
   const kioskSsh = (typeof window !== "undefined" && window.__stickllmKioskSsh) || {};
   const enabled = !!(c.ssh_enabled || kioskSsh.ssh_enabled);
-  const pass = String(kioskSsh.ssh_password || c.ssh_password || "").trim();
   const local = detectLocalHost();
   const passRow = $("#sshPassRow");
   const passShow = $("#sshPassShow");
@@ -9230,8 +9230,6 @@ function paintSshDetails(connect, opts) {
   const copyBtn = $("#sshCopyPass");
   const pasteBtn = $("#sshPastePass");
   const hint = $("#sshPasteHint");
-  const forceReveal = !!(opts && opts.reveal);
-  // Password only exists on loopback health; LAN never gets it.
   if (!local || !enabled) {
     box.hidden = true;
     if (passRow) passRow.hidden = true;
@@ -9243,58 +9241,41 @@ function paintSshDetails(connect, opts) {
   const user = c.ssh_user || kioskSsh.ssh_user || "stickllm";
   const host = c.ssh_host || kioskSsh.ssh_host || c.ip || "(LAN IP not up yet)";
   box.hidden = false;
-  if (pass) {
-    line.textContent = `${user}@${host}`;
-    if (passRow) passRow.hidden = false;
-    if (hint) hint.hidden = false;
-    if (passShow) passShow.dataset.sshPass = pass; // exact stored form for copy / reveal
-    if (forceReveal) sshPassRevealed = true;
-    setSshPassReveal(sshPassRevealed);
-    if (copyBtn) copyBtn.disabled = false;
-    if (pasteBtn) pasteBtn.disabled = false;
-  } else {
-    line.textContent = `SSH is on (${user}@${host}) — password not ready yet; press F10 or wait a moment.`;
-    if (passRow) passRow.hidden = true;
-    if (hint) hint.hidden = true;
-    if (passShow) { passShow.textContent = ""; delete passShow.dataset.sshPass; passShow.classList.add("is-masked"); }
-    if (viewBtn) { viewBtn.hidden = true; viewBtn.textContent = "View"; viewBtn.setAttribute("aria-pressed", "false"); }
-    sshPassRevealed = false;
-    if (copyBtn) copyBtn.disabled = true;
-    if (pasteBtn) pasteBtn.disabled = true;
+  line.textContent = `${user}@${host}`;
+  if (passRow) passRow.hidden = false;
+  if (hint) hint.hidden = false;
+  if (passShow) {
+    delete passShow.dataset.sshPass;
+    passShow.textContent = "On this screen only (OSD) — use Copy / Paste. Never in the page.";
+    passShow.classList.remove("is-masked");
   }
+  if (viewBtn) viewBtn.hidden = true;
+  sshPassRevealed = false;
+  if (copyBtn) copyBtn.disabled = false;
+  if (pasteBtn) pasteBtn.disabled = false;
 }
 if ($("#sshViewPass")) {
   $("#sshViewPass").onclick = () => {
-    const el = $("#sshPassShow");
-    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
-    if (!pass) { toast("Password not ready yet"); return; }
-    setSshPassReveal(!sshPassRevealed);
+    toast("Password is shown on the stick OSD only (not in the browser).");
   };
 }
 if ($("#sshCopyPass")) {
   $("#sshCopyPass").onclick = async () => {
-    const el = $("#sshPassShow");
-    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
-    if (!pass) { toast("Password not ready yet"); return; }
     const bridged = await bridgeSshPasswordClipboard();
-    const ok = bridged || await copyTextToClipboard(pass);
     const btn = $("#sshCopyPass");
-    if (ok) {
+    if (bridged) {
       toast("Password copied — Ctrl+Shift+V in Terminal, or use Paste into Terminal");
       if (btn) {
         btn.textContent = "Copied";
         setTimeout(() => { if (btn) btn.textContent = "Copy"; }, 1800);
       }
     } else {
-      toast("Could not copy — use View then select the password, or Paste into Terminal");
+      toast("Could not copy — use Paste into Terminal, or read the on-screen OSD");
     }
   };
 }
 if ($("#sshPastePass")) {
   $("#sshPastePass").onclick = async () => {
-    const el = $("#sshPassShow");
-    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
-    if (!pass) { toast("Password not ready yet"); return; }
     const btn = $("#sshPastePass");
     if (btn) btn.disabled = true;
     try {
@@ -9308,23 +9289,24 @@ if ($("#sshPastePass")) {
   };
 }
 async function issueSshHotkey() {
-  // F10 from any StickLLM screen. The server only returns the password to this UI.
+  // F10: refresh SSH status + bridge clipboard. Password never in HTTP JSON.
   try {
     const r = await fetch("/api/health", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
     const c = j.connect || {};
     paintSshDetails(c, { reveal: true });
-    const pass = String(c.ssh_password || "").trim();
+    await bridgeSshPasswordClipboard();
     const enabled = !!c.ssh_enabled;
     const user = c.ssh_user || "stickllm";
     // 0.6.1: real LAN IP only (never 127.0.0.1); say so while the network is not up.
     const host = c.ssh_host || c.ip || "<LAN IP not up yet - press F10 again in a moment>";
-    if (enabled && pass) {
-      if (detectLocalHost()) toast("SSH details updated under Pair code in Settings — use Hide to conceal");
-      else toast("SSH password is only shown on the stick screen");
-      try { pushSystemMsg(`SSH: ${user}@${host}  password: ${pass}`); } catch (_) {}
-    } else if (enabled) {
-      toast("SSH on — password not available here yet");
+    if (enabled) {
+      if (detectLocalHost()) {
+        toast("SSH on — password on the stick OSD; Copy / Paste use the local clipboard bridge");
+        try { pushSystemMsg(`SSH: ${user}@${host} (password on OSD / clipboard only)`); } catch (_) {}
+      } else {
+        toast("SSH password is only shown on the stick screen");
+      }
     } else {
       toast("SSH disabled on this boot (use GRUB Test / Terminal)");
     }
