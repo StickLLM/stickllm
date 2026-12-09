@@ -650,10 +650,10 @@
             <b class="mono sshPassShow is-masked" id="sshPassShow" aria-live="polite"></b>
           </div>
           <button type="button" class="btn sm" id="sshViewPass" hidden aria-pressed="false" title="Show or hide the SSH password on this stick screen">View</button>
-          <button type="button" class="btn sm" id="sshCopyPass" title="Copy password to the stick clipboard (Terminal: Ctrl+Shift+V)">Copy</button>
-          <button type="button" class="btn sm" id="sshPastePass" title="Copy password, paste into StickLLM Terminal (Ctrl+Shift+V), and press Enter">Paste into Terminal</button>
+          <button type="button" class="btn sm" id="sshCopyPass" hidden disabled title="Clipboard disabled — password is on the stick OSD only">Copy</button>
+          <button type="button" class="btn sm" id="sshPastePass" hidden disabled title="Clipboard disabled — type the password from the stick OSD">Paste into Terminal</button>
         </div>
-        <p class="muted small" id="sshPasteHint" hidden>One click: puts the password on the stick clipboard, focuses Terminal, pastes with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>, and presses Enter (works at a <b>sudo</b> prompt). Or use <b>Copy</b> then paste yourself. Use <b>View</b> only when you need to read the password.</p>
+        <p class="muted small" id="sshPasteHint" hidden>Password is shown on the stick OSD only (local screen). It is never copied to the clipboard, browser, or API.</p>
       </div>
     </div>
   </div>

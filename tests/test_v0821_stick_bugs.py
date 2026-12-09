@@ -64,7 +64,9 @@ class TestA0CorruptGraphAndLoadMarker(unittest.TestCase):
             self.assertIn(why, (None, "bin_bash_not_executable", "bin_bash_missing", "overlay2_empty"))
             # Force image claim so corrupt reason fires
             (root / "image" / "overlay2").mkdir(parents=True)
-            (root / "image" / "overlay2" / "repositories.json").write_text("{}", encoding="utf-8")
+            (root / "image" / "overlay2" / "repositories.json").write_text(
+                '{"Repositories":{}}', encoding="utf-8"
+            )
             why2 = mod.graph_corrupt_reason(root)
             self.assertEqual(why2, "bin_bash_not_executable")
 
@@ -78,7 +80,8 @@ class TestWhiteKioskWaitReloadLog(unittest.TestCase):
         self.assertIn("CHROME_LOG_FILE", sh)
         self.assertNotIn("stickllm-ssh-osd >/dev/null", sh)  # no duplicate launcher
         self.assertIn("stickllm-ssh-osd.service only", sh)
-        self.assertIn("*Setup*", sh)
+        self.assertIn("UI_BOOT_READY", sh)
+        self.assertIn("ui-boot.ready", sh)
         self.assertIn("xdotool key --window", sh)
 
 
@@ -104,8 +107,9 @@ class TestSshPasswordNotInHttp(unittest.TestCase):
         unit = (OVERLAY / "etc/systemd/system/stickllm-ssh-osd.service").read_text(encoding="utf-8")
         script = (OVERLAY / "usr/local/bin/stickllm-ssh-osd").read_text(encoding="utf-8")
         self.assertIn("WantedBy=graphical.target", unit)
-        self.assertIn("Never prints the password to stdout/journal", script)
-        self.assertIn("--filename=", script)
+        self.assertIn("stdout/journal", script)
+        self.assertIn("osd_message_stream", script)
+        self.assertNotIn("ssh-osd.msg", script)
         self.assertIn("stickllm-ssh-osd", hook_text := (ROOT / "live-build/hooks/normal/0100-stickllm-setup.hook.chroot").read_text(encoding="utf-8"))
         self.assertIn("systemctl enable stickllm-ssh-osd.service", hook_text)
         self.assertIn("/usr/local/bin/stickllm-ssh-osd", hook_text)

@@ -153,6 +153,10 @@ After healthy reflash verify (`804cfe71…1c3f`), Grok/Nink boot check on `10.0.
 
 Grok review of PR tip `7bafbb8`: A0 marker cleared by wipe; smoke used `timeout docker_cli` (exit 127 on every good image); smoke timeout could wipe healthy graph; wipe renamed whole shared docker root; OSD put password in argv + not chmod 755 + dual launchers; unconditional F5; Quantum unit UTF-8 BOM; clipboard still copied SSH password. Follow-up commit on PR #25 addresses these (behavioural tests in `tests/test_v0821_review_behaviour.py`). New SSH access design deferred to SSH-ACCESS-PLAN v5.2 / separate prompt.
 
+### 2026-12-09 — review of 51d6f65 (source follow-up; still no bake/flash)
+
+Items 4–6 (Quantum BOM / smoke `docker_bin` / clipboard) already passed. Remaining: OSD still wrote `/run/stickllm/ssh-osd.msg` (hard rule: no credential in any file → stdin only); `cmd_start` wiped while install held the lock; smoke timeout left in-progress marker so next start wiped; A0 wipe did not remove poisoned layerdb/overlay2 and scrubbed flat repos keys (real shape is `{"Repositories":…}`); window title always `StickLLM` so blank pages never F5; `a0_wipe_graph` used `ensure_dockerd` in `||` (exits). Follow-up on PR #25: stdin OSD, smoke-pending, install-lock guard, real layer wipe + Repositories scrub, `/api/ui-boot` → `ui-boot.ready`, dockerd halt before offline wipe. **Stick proof for item 4 (before bake):** mid-`docker load`, `kill -9` dockerd; confirm 0-byte `/bin/sh` under overlay2; run wipe path; confirm poisoned cache-ids gone (or full graph wipe if A0-only); reload+smoke without ONLYOFFICE loss when shared.
+
 ---
 
 ## Standing rule (LAST)

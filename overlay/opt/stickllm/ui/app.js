@@ -1,5 +1,12 @@
 (() => {
 "use strict";
+// First-paint readiness for stickllm-xfce-open: loopback POST touches
+// /run/stickllm/ui-boot.ready so a blank Chromium can get one F5 — never
+// during setup (app.js has already booted when the wizard shows).
+try {
+  fetch("/api/ui-boot", { method: "POST", keepalive: true, cache: "no-store",
+    headers: { "X-StickLLM-Client": "ui" } }).catch(() => {});
+} catch (_) {}
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $("#app");
@@ -9234,7 +9241,10 @@ function paintSshDetails(connect, opts) {
   box.hidden = false;
   line.textContent = `${user}@${host}`;
   if (passRow) passRow.hidden = false;
-  if (hint) hint.hidden = false;
+  if (hint) {
+    hint.hidden = false;
+    hint.textContent = "Password is shown on the stick OSD only (local screen). It is never copied to the clipboard, browser, or API.";
+  }
   if (passShow) {
     delete passShow.dataset.sshPass;
     passShow.textContent = "On this screen only (OSD). Not copied to the clipboard.";

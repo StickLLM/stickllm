@@ -1132,6 +1132,7 @@ def reseed_corrupt_graph(root: Path | None = None, *, reason: str = "") -> dict:
 
 
 LOAD_INCOMPLETE_NAME = "a0-load.inprogress"
+SMOKE_PENDING_NAME = "a0-smoke.pending"
 
 
 def load_incomplete_marker(data_mnt: Path | None = None) -> Path:
@@ -1139,8 +1140,13 @@ def load_incomplete_marker(data_mnt: Path | None = None) -> Path:
     return base / "stickllm" / LOAD_INCOMPLETE_NAME
 
 
+def smoke_pending_marker(data_mnt: Path | None = None) -> Path:
+    base = Path(data_mnt) if data_mnt is not None else DATA_MNT
+    return base / "stickllm" / SMOKE_PENDING_NAME
+
+
 def mark_load_incomplete() -> None:
-    """Write DATA marker before docker load; cleared only after smoke passes."""
+    """Write DATA marker before docker load; cleared after sync → smoke-pending."""
     path = load_incomplete_marker()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1148,6 +1154,32 @@ def mark_load_incomplete() -> None:
             json.dumps({"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n",
             encoding="utf-8",
         )
+    except OSError:
+        pass
+    # Mid-load is not a smoke-pending state.
+    try:
+        smoke_pending_marker().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def mark_smoke_pending() -> None:
+    """After load+sync succeed: replace in-progress with smoke-only pending.
+
+    Next start/install with this marker must smoke-only — never wipe the graph
+    (a smoke timeout must not destroy a healthy image on the next run).
+    """
+    path = smoke_pending_marker()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"pending": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    try:
+        load_incomplete_marker().unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -1159,8 +1191,24 @@ def clear_load_incomplete() -> None:
         pass
 
 
+def clear_smoke_pending() -> None:
+    try:
+        smoke_pending_marker().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def clear_load_and_smoke_markers() -> None:
+    clear_load_incomplete()
+    clear_smoke_pending()
+
+
 def load_was_interrupted() -> bool:
     return load_incomplete_marker().is_file()
+
+
+def smoke_is_pending() -> bool:
+    return smoke_pending_marker().is_file()
 
 
 def _delete_broken_docker_roots(parent: Path) -> int:
@@ -1184,16 +1232,194 @@ def _delete_broken_docker_roots(parent: Path) -> int:
     return deleted
 
 
-def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
-    """Remove only Agent Zero image metadata/tags from the shared docker root.
+def _is_a0_repo_name(name: str) -> bool:
+    low = str(name or "").lower()
+    return (
+        "agent-zero" in low
+        or low.startswith("stickllm/agent-zero")
+        or "agent0ai/agent-zero" in low
+    )
 
-    NEVER renames/wipes the whole ``stickllm-docker`` tree — ONLYOFFICE and
-    add-ons share that root. Callers should ``docker rmi`` the A0 tags while
-    dockerd is up; this cleans repositories leftovers and deletes any
-    ``.broken.*`` quarantine dirs. The in-progress load marker is kept
-    (cleared only after smoke passes).
+
+def _repositories_map(doc: object) -> dict | None:
+    """Docker's real shape is ``{\"Repositories\": {repo: {ref: id}}}``."""
+    if not isinstance(doc, dict):
+        return None
+    repos = doc.get("Repositories")
+    if isinstance(repos, dict):
+        return repos
+    return None
+
+
+def _read_repositories_file(path: Path) -> dict | None:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return None
+    return _repositories_map(doc)
+
+
+def _write_repositories_file(path: Path, repos: dict) -> None:
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"Repositories": repos}), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _chain_ids_from_diff_ids(diff_ids: list[str]) -> list[str]:
+    """Docker overlay2 chain-ID derivation from RootFS.diff_ids."""
+    out: list[str] = []
+    parent = ""
+    for raw in diff_ids:
+        d = str(raw or "").strip()
+        if not d.startswith("sha256:") or len(d) != 71:
+            continue
+        if not parent:
+            cid = d
+        else:
+            cid = "sha256:" + hashlib.sha256(f"{parent} {d}".encode("utf-8")).hexdigest()
+        out.append(cid)
+        parent = cid
+    return out
+
+
+def _bundle_diff_ids() -> list[str]:
+    """Prefer ``diff_ids`` from the on-stick bundle manifest when present."""
+    info = bundle_info()
+    if not info:
+        return []
+    raw = info.get("diff_ids") or info.get("DiffIDs") or []
+    if not isinstance(raw, list):
+        return []
+    return [str(x) for x in raw if isinstance(x, str) and x.startswith("sha256:")]
+
+
+def _imagedb_config_diff_ids(image_driver: Path, image_id: str) -> list[str]:
+    """Read RootFS.diff_ids from ``imagedb/content/sha256/<id>`` when present."""
+    hex_id = image_id[7:] if image_id.startswith("sha256:") else image_id
+    if len(hex_id) != 64:
+        return []
+    cfg_path = image_driver / "imagedb" / "content" / "sha256" / hex_id
+    try:
+        doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return []
+    rootfs = doc.get("rootfs") or doc.get("RootFS") or {}
+    if not isinstance(rootfs, dict):
+        return []
+    diffs = rootfs.get("diff_ids") or rootfs.get("DiffIDs") or []
+    if not isinstance(diffs, list):
+        return []
+    return [str(x) for x in diffs if isinstance(x, str) and x.startswith("sha256:")]
+
+
+def _layerdb_dir(image_driver: Path) -> Path:
+    return image_driver / "layerdb" / "sha256"
+
+
+def _cache_id_for_chain(layerdb: Path, chain_id: str) -> str:
+    hex_id = chain_id[7:] if chain_id.startswith("sha256:") else chain_id
+    path = layerdb / hex_id / "cache-id"
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _all_layer_refs_for_image_ids(image_driver: Path, image_ids: set[str]) -> tuple[set[str], set[str]]:
+    """Return (chain_ids, cache_ids) referenced by the given image config digests."""
+    chains: set[str] = set()
+    caches: set[str] = set()
+    layerdb = _layerdb_dir(image_driver)
+    for iid in image_ids:
+        for cid in _chain_ids_from_diff_ids(_imagedb_config_diff_ids(image_driver, iid)):
+            chains.add(cid)
+            cache = _cache_id_for_chain(layerdb, cid)
+            if cache:
+                caches.add(cache)
+    return chains, caches
+
+
+def _remove_overlay_cache(root: Path, cache_id: str) -> bool:
+    if not cache_id or cache_id in (".", "..") or "/" in cache_id or "\\" in cache_id:
+        return False
+    path = root / "overlay2" / cache_id
+    if not path.exists():
+        return False
+    try:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _remove_layerdb_chain(layerdb: Path, chain_id: str) -> bool:
+    hex_id = chain_id[7:] if chain_id.startswith("sha256:") else chain_id
+    path = layerdb / hex_id
+    if not path.exists():
+        return False
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+        return True
+    except OSError:
+        return False
+
+
+def _full_docker_graph_wipe(root: Path) -> dict:
+    """Wipe the entire shared docker data-root contents (A0-only graphs)."""
+    unmount_overlay_binds(root)
+    removed: list[str] = []
+    for name in (
+        "overlay2",
+        "image",
+        "containers",
+        "containerd",
+        "runtimes",
+        "tmp",
+        "network",
+        "buildkit",
+        "plugins",
+        "swarm",
+        "trust",
+        "volumes",
+    ):
+        path = root / name
+        if not path.exists():
+            continue
+        try:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+            removed.append(name)
+        except OSError:
+            continue
+    root.mkdir(parents=True, exist_ok=True)
+    return {"full_wipe": True, "removed": removed}
+
+
+def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
+    """Remove Agent Zero image/layers from the shared docker root (dockerd stopped).
+
+    Mid-load power-cuts leave 0-byte files in overlay2/layerdb with the image
+    config absent, so ``docker rmi <tag>`` is a no-op. Rules:
+
+    * If no non-A0 images remain in ``repositories.json``, wipe the whole graph.
+    * Otherwise remove A0 chain-IDs / cache-ids (from bundle ``diff_ids`` and/or
+      A0 image configs), excluding any layer still referenced by another image.
+      Also drop orphan layerdb entries not referenced by remaining non-A0 images
+      (poisoned half-loads). Scrub A0 keys under the real
+      ``{\"Repositories\": …}`` shape.
     """
-    out: dict = {"ok": False, "reason": (reason or "")[:200], "root": "", "kept_marker": True}
+    out: dict = {
+        "ok": False,
+        "reason": (reason or "")[:200],
+        "root": "",
+        "kept_marker": True,
+        "full_wipe": False,
+    }
     if root is None:
         root = choose_docker_root()
     if root is None:
@@ -1202,43 +1428,118 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
     root = Path(root)
     out["root"] = str(root)
     out["broken_deleted"] = _delete_broken_docker_roots(root.parent)
-    # Scrub A0 names from repositories.json so a later docker load cannot
-    # reuse a poisoned tag mapping (layers may remain dangling until prune).
-    removed_keys = 0
+
     image_dir = root / "image"
-    if image_dir.is_dir():
-        for repos in image_dir.glob("*/repositories.json"):
-            try:
-                data = json.loads(repos.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError, TypeError):
+    repos_paths = sorted(image_dir.glob("*/repositories.json")) if image_dir.is_dir() else []
+    non_a0_ids: set[str] = set()
+    a0_ids: set[str] = set()
+    for repos_path in repos_paths:
+        repos = _read_repositories_file(repos_path) or {}
+        for repo, refs in repos.items():
+            if not isinstance(refs, dict):
                 continue
-            if not isinstance(data, dict):
+            target = a0_ids if _is_a0_repo_name(str(repo)) else non_a0_ids
+            for _ref, iid in refs.items():
+                if isinstance(iid, str) and iid.startswith("sha256:") and len(iid) == 71:
+                    target.add(iid)
+
+    if not non_a0_ids:
+        # A0-only (or empty/poisoned) graph: full wipe so 0-byte layers cannot linger.
+        details = _full_docker_graph_wipe(root)
+        out.update(details)
+        if not load_was_interrupted():
+            mark_load_incomplete()
+        clear_smoke_pending()
+        out["ok"] = True
+        out["marker"] = str(load_incomplete_marker())
+        return out
+
+    # Selective wipe: keep non-A0 layers; remove A0 + orphan poisoned layers.
+    layers_removed = 0
+    caches_removed = 0
+    for repos_path in repos_paths:
+        driver = repos_path.parent  # image/overlay2
+        keep_chains, keep_caches = _all_layer_refs_for_image_ids(driver, non_a0_ids)
+
+        # Explicit A0 chain-IDs from bundle manifest and any remaining A0 configs.
+        a0_diff_ids = _bundle_diff_ids()
+        for iid in a0_ids:
+            a0_diff_ids.extend(_imagedb_config_diff_ids(driver, iid))
+        # Dedupe while preserving order.
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for d in a0_diff_ids:
+            if d not in seen:
+                seen.add(d)
+                ordered.append(d)
+        a0_chains = set(_chain_ids_from_diff_ids(ordered))
+        layerdb = _layerdb_dir(driver)
+
+        # Remove A0 chains not shared with non-A0 images.
+        for cid in list(a0_chains):
+            if cid in keep_chains:
                 continue
-            changed = False
-            for key in list(data.keys()):
-                low = str(key).lower()
-                if "agent-zero" in low or low.startswith("stickllm/agent-zero"):
-                    data.pop(key, None)
-                    removed_keys += 1
-                    changed = True
-            if changed:
-                try:
-                    tmp = repos.with_suffix(".json.tmp")
-                    tmp.write_text(json.dumps(data), encoding="utf-8")
-                    tmp.replace(repos)
-                except OSError:
+            cache = _cache_id_for_chain(layerdb, cid)
+            if _remove_layerdb_chain(layerdb, cid):
+                layers_removed += 1
+            if cache and cache not in keep_caches and _remove_overlay_cache(root, cache):
+                caches_removed += 1
+
+        # Orphan layerdb entries (mid-load: config absent, layers half-written).
+        if layerdb.is_dir():
+            for ent in list(layerdb.iterdir()):
+                if not ent.is_dir():
                     continue
+                cid = "sha256:" + ent.name
+                if cid in keep_chains:
+                    continue
+                cache = _cache_id_for_chain(layerdb, cid)
+                if _remove_layerdb_chain(layerdb, cid):
+                    layers_removed += 1
+                if cache and cache not in keep_caches and _remove_overlay_cache(root, cache):
+                    caches_removed += 1
+
+        # Drop A0 imagedb configs when present.
+        for iid in list(a0_ids):
+            hex_id = iid[7:]
+            cfg = driver / "imagedb" / "content" / "sha256" / hex_id
+            try:
+                cfg.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    # Scrub A0 names from the real Repositories shape.
+    removed_keys = 0
+    for repos_path in repos_paths:
+        repos = _read_repositories_file(repos_path)
+        if repos is None:
+            continue
+        changed = False
+        for key in list(repos.keys()):
+            if _is_a0_repo_name(str(key)):
+                repos.pop(key, None)
+                removed_keys += 1
+                changed = True
+        if changed:
+            try:
+                _write_repositories_file(repos_path, repos)
+            except OSError:
+                continue
+
     out["repos_keys_removed"] = removed_keys
+    out["layers_removed"] = layers_removed
+    out["caches_removed"] = caches_removed
     # Marker must survive wipe+reload until smoke passes.
     if not load_was_interrupted():
         mark_load_incomplete()
+    clear_smoke_pending()
     out["ok"] = True
     out["marker"] = str(load_incomplete_marker())
     return out
 
 
 def wipe_docker_graph(root: Path | None = None, *, reason: str = "") -> dict:
-    """Compat wrapper: scoped A0 wipe only (never the whole shared docker root)."""
+    """Compat wrapper: scoped A0 wipe (full wipe only when no non-A0 images)."""
     return wipe_a0_image(root, reason=reason)
 
 
@@ -6629,12 +6930,24 @@ def main(argv: list[str]) -> int:
         mark_load_incomplete()
         print(json.dumps({"ok": True, "path": str(load_incomplete_marker())}))
         return 0
+    if cmd == "mark-smoke-pending":
+        mark_smoke_pending()
+        print(json.dumps({"ok": True, "path": str(smoke_pending_marker())}))
+        return 0
     if cmd == "clear-load-incomplete":
-        clear_load_incomplete()
+        clear_load_and_smoke_markers()
+        print(json.dumps({"ok": True}))
+        return 0
+    if cmd == "clear-smoke-pending":
+        clear_smoke_pending()
         print(json.dumps({"ok": True}))
         return 0
     if cmd == "load-was-interrupted":
         hit = load_was_interrupted()
+        print("1" if hit else "0")
+        return 0 if not hit else 1
+    if cmd == "smoke-is-pending":
+        hit = smoke_is_pending()
         print("1" if hit else "0")
         return 0 if not hit else 1
     if cmd in ("wipe-docker-graph", "wipe-a0-image"):

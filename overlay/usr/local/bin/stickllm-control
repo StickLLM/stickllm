@@ -12131,14 +12131,6 @@ def terminal_yield(params: dict | None = None) -> dict:
     return {"ok": True, "minimised": done, "errors": errors, "count": len(done)}
 
 
-def _ssh_password_local() -> str:
-    """Per-boot SSH password from ssh-bootstrap. Never log or return this."""
-    try:
-        return (RUN / "ssh-password.txt").read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
-
-
 def _terminal_x11_window_id(tid: str) -> int | None:
     """Numeric X window id for a StickLLM Terminal (tracked or orphan)."""
     for row in _list_x11_terminals():

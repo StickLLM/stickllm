@@ -329,6 +329,19 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 
 ---
 
+## 12b. Review of 51d6f65 (A0 wipe / OSD / kiosk — source only)
+
+| Problem | Root cause | Proven fix (unit) |
+|---------|------------|-------------------|
+| OSD wrote password into `/run/stickllm/ssh-osd.msg` | `--filename=` message file | Stream stdin to zenity/yad/`xmessage -file -`; no MSG_FILE |
+| Start wiped during install | unlock→`start` while install lock held | `install_running` before interrupt wipe |
+| Smoke timeout → next start wiped | in-progress marker survived sync | `mark-smoke-pending` after load+sync; pending ⇒ smoke only |
+| Mid-load 0-byte layers survived `docker rmi` | config absent; flat repos scrub | Full wipe if no non-A0; else remove A0/orphan layerdb+overlay2; `Repositories` shape |
+| White screen never F5 | title always StickLLM | `POST /api/ui-boot` → `ui-boot.ready`; reload once if missing |
+| `a0_wipe_graph` aborted start | `ensure_dockerd` exits inside `\|\|` | release holders + `dockerd halt`; never ensure in `\|\|` |
+
+---
+
 ## 13. Standing rule (LAST)
 
 **Whenever a bake or flash hits a problem, this runbook must be updated before the work is called done.**

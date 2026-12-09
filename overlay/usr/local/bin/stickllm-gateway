@@ -9810,6 +9810,28 @@ class Handler(SimpleHTTPRequestHandler):
         if self._docs_container_refused():
             return
         path = urllib.parse.urlparse(self.path).path
+        # Kiosk first-paint readiness (loopback only). app.js posts this as soon
+        # as it boots; stickllm-xfce-open reloads once if the marker is missing.
+        if path == "/api/ui-boot":
+            if not self._is_loopback() or self._is_sticklink_proxy():
+                self._json(403, {"ok": False, "error": "loopback_only"})
+                return
+            n = int(self.headers.get("Content-Length") or 0)
+            if n:
+                self.rfile.read(min(n, 4096))
+            ready = RUN_DIR / "ui-boot.ready"
+            try:
+                RUN_DIR.mkdir(parents=True, exist_ok=True)
+                ready.write_text(
+                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError:
+                self._json(500, {"ok": False, "error": "ready_write_failed"})
+                return
+            self._write_log("STICKLLM_UI_BOOT ready=1\n")
+            self._json(200, {"ok": True})
+            return
         if path.startswith("/api/docs/"):
             self._docs_api("POST", path)
             return

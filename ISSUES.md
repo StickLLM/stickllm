@@ -47,7 +47,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Status** | Open — In tree → bake v0.8.22 |
 | **Short id** | SSHPW1 |
 | **Found by** | Grok: `__stickllmKioskSsh.ssh_password` plaintext on `http://127.0.0.1/` (LAN `/` and `/api/health` already clean) |
-| **Fix (in tree)** | Inject status only (`ssh_password: null`); local X11 `stickllm-ssh-osd` + control clipboard/paste; UI never reads password from page/health. |
+| **Fix (in tree)** | Inject status only (`ssh_password: null`); local X11 `stickllm-ssh-osd` streams password on stdin only (no msg file/argv/env/clipboard); UI Copy/Paste hidden; dead `_ssh_password_local` removed. |
 
 ### ISS-255 — First-boot white kiosk until F5 (KIOSK1)
 
@@ -58,8 +58,8 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Status** | Open — In tree → bake v0.8.22 |
 | **Short id** | KIOSK1 |
 | **Found by** | Nink + Grok TEST-RESULTS |
-| **Cause** | Chromium opened before usable JS/assets; no wait/reload; no Chromium log for forensics. |
-| **Fix (in tree)** | `wait_gateway_ready`, delayed F5 soft-reload, `--enable-logging` → `/run/stickllm/chromium-kiosk.log`; kick SSH OSD from xfce-open. |
+| **Cause** | Chromium opened before usable JS/assets; window title always `StickLLM` so title-based F5 never fired on blank pages. |
+| **Fix (in tree)** | `wait_gateway_ready`; app.js `POST /api/ui-boot` → `/run/stickllm/ui-boot.ready`; `schedule_home_reload` one F5 only if marker missing after 8s (never during setup once app.js booted); Chromium stderr log. |
 
 ### ISS-254 — A0 install exec-format + 11 min load after power-cut (A0L1)
 
@@ -67,11 +67,11 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-09 |
 | **Mode** | Boot `stickllm-agent-install` (A/B DATA bundle) |
-| **Status** | Open — In tree → bake v0.8.22 (review follow-up landed) |
+| **Status** | Open — In tree → bake v0.8.22 (51d6f65 review follow-up landed) |
 | **Short id** | A0L1 |
 | **Found by** | Grok TEST-RESULTS: `exec /bin/sh: exec format error`; 0-byte overlay layers after mid-load power loss |
-| **Cause** | Power-cut mid-`docker load` left 0-byte layer files; next boot reused them; smoke hung ~8 min in `ovl_sync_fs`; failed smoke did not wipe graph. Review of 7bafbb8: `timeout docker_cli` always exit 127; wipe cleared marker + renamed whole shared docker root; timeout wiped healthy graphs. |
-| **Fix (in tree)** | Marker kept through wipe+reload; marker checked on start/run; any-layer 0-byte sh/bash/libc/ld → corrupt; `timeout 600 env DOCKER_HOST=… "$(docker_bin)" run`; timeout retries without wipe; wipe A0 tags only + delete `.broken.*`; dirty caps restored; do-not-unplug status text. |
+| **Cause** | Power-cut mid-`docker load` left 0-byte layer files; next boot reused them; smoke hung ~8 min in `ovl_sync_fs`; failed smoke did not wipe graph. Review of 7bafbb8/51d6f65: `timeout docker_cli` 127; wipe cleared marker + wrong repos shape; timeout left in-progress so next start wiped; `docker rmi` no-op when config absent; `ensure_dockerd` in `\|\|` exited start. |
+| **Fix (in tree)** | in-progress → wipe; after sync → smoke-pending (smoke only, never wipe); install_running guard before wipe; any-layer 0-byte critical → corrupt; real `docker_bin` smoke + `rm -f` between retries; offline A0 layer wipe (full graph if no non-A0) + `Repositories` scrub; release/halt dockerd before wipe; do-not-unplug. |
 
 ### ISS-253 — Stick manuals/audio/voice bake-in (MAN1 / AUD1)
 

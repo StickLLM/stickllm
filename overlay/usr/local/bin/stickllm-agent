@@ -283,12 +283,13 @@ image_present() {
 # Wipe ONLY the Agent Zero image (shared docker root also holds ONLYOFFICE /
 # add-ons). Keep the in-progress marker until smoke passes. Delete any
 # stickllm-docker.broken.* leftovers instead of parking ~8 GB on DATA.
+# ensure_dockerd calls exit on failure — never use it in an `||` condition here.
 a0_wipe_graph() {
   local reason="${1:-smoke_failed}" tag ref
   echo "stickllm-agent: wiping Agent Zero image only (${reason})" | tee -a "$PULL_LOG" >&2
   stop_container || true
-  # Prefer docker rmi while dockerd is up so other images stay.
-  if [[ -S "$SOCK" ]] || ensure_dockerd agent-install 2>/dev/null; then
+  # Best-effort rmi while the socket is already up (do not start dockerd).
+  if [[ -S "$SOCK" ]]; then
     tag="$("$PYBIN" "$LIB" local-tag 2>/dev/null || true)"
     ref="$("$PYBIN" "$LIB" image-ref 2>/dev/null || true)"
     [[ -n "$tag" ]] && docker_cli rmi -f "$tag" >/dev/null 2>&1 || true
@@ -296,6 +297,12 @@ a0_wipe_graph() {
     docker_cli rmi -f stickllm-agent-zero:rollback >/dev/null 2>&1 || true
     docker_cli image prune -f >/dev/null 2>&1 || true
   fi
+  # Offline layer removal needs dockerd stopped. Release install/run holders
+  # (cmd_start may wipe while install previously held agent-install).
+  release_dockerd agent-install || true
+  release_dockerd agent || true
+  "$DOCKERD" halt 9>&- 2>/dev/null || true
+  sleep 1
   # Marker must stay set through wipe+reload (wipe-a0-image re-marks if needed).
   "$PYBIN" "$LIB" wipe-a0-image --reason "$reason" >/tmp/stickllm-a0-wipe.json 2>/tmp/stickllm-a0-wipe.err || true
   "$PYBIN" "$LIB" mark-load-incomplete >/dev/null 2>&1 || true
@@ -349,6 +356,9 @@ load_bundle() {
     --message "Step 2 of 6: syncing Agent Zero — do not unplug the stick…" >/dev/null || true
   echo "syncing docker layers to disk (avoids 8+ min stall on first run)" | tee -a "$PULL_LOG"
   sync || true
+  # Load+sync succeeded: replace in-progress with smoke-pending so a later
+  # timeout cannot wipe this graph on the next start/install.
+  "$PYBIN" "$LIB" mark-smoke-pending >/dev/null 2>&1 || true
   return 0
 }
 
@@ -358,19 +368,23 @@ load_bundle() {
 # Exit 0 = pass. Other non-zero = real failure (caller may wipe A0 image only).
 smoke_image() {
   local ref="$1" attempt rc=1
-  local bin
+  local bin smoke_name="stickllm-a0-smoke"
   bin="$(docker_bin)" || return 127
   for attempt in 1 2 3; do
+    # Drop any leftover smoke container from a prior timed-out attempt.
+    env DOCKER_HOST="unix://${SOCK}" "$bin" rm -f "$smoke_name" >/dev/null 2>&1 || true
     # 600s: first container after load can spend minutes in ovl_sync_fs on USB.
     # Use `if timeout …` so set -e (script-wide) does not abort on non-zero;
     # never toggle set -e here (that would kill the caller's smoke_rc=$?).
-    if timeout 600 env DOCKER_HOST="unix://${SOCK}" "$bin" run --rm --entrypoint /bin/sh "$ref" -c \
+    if timeout 600 env DOCKER_HOST="unix://${SOCK}" "$bin" run --name "$smoke_name" --rm \
+      --entrypoint /bin/sh "$ref" -c \
       'test -s /bin/sh && test -s /bin/bash && test -x /bin/bash && test -x /usr/bin/python3'
     then
       return 0
     else
       rc=$?
     fi
+    env DOCKER_HOST="unix://${SOCK}" "$bin" rm -f "$smoke_name" >/dev/null 2>&1 || true
     if [[ "$rc" -eq 124 ]]; then
       echo "agent image smoke timed out (attempt ${attempt}/3); retrying without wipe" | tee -a "$PULL_LOG" >&2
       sync || true
@@ -664,8 +678,10 @@ cmd_install() {
     exit 0
   fi
   # Power-cut mid-load leaves 0-byte layer files; docker load then reuses them.
-  # load-was-interrupted exits 1 when the DATA marker is present.
-  if ! "$PYBIN" "$LIB" load-was-interrupted >/dev/null 2>&1; then
+  # in-progress → wipe+reload. smoke-pending → smoke only (never wipe).
+  if ! "$PYBIN" "$LIB" smoke-is-pending >/dev/null 2>&1; then
+    echo "stickllm-agent: smoke-pending from prior load; skipping wipe before smoke" | tee -a "$PULL_LOG" >&2
+  elif ! "$PYBIN" "$LIB" load-was-interrupted >/dev/null 2>&1; then
     echo "stickllm-agent: previous Agent Zero load was interrupted; wiping A0 image before reload" | tee -a "$PULL_LOG" >&2
     a0_wipe_graph "load_interrupted"
   else
@@ -837,8 +853,13 @@ cmd_run_container() {
     echo "agent image is not installed" >&2
     exit 0
   fi
-  # Interrupted load marker on the run path too (cmd_start covers systemd start).
-  if ! "$PYBIN" "$LIB" load-was-interrupted >/dev/null 2>&1; then
+  # Never wipe while `stickllm-agent install` holds the lock (unlock → start).
+  # smoke-is-pending / load-was-interrupted exit 1 when the marker is present.
+  if install_running; then
+    echo "stickllm-agent: install running; skipping wipe on run path" >&2
+  elif ! "$PYBIN" "$LIB" smoke-is-pending >/dev/null 2>&1; then
+    echo "stickllm-agent: smoke-pending; not wiping (smoke-only)" >&2
+  elif ! "$PYBIN" "$LIB" load-was-interrupted >/dev/null 2>&1; then
     echo "stickllm-agent: interrupted-load marker present; wiping A0 image before run" >&2
     a0_wipe_graph "load_interrupted_run"
     ensure_dockerd agent
@@ -1240,8 +1261,13 @@ cmd_start() {
     exit 0
   fi
   resolve_docker_dir 2>/dev/null || true
-  # Power-cut mid-load marker: wipe A0 image before trusting the graph.
-  if ! "$PYBIN" "$LIB" load-was-interrupted >/dev/null 2>&1; then
+  # Guard install lock BEFORE interrupt wipe (unlock calls start mid-install).
+  # smoke-pending → smoke only, never wipe. in-progress → wipe+reload.
+  if install_running; then
+    echo "stickllm-agent: install running; skipping wipe on start" >&2
+  elif ! "$PYBIN" "$LIB" smoke-is-pending >/dev/null 2>&1; then
+    echo "stickllm-agent: smoke-pending; not wiping on start (smoke-only)" >&2
+  elif ! "$PYBIN" "$LIB" load-was-interrupted >/dev/null 2>&1; then
     echo "stickllm-agent: interrupted-load marker present; wiping A0 image before start" >&2
     a0_wipe_graph "load_interrupted_start"
   fi
