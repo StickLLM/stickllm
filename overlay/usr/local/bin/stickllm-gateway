@@ -7183,6 +7183,38 @@ class Handler(SimpleHTTPRequestHandler):
             return False
         return True
 
+
+    def _serve_kiosk_index_with_ssh(self) -> bool:
+        """Serve /index.html with SSH password embedded for the stick screen only.
+
+        Never put the password in /api/health or other JSON. Loopback HTML only.
+        """
+        index = UI_ROOT / "index.html"
+        if not index.is_file():
+            return False
+        try:
+            raw = index.read_text(encoding="utf-8")
+        except OSError:
+            return False
+        payload: dict = {"ssh_enabled": False}
+        if ssh_enabled():
+            passwd = read_text_safe(RUN_DIR / "ssh-password.txt").strip()
+            payload = {
+                "ssh_enabled": True,
+                "ssh_user": "stickllm",
+                "ssh_host": discover_lan_ip() or "",
+                "ssh_password": passwd or None,
+            }
+        blob = json.dumps(payload, separators=(",", ":"))
+        inject = "<script>window.__stickllmKioskSsh=" + blob + ";</script>"
+        if "</head>" in raw:
+            raw = raw.replace("</head>", inject + "</head>", 1)
+        else:
+            raw = inject + raw
+        data = raw.encode("utf-8")
+        self._send(200, data, "text/html; charset=utf-8")
+        return True
+
     def _serve_desktop(self, path: str) -> None:
         if not self._desktop_allowed():
             return

@@ -30,7 +30,7 @@ class TestHealthNoSshPassword(unittest.TestCase):
         # Function must set ssh_password to None / never assign a live passwd into out["ssh_password"] from file.
         self.assertIn('out["ssh_password"] = None', src)
         self.assertIn("Never include the password in any API", src)
-        self.assertIn("_serve_kiosk_index_with_ssh", src)
+        self.assertIn("def _serve_kiosk_index_with_ssh", src)
         # The loopback helper must not put passwd into the returned dict as ssh_password value from file read
         # except explicitly None.
         fn_start = src.index("def ssh_password_for_loopback")
