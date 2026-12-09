@@ -17,6 +17,15 @@ Related: [BUILD.md](BUILD.md) (cold clone overview), [FLASH.md](FLASH.md), [DEV-
 
 Never print Stick SSH / vault passwords. Never flash Disk 0 (NVMe) or Disk 2 (Seagate Backup Hub). Never overwrite a published shipping ISO/tag name.
 
+### Lab disks (Windows host)
+
+| Disk | Role | Rule |
+|------|------|------|
+| **C:** (NVMe) | **Build disk** — worktree, Docker Desktop WSL2 `ext4.vhdx`, live-build volume `stickllm-lb-work`, worktree `models/` | Bakes run here. Require **≥ 50 GB free on C:** before starting `./scripts/build.sh` (the `verify-host.sh` “free KiB in cwd fs” line is this volume). |
+| **E:** (USB 5400 RPM HDD, Seagate Backup Hub) | **Cold storage only** — `STICKLLM_OUT_DIR` artifacts (ISO/img/checksums), host pin caches under `$STICKLLM_OUT_DIR/cache`, archives | Do **not** put Docker data-root, `stickllm-lb-work`, bake cwd, or active ComfyUI/HF/Whisper/worktree models on E:. Bench 2026-12-08: seq write ≈ **124 MB/s** (HDD-class); not SSD-class for builds. |
+
+Between bakes on C:: `docker builder prune` / `docker image prune`, remove idle `stickllm-lb-work`, then **elevated** `diskpart` compact (or `Optimize-VHD`) of `C:\Users\peter\AppData\Local\Docker\wsl\data\ext4.vhdx` so host free space returns. Proven 2026-12-08: VHDX **138.7 GB → 2.4 GB** after prune+compact; C: free **5 GB → ~174 GB**.
+
 ---
 
 ## 0. Preconditions (decide before starting)
@@ -44,7 +53,7 @@ Run from **Git Bash** (not PowerShell) for the bake itself.
 | `cygpath` | `command -v cygpath` | Present (Git for Windows) | **proven** (CRED1 fix uses it) |
 | 7-Zip | `ls "/c/Program Files/7-Zip/7z.exe"` | Exists (CRED1 ISO extract) | **proven** |
 | Python 3.14 (native Windows) | `/c/Python314/python.exe -V` | Runs (CRED1 + flash helper) | **proven** |
-| Disk space | `df -h` on out drive + C: | Prefer ≥50 GB free on **cwd** build volume; soft info below that still allows `Host OK` | **proven** — v0.8.20 logged `free KiB in cwd fs: 39949356 (want ≥ 50000000…)` then `Host OK` (E: held out) |
+| Disk space | `df -Pk .` (cwd = C:) | **Hard rule: ≥ 50 GB free on C:** before bake. Soft `Host OK` below that is insufficient — stop and prune/compact Docker VHDX first | **proven** need: v0.8.20 warned at ~38 GB free then C: later hit ~0; reclaim via prune+compact **proven** 2026-12-08 |
 | `MSYS_NO_PATHCONV=1` | Export for bake | Required so Docker `-v` paths stay `/e/...`; then CRED1 **must** `cygpath -m` the ISO | **proven** (full bake CRED1 passed) |
 
 ```bash
@@ -286,9 +295,10 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 
 - [ ] Tip includes CRED1 `cygpath` (PR #20 merged or equivalent) — else Windows bake will fail at CRED1  
 - [ ] `verify-host.sh` + 7z + Python314 + cygpath  
+- [ ] **≥ 50 GB free on C:** (prune Docker + compact VHDX if short); E: holds OUT only  
 - [ ] DNS/mirror preflight container  
 - [ ] NVIDIA `.run` and Quantum caches present or network OK  
-- [ ] `STICKLLM_VERSION` / `STICKLLM_OUT_DIR` / `MSYS_NO_PATHCONV=1`  
+- [ ] `STICKLLM_VERSION` / `STICKLLM_OUT_DIR` on E: / `MSYS_NO_PATHCONV=1`  
 - [ ] Bake 1 log START → watch gates 1–9 → END rc=0  
 - [ ] `SHA256SUMS` match ISO + img  
 - [ ] Flash only with explicit go; identity checks; full readback  
@@ -318,3 +328,5 @@ Record in this file (and in [FLASH-USB-RUNBOOK.md](FLASH-USB-RUNBOOK.md) when th
 3. **Proven solution** (the fix that worked, with enough command/path detail to repeat).
 
 Chat notes, Slack, or a one-off `BAKE-REPORT.md` alone do **not** satisfy this rule. Put the problem in the failure table / expected-noise section / dead-ends list so the next bake or flash starts from written knowledge. Same standing rule is the last rule in `docs/FLASH-USB-RUNBOOK.md`.
+
+Also record disk/layout lessons here (example: E: is cold-only; Docker VHDX must be compacted after prune or C: does not free space).
