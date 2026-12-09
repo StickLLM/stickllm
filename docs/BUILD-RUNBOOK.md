@@ -304,3 +304,17 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 3. Keep counting-bake log names distinct when an aborted attempt left `bake-1.log`.  
 4. Record gaps back into [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) and amend this runbook in a follow-up docs PR.  
 5. Flash only with `docs/FLASH-USB-RUNBOOK.md` / `scripts/flash-image-win.py` identity checks + full SHA-256 readback.
+
+---
+
+## 13. Standing rule (LAST)
+
+**Whenever a bake or flash hits a problem, this runbook must be updated before the work is called done.**
+
+Record in this file (and in [FLASH-USB-RUNBOOK.md](FLASH-USB-RUNBOOK.md) when the problem was on the flash path):
+
+1. **Exact log lines** (quote the failing/warning text; do not paraphrase away the signal).  
+2. **Root cause** (known vs guessed — mark guessed until proven).  
+3. **Proven solution** (the fix that worked, with enough command/path detail to repeat).
+
+Chat notes, Slack, or a one-off `BAKE-REPORT.md` alone do **not** satisfy this rule. Put the problem in the failure table / expected-noise section / dead-ends list so the next bake or flash starts from written knowledge. Same standing rule is the last rule in `docs/FLASH-USB-RUNBOOK.md`.
