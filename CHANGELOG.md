@@ -1,6 +1,7 @@
 ## Unreleased (→ v0.8.22)
 
-- **v0.8.21 stick-test bugs (ISS-254–258 / A0L1, KIOSK1, SSHPW1, FBCH1, WIFI1).** A0 incomplete-load marker + graph wipe on interrupt/corrupt/smoke-fail, post-load `sync`/dirty_bytes, 120s smoke timeout, bake `a0_seed` nonempty `/bin/sh` gate; kiosk gateway wait + F5 soft-reload + Chromium stderr log; SSH password removed from HTML/API inject (local OSD + clipboard); FileBrowser Quantum no early `WorkingDirectory` (mkdir + `RequiresMountsFor`); Wi-Fi psk confirmed vault + live NM only (no code change). Source only — no bake/flash.
+- **Review of 7bafbb8 (Grok / TEST-RESULTS).** Keep A0 load marker through wipe+reload; check marker on `cmd_start`/`run`; fail overlay if any layer has 0-byte sh/bash/libc/ld; smoke uses `timeout env DOCKER_HOST="$(docker_bin)"` (not bash function); timeout retries without wipe; wipe A0 image only (not shared docker root / no `.broken` keep); restore dirty-page caps; on-screen do-not-unplug; F5 only if blank (never setup); SSH OSD via `--filename=` (no argv/env password), chmod 755, one launcher; strip Quantum unit BOM; disable SSH clipboard (screen only). Behavioural tests; no bake/flash.
+- **v0.8.21 stick-test bugs (ISS-254–258 / A0L1, KIOSK1, SSHPW1, FBCH1, WIFI1).** A0 incomplete-load marker + graph wipe on interrupt/corrupt/smoke-fail, post-load `sync`/dirty_bytes, bake `a0_seed` nonempty `/bin/sh` gate; kiosk gateway wait + Chromium stderr log; SSH password removed from HTML/API inject (local OSD); FileBrowser Quantum no early `WorkingDirectory`; Wi-Fi psk confirmed vault + live NM only. Source only — no bake/flash.
 
 ## Unreleased (→ v0.8.20)
 

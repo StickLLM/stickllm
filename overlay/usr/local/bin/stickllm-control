@@ -12300,156 +12300,24 @@ def clipboard_set_x11(text: str) -> dict:
 
 
 def terminal_ssh_password_clipboard(params: dict | None = None) -> dict:
-    """Loopback-only: copy the SSH password onto the stick X11 clipboard (no echo)."""
-    del params  # unused; gateway already gated terminal_* to loopback UI
-    pw = _ssh_password_local()
-    if not pw:
-        return {
-            "ok": False,
-            "code": 404,
-            "error": "no_password",
-            "message": "SSH password not ready yet (GRUB Test/Terminal boot, then F10).",
-        }
-    r = clipboard_set_x11(pw)
-    if not r.get("ok"):
-        return r
+    """Refused: SSH password is screen-OSD only (never clipboard)."""
+    del params
     return {
-        "ok": True,
-        "clipboard": bool(r.get("clipboard")),
-        "primary": bool(r.get("primary")),
-        "hint": "ctrl_shift_v",
-        "message": "Password on clipboard — in Terminal press Ctrl+Shift+V (not Ctrl+V).",
+        "ok": False,
+        "code": 403,
+        "error": "clipboard_disabled",
+        "message": "SSH password is shown on the stick screen only — not copied to the clipboard.",
     }
 
 
 def terminal_ssh_password_paste(params: dict | None = None) -> dict:
-    """Loopback-only: copy SSH password to X11, focus Terminal, Ctrl+Shift+V, Enter.
-
-    Same path as a successful manual paste: CLIPBOARD/PRIMARY + Ctrl+Shift+V.
-    Browser click steals focus — re-activate Terminal (XTEST keys, not type
-    --window / XSendEvent) before paste. Does not return or log the password.
-
-    Prefer an existing StickLLM Terminal (including orphans after control
-    restart) so we do not paste into a brand-new shell while sudo waits elsewhere.
-    """
-    params = params or {}
-    pw = _ssh_password_local()
-    if not pw:
-        return {
-            "ok": False,
-            "code": 404,
-            "error": "no_password",
-            "message": "SSH password not ready yet (GRUB Test/Terminal boot, then F10).",
-        }
-    clip = clipboard_set_x11(pw)
-    if not clip.get("ok"):
-        return {
-            "ok": False,
-            "code": int(clip.get("code") or 503),
-            "error": clip.get("error") or "no_clipboard",
-            "message": str(clip.get("message") or "Could not put password on the stick clipboard."),
-        }
-    if not clip.get("clipboard") and not clip.get("primary"):
-        return {
-            "ok": False,
-            "code": 503,
-            "error": "no_clipboard",
-            "message": "Clipboard bridge did not verify. Try Copy, then Ctrl+Shift+V in Terminal.",
-        }
-    tid, opened = _pick_terminal_for_paste()
-    if not tid:
-        opened_res = terminal_open(params)
-        if not opened_res.get("ok"):
-            return opened_res
-        tid = str(opened_res["id"])
-        opened = True
-        time.sleep(0.7)
-    focus = terminal_window({"id": tid, "op": "focus", "taskbar": params.get("taskbar")})
-    # Restore if yield/minimise left it hidden.
-    if focus.get("ok") is False or (isinstance(focus.get("window"), dict) and focus["window"].get("minimised")):
-        terminal_window({"id": tid, "op": "restore", "taskbar": params.get("taskbar")})
-        focus = terminal_window({"id": tid, "op": "focus", "taskbar": params.get("taskbar")})
-    wid = _terminal_x11_window_id(tid)
-    # Re-focus after the desk UI click; do not use type --window (XSendEvent —
-    # VTE ignores it). Activate, settle, then XTEST Ctrl+Shift+V and Enter.
-    focused_ok = False
-    if wid is not None:
-        for _ in range(2):
-            _x11_run(["xdotool", "windowactivate", "--sync", str(wid)], timeout=3.0)
-            _x11_run(["xdotool", "windowfocus", "--sync", str(wid)], timeout=3.0)
-            time.sleep(0.25)
-            act = _x11_run(["xdotool", "getactivewindow"], timeout=2.0)
-            active = (act.stdout or b"").decode("utf-8", "replace").strip()
-            if active == str(wid):
-                focused_ok = True
-                break
-    else:
-        time.sleep(0.35)
-    if wid is not None and not focused_ok:
-        return {
-            "ok": False,
-            "code": 503,
-            "error": "focus_failed",
-            "message": (
-                "Could not focus Terminal. Click the Terminal window (at the sudo "
-                "prompt), then try Paste into Terminal again."
-            ),
-            "id": tid,
-            "opened": opened,
-            "clipboard": True,
-            "window": wid,
-            "focused": False,
-        }
-    time.sleep(0.15)
-    pasted = _x11_run(
-        ["xdotool", "key", "--clearmodifiers", "ctrl+shift+v"],
-        timeout=3.0,
-    )
-    if pasted.returncode != 0:
-        return {
-            "ok": False,
-            "code": 503,
-            "error": "paste_failed",
-            "message": (
-                "Could not paste into Terminal. Click the Terminal window, then try "
-                "Paste into Terminal again."
-            ),
-            "id": tid,
-            "opened": opened,
-            "clipboard": True,
-            "window": wid,
-            "focused": focused_ok or bool(focus.get("ok")),
-        }
-    time.sleep(0.12)
-    entered = _x11_run(
-        ["xdotool", "key", "--clearmodifiers", "Return"],
-        timeout=3.0,
-    )
-    if entered.returncode != 0:
-        return {
-            "ok": False,
-            "code": 503,
-            "error": "enter_failed",
-            "message": (
-                "Password pasted — press Enter in Terminal to confirm "
-                "(auto-Enter failed)."
-            ),
-            "id": tid,
-            "opened": opened,
-            "clipboard": True,
-            "window": wid,
-            "focused": focused_ok or bool(focus.get("ok")),
-            "method": "ctrl_shift_v",
-        }
+    """Refused: SSH password is screen-OSD only (never clipboard / auto-paste)."""
+    del params
     return {
-        "ok": True,
-        "id": tid,
-        "opened": opened,
-        "method": "ctrl_shift_v",
-        "clipboard": True,
-        "focused": focused_ok or bool(focus.get("ok")),
-        "window": wid,
-        "message": "Password pasted into Terminal and Enter sent.",
+        "ok": False,
+        "code": 403,
+        "error": "clipboard_disabled",
+        "message": "SSH password is shown on the stick screen only — type it from the OSD.",
     }
 
 

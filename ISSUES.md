@@ -67,11 +67,11 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-09 |
 | **Mode** | Boot `stickllm-agent-install` (A/B DATA bundle) |
-| **Status** | Open — In tree → bake v0.8.22 |
+| **Status** | Open — In tree → bake v0.8.22 (review follow-up landed) |
 | **Short id** | A0L1 |
 | **Found by** | Grok TEST-RESULTS: `exec /bin/sh: exec format error`; 0-byte overlay layers after mid-load power loss |
-| **Cause** | Power-cut mid-`docker load` left 0-byte layer files; next boot reused them; smoke hung ~8 min in `ovl_sync_fs`; failed smoke did not wipe graph. |
-| **Fix (in tree)** | Incomplete-load marker + wipe on interrupt/corrupt/smoke-fail; zero-byte bash → corrupt; `sync` + dirty_bytes after load; `timeout 120` smoke; bake `a0_seed` `test -s /bin/sh` gate. |
+| **Cause** | Power-cut mid-`docker load` left 0-byte layer files; next boot reused them; smoke hung ~8 min in `ovl_sync_fs`; failed smoke did not wipe graph. Review of 7bafbb8: `timeout docker_cli` always exit 127; wipe cleared marker + renamed whole shared docker root; timeout wiped healthy graphs. |
+| **Fix (in tree)** | Marker kept through wipe+reload; marker checked on start/run; any-layer 0-byte sh/bash/libc/ld → corrupt; `timeout 600 env DOCKER_HOST=… "$(docker_bin)" run`; timeout retries without wipe; wipe A0 tags only + delete `.broken.*`; dirty caps restored; do-not-unplug status text. |
 
 ### ISS-253 — Stick manuals/audio/voice bake-in (MAN1 / AUD1)
 

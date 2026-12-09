@@ -149,6 +149,10 @@ Logs: `E:\stickllm-v0820-out\flash-lexar-v0821-reflash.out`, `flash-v0821-reflas
 
 After healthy reflash verify (`804cfe71…1c3f`), Grok/Nink boot check on `10.0.0.165` found: A0 install smoke `exec /bin/sh: exec format error` (0-byte layers after mid-load power-cut), ~11 min `stickllm-agent-install`, white kiosk until F5, SSH password in loopback HTML inject, filebrowser-quantum CHDIR loop, Wi-Fi psk vault+NM only (OK). **Not** a flash/readback failure — fixes are source-only on PR #25 for **v0.8.22** bake (ISS-254–258). Do not reflash the same img expecting these to clear.
 
+### 2026-12-09 — review of 7bafbb8 (source follow-up; still no bake/flash)
+
+Grok review of PR tip `7bafbb8`: A0 marker cleared by wipe; smoke used `timeout docker_cli` (exit 127 on every good image); smoke timeout could wipe healthy graph; wipe renamed whole shared docker root; OSD put password in argv + not chmod 755 + dual launchers; unconditional F5; Quantum unit UTF-8 BOM; clipboard still copied SSH password. Follow-up commit on PR #25 addresses these (behavioural tests in `tests/test_v0821_review_behaviour.py`). New SSH access design deferred to SSH-ACCESS-PLAN v5.2 / separate prompt.
+
 ---
 
 ## Standing rule (LAST)

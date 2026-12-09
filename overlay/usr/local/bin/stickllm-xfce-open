@@ -140,19 +140,34 @@ wait_gateway_ready() {
   return 1
 }
 
-# Soft reload once if the first paint looks empty (blank documentElement).
+# Soft reload ONLY if the first paint looks blank/failed — never during setup.
+# Unconditional F5 interrupted the setup wizard while Nink was typing.
 schedule_home_reload() {
-  local pid="$1" i
+  local pid="$1" wid name
   (
     sleep 8
     kill -0 "$pid" 2>/dev/null || exit 0
-    # xdotool F5 into the stickllm-desktop window if it still looks wedged.
-    # Always one delayed reload: gateway 200 can precede usable JS/assets.
     wid="$(wmctrl -lx 2>/dev/null | awk 'tolower($3) ~ /stickllm-desktop/ {print $1; exit}')"
-    if [[ -n "$wid" ]] && command -v xdotool >/dev/null 2>&1; then
-      xdotool key --window "$wid" F5 2>/dev/null || true
-      echo "STICKLLM_KIOSK_AUTORELOAD F5" >>/run/stickllm/kiosk.log 2>/dev/null || true
-    fi
+    [[ -n "$wid" ]] || exit 0
+    command -v xdotool >/dev/null 2>&1 || exit 0
+    name="$(xdotool getwindowname "$wid" 2>/dev/null || true)"
+    # Setup wizard / desk UI painted → leave alone.
+    case "$name" in
+      *StickLLM*|*stickllm*|*Setup*|*Vault*|*Welcome*|*wizard*)
+        echo "STICKLLM_KIOSK_AUTORELOAD skip name=${name}" >>/run/stickllm/kiosk.log 2>/dev/null || true
+        exit 0
+        ;;
+    esac
+    # Blank / about:blank / default Chromium chrome → one F5.
+    case "$name" in
+      ""|"about:blank"|Chromium*|chromium*|"New Tab"|*"127.0.0.1"*|*"localhost"*)
+        xdotool key --window "$wid" F5 2>/dev/null || true
+        echo "STICKLLM_KIOSK_AUTORELOAD F5 name=${name}" >>/run/stickllm/kiosk.log 2>/dev/null || true
+        ;;
+      *)
+        echo "STICKLLM_KIOSK_AUTORELOAD skip other name=${name}" >>/run/stickllm/kiosk.log 2>/dev/null || true
+        ;;
+    esac
   ) &
 }
 
@@ -164,10 +179,7 @@ case "$id" in
     # the desktop window borderless with no buttons.
     system_frame_pref
     wait_gateway_ready || true
-    # Local-only SSH OSD (password never travels over HTTP).
-    if command -v stickllm-ssh-osd >/dev/null 2>&1; then
-      stickllm-ssh-osd >/dev/null 2>&1 &
-    fi
+    # SSH OSD is stickllm-ssh-osd.service only (one launcher; no duplicate here).
     while true; do
       "$BROWSER" "${common[@]}" --class=stickllm-desktop --start-maximized --app="$BASE/" \
         >>"${CHROME_LOG_FILE}" 2>&1 &

@@ -27,7 +27,8 @@ class TestA0CorruptGraphAndLoadMarker(unittest.TestCase):
         self.assertIn("def load_was_interrupted", src)
         self.assertIn("def clear_load_incomplete", src)
         self.assertIn('cmd == "mark-load-incomplete"', src)
-        self.assertIn('cmd == "wipe-docker-graph"', src)
+        self.assertIn('cmd in ("wipe-docker-graph", "wipe-a0-image")', src)
+        self.assertIn("def wipe_a0_image", src)
         self.assertIn("st_size <= 0", src)
         self.assertIn("exec format error", src)
 
@@ -37,8 +38,9 @@ class TestA0CorruptGraphAndLoadMarker(unittest.TestCase):
         self.assertIn("mark-load-incomplete", sh)
         self.assertIn("load-was-interrupted", sh)
         self.assertIn("syncing docker layers to disk", sh)
-        self.assertIn("timeout 120 docker_cli run", sh)
+        self.assertIn('timeout 600 env DOCKER_HOST="unix://${SOCK}"', sh)
         self.assertIn("dirty_bytes", sh)
+        self.assertIn("do not unplug", sh.lower())
         # Interrupted marker exits 1 → wipe via `if ! …`
         self.assertIn('if ! "$PYBIN" "$LIB" load-was-interrupted', sh)
 
@@ -74,7 +76,9 @@ class TestWhiteKioskWaitReloadLog(unittest.TestCase):
         self.assertIn("schedule_home_reload", sh)
         self.assertIn("--enable-logging=stderr", sh)
         self.assertIn("CHROME_LOG_FILE", sh)
-        self.assertIn("stickllm-ssh-osd", sh)
+        self.assertNotIn("stickllm-ssh-osd >/dev/null", sh)  # no duplicate launcher
+        self.assertIn("stickllm-ssh-osd.service only", sh)
+        self.assertIn("*Setup*", sh)
         self.assertIn("xdotool key --window", sh)
 
 
@@ -101,16 +105,15 @@ class TestSshPasswordNotInHttp(unittest.TestCase):
         script = (OVERLAY / "usr/local/bin/stickllm-ssh-osd").read_text(encoding="utf-8")
         self.assertIn("WantedBy=graphical.target", unit)
         self.assertIn("Never prints the password to stdout/journal", script)
-        self.assertIn("Not in the browser page or any API", script)
-        hook = (ROOT / "live-build/hooks/normal/0100-stickllm-setup.hook.chroot").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("systemctl enable stickllm-ssh-osd.service", hook)
+        self.assertIn("--filename=", script)
+        self.assertIn("stickllm-ssh-osd", hook_text := (ROOT / "live-build/hooks/normal/0100-stickllm-setup.hook.chroot").read_text(encoding="utf-8"))
+        self.assertIn("systemctl enable stickllm-ssh-osd.service", hook_text)
+        self.assertIn("/usr/local/bin/stickllm-ssh-osd", hook_text)
 
     def test_ui_never_reads_password_from_inject(self):
         js = (OVERLAY / "opt/stickllm/ui/app.js").read_text(encoding="utf-8")
-        self.assertIn("password is never in /api/health or page source", js)
-        self.assertIn("terminal_ssh_password_clipboard", js)
+        self.assertIn("password is never in /api/health, page source, or clipboard", js)
+        self.assertNotIn("bridgeSshPasswordClipboard", js)
         self.assertIn("On this screen only (OSD)", js)
         # Must not assign from kioskSsh.ssh_password into DOM
         self.assertNotIn("kioskSsh.ssh_password", js)

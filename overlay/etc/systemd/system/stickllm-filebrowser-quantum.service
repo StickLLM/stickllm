@@ -1,4 +1,4 @@
-﻿[Unit]
+[Unit]
 Description=StickLLM FileBrowser Quantum (loopback; pair via gateway /apps/files)
 After=local-fs.target network-online.target stickllm-usb.service stickllm-firstboot.service
 Wants=network-online.target stickllm-usb.service

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Show the per-boot SSH password on the local X11 screen only.
-# Reads /run/stickllm/ssh-password.txt as root, paints via stickllm user.
+# Password never goes into argv or environment — only a root-created 0600
+# tmpfs message file read by zenity/yad --filename= / xmessage -file.
 # Never prints the password to stdout/journal. Not served over HTTP.
 set -euo pipefail
 
@@ -8,13 +9,16 @@ PASS_FILE="${STICKLLM_SSH_PASSWORD_FILE:-/run/stickllm/ssh-password.txt}"
 USER_NAME="${STICKLLM_KIOSK_USER:-stickllm}"
 DISPLAY_NUM="${DISPLAY:-:0}"
 LOG=/run/stickllm/ssh-osd.log
+LOCK=/run/stickllm/ssh-osd.lock
+MSG_FILE=/run/stickllm/ssh-osd.msg
 
-if [[ ! -f /proc/cmdline ]] || ! grep -qw 'stickllm.ssh' /proc/cmdline 2>/dev/null; then
-  # Only when test/term mode enabled SSH.
-  if [[ ! -f "$PASS_FILE" ]]; then
-    exit 0
-  fi
+# Single launcher: flock so service + accidental second start cannot stack.
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "STICKLLM_SSH_OSD_BUSY" >>"$LOG" 2>/dev/null || true
+  exit 0
 fi
+
 if [[ ! -f "$PASS_FILE" ]]; then
   exit 0
 fi
@@ -27,36 +31,46 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 
-PASS="$(tr -d '\r\n' <"$PASS_FILE" 2>/dev/null || true)"
-[[ -n "$PASS" ]] || exit 0
 HOST="$(hostname -I 2>/dev/null | awk '{print $1}')"
 HOST="${HOST:-(no LAN IP yet)}"
-# Message without embedding into any HTTP path.
-MSG="SSH  stickllm@${HOST}
-Password (this boot only — do not share):
-${PASS}
 
-Shown on this screen only. Not in the browser page or any API."
+# Build the on-screen message into a root-only then stickllm-readable tmpfs file.
+# Password is never passed as an argv/env string to zenity/yad/xmessage.
+umask 077
+: >"$MSG_FILE"
+chmod 600 "$MSG_FILE"
+{
+  printf 'SSH  stickllm@%s\n' "$HOST"
+  printf 'Password (this boot only — do not share):\n'
+  # Stream password bytes from the file (no shell variable in child argv).
+  tr -d '\r\n' <"$PASS_FILE"
+  printf '\n\nShown on this screen only. Not in the browser, clipboard, API, or logs.\n'
+} >"$MSG_FILE"
+chown "$USER_NAME:$USER_NAME" "$MSG_FILE" 2>/dev/null || true
+chmod 600 "$MSG_FILE"
 
-# Prefer zenity/yad if present; fall back to xmessage.
 run_osd() {
-  local bin="$1"; shift
   runuser -u "$USER_NAME" -- env DISPLAY="$DISPLAY_NUM" HOME="/home/$USER_NAME" \
     XDG_RUNTIME_DIR="/run/user/$(id -u "$USER_NAME")" "$@"
 }
 
 {
   if command -v zenity >/dev/null 2>&1; then
-    run_osd zenity zenity --info --title="StickLLM SSH" --width=520 --text="$MSG" || true
+    # --text-info --filename= reads the file; password not in argv.
+    run_osd zenity zenity --text-info --title="StickLLM SSH" --width=520 --height=220 \
+      --filename="$MSG_FILE" || true
   elif command -v yad >/dev/null 2>&1; then
-    run_osd yad yad --info --title="StickLLM SSH" --width=520 --text="$MSG" || true
+    run_osd yad yad --text-info --title="StickLLM SSH" --width=520 --height=220 \
+      --filename="$MSG_FILE" || true
   elif command -v xmessage >/dev/null 2>&1; then
-    run_osd xmessage xmessage -center -buttons OK:0 -default OK "$MSG" || true
+    run_osd xmessage xmessage -center -buttons OK:0 -default OK -file "$MSG_FILE" || true
   else
     echo "STICKLLM_SSH_OSD_NO_TOOL" >>"$LOG" 2>/dev/null || true
-    exit 0
   fi
   echo "STICKLLM_SSH_OSD_SHOWN host=${HOST}" >>"$LOG" 2>/dev/null || true
 } >/dev/null 2>&1
 
+# Scrub the message file (tmpfs); password must not linger.
+: >"$MSG_FILE" 2>/dev/null || true
+rm -f "$MSG_FILE" 2>/dev/null || true
 exit 0

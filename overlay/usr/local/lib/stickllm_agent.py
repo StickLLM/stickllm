@@ -805,11 +805,31 @@ def _overlay_layer_dirs(overlay: Path) -> list[Path]:
     return out
 
 
+# Critical runtime files: a 0-byte copy in ANY layer means the graph is poison
+# (power-cut mid-load). A later layer with a good bash must not hide this.
+_OVERLAY_CRITICAL_RELS = (
+    "diff/usr/bin/bash",
+    "diff/bin/bash",
+    "diff/usr/bin/dash",
+    "diff/usr/bin/sh",
+    "diff/bin/sh",
+    "diff/lib64/ld-linux-x86-64.so.2",
+    "diff/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    "diff/usr/lib64/ld-linux-x86-64.so.2",
+    "diff/usr/lib/x86_64-linux-gnu/libc.so.6",
+    "diff/lib/x86_64-linux-gnu/libc.so.6",
+    "diff/lib64/libc.so.6",
+)
+
+
 def overlay_bash_state(root: Path | None = None) -> str:
-    """Bash/sh presence under ``root/overlay2/*/diff``.
+    """Bash/sh/libc/ld presence under ``root/overlay2/*/diff``.
 
     Returns ``ok``, ``not_exec`` (mode or empty), ``missing`` (layers present,
     no bash), or ``no_overlay``.
+
+    Any 0-byte critical file in any layer → ``not_exec`` immediately (even if
+    another layer has a usable bash).
     """
     root = root or SEED_DIR
     overlay = Path(root) / "overlay2"
@@ -817,33 +837,26 @@ def overlay_bash_state(root: Path | None = None) -> str:
     if not layers:
         return "no_overlay"
     bash_ok: bool | None = None
-    empty_hit = False
     try:
         for ent in layers:
-            for rel in (
-                "diff/usr/bin/bash",
-                "diff/bin/bash",
-                "diff/usr/bin/dash",
-                "diff/usr/bin/sh",
-                "diff/bin/sh",
-            ):
-                bash = ent / rel
-                if bash.is_symlink():
+            for rel in _OVERLAY_CRITICAL_RELS:
+                path = ent / rel
+                if path.is_symlink():
                     continue
-                if bash.is_file():
-                    try:
-                        if bash.stat().st_size <= 0:
-                            empty_hit = True
-                            continue
-                    except OSError:
-                        continue
-                    bash_ok = _layer_file_executable(bash) or bool(bash_ok)
+                if not path.is_file():
+                    continue
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                if st.st_size <= 0:
+                    return "not_exec"
+                if rel.endswith(("/bash", "/dash", "/sh")):
+                    bash_ok = _layer_file_executable(path) or bool(bash_ok)
     except OSError:
         return "missing"
     if bash_ok:
         return "ok"
-    if empty_hit:
-        return "not_exec"
     if bash_ok is None:
         return "missing"
     return "not_exec"
@@ -1150,13 +1163,37 @@ def load_was_interrupted() -> bool:
     return load_incomplete_marker().is_file()
 
 
-def wipe_docker_graph(root: Path | None = None, *, reason: str = "") -> dict:
-    """Quarantine/wipe the writable docker graph without needing an ISO seed.
+def _delete_broken_docker_roots(parent: Path) -> int:
+    """Delete every ``stickllm-docker.broken.*`` sibling (do not keep 8 GB copies)."""
+    deleted = 0
+    try:
+        broken = [
+            p for p in parent.iterdir() if p.name.startswith(f"{DOCKER_DIR_NAME}.broken.")
+        ]
+    except OSError:
+        return 0
+    for path in broken:
+        try:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+            deleted += 1
+        except OSError:
+            continue
+    return deleted
 
-    Used on A/B images that load from the DATA bundle: a failed smoke must
-    not leave a poisoned layer store for the next boot to reuse.
+
+def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
+    """Remove only Agent Zero image metadata/tags from the shared docker root.
+
+    NEVER renames/wipes the whole ``stickllm-docker`` tree — ONLYOFFICE and
+    add-ons share that root. Callers should ``docker rmi`` the A0 tags while
+    dockerd is up; this cleans repositories leftovers and deletes any
+    ``.broken.*`` quarantine dirs. The in-progress load marker is kept
+    (cleared only after smoke passes).
     """
-    out: dict = {"ok": False, "reason": (reason or "")[:200], "root": ""}
+    out: dict = {"ok": False, "reason": (reason or "")[:200], "root": "", "kept_marker": True}
     if root is None:
         root = choose_docker_root()
     if root is None:
@@ -1164,40 +1201,45 @@ def wipe_docker_graph(root: Path | None = None, *, reason: str = "") -> dict:
         return out
     root = Path(root)
     out["root"] = str(root)
-    out["unmounted"] = unmount_overlay_binds(root)
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    broken = root.parent / f"{root.name}.broken.{stamp}"
-    try:
-        if root.exists():
-            root.rename(broken)
-            out["quarantined"] = str(broken)
-        root.mkdir(parents=True, exist_ok=True)
-        out["ok"] = True
-    except OSError as exc:
-        out["rename_error"] = f"{exc.__class__.__name__}: {exc}"[:200]
-        for name in ("overlay2", "image", "containers", "containerd", "runtimes", "tmp", "network"):
-            path = root / name
-            if not path.exists():
-                continue
-            unmount_overlay_binds(root)
+    out["broken_deleted"] = _delete_broken_docker_roots(root.parent)
+    # Scrub A0 names from repositories.json so a later docker load cannot
+    # reuse a poisoned tag mapping (layers may remain dangling until prune).
+    removed_keys = 0
+    image_dir = root / "image"
+    if image_dir.is_dir():
+        for repos in image_dir.glob("*/repositories.json"):
             try:
-                if path.is_dir():
-                    shutil.rmtree(path, ignore_errors=True)
-                else:
-                    path.unlink(missing_ok=True)
-            except OSError:
+                data = json.loads(repos.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, TypeError):
                 continue
-        try:
-            root.mkdir(parents=True, exist_ok=True)
-            out["ok"] = True
-            out["wiped_in_place"] = True
-        except OSError as exc2:
-            out["error"] = f"{exc2.__class__.__name__}: {exc2}"[:200]
-            return out
-    if out.get("ok"):
-        _prune_broken_graphs(root.parent, keep=broken if broken.exists() else None, limit=1)
-        clear_load_incomplete()
+            if not isinstance(data, dict):
+                continue
+            changed = False
+            for key in list(data.keys()):
+                low = str(key).lower()
+                if "agent-zero" in low or low.startswith("stickllm/agent-zero"):
+                    data.pop(key, None)
+                    removed_keys += 1
+                    changed = True
+            if changed:
+                try:
+                    tmp = repos.with_suffix(".json.tmp")
+                    tmp.write_text(json.dumps(data), encoding="utf-8")
+                    tmp.replace(repos)
+                except OSError:
+                    continue
+    out["repos_keys_removed"] = removed_keys
+    # Marker must survive wipe+reload until smoke passes.
+    if not load_was_interrupted():
+        mark_load_incomplete()
+    out["ok"] = True
+    out["marker"] = str(load_incomplete_marker())
     return out
+
+
+def wipe_docker_graph(root: Path | None = None, *, reason: str = "") -> dict:
+    """Compat wrapper: scoped A0 wipe only (never the whole shared docker root)."""
+    return wipe_a0_image(root, reason=reason)
 
 
 def chmod_overlay_exec(overlay: Path) -> int:
@@ -6595,14 +6637,14 @@ def main(argv: list[str]) -> int:
         hit = load_was_interrupted()
         print("1" if hit else "0")
         return 0 if not hit else 1
-    if cmd == "wipe-docker-graph":
+    if cmd in ("wipe-docker-graph", "wipe-a0-image"):
         reason = ""
         args = sys.argv[2:]
         if "--reason" in args:
             i = args.index("--reason")
             if i + 1 < len(args):
                 reason = args[i + 1]
-        res = wipe_docker_graph(reason=reason)
+        res = wipe_a0_image(reason=reason)
         print(json.dumps(res))
         return 0 if res.get("ok") else 3
     if cmd == "reseed-corrupt-graph":

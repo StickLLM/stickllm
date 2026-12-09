@@ -26,6 +26,8 @@ chmod 755 /usr/local/bin/stickllm-status \
           /usr/local/bin/stickllm-vault-boot \
           /usr/local/bin/stickllm-agent \
           /usr/local/bin/stickllm-agent-entrypoint \
+          /usr/local/bin/stickllm-ssh-osd \
+          /usr/local/bin/stickllm-xfce-open \
           /usr/local/bin/stickllm-dockerd \
           /usr/local/bin/stickllm-docs \
           /usr/local/bin/stickllm-docs-entrypoint \

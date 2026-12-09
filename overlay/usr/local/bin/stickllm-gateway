@@ -3017,8 +3017,8 @@ def ssh_password_for_loopback() -> dict:
     """SSH status for on-stick UI only. Never include the password in any API.
 
     HARD RULE (v0.8.21): no credentials in /api/health or other status JSON,
-    even on loopback. Password is local X11 OSD + clipboard bridge only —
-    never in HTML inject, HTTP, or JSON (see _serve_kiosk_index_with_ssh).
+    even on loopback. Password is local X11 OSD (screen only) —
+    never in HTML inject, HTTP, JSON, clipboard, argv, or env.
     """
     if not ssh_enabled():
         return {"ssh_enabled": False}
@@ -7187,9 +7187,9 @@ class Handler(SimpleHTTPRequestHandler):
     def _serve_kiosk_index_with_ssh(self) -> bool:
         """Serve /index.html with SSH *status* for the stick screen only.
 
-        HARD RULE: never put the password in HTML, HTTP, API, or logs.
+        HARD RULE: never put the password in HTML, HTTP, API, clipboard, or logs.
         Inject only enabled/user/host. The password is shown by the local
-        X11 OSD (stickllm-ssh-osd) and copied via control clipboard actions.
+        X11 OSD (stickllm-ssh-osd) on the stick screen only.
         """
         index = UI_ROOT / "index.html"
         if not index.is_file():

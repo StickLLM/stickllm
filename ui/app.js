@@ -9205,22 +9205,13 @@ function setSshPassReveal(on) {
     }
   }
 }
-/** Bridge SSH password onto stick X11 CLIPBOARD/PRIMARY (loopback control). */
-async function bridgeSshPasswordClipboard() {
-  try {
-    const r = await control("terminal_ssh_password_clipboard", {});
-    return !!(r && r.ok);
-  } catch (_) {
-    return false;
-  }
-}
 function paintSshDetails(connect, opts) {
   const box = $("#sshDetails");
   const line = $("#sshLine");
   if (!box || !line) return;
   const c = connect || {};
-  // HARD RULE: password is never in /api/health or page source. Status only
-  // from inject/health; password lives on the local X11 OSD + clipboard bridge.
+  // HARD RULE: password is never in /api/health, page source, or clipboard.
+  // Status only from inject/health; password is local X11 OSD (screen only).
   const kioskSsh = (typeof window !== "undefined" && window.__stickllmKioskSsh) || {};
   const enabled = !!(c.ssh_enabled || kioskSsh.ssh_enabled);
   const local = detectLocalHost();
@@ -9246,64 +9237,45 @@ function paintSshDetails(connect, opts) {
   if (hint) hint.hidden = false;
   if (passShow) {
     delete passShow.dataset.sshPass;
-    passShow.textContent = "On this screen only (OSD) — use Copy / Paste. Never in the page.";
+    passShow.textContent = "On this screen only (OSD). Not copied to the clipboard.";
     passShow.classList.remove("is-masked");
   }
   if (viewBtn) viewBtn.hidden = true;
   sshPassRevealed = false;
-  if (copyBtn) copyBtn.disabled = false;
-  if (pasteBtn) pasteBtn.disabled = false;
+  // Clipboard / auto-paste removed — screen OSD only.
+  if (copyBtn) { copyBtn.hidden = true; copyBtn.disabled = true; }
+  if (pasteBtn) { pasteBtn.hidden = true; pasteBtn.disabled = true; }
 }
 if ($("#sshViewPass")) {
   $("#sshViewPass").onclick = () => {
-    toast("Password is shown on the stick OSD only (not in the browser).");
+    toast("Password is shown on the stick OSD only (not in the browser or clipboard).");
   };
 }
 if ($("#sshCopyPass")) {
   $("#sshCopyPass").onclick = async () => {
-    const bridged = await bridgeSshPasswordClipboard();
-    const btn = $("#sshCopyPass");
-    if (bridged) {
-      toast("Password copied — Ctrl+Shift+V in Terminal, or use Paste into Terminal");
-      if (btn) {
-        btn.textContent = "Copied";
-        setTimeout(() => { if (btn) btn.textContent = "Copy"; }, 1800);
-      }
-    } else {
-      toast("Could not copy — use Paste into Terminal, or read the on-screen OSD");
-    }
+    toast("SSH password is on the stick screen only — not copied to the clipboard.");
   };
 }
 if ($("#sshPastePass")) {
   $("#sshPastePass").onclick = async () => {
-    const btn = $("#sshPastePass");
-    if (btn) btn.disabled = true;
-    try {
-      const r = await control("terminal_ssh_password_paste", {});
-      toast((r && r.message) || "Password pasted into Terminal");
-    } catch (e) {
-      showError(e);
-    } finally {
-      if (btn) btn.disabled = false;
-    }
+    toast("SSH password is on the stick screen only — type it from the OSD.");
   };
 }
 async function issueSshHotkey() {
-  // F10: refresh SSH status + bridge clipboard. Password never in HTTP JSON.
+  // F10: refresh SSH status. Password never in HTTP JSON or clipboard.
   try {
     const r = await fetch("/api/health", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
     const c = j.connect || {};
     paintSshDetails(c, { reveal: true });
-    await bridgeSshPasswordClipboard();
     const enabled = !!c.ssh_enabled;
     const user = c.ssh_user || "stickllm";
     // 0.6.1: real LAN IP only (never 127.0.0.1); say so while the network is not up.
     const host = c.ssh_host || c.ip || "<LAN IP not up yet - press F10 again in a moment>";
     if (enabled) {
       if (detectLocalHost()) {
-        toast("SSH on — password on the stick OSD; Copy / Paste use the local clipboard bridge");
-        try { pushSystemMsg(`SSH: ${user}@${host} (password on OSD / clipboard only)`); } catch (_) {}
+        toast("SSH on — password on the stick OSD only (not clipboard)");
+        try { pushSystemMsg(`SSH: ${user}@${host} (password on OSD only)`); } catch (_) {}
       } else {
         toast("SSH password is only shown on the stick screen");
       }

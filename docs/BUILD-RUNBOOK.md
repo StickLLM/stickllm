@@ -292,6 +292,14 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 | White kiosk until F5 | Chromium before usable page; no reload/log | `wait_gateway_ready` + delayed F5 + Chromium log (ISS-255/KIOSK1) | Source + unittest — **proven** in tree |
 | SSH password in loopback HTML | Inject embedded passwd | `ssh_password: null` + `stickllm-ssh-osd` (ISS-256/SSHPW1) | Stick still shows old inject; source fixed — bake required |
 | filebrowser-quantum CHDIR ×N at boot | `WorkingDirectory` before DATA dir | No WorkingDirectory; mkdir ExecStartPre (ISS-257/FBCH1) | Unit text + unittest — **proven** in tree |
+| A0 smoke always fails (`timeout docker_cli`) | `timeout` cannot run a bash function → exit 127 → wipe loop | `timeout 600 env DOCKER_HOST=… "$(docker_bin)" run …`; timeout retries without wipe (ISS-254 follow-up) | Behavioural harness — **proven** |
+| Smoke timeout wiped healthy graph | 120s bound vs 7–8 min `ovl_sync_fs` | 600s + 3× retry on exit 124; no wipe on timeout | Behavioural — **proven** |
+| Wipe renamed whole `stickllm-docker` | Shared with ONLYOFFICE/add-ons; `.broken` kept ~8 GB | `wipe_a0_image`: `docker rmi` A0 tags only; delete `.broken.*`; keep load marker | Behavioural — **proven** |
+| `overlay_bash_state` false OK | Any-layer good bash hid 0-byte base layer | Fail if ANY layer has 0-byte sh/bash/libc/ld | Behavioural — **proven** |
+| Unconditional F5 broke setup wizard | `schedule_home_reload` always F5 | Reload only if title blank/about:blank; skip Setup/Vault | Behavioural — **proven** |
+| SSH OSD password in argv; dual launchers; 644 mode | zenity `--text="$MSG"`; xfce-open + unit; not in chmod list | `--filename=` msg file; service-only; hook `chmod 755` | Behavioural argv — **proven** |
+| SSH clipboard copy | control `terminal_ssh_password_clipboard` | Refuse 403; UI screen-only (no new SSH design yet) | Behavioural — **proven** |
+| Quantum unit UTF-8 BOM | EF BB BF before `[Unit]` | Strip BOM | Behavioural — **proven** |
 
 ---
 
