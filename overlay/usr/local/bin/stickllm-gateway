@@ -717,6 +717,7 @@ class _UiOpenBus:
         self._conn_seq = 0
         # app id -> screen open_app last sent it to (app_state / app_act go there).
         self._app_screen: dict[str, str] = {}
+        self._open_app_dedupe: dict[str, dict] = {}
 
     def connect(self, ip: str, app: str = "", key: str | None = None) -> int:
         with self._cond:
@@ -897,6 +898,18 @@ class _UiOpenBus:
         # Only the screen that is driving Agent gets the event ("" = everyone).
         event["target"] = target
         event["conn"] = conn
+        # Dedupe rapid open_app bursts (agent retries / duplicate tool calls).
+        if kind == "open_app":
+            now = time.time()
+            dedupe_key = f"{app_id}:{target}:{conn or ''}"
+            with self._cond:
+                last = getattr(self, "_open_app_dedupe", {}).get(dedupe_key)
+                if (
+                    last
+                    and (now - float(last.get("published_at") or 0)) < 1.2
+                    and str(last.get("path") or "") == str(event.get("path") or "")
+                ):
+                    return dict(last)
         with self._cond:
             self._seq += 1
             event["seq"] = self._seq
@@ -907,6 +920,10 @@ class _UiOpenBus:
             del self._events[:-40]
             subscribers = self._subscribers
             self._cond.notify_all()
+            if kind == "open_app":
+                if not hasattr(self, "_open_app_dedupe"):
+                    self._open_app_dedupe = {}
+                self._open_app_dedupe[f"{app_id}:{target}:{conn or ''}"] = dict(event)
         self._log(app_id, "published", subscribers, target=target, reason=reason)
         return event
 
@@ -2997,21 +3014,24 @@ def ssh_enabled() -> bool:
 
 
 def ssh_password_for_loopback() -> dict:
-    """SSH credentials for on-stick UI only. Never include in LAN responses."""
+    """SSH status for on-stick UI only. Never include the password in any API.
+
+    HARD RULE (v0.8.21): no credentials in /api/health or other status JSON,
+    even on loopback. The password is painted into the kiosk HTML page only
+    (see _serve_kiosk_index_with_ssh) and never returned as JSON.
+    """
     if not ssh_enabled():
         return {"ssh_enabled": False}
-    passwd = read_text_safe(RUN_DIR / "ssh-password.txt").strip()
     ip = discover_lan_ip()
-    out = {
+    return {
         "ssh_enabled": True,
         "ssh_user": "stickllm",
         # 0.6.1: never advertise 127.0.0.1; the UI re-asks until the LAN is up.
         "ssh_host": ip or "",
-        "ssh_note": "Random per boot. Shown only on this stick (loopback). Not sent to LAN clients.",
+        "ssh_note": "Random per boot. Shown only on this stick screen. Not in any API.",
+        # Explicitly absent — never put the password in connect/health JSON.
+        "ssh_password": None,
     }
-    if passwd:
-        out["ssh_password"] = passwd
-    return out
 
 
 def active_ctx_size() -> int | None:
@@ -3100,14 +3120,14 @@ def connect_info(loopback: bool, llama_ok: bool = False, llama: dict | None = No
                 "ip": str(preq.get("ip") or ""),
                 "needs_confirm": bool(preq.get("needs_confirm")) and bool(auth.get("paired")),
             }
-        # Test/Term: surface SSH password in Settings on the stick only.
+        # Test/Term: SSH status only — never the password (HARD RULE v0.8.21).
         out.update(ssh_password_for_loopback())
     else:
         out["how"] = f"Open {url} and enter the PAIR CODE from the stick screen."
         # Explicitly omit credentials on LAN (even for paired browsers).
         out["ssh_enabled"] = ssh_enabled()
         out["ssh_password"] = None
-        out["ssh_note"] = "SSH password is only shown on the stick screen / Settings (loopback)."
+        out["ssh_note"] = "SSH password is only shown on the stick screen (never via API)."
     return out
 
 
@@ -9740,6 +9760,10 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/apps" or path.startswith("/apps/"):
             self._serve_desktop(path)
             return
+        # Kiosk index: inject SSH password into HTML for loopback only (not JSON API).
+        if path in ("/", "/index.html") and self._is_loopback():
+            if self._serve_kiosk_index_with_ssh():
+                return
         return super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
@@ -9960,6 +9984,18 @@ class Handler(SimpleHTTPRequestHandler):
                             "id": app_id,
                             "message": f"{st['name']} is not installed. Call install_app with id {app_id}; "
                             "the user confirms the install on their screen.",
+                        },
+                    )
+                    return
+                if not st["running"] and st["state"] not in ("installing", "pulling", "starting"):
+                    self._json(
+                        409,
+                        {
+                            "ok": False,
+                            "error": "not_running",
+                            "id": app_id,
+                            "message": f"{st['name']} is installed but not running yet. Wait for it to start, "
+                            "or open it from the desktop once.",
                         },
                     )
                     return

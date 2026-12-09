@@ -245,10 +245,48 @@ def setup_status() -> dict:
             blob_exists = True
             source = source if source != "none" else "path"
 
-    # vault_skipped: operator finished setup without unlocking; do not treat a
-    # leftover blob as "must unlock" (ISS-037). Still report blob for Delete UI.
+    # Drive identity from the durable location pointer (label/UUID preferred).
+    drive_identity: dict = {}
+    if VAULT_LOCATION_FILE.is_file():
+        try:
+            loc = json.loads(VAULT_LOCATION_FILE.read_text(encoding="utf-8"))
+            if isinstance(loc, dict):
+                for key in (
+                    "label", "fs_uuid", "part_uuid", "disk_model", "fstype",
+                    "part_name", "mount_leaf", "source", "size", "size_bytes",
+                ):
+                    val = loc.get(key)
+                    if val not in (None, "", []):
+                        drive_identity[key] = val
+        except (OSError, ValueError, TypeError):
+            pass
+
+    pointer_present = bool(blob or vault_path) and source in ("location", "meta", "path")
+    if not pointer_present and SETUP_FILE.is_file():
+        try:
+            doc = json.loads(SETUP_FILE.read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and str(doc.get("vault_path") or "").strip():
+                if not vault_path:
+                    vault_path = str(doc.get("vault_path")).strip()
+                pointer_present = True
+                if source == "none":
+                    source = "setup"
+        except (OSError, ValueError, TypeError):
+            pass
+
+    drive_present = True
+    drive_missing = False
+    if pointer_present and not blob_exists and not unlocked:
+        drive_missing = True
+        drive_present = False
+        source = "drive_missing"
+
+    # v0.8.21: marker/skip alone must NOT imply an unlockable vault.
     configured = bool(marker or unlocked or (blob_exists and not vault_skipped))
-    if vault_skipped and marker:
+    if drive_missing:
+        configured = bool(marker or vault_skipped)
+        source = "drive_missing"
+    elif vault_skipped and marker:
         configured = True
         source = "vault_skipped"
     elif marker:
@@ -256,8 +294,8 @@ def setup_status() -> dict:
     elif unlocked and source == "none":
         source = "unlocked"
 
-    # ISS-197: hand the recovery phrase to the UI exactly once if the create
-    # RPC raced ahead of the HTTP response.
+    vault_configured = bool(blob_exists or unlocked)
+
     recovery_once = ""
     try:
         if VAULT_RECOVERY_ONCE_FILE.is_file():
@@ -266,31 +304,46 @@ def setup_status() -> dict:
     except OSError:
         recovery_once = ""
 
+    note = "No prior setup found — first-boot wizard will run."
+    if drive_missing:
+        label = (
+            drive_identity.get("label")
+            or drive_identity.get("fs_uuid")
+            or drive_identity.get("part_uuid")
+            or drive_identity.get("disk_model")
+            or "your vault drive"
+        )
+        note = (
+            f"Vault drive not connected ({label}). Plug it in, create a new vault here, or skip for now."
+        )
+    elif vault_skipped and not unlocked:
+        note = "Setup finished without a vault (Ephemeral). Unlock or create in Settings → Storage."
+    elif configured:
+        note = (
+            "Setup is remembered on STICKLLM-DATA (not the browser). "
+            "Reboot asks for the vault passcode only."
+        )
+
     return {
         "ok": True,
         "setup_complete": configured,
-        "vault_configured": bool(blob_exists or marker or unlocked),
+        "vault_configured": vault_configured,
         "vault_unlocked": unlocked,
         "vault_skipped": vault_skipped,
+        "drive_missing": drive_missing,
+        "drive_present": drive_present,
+        "drive": drive_identity,
         "vault_path": vault_path,
         "vault_setup_progress": setup_prog,
         "recovery_phrase_once": recovery_once,
-        "blob": blob if blob_exists else "",
+        "blob": blob if (blob_exists or drive_missing) else "",
         "blob_exists": blob_exists,
         "data_mounted": _data_mounted(),
         "source": source,
         "updated_utc": marker_ts or None,
-        "note": (
-            "Setup finished without a vault (Ephemeral). Unlock or create in Settings → Storage."
-            if vault_skipped and not unlocked
-            else (
-                "Setup is remembered on STICKLLM-DATA (not the browser). "
-                "Reboot asks for the vault passcode only."
-                if configured
-                else "No prior setup found — first-boot wizard will run."
-            )
-        ),
+        "note": note,
     }
+
 
 
 def setup_mark_complete(params: dict | None = None) -> dict:
@@ -12631,7 +12684,7 @@ def browser_focus(params: dict) -> dict:
 _GGUF_INVALIDATE_ACTIONS = {
     "model_delete", "set_models_dir", "set_session_mode", "vault_unlock", "vault_lock",
     "vault_use", "vault_attach", "vault_setup", "vault_move_model", "vault_find_models",
-    "vault_delete", "vault_destroy", "vault_erase_setup", "vault_migrate_start",
+    "vault_delete", "vault_destroy", "vault_erase_setup", "vault_forget_location", "vault_migrate_start",
     "model_download", "mmproj_download", "ple_download",
     "vault_mount", "mount_host_partition",
     "data_location_delete",
@@ -13104,6 +13157,28 @@ def audio_status() -> dict:
     }
 
 
+def _wpctl_node_name(kind: str, node_id: object) -> str:
+    """Resolve a wpctl numeric id to node.name for durable audio prefs."""
+    try:
+        nid = int(node_id)
+    except (TypeError, ValueError):
+        return ""
+    st = _wpctl(["status"])
+    parsed = _parse_wpctl_status(st.get("stdout") or "")
+    key = "sinks" if kind == "sink" else "sources"
+    for row in parsed.get(key) or []:
+        if int(row.get("id") or -1) == nid:
+            return str(row.get("name") or "").strip()
+    return ""
+
+
+def _wpctl_set_default_by_name(name: str) -> dict:
+    target = str(name or "").strip()
+    if not target:
+        return {"ok": False, "error": "bad_name"}
+    return _wpctl(["set-default", target])
+
+
 def audio_set(params: dict) -> dict:
     out = {"ok": True}
     if "volume" in params:
@@ -13115,26 +13190,47 @@ def audio_set(params: dict) -> dict:
         if not r.get("ok"):
             return {"ok": False, "error": "volume_failed", "detail": (r.get("stderr") or "")[-200:]}
         out["volume"] = v
-    if "mute" in params:
-        want = bool(params.get("mute"))
+    mute_val = params.get("mute") if "mute" in params else params.get("muted")
+    if mute_val is not None:
+        want = bool(mute_val)
         r = _wpctl(["set-mute", "@DEFAULT_AUDIO_SINK@", "1" if want else "0"])
         if not r.get("ok"):
             return {"ok": False, "error": "mute_failed"}
         out["muted"] = want
-    if params.get("sink_id") not in (None, ""):
-        r = _wpctl(["set-default", str(int(params.get("sink_id")))])
+    sink_name = str(params.get("sink_name") or "").strip()
+    if sink_name:
+        r = _wpctl_set_default_by_name(sink_name)
         if not r.get("ok"):
             return {"ok": False, "error": "sink_failed"}
-        out["sink_id"] = int(params.get("sink_id"))
-    if params.get("source_id") not in (None, ""):
-        r = _wpctl(["set-default", str(int(params.get("source_id")))])
+        out["sink_name"] = sink_name
+    elif params.get("sink_id") not in (None, ""):
+        sink_name = _wpctl_node_name("sink", params.get("sink_id"))
+        target = sink_name or str(int(params.get("sink_id")))
+        r = _wpctl(["set-default", target])
+        if not r.get("ok"):
+            return {"ok": False, "error": "sink_failed"}
+        if sink_name:
+            out["sink_name"] = sink_name
+    source_name = str(params.get("source_name") or "").strip()
+    if source_name:
+        r = _wpctl_set_default_by_name(source_name)
         if not r.get("ok"):
             return {"ok": False, "error": "source_failed"}
-        out["source_id"] = int(params.get("source_id"))
+        out["source_name"] = source_name
+    elif params.get("source_id") not in (None, ""):
+        source_name = _wpctl_node_name("source", params.get("source_id"))
+        target = source_name or str(int(params.get("source_id")))
+        r = _wpctl(["set-default", target])
+        if not r.get("ok"):
+            return {"ok": False, "error": "source_failed"}
+        if source_name:
+            out["source_name"] = source_name
     prefs = audio_prefs_load()
-    for k in ("volume", "muted", "sink_id", "source_id"):
+    for k in ("volume", "muted", "sink_name", "source_name"):
         if k in out:
             prefs[k] = out[k]
+    for k in ("sink_id", "source_id"):
+        prefs.pop(k, None)
     audio_prefs_save(prefs)
     out["status"] = audio_status()
     return out
@@ -13144,7 +13240,69 @@ def audio_apply_prefs() -> dict:
     prefs = audio_prefs_load()
     if not prefs:
         return {"ok": True, "applied": False}
-    return audio_set(prefs)
+    # Migrate legacy numeric PipeWire ids to node.name when possible.
+    clean = dict(prefs)
+    if clean.get("sink_id") not in (None, "") and not clean.get("sink_name"):
+        nm = _wpctl_node_name("sink", clean.get("sink_id"))
+        if nm:
+            clean["sink_name"] = nm
+    if clean.get("source_id") not in (None, "") and not clean.get("source_name"):
+        nm = _wpctl_node_name("source", clean.get("source_id"))
+        if nm:
+            clean["source_name"] = nm
+    return audio_set(clean)
+
+
+def usb_settings_rekey_vault_pass(params: dict) -> dict:
+    """Add the vault passcode as a LUKS key on the USB settings partition."""
+    script = Path("/usr/local/bin/stickllm-usb-settings")
+    if not script.is_file():
+        return {"ok": False, "error": "usb_settings_missing"}
+    passcode = str(params.get("passcode") or os.environ.get("STICKLLM_VAULT_PASS") or "")
+    if len(passcode) < 8:
+        return {"ok": False, "error": "passcode must be at least 8 characters"}
+    env = os.environ.copy()
+    env["STICKLLM_VAULT_PASS"] = passcode
+    try:
+        p = subprocess.run(
+            [str(script), "rekey-vault-pass"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            env=env,
+        )
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    out = (p.stdout or "").strip()
+    err = (p.stderr or "").strip()
+    if p.returncode != 0:
+        return {
+            "ok": False,
+            "code": p.returncode,
+            "error": err.splitlines()[-1] if err else out or "rekey failed",
+        }
+    return {"ok": True, "message": out or "USB settings re-keyed with vault passcode"}
+
+
+def _usb_settings_partition_present() -> bool:
+    helper = Path("/usr/local/bin/stickllm-usb-settings")
+    if not helper.is_file():
+        return False
+    try:
+        p = subprocess.run(
+            [str(helper), "status"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if p.returncode != 0:
+            return False
+        doc = json.loads(p.stdout or "{}")
+        return str(doc.get("usb_settings") or "") in ("locked", "unlocked")
+    except Exception:
+        return False
 
 
 def audio_test_sound() -> dict:
@@ -13156,7 +13314,7 @@ def audio_test_sound() -> dict:
         "if command -v pw-play >/dev/null 2>&1 && command -v ffmpeg >/dev/null 2>&1; then "
         "ffmpeg -f lavfi -i sine=frequency=880:duration=0.35 -f wav - 2>/dev/null | pw-play -; "
         "elif command -v speaker-test >/dev/null 2>&1; then "
-        "timeout 1 speaker-test -t sine -f 880 -l 1 >/dev/null 2>&1; "
+        "timeout 3 speaker-test -t sine -f 880 -l 1 >/dev/null 2>&1; "
         "else exit 2; fi"
     )
     cmd = ["bash", "-lc", script]
@@ -13194,6 +13352,8 @@ def _handle_action(action: str, params: dict) -> dict:
         return audio_apply_prefs()
     if action == "audio_test":
         return audio_test_sound()
+    if action == "usb_settings_rekey_vault_pass":
+        return usb_settings_rekey_vault_pass(params)
     if action == "status_light":
         params = dict(params)
         params["light"] = True
@@ -13808,6 +13968,8 @@ def _handle_action(action: str, params: dict) -> dict:
         return vault_action("destroy", params)
     if action == "vault_erase_setup":
         return vault_action("erase-setup", params)
+    if action == "vault_forget_location":
+        return vault_action("forget-location", params)
     if action == "vault_move_model":
         return vault_action("move-model", params)
     if action == "vault_list_movable":
@@ -14009,6 +14171,10 @@ def vault_action(cmd: str, params: dict) -> dict:
         r.update(st)
         r["ok"] = True
         return r
+    if cmd == "forget-location":
+        # Clear pointers only; never touch a vault blob (v0.8.21).
+        r = sh([script, "forget-location"], timeout=30)
+        return merge_vault_run(r)
     if cmd == "list-disks":
         # Read-only probe only (mounted folders + informational disk list).
         data = parse_vault_json(
@@ -14484,6 +14650,8 @@ def vault_action(cmd: str, params: dict) -> dict:
             if p.returncode != 0:
                 err_txt = (p.stderr or "").strip().splitlines()
                 r["error"] = err_txt[-1] if err_txt else f"vault setup failed (exit {p.returncode})"
+            if p.returncode == 0:
+                r["usb_settings_rekey_offer"] = _usb_settings_partition_present()
         except Exception as e:
             r = {"ok": False, "error": str(e)}
         return merge_vault_run(r)

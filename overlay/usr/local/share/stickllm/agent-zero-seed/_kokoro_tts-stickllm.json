@@ -1,0 +1,5 @@
+{
+  "enabled": false,
+  "hide_paradee_without_model": true,
+  "note": "When Kokoro ONNX is present on the stick, prepare-portable overwrites this with StickLLM loopback TTS."
+}

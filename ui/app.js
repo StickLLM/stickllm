@@ -5457,12 +5457,14 @@ function showLoadMismatch(actual) {
   toast(loadMismatchText);
 }
 let healthFails = 0;
+let loadControlBurstAt = 0;
 function startLoadPoll() {
   stopLoadPoll();
   let ticks = 0;
   let modelErr = "";
   loadPollTimer = setInterval(async () => {
     ticks += 1;
+    if (document.visibilityState === "hidden") return;
     try {
       await refreshStatus();
       if (!loadingModelId) {
@@ -5470,7 +5472,11 @@ function startLoadPoll() {
         return;
       }
       // Never await a slow control status here: health drives the chip.
-      if (!modelsFlight) refreshModels().then(() => { modelErr = ""; }).catch((e) => { modelErr = (e && e.message) || "control error"; });
+      const now = Date.now();
+      if (!modelsFlight && now - loadControlBurstAt >= 5000) {
+        loadControlBurstAt = now;
+        refreshModels().then(() => { modelErr = ""; }).catch((e) => { modelErr = (e && e.message) || "control error"; });
+      }
       if (!loadingModelId) return;
       if (!loadActivateSettled && ticks * 2 >= 60) {
         const secs = ticks * 2;
@@ -5487,7 +5493,7 @@ function startLoadPoll() {
         toast("Still loading — check Models");
       }
     } catch (_) {}
-  }, 2000);
+  }, 3000);
 }
 function showFewerLayers(on) {
   const show = !!on;
@@ -7051,6 +7057,12 @@ $("#createVault").onclick = async () => {
         }
         await enterVaultModeNow();
         await refreshStorage();
+        if (res.usb_settings_rekey_offer) {
+          try {
+            const rk = await control("usb_settings_rekey_vault_pass", { passcode: p1 });
+            if (rk && rk.ok) toast(rk.message || "USB settings now use your vault passcode");
+          } catch (_) { /* optional */ }
+        }
         await showRecoveryPhraseOnce(res.recovery_phrase || "");
         $("#np1").value = $("#np2").value = "";
       } catch (e) { createDone = true; showVaultCreating(false); showError(e); }

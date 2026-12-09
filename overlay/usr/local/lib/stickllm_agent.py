@@ -3123,8 +3123,7 @@ def apps_prompt_text() -> str:
 
 APP_PLAY_RULE = (
     "Use open_app / app_state / app_act for StickLLM apps. "
-    "Never use your own browser or external sites for them. "
-    "At most 30 actions, then summarise."
+    "Never use your own browser or external sites for them."
 )
 APP_ACTIONS_TEXT = (
     "Minesweeper: {\"reveal\":[row,col]} or {\"flag\":[row,col]}.\n"
@@ -3157,6 +3156,13 @@ BAKED_APPS_SKILL = Path(
 BAKED_APP_ACT_PROMPT = Path(
     "/usr/local/share/stickllm/agent-zero-skills/stickllm-apps/prompts/agent.system.tool.app_act.md"
 )
+BAKED_APPS_SKILL_VERSION = Path(
+    "/usr/local/share/stickllm/agent-zero-skills/stickllm-apps/SEED_VERSION"
+)
+BAKED_A0_KOKORO_CFG = Path(
+    "/usr/local/share/stickllm/agent-zero-seed/_kokoro_tts-stickllm.json"
+)
+KOKORO_ONNX = Path("/opt/stickllm/speech/kokoro/onnx/model_quantized.onnx")
 BAKED_A0_MANUALS = Path("/usr/local/share/stickllm/agent-zero-manuals")
 
 
@@ -3203,33 +3209,29 @@ def _read_baked_text(path: Path) -> str:
     # Host/tests: resolve relative to the overlay share next to this file.
     alt = Path(__file__).resolve().parents[2] / "share" / "stickllm" / path.name
     if "agent-zero-skills" in str(path):
-        alt = (
+        base = (
             Path(__file__).resolve().parents[2]
             / "share"
             / "stickllm"
             / "agent-zero-skills"
             / "stickllm-apps"
-            / ("prompts/" + path.name if path.name.startswith("agent.system") else path.name)
         )
         if path.name == "SKILL.md":
-            alt = (
-                Path(__file__).resolve().parents[2]
-                / "share"
-                / "stickllm"
-                / "agent-zero-skills"
-                / "stickllm-apps"
-                / "SKILL.md"
-            )
-        if path.name == "agent.system.tool.app_act.md":
-            alt = (
-                Path(__file__).resolve().parents[2]
-                / "share"
-                / "stickllm"
-                / "agent-zero-skills"
-                / "stickllm-apps"
-                / "prompts"
-                / "agent.system.tool.app_act.md"
-            )
+            alt = base / "SKILL.md"
+        elif path.name == "agent.system.tool.app_act.md":
+            alt = base / "prompts" / "agent.system.tool.app_act.md"
+        elif path.name == "SEED_VERSION":
+            alt = base / "SEED_VERSION"
+        else:
+            alt = base / path.name
+    elif "agent-zero-seed" in str(path):
+        alt = (
+            Path(__file__).resolve().parents[2]
+            / "share"
+            / "stickllm"
+            / "agent-zero-seed"
+            / path.name
+        )
     try:
         if alt.is_file():
             return alt.read_text(encoding="utf-8")
@@ -3881,6 +3883,93 @@ def ensure_open_app_plugin(root: Path | None = None) -> None:
                 pass
 
 
+def _baked_apps_seed_version() -> str:
+    baked = _read_baked_text(BAKED_APPS_SKILL_VERSION).strip()
+    if baked:
+        return baked.splitlines()[0].strip()
+    return "v0.8.21-1"
+
+
+def _apps_seed_version_path(root: Path) -> Path:
+    return root / "skills" / "stickllm-apps" / "SEED_VERSION"
+
+
+def sync_baked_apps_seed(root: Path | None = None) -> bool:
+    """Re-copy baked stickllm-apps skill + prompts when SEED_VERSION differs."""
+    if root is None:
+        if not settings_mounted():
+            return False
+        root = portable_root(settings_open=True)
+    skill_dir = root / "skills" / "stickllm-apps"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    want = _baked_apps_seed_version()
+    ver_path = _apps_seed_version_path(root)
+    have = ""
+    try:
+        if ver_path.is_file():
+            have = ver_path.read_text(encoding="utf-8").strip().splitlines()[0].strip()
+    except OSError:
+        have = ""
+    if have == want and (skill_dir / "SKILL.md").is_file() and (
+        skill_dir / "prompts" / "agent.system.tool.app_act.md"
+    ).is_file():
+        return False
+    baked_skill = _read_baked_text(BAKED_APPS_SKILL)
+    baked_act = _read_baked_text(BAKED_APP_ACT_PROMPT)
+    if baked_skill:
+        (skill_dir / "SKILL.md").write_text(baked_skill, encoding="utf-8")
+    if baked_act:
+        (skill_dir / "prompts").mkdir(parents=True, exist_ok=True)
+        (skill_dir / "prompts" / "agent.system.tool.app_act.md").write_text(
+            baked_act, encoding="utf-8"
+        )
+    ver_path.write_text(want + "\n", encoding="utf-8")
+    try:
+        os.chmod(ver_path, 0o644)
+    except OSError:
+        pass
+    return True
+
+
+def seed_a0_kokoro_offline(root: Path | None = None) -> None:
+    """StickLLM Kokoro on loopback for A0, or hide paradee-without-model."""
+    if root is None:
+        if not settings_mounted():
+            return
+        root = portable_root(settings_open=True)
+    dest = root / "plugin-data" / "_kokoro_tts"
+    dest.mkdir(parents=True, exist_ok=True)
+    cfg_path = dest / "stickllm-kokoro.json"
+    baked = _read_baked_text(BAKED_A0_KOKORO_CFG).strip()
+    if KOKORO_ONNX.is_file():
+        doc = {
+            "enabled": True,
+            "provider": "stickllm",
+            "api_base": "http://127.0.0.1:8179/v1/audio/speech",
+            "voice": "am_adam",
+            "offline": True,
+            "hide_paradee_without_model": True,
+        }
+    elif baked:
+        try:
+            doc = json.loads(baked)
+        except (ValueError, TypeError):
+            doc = {"enabled": False, "hide_paradee_without_model": True}
+    else:
+        doc = {"enabled": False, "hide_paradee_without_model": True}
+    try:
+        current = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+    except (OSError, ValueError, TypeError):
+        current = {}
+    if isinstance(current, dict) and current == doc:
+        return
+    cfg_path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    try:
+        os.chmod(cfg_path, 0o644)
+    except OSError:
+        pass
+
+
 def ensure_apps_instructions() -> None:
     """Write the apps note onto mounts the container already has.
 
@@ -3890,6 +3979,8 @@ def ensure_apps_instructions() -> None:
     /git/agent-zero/usr/skills (A0's files.get_abs_path base). A baked copy
     ships in the ISO so the skill exists before the first agent start.
     """
+    sync_baked_apps_seed()
+    seed_a0_kokoro_offline()
     prompt_dir = addon_root() / "state" / "agents" / "agent0" / "prompts"
     prompt_dir.mkdir(parents=True, exist_ok=True)
     prompt_path = prompt_dir / "agent.system.main.specifics.md"
@@ -4140,8 +4231,7 @@ def app_act_tool_prompt() -> str:
         + APPS_PLAYABLE_NOTE
         + "\n"
         + APP_ACTIONS_TEXT
-        + "At most 30 actions, then summarise.\n"
-        'Example: {"tool_name":"app_act","tool_args":{"id":"minesweeper","action":{"reveal":[0,0]}}}\n'
+        + 'Example: {"tool_name":"app_act","tool_args":{"id":"minesweeper","action":{"reveal":[0,0]}}}\n'
     )
 
 
@@ -5540,6 +5630,8 @@ def prepare_portable(model_name: str | None = None) -> None:
         except OSError:
             pass
     ensure_apps_instructions()
+    sync_baked_apps_seed(root)
+    seed_a0_kokoro_offline(root)
     preset = root / "model-config" / "presets.yaml"
     preset.write_text(preset_text(model), encoding="utf-8")
     os.chmod(preset, 0o600)

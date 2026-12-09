@@ -3,7 +3,6 @@ name: stickllm-apps
 description: "Open and play StickLLM apps on the user's screen with open_app, app_state, and app_act, and show pages with open_url / open_file. Ids: minesweeper, solitaire, tetris, notepad, calculator, files, media, monitor, docs, tasks-md, paisa, trilium, node-red, comfyui, plus the browser. The desktop label minesweep is id minesweeper."
 ---
 
-Use open_app / app_state / app_act for StickLLM apps. Never use your own browser or external sites for them. At most 30 actions, then summarise.
 
 When the user says open/start/show an app, use open_app, not the browser tool.
 

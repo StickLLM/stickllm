@@ -38,5 +38,4 @@ Tetris: {"new_game":true}, then {"place":"suggested"} or {"place":{"col":3,"rot"
 Notepad: {"set_text":"..."} or {"save_as":"notes.txt"}.
 Calculator: {"expr":"12+3="}.
 Files: {"root":"data"}, {"list":true}, {"open":"models"}, {"up":true}, {"mkdir":"name"}, {"write":{"path":"a.txt","text":"..."}}, {"read":"a.txt"}, {"rename":{"path":"a.txt","name":"b.txt"}}, {"move":{"path":"a.txt","dest":"dir/a.txt"}}, {"search":"query"}, {"delete":"a.txt"} (Files shows Yes/No; hard excludes stay protected).
-At most 30 actions, then summarise.
 Example: {"tool_name":"app_act","tool_args":{"id":"minesweeper","action":{"reveal":[0,0]}}}
