@@ -13,6 +13,10 @@ ExecStart=/usr/local/bin/stickllm-addon %i run
 ExecStop=/usr/local/bin/stickllm-addon %i stop
 Restart=on-failure
 RestartSec=5
+# Missing-image / not-installed exits 0 so systemd does not loop forever.
+RestartPreventExitStatus=0
+StartLimitIntervalSec=120
+StartLimitBurst=5
 TimeoutStopSec=60
 # Started by vault unlock (when installed) or by stickllm-addon-install@%i.
 # Not enabled: never at boot without an unlocked vault.

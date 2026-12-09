@@ -789,14 +789,45 @@ def installed_marker(app_id: str) -> Path:
     return addon_dir(app_id) / "installed.json"
 
 
-def is_installed(app_id: str) -> bool:
-    if not vault_open():
+def image_present(app_id: str) -> bool:
+    """True when the pinned Docker image is on the host data-root."""
+    ref = image_ref(app_id)
+    env = os.environ.copy()
+    sock = Path(os.environ.get("STICKLLM_DOCKER_SOCK", "/run/stickllm/agent-docker.sock"))
+    if sock.exists():
+        env["DOCKER_HOST"] = f"unix://{sock}"
+    try:
+        proc = subprocess.run(
+            ["docker", "image", "inspect", ref],
+            env=env,
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
         return False
+
+
+def marker_matches(app_id: str) -> bool:
     try:
         doc = json.loads(installed_marker(app_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return isinstance(doc, dict) and doc.get("amd64_digest") == load_pin(app_id)["amd64_digest"]
+
+
+def is_installed(app_id: str) -> bool:
+    """Installed only when the vault marker matches AND the Docker image exists.
+
+    Marker-only (orphan after reflash / wiped data store) must not count as
+    installed — that produced desktop icons that opened white windows.
+    """
+    if not vault_open():
+        return False
+    if not marker_matches(app_id):
+        return False
+    return image_present(app_id)
 
 
 def mark_installed(app_id: str) -> None:
@@ -828,7 +859,10 @@ def status_document(app_id: str, *, upstream_up: bool | None = None) -> dict:
     name = spec["name"]
     vault = vault_open()
     saved = read_status(app_id)
-    installed = is_installed(app_id) if vault else False
+    marker_ok = marker_matches(app_id) if vault else False
+    image_ok = image_present(app_id) if (vault and marker_ok) else False
+    installed = bool(marker_ok and image_ok)
+    needs_reinstall = bool(vault and marker_ok and not image_ok)
     up = port_open(spec["local_port"]) if upstream_up is None else bool(upstream_up)
     state = saved.get("state") or ("stopped" if installed else "not_installed")
     if not vault:
@@ -839,6 +873,10 @@ def status_document(app_id: str, *, upstream_up: bool | None = None) -> dict:
         message = f"Removing {name}. Its data in the vault is kept."
     elif state == "install_failed":
         message = str(saved.get("message") or f"{name} install failed.")[:300]
+    elif needs_reinstall:
+        state, message = "needs_reinstall", (
+            f"{name} was installed before, but its image is missing from the host drive. Reinstall from Apps."
+        )
     elif not installed:
         state, message = "not_installed", f"{name} is not installed yet."
     elif up and state in ("running", "starting", "stopped"):
@@ -856,6 +894,7 @@ def status_document(app_id: str, *, upstream_up: bool | None = None) -> dict:
         "message": message,
         "vault_open": vault,
         "installed": installed,
+        "needs_reinstall": needs_reinstall,
         "running": bool(vault and installed and up),
         "data": f"vault/addons/{app_id}",
         "version": load_pin(app_id)["version"],

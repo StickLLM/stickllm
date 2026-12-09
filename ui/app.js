@@ -718,7 +718,41 @@ const DESK_APP_GLYPHS = {
   comfyui: { label: "ComfyUI", color: "#0e7490", svg: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 12h3l4-5M11.5 12l4 5"/>' },
 };
 function deskAppOpenable(a) {
-  return !!(a && a.installed && a.open_url && a.installer);
+  // v0.8.21: hide orphan icons when marker exists but Docker image is gone.
+  return !!(a && a.installed && !a.needs_reinstall && a.open_url && a.installer);
+}
+function vaultUnlockErrorKind(msg) {
+  const s = String(msg || "").toLowerCase();
+  if (!s) return "unknown";
+  if (s.includes("drive_missing") || s.includes("directory missing")
+      || s.includes("host ssd not mounted") || s.includes("not mounted")
+      || s.includes("no such file") || s.includes("blob missing")
+      || s.includes("plug the drive") || s.includes("plug it in")) {
+    return "drive_missing";
+  }
+  if ((s.includes("wrong") || s.includes("invalid") || s.includes("denied"))
+      && (s.includes("pass") || s.includes("password") || s.includes("passcode") || s.includes("phrase"))) {
+    return "wrong_password";
+  }
+  return "other";
+}
+function vaultDriveLabel(st) {
+  const d = (st && st.drive) || {};
+  return d.label || d.fs_uuid || d.part_uuid || d.disk_model || (st && st.vault_path) || "your vault drive";
+}
+async function forgetVaultLocation(opts) {
+  const quiet = !!(opts && opts.quiet);
+  const res = await control("vault_forget_location", {});
+  if (!res || res.ok === false) {
+    const err = new Error((res && (res.error || res.message)) || "forget failed");
+    if (!quiet) toast(String(err.message));
+    throw err;
+  }
+  try { localStorage.removeItem("stickllm_vault_skipped"); } catch (_) {}
+  clearVaultPresenceCache();
+  try { await refreshSetupState(true); } catch (_) {}
+  if (!quiet) toast("Forgot vault location. Create a new vault or plug the drive back in.");
+  return true;
 }
 function syncCatalogDesktop(apps) {
   const desk = $("#deskIcons");
@@ -6936,13 +6970,13 @@ function formatFsLabel(fstype) {
 }
 /** ISS-233 / VS3: design table (64→8, 128→32, 256→64, 512→128). Min stick 64 GB. */
 function stickVaultDefaultGiB(capacityGiB) {
+  // v0.8.21: bucket on nominal stick class. 64 GB (~57.6 GiB) and 128 GB (~115 or 128) → 8.
   const c = Number(capacityGiB);
   if (!(c > 0)) return VAULT_STICK_DEFAULT_GIB;
-  if (c < 64) return 8; // under-spec stick: smallest vault; flasher should warn
-  if (c < 128) return 8;
-  if (c < 256) return 32;
-  if (c < 512) return 64;
-  return 128;
+  if (c <= 128) return 8;
+  if (c < 256) return 16;
+  if (c < 512) return 32;
+  return 64;
 }
 function stickCapacityGiBFromDrive(drv) {
   if (!drv || typeof drv !== "object") return NaN;
@@ -9185,8 +9219,10 @@ function paintSshDetails(connect, opts) {
   const line = $("#sshLine");
   if (!box || !line) return;
   const c = connect || {};
-  const enabled = !!c.ssh_enabled;
-  const pass = String(c.ssh_password || "").trim();
+  // v0.8.21: password is never in /api/health. Prefer HTML-injected kiosk blob.
+  const kioskSsh = (typeof window !== "undefined" && window.__stickllmKioskSsh) || {};
+  const enabled = !!(c.ssh_enabled || kioskSsh.ssh_enabled);
+  const pass = String(kioskSsh.ssh_password || c.ssh_password || "").trim();
   const local = detectLocalHost();
   const passRow = $("#sshPassRow");
   const passShow = $("#sshPassShow");
@@ -9204,8 +9240,8 @@ function paintSshDetails(connect, opts) {
     sshPassRevealed = false;
     return;
   }
-  const user = c.ssh_user || "stickllm";
-  const host = c.ssh_host || c.ip || "(LAN IP not up yet)";
+  const user = c.ssh_user || kioskSsh.ssh_user || "stickllm";
+  const host = c.ssh_host || kioskSsh.ssh_host || c.ip || "(LAN IP not up yet)";
   box.hidden = false;
   if (pass) {
     line.textContent = `${user}@${host}`;
@@ -10833,6 +10869,109 @@ async function probeBootVault() {
   return out;
 }
 
+
+/** Remembered vault drive missing: no passcode box. Plug in / create / skip. */
+async function openVaultDriveMissing(opts) {
+  const force = !!(opts && opts.force);
+  if ($("#setupWizard")?.classList.contains("show") && !force) return;
+  const st = (opts && opts.setup) || await refreshSetupState(true);
+  if (st.vault_unlocked || state.vaultOpen) {
+    await enterVaultModeNow();
+    return;
+  }
+  if (!st.drive_missing && (st.blob_exists || st.blob)) {
+    return openVaultUnlockOnly({ force: true, vaultPath: st.vault_path || "" });
+  }
+  let overlay = $("#setupWizard");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "setupWizard";
+    overlay.innerHTML = `
+<div class="setup-card" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+  <h2 id="setupTitle">Vault drive missing</h2>
+  <div id="setupBody"></div>
+  <div class="setup-actions">
+    <button type="button" id="setupBack" class="ghost" hidden>Back</button>
+    <button type="button" id="setupSkip" class="ghost">Skip for now</button>
+    <button type="button" id="setupNext" class="primary">Retry</button>
+  </div>
+  <p id="setupErr" class="err persistent" hidden></p>
+</div>`;
+    document.body.appendChild(overlay);
+  }
+  overlay.classList.add("show");
+  setSetupChrome(true);
+  const body = $("#setupBody");
+  const err = $("#setupErr");
+  const showErr = (m) => { if (!m) { err.hidden = true; err.textContent = ""; return; } err.hidden = false; err.textContent = m; };
+  const label = vaultDriveLabel(st);
+  $("#setupTitle").textContent = "Vault drive not connected";
+  $("#setupBack").hidden = true;
+  $("#setupSkip").hidden = false;
+  $("#setupSkip").textContent = "Skip for now";
+  $("#setupNext").textContent = "I plugged it in — Retry";
+  body.innerHTML = `
+<p>Your vault drive (<b id="wizMissingDrive"></b>) isn't connected.</p>
+<p class="muted">Plug it in and press Retry (auto-detects when the drive appears). Or create a new vault on this stick, forget the remembered location, or skip for now (Ephemeral — pointer kept).</p>
+<div class="actions" style="margin:10px 0;display:flex;flex-wrap:wrap;gap:8px">
+  <button type="button" class="btn primary" id="wizDriveRetry">I plugged it in — Retry</button>
+  <button type="button" class="btn" id="wizDriveCreate">Create a new vault here</button>
+  <button type="button" class="btn ghost" id="wizDriveForget">Forget this vault location</button>
+</div>
+<p class="muted small">Forget clears only the remembered path. Delete vault needs the drive plugged in.</p>`;
+  const lab = $("#wizMissingDrive");
+  if (lab) lab.textContent = label;
+  let pollTimer = null;
+  const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+  const tryResume = async () => {
+    showErr("");
+    clearVaultPresenceCache();
+    const next = await refreshSetupState(true);
+    if (next.vault_unlocked || state.vaultOpen) {
+      stopPoll();
+      overlay.classList.remove("show");
+      setSetupChrome(false);
+      await enterVaultModeNow();
+      return true;
+    }
+    if (!next.drive_missing && (next.blob_exists || next.blob)) {
+      stopPoll();
+      return openVaultUnlockOnly({ force: true, vaultPath: next.vault_path || "", setup: next });
+    }
+    let probe = { found: false };
+    try { probe = await probeBootVault(); } catch (_) {}
+    if (probe.found) {
+      stopPoll();
+      return openVaultUnlockOnly({ force: true, vaultPath: probe.path || "", probe });
+    }
+    return false;
+  };
+  $("#wizDriveRetry").onclick = () => { tryResume().then((ok) => { if (!ok) showErr("Drive still not found. Check the cable, then Retry."); }).catch((e) => showErr(String(e.message || e))); };
+  $("#setupNext").onclick = () => $("#wizDriveRetry").click();
+  $("#wizDriveCreate").onclick = async () => {
+    stopPoll();
+    try { await forgetVaultLocation({ quiet: true }); } catch (_) {}
+    overlay.classList.remove("show");
+    setSetupChrome(false);
+    await openSetupWizard({ force: true });
+  };
+  $("#wizDriveForget").onclick = async () => {
+    showErr("");
+    try {
+      await forgetVaultLocation({});
+      stopPoll();
+      overlay.classList.remove("show");
+      setSetupChrome(false);
+      await openSetupWizard({ force: true });
+    } catch (e) { showErr(String(e.message || e)); }
+  };
+  $("#setupSkip").onclick = () => {
+    stopPoll();
+    skipVaultSetupForNow({ quiet: false }).catch(() => {});
+  };
+  pollTimer = setInterval(() => { tryResume().catch(() => {}); }, 3000);
+}
+
 /** Prior vault found but locked: password only (no Wi‑Fi/storage steps). */
 async function openVaultUnlockOnly(opts) {
   const force = !!(opts && opts.force);
@@ -10844,13 +10983,16 @@ async function openVaultUnlockOnly(opts) {
     try { probe = await probeBootVault(); } catch (_) { probe = { found: false }; }
   }
   const st = await refreshSetupState(true);
+  if (st.drive_missing) {
+    return openVaultDriveMissing({ force: true, setup: st, probe });
+  }
   if (st.vault_unlocked || state.vaultOpen) {
     markSetupDone({ vault_path: st.vault_path || (opts && opts.vaultPath) || "" });
     await enterVaultModeNow();
     return;
   }
   const realPath = (probe && probe.found && (probe.path || ""))
-    || ((st.blob || st.blob_exists) && (st.vault_path || ""))
+    || ((st.blob_exists || st.blob) && (st.vault_path || ""))
     || ((opts && opts.vaultPath) || "");
   if (!(probe && probe.found) && !(st.blob || st.blob_exists) && !st.vault_unlocked) {
     clearVaultPresenceCache();
@@ -10959,10 +11101,12 @@ async function openVaultUnlockOnly(opts) {
       await refreshSetupState(true);
     } catch (e) {
       showVaultCreating(false);
-      wrongPassCount += 1;
-      showErr(String(e.message || e));
-      if (wrongPassCount >= 3) {
-        showErr(String(e.message || e) + " — Use Forgot password? or Delete vault and start fresh.");
+      const msg = String(e.message || e);
+      const kind = vaultUnlockErrorKind(msg);
+      if (kind === "wrong_password") wrongPassCount += 1;
+      showErr(msg);
+      if (kind === "wrong_password" && wrongPassCount >= 3) {
+        showErr(msg + " — Use Forgot password? or Delete vault and start fresh.");
       }
     }
   };
@@ -11334,11 +11478,21 @@ async function openSetupWizard(opts) {
         `<button type="button" class="drive-pick" data-mount="${esc(u.device)}" data-mp="${esc(u.suggested_mount)}">
 Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.suggested_mount)} (never formats)</div></button>`
       ).join("");
+      const sizeDefault = stickVaultDefaultGiB(stickCapacityGiBFromDrive(wiz.drive) || (wiz.drive && wiz.drive.total_gb) || VAULT_STICK_DEFAULT_GIB);
+      if (!wiz.vaultSizeGiB) wiz.vaultSizeGiB = sizeDefault;
       body.innerHTML = `
 <p>Choose where to keep the vault, models, and Agent Zero. Pick any mounted drive, or <b>Mount</b> an internal SSD / USB hard drive first (never formats). Prefers an internal SSD when available; USB disks and the stick work too.</p>
 <div class="drive-list">${rows}${um || (drives.length ? "" : '<p class="muted small">No unmounted disks found. Plug in a USB drive and tap Refresh.</p>')}</div>
 <div class="actions" style="margin:8px 0"><button type="button" class="btn ghost" id="wizRefreshDrives">Refresh drives</button></div>
 <label class="field"><span>Vault folder</span><input id="wizVault"></label>
+<label class="field"><span>Vault size</span>
+  <select id="wizVaultSize">
+    <option value="8">8 GiB</option>
+    <option value="16">16 GiB</option>
+    <option value="32">32 GiB</option>
+  </select>
+  <span class="muted small">Recommended for this stick: ${sizeDefault} GiB</span>
+</label>
 <label class="field"><span>Models / downloads folder</span><input id="wizModels"></label>
 <label class="field"><span>Agent Zero / Docker folder</span><input id="wizDocker"></label>
 <div class="card" id="wizA0Drive" style="margin-top:10px">
@@ -11350,6 +11504,18 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
       $("#wizVault").value = wiz.vaultPath;
       $("#wizModels").value = wiz.modelsPath;
       $("#wizDocker").value = wiz.dockerPath;
+      const sizeEl = $("#wizVaultSize");
+      if (sizeEl) {
+        const want = String(wiz.vaultSizeGiB || sizeDefault);
+        if (![...sizeEl.options].some((o) => o.value === want)) {
+          // Keep 8/16/32 only; clamp odd values into the nearest option.
+          sizeEl.value = want === "64" || Number(want) > 32 ? "32" : (Number(want) > 8 ? "16" : "8");
+          wiz.vaultSizeGiB = Number(sizeEl.value);
+        } else {
+          sizeEl.value = want;
+        }
+        sizeEl.onchange = () => { wiz.vaultSizeGiB = Number(sizeEl.value) || sizeDefault; };
+      }
       const wizMove = $("#wizMoveA0");
       const wizStick = $("#wizRunStick");
       if (wizMove) wizMove.onclick = () => moveAgentDrive("ssd");
@@ -11571,7 +11737,8 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
         }
         // Only switch create→unlock UI when idle (not mid-create) and a blob
         // already existed before this session's create attempt.
-        if ((st.blob || st.vault_configured) && wiz.vaultMode !== "unlock" && !wiz.createInFlight && !wiz.needsRecoveryPhrase && !wiz.vaultDone) {
+        if ((st.blob_exists || st.blob) && st.vault_configured && !st.drive_missing
+            && wiz.vaultMode !== "unlock" && !wiz.createInFlight && !wiz.needsRecoveryPhrase && !wiz.vaultDone) {
           wiz.vaultMode = "unlock";
           if (st.vault_path) wiz.vaultPath = st.vault_path;
           render();
@@ -12034,14 +12201,23 @@ async function maybeOfferSetupOrUnlock() {
       if (!state.vaultOpen) setVaultChrome(true);
       return;
     }
-    // ISS-037: Skip / vault_skipped must finish setup without re-entering unlock.
+    // ISS-037 / v0.8.21: local skip flag is a cache of server state only.
+    // If the server has no setup file, clear the flag — never recreate stickllm-setup.json.
     let skippedLocal = false;
     try { skippedLocal = localStorage.getItem("stickllm_vault_skipped") === "1"; } catch (_) {}
+    if (skippedLocal && !(st.setup_complete || st.vault_skipped)) {
+      try { localStorage.removeItem("stickllm_vault_skipped"); } catch (_) {}
+      skippedLocal = false;
+    }
     if (st.vault_skipped || skippedLocal) {
-      if (!st.setup_complete) markSetupDone({ vault_skipped: true, vault_path: st.vault_path || "" });
+      // Do not call markSetupDone here — that was rewriting stickllm-setup.json.
       return;
     }
-    if (probe.found || st.blob || st.blob_exists) {
+    if (st.drive_missing) {
+      await openVaultDriveMissing({ setup: st, probe });
+      return;
+    }
+    if (probe.found || st.blob_exists || (st.blob && st.vault_configured)) {
       await openVaultUnlockOnly({
         vaultPath: probe.path || st.vault_path || "",
         probe,
@@ -12049,7 +12225,7 @@ async function maybeOfferSetupOrUnlock() {
       return;
     }
     // No vault on disk: drop orphan flags and enter full setup.
-    if (st.setup_complete || st.vault_configured || setupDoneLocal()) {
+    if (st.setup_complete || setupDoneLocal()) {
       clearVaultPresenceCache();
       try { await refreshSetupState(true); } catch (_) {}
       await openSetupWizard({ force: true });

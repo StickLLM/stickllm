@@ -1250,14 +1250,41 @@ def installed_marker() -> Path:
     return VAULT_MNT.joinpath(*ADDON_REL, "installed.json")
 
 
-def is_installed() -> bool:
-    if not vault_open():
-        return False
+def marker_matches() -> bool:
     try:
         doc = json.loads(installed_marker().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return isinstance(doc, dict) and doc.get("amd64_digest") == load_pin()["amd64_digest"]
+
+
+def image_present() -> bool:
+    """True when the prepared ONLYOFFICE image exists on the host data-root."""
+    ref = prepared_ref()
+    env = os.environ.copy()
+    sock = Path(os.environ.get("STICKLLM_DOCKER_SOCK", "/run/stickllm/agent-docker.sock"))
+    if sock.exists():
+        env["DOCKER_HOST"] = f"unix://{sock}"
+    try:
+        proc = subprocess.run(
+            ["docker", "image", "inspect", ref],
+            env=env,
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def is_installed() -> bool:
+    """Installed only when the vault marker matches AND the Docker image exists."""
+    if not vault_open():
+        return False
+    if not marker_matches():
+        return False
+    return image_present()
 
 
 def mark_installed() -> None:
@@ -1281,7 +1308,10 @@ def status_document(*, upstream_up: bool | None = None) -> dict:
     vault = vault_open()
     settings = settings_open()
     saved = read_status()
-    installed = is_installed() if vault else False
+    marker_ok = marker_matches() if vault else False
+    image_ok = image_present() if (vault and marker_ok) else False
+    installed = bool(marker_ok and image_ok)
+    needs_reinstall = bool(vault and marker_ok and not image_ok)
     up = port_open() if upstream_up is None else bool(upstream_up)
     state = saved.get("state") or ("stopped" if installed else "not_installed")
     if not vault:
@@ -1290,6 +1320,10 @@ def status_document(*, upstream_up: bool | None = None) -> dict:
         state, message = "settings_missing", SETTINGS_MISSING_MESSAGE
     elif state == "installing":
         message = "Installing Office. The image is pulled onto the host drive."
+    elif needs_reinstall:
+        state, message = "needs_reinstall", (
+            "Office was installed before, but its image is missing from the host drive. Reinstall from Apps."
+        )
     elif not installed:
         state, message = "not_installed", "Office is not installed yet."
     elif up and state in ("running", "starting", "stopped"):
@@ -1305,6 +1339,7 @@ def status_document(*, upstream_up: bool | None = None) -> dict:
         "vault_open": vault,
         "settings_open": settings,
         "installed": installed,
+        "needs_reinstall": needs_reinstall,
         "running": bool(vault and settings and installed and up),
         "documents": "vault/Documents",
         "version": load_pin()["version"],

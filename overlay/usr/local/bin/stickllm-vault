@@ -2550,8 +2550,16 @@ mnt = sh("findmnt", "-n", "-o", "TARGET", "--target", str(root))
 pk = (sh("lsblk", "-no", "PKNAME", src).splitlines()[0] if src else "").strip()
 part = Path(src).name if src else ""
 model = ""
+size = ""
 if pk:
     model = (sh("lsblk", "-no", "MODEL", f"/dev/{pk}").splitlines() or [""])[0].strip()
+    size = (sh("lsblk", "-no", "SIZE", f"/dev/{pk}").splitlines() or [""])[0].strip()
+# Stable identity: filesystem/partition UUID + label (sdX names change across boots).
+fs_uuid = sh("blkid", "-s", "UUID", "-o", "value", src) if src else ""
+part_uuid = sh("blkid", "-s", "PARTUUID", "-o", "value", src) if src else ""
+label = sh("blkid", "-s", "LABEL", "-o", "value", src) if src else ""
+if not label and src:
+    label = (sh("lsblk", "-no", "LABEL", src).splitlines() or [""])[0].strip()
 
 rel_under_mount = ""
 mount_leaf = ""
@@ -2569,7 +2577,7 @@ except Exception:
     pass
 
 doc = {
-    "version": 1,
+    "version": 2,
     "blob": str(blob),
     "root": str(root),
     "blob_name": blob.name,
@@ -2579,6 +2587,10 @@ doc = {
     "mount_leaf": mount_leaf or None,
     "part_name": part or None,
     "disk_model": model or None,
+    "size": size or None,
+    "fs_uuid": fs_uuid or None,
+    "part_uuid": part_uuid or None,
+    "label": label or None,
     "fstype": fst or None,
     "source": src or None,
     "updated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -3606,7 +3618,8 @@ _resolve_destroy_target() {
       _DESTROY_ROOT="$(readlink -f "$raw" 2>/dev/null || printf '%s' "$raw")"
       _DESTROY_TGT="$_DESTROY_ROOT/$BLOB_NAME"
     else
-      die "usage: destroy|erase-setup [dir|stickllm-vault.img]"
+      # Path remembered but drive/blob absent — not a usage error (v0.8.21).
+      die "drive_missing: vault path not present (plug the drive in, or Forget this vault location)"
     fi
   else
     _DESTROY_TGT="$(vault_target || true)"
@@ -3619,6 +3632,36 @@ _resolve_destroy_target() {
   is_block_device_path "$_DESTROY_TGT" && die "refusing block device — delete only the vault file blob"
   [[ "$(basename "$_DESTROY_TGT")" == "$BLOB_NAME" || "$_DESTROY_TGT" == *.img ]] \
     || die "refusing unexpected blob name (want $BLOB_NAME)"
+}
+
+# Forget remembered vault location only — never touch a blob (v0.8.21).
+cmd_forget_location() {
+  need_root
+  rm -f "$LOCATION_FILE" 2>/dev/null || true
+  if [[ -d "$META_DIR" ]]; then
+    rm -f "$META_DIR/container" "$META_DIR/root" "$META_DIR/kind" \
+      "$META_DIR/note" "$META_DIR/device" "$META_DIR/machine_id" \
+      "$META_DIR/machine_label" "$META_DIR/unlock_fails" "$META_DIR/wipe_after" \
+      2>/dev/null || true
+  fi
+  # Drop vault_path from setup marker; keep setup_complete / vault_skipped as-is.
+  if [[ -f "$SETUP_FILE" ]]; then
+    STICKLLM_SETUP_FILE="$SETUP_FILE" python3 <<'PY'
+import json, os
+from pathlib import Path
+p = Path(os.environ["STICKLLM_SETUP_FILE"])
+try:
+    doc = json.loads(p.read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+if isinstance(doc, dict):
+    doc.pop("vault_path", None)
+    doc.pop("blob", None)
+    p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+PY
+  fi
+  json_state absent "forgot vault location — pointers cleared; blob untouched"
+  echo "Forgot vault location (pointers only). Blob not modified."
 }
 
 _lock_if_active_blob() {
@@ -4026,6 +4069,7 @@ main() {
     lock) cmd_lock "$@" ;;
     destroy|delete|delete-vault) cmd_destroy "$@" ;;
     erase-setup|erase_setup) cmd_erase_setup "$@" ;;
+    forget-location|forget_location) cmd_forget_location "$@" ;;
     ui-mount-status|ui-ns) cmd_ui_mount_status ;;
     ui-refresh) cmd_ui_refresh ;;
     wifi-quarantine-legacy) cmd_wifi_quarantine_legacy ;;

@@ -261,6 +261,10 @@ def build_sources(mounts_text: str | None = None) -> list[dict]:
         sources.append(_source(path, name))
 
     # Same roots the Files app exposes for storage, plus Vault when unlocked.
+    # Optional Home (stickllm home) so an adapter root of "home" is not a 403.
+    home = Path("/home/stickllm")
+    if home.is_dir():
+        add(home, "Home")
     add(data_models_path(models, volume), "Data models")
     if volume is not None:
         add(volume / "Strata-data", "Strata-data")
@@ -292,10 +296,11 @@ def build_sources(mounts_text: str | None = None) -> list[dict]:
 
 def sources_fingerprint(sources: list[dict]) -> str:
     # Include auth/bind so a lab password→proxy cutover always rewrites config.
-    rows = [(s.get("name"), s.get("path")) for s in sources]
+    # Sort deterministically so order flips do not restart Quantum every timer tick.
+    rows = sorted((s.get("name"), s.get("path")) for s in sources)
     return json.dumps(
         {
-            "v": 4,  # bump: forbid '/' in source names (SSD / Data drive → SSD)
+            "v": 5,  # bump: sorted sources; no restart on identical set
             "auth": "proxy",
             "listen": FB_LISTEN,
             "port": FB_PORT,
@@ -528,15 +533,27 @@ def ensure_proxy_user(sources: list[dict] | None = None) -> dict:
         con = sqlite3.connect(str(db))
         try:
             row = con.execute(
-                "SELECT user_id, perm_api, perm_admin, perm_realtime FROM users WHERE username = ?",
+                "SELECT user_id, perm_api, perm_admin, perm_realtime, user_data FROM users WHERE username = ?",
                 ("stickllm",),
             ).fetchone()
             if row:
-                con.execute(
-                    "UPDATE users SET perm_api = 1, perm_admin = 1, perm_realtime = 1, user_data = ? WHERE username = ?",
-                    (blob, "stickllm"),
+                old_blob = row[4] or b""
+                if isinstance(old_blob, str):
+                    old_blob = old_blob.encode("utf-8")
+                same = (
+                    int(row[1] or 0) == 1
+                    and int(row[2] or 0) == 1
+                    and int(row[3] or 0) == 1
+                    and old_blob == blob
                 )
-                updated = True
+                if same:
+                    updated = False
+                else:
+                    con.execute(
+                        "UPDATE users SET perm_api = 1, perm_admin = 1, perm_realtime = 1, user_data = ? WHERE username = ?",
+                        (blob, "stickllm"),
+                    )
+                    updated = True
             else:
                 # Quantum assigns ids; use a stable non-colliding decimal string.
                 uid = "4556385227364603848"
@@ -578,10 +595,9 @@ def sync(*, restart: bool = True, force: bool = False) -> dict:
         result["ok"] = False
         result["error"] = user.get("error") or "proxy_user"
         return result
-    # Always restart after a permission/scope fix so JWT picks up new claims on next login,
-    # but skip when nothing source-related changed and user already had rights — still
-    # restart once when we had to elevate perm_api (remote "no access" fix).
-    need_restart = bool(result.get("changed")) or bool(user.get("updated")) or force
+    # Restart only when sources/config actually changed (or force). Do not bounce
+    # Quantum every timer tick just because ensure_proxy_user rewrote identical rows.
+    need_restart = bool(result.get("changed")) or force
     if restart and need_restart:
         rr = restart_filebrowser()
         result["restarted"] = bool(rr.get("ok"))
