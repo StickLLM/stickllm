@@ -6,14 +6,14 @@
 
 Related: [BUILD.md](BUILD.md) (cold clone overview), [FLASH.md](FLASH.md), [DEV-WORKFLOW.md](DEV-WORKFLOW.md), [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) (running list from stick testing).
 
-**Provenance legend** (as of 2026-12-08 America/Toronto, v0.8.20 manuals/audio cut):
+**Provenance legend** (as of 2026-12-08 America/Toronto, after counting bake `bake-budget-1.log` tip `6872c3d`):
 
 | Tag | Meaning |
 |-----|---------|
 | **proven** | Exercised this cycle by a real command/log (gate, isolated proof, or full bake log). |
 | **unproven** | Documented from code/intent; not re-verified end-to-end after the latest tip. |
 
-> **CRED1:** [PR #20](https://github.com/StickLLM/stickllm/pull/20) (`cygpath -m`) is on `main`. Voice weights for v0.8.20 must be staged under `$STICKLLM_OUT_DIR/cache/{kokoro,whisper,spacy}` with checksum verify before bake (never blind-fetch in chroot).
+> **CRED1:** [PR #20](https://github.com/StickLLM/stickllm/pull/20) (`cygpath -m`) is on `main` and **ran inside** the green v0.8.20 bake (`BAKE=BUDGET_1_of_2 END rc=0`). Voice weights must be staged under `$STICKLLM_OUT_DIR/cache/{kokoro,whisper,spacy}` (plus Kitten/Whisper speech assets under `models/speech`) with checksum verify before bake (never blind-fetch in chroot).
 
 Never print Stick SSH / vault passwords. Never flash Disk 0 (NVMe) or Disk 2 (Seagate Backup Hub). Never overwrite a published shipping ISO/tag name.
 
@@ -23,13 +23,13 @@ Never print Stick SSH / vault passwords. Never flash Disk 0 (NVMe) or Disk 2 (Se
 
 | Item | Value / rule | Status |
 |------|----------------|--------|
-| Worktree | Local disk only (e.g. `C:\Users\peter\stickllm-kiosk-model-wt`). **Never OneDrive.** | **proven** (lab practice) |
-| Branch tip | Intended bake tip; for CRED1-on-Windows include PR #20 | #20 **proven** gate-only; full bake with #20 **unproven** |
-| Version name | New name only (`STICKLLM_VERSION=0.8.20` for this cut; do not reuse 0.8.19). | **proven** policy |
-| Out dir | Absolute Git-Bash path on a large drive, e.g. `/e/stickllm-v0820-out` | **proven** path chosen for this cut |
-| Voice cache | `$STICKLLM_OUT_DIR/cache/kokoro` + `whisper/ggml-base.en.bin` + spaCy wheel (sha256 pinned) | **proven** host checksums before bake |
-| Bake budget | **Max 2 bakes** per cycle. Bake 2 fail → STOP, no bake 3. | **proven** (HARD rule used) |
-| Report path | `$STICKLLM_OUT_DIR/BAKE-REPORT.md` | **proven** |
+| Worktree | Local disk only (e.g. `C:\Users\peter\stickllm-kiosk-model-wt`). **Never OneDrive.** | **proven** (lab practice; tip `6872c3d`) |
+| Branch tip | Intended bake tip on `main` including CRED1 `cygpath` (PR #20) | **proven** full green bake with #20 |
+| Version name | New name only (`STICKLLM_VERSION=0.8.20` for this cut; do not reuse 0.8.19). | **proven** |
+| Out dir | Absolute Git-Bash path on a large drive, e.g. `/e/stickllm-v0820-out` | **proven** |
+| Voice cache | `$STICKLLM_OUT_DIR/cache/{kokoro,whisper,spacy}` (+ `models/speech` Kitten/Whisper blobs) | **proven** (`OK voice seed`, speech SHA256 lines) |
+| Bake budget | **Max 2 counting bakes** per cycle. Aborted/killed bakes marked `ABORTED_DOES_NOT_COUNT=1` do **not** count. Bake 2 fail → STOP, no bake 3. | **proven** (v0.8.20: aborted `bake-1.log`, counting `bake-budget-1.log`) |
+| Report path | `$STICKLLM_OUT_DIR/BAKE-REPORT.md` on failure / stop; always keep START/END in the bake log | **proven** (log lines); green bake may omit report file |
 
 ---
 
@@ -44,8 +44,8 @@ Run from **Git Bash** (not PowerShell) for the bake itself.
 | `cygpath` | `command -v cygpath` | Present (Git for Windows) | **proven** (CRED1 fix uses it) |
 | 7-Zip | `ls "/c/Program Files/7-Zip/7z.exe"` | Exists (CRED1 ISO extract) | **proven** |
 | Python 3.14 (native Windows) | `/c/Python314/python.exe -V` | Runs (CRED1 + flash helper) | **proven** |
-| Disk space | `df -h` on out drive + C: | Prefer ≥50 GB free on build volume; E: used for out | **proven** (space was fine) |
-| `MSYS_NO_PATHCONV=1` | Export for bake | Required so Docker `-v` paths stay `/e/...`; then CRED1 **must** `cygpath -m` the ISO | **proven** (diag + bake) |
+| Disk space | `df -h` on out drive + C: | Prefer ≥50 GB free on **cwd** build volume; soft info below that still allows `Host OK` | **proven** — v0.8.20 logged `free KiB in cwd fs: 39949356 (want ≥ 50000000…)` then `Host OK` (E: held out) |
+| `MSYS_NO_PATHCONV=1` | Export for bake | Required so Docker `-v` paths stay `/e/...`; then CRED1 **must** `cygpath -m` the ISO | **proven** (full bake CRED1 passed) |
 
 ```bash
 ./scripts/verify-host.sh
@@ -120,9 +120,12 @@ export STICKLLM_LAYOUT=ab                 # default: source ISO + StickLLM-vX.Y.
 export MSYS_NO_PATHCONV=1
 cd /c/Users/peter/stickllm-kiosk-model-wt   # local worktree
 
-# Voice host cache must already exist (Kokoro + Whisper base.en + spaCy); bake verifies sha256.
+# Voice host cache must already exist (Kokoro + Whisper + spaCy under $STICKLLM_OUT_DIR/cache;
+# Kitten/Whisper speech blobs under models/speech). Bake verifies sha256.
 mkdir -p "$STICKLLM_OUT_DIR"
 LOG="$STICKLLM_OUT_DIR/bake-1.log"
+# If an earlier attempt was aborted and marked ABORTED_DOES_NOT_COUNT=1, use a distinct
+# log name (e.g. bake-budget-1.log) and BAKE=BUDGET_1_of_2 so the counting bake is obvious.
 {
   echo "BAKE=1_of_2 START $(date '+%Y-%m-%dT%H:%M:%S%z') tip=$(git rev-parse --short HEAD) America/Toronto"
   ./scripts/build.sh
@@ -130,7 +133,7 @@ LOG="$STICKLLM_OUT_DIR/bake-1.log"
 } 2>&1 | tee -a "$LOG"
 ```
 
-**Status:** wrapper pattern **proven**. v0.8.20 full green bake status updated after this cut.
+**Status:** wrapper pattern **proven**. v0.8.20 counting bake: `E:\stickllm-v0820-out\bake-budget-1.log` → `BAKE=BUDGET_1_of_2 END rc=0 2026-12-08T18:27:13-0500` (tip `6872c3d`).
 
 Optional pre-bake (cold machine):
 
@@ -144,19 +147,31 @@ Optional pre-bake (cold machine):
 
 ## 5. Gate order (inside `docker-build-live` after `lb build`, then host CRED1)
 
-Order in `scripts/lib/docker-build-live.sh` (chroot still present):
+Order observed in v0.8.20 `bake-budget-1.log` (also earlier pre-`lb` checks in the same script):
 
 | # | Gate | What it checks | Expected success line / signal | Status |
 |---|------|----------------|--------------------------------|--------|
-| 1 | Lab secrets | No retired lab token / hardcoded ship creds in chroot | `[stickllm] lab secret check OK (chroot (post-build))` | **proven** cycle2 bake2 |
-| 2 | NVIDIA bake | `nvidia-smi`, `nvidia.ko` for shipped kver, driver ≥ 575.51 via `nvidia_bake_gate.py` | `NVIDIA pin present in chroot (bake gate OK: …)` | **proven** cycle2 bake2 |
-| 3 | Shipped kernel | Exactly one `6.12.121+deb13-amd64`; `cmp` `boot/vmlinuz-$KVER` ↔ `live/vmlinuz` | `STICKLLM shipped-kernel check: OK (… cmp-equal …)` | **proven** cycle2 bake2 |
-| 4 | Quantum binary present | Pin file + executable under install dir | (falls through into desk/files gates) | **proven** cycle2 bake2 |
-| 5 | Desk UI | Desk `index.html` is StickLLM desk (not Files); `app.js` → `/apps/files/`; WinBox | `STICKLLM desk-ui check: OK (desk≠Files; …)` | **proven** cycle2 bake2 |
-| 6 | Files / Quantum | Binary; **symlink** wants (`test -L`); gateway `/apps/files`→8088 | `STICKLLM files-quantum check: OK (…)` | **proven** cycle2 bake2 |
-| 7 | ISO integrity + kernel-on-ISO | `iso-integrity-check.sh`; shipped-kernel with `--iso` | Copy to `/stickllm-out/…` | **proven** as far as cycle2 bake2 (ISO written) |
-| 8 | A/B image (host, `build.sh`) | `build-ab-image.sh` → `StickLLM-vX.Y.Z.img` + `SHA256SUMS` | img ~26 GB + checksums printed | **proven** cycle2 bake2 |
-| 9 | CRED1 (host) | Overlay + grub + extract squash from ISO via 7z; no ship password hashes | `CRED1: no hardcoded/default ship credentials; SSH generator gated by stickllm.ssh.` | Gate-only with `cygpath` **proven**; **inside** `build.sh` after #20 **unproven** |
+| 0a | Overlay BOM/CRLF + Agent Zero | Overlay syntax / BOM / A0 gate before `lb` | `[stickllm] overlay BOM/CRLF/syntax + Agent Zero gate: OK` | **proven** v0.8.20 |
+| 0b | Lab secrets (pre-build) | Secrets scan on `includes.chroot` | `[stickllm] lab secret check OK (includes.chroot (pre-build))` | **proven** v0.8.20 |
+| 0c | Speech + voice seed | Whisper/Kitten bake; Kokoro HF + spaCy from `$STICKLLM_OUT_DIR/cache` | `OK Kokoro ONNX…`; `OK voice seed (Kokoro + spaCy)…` | **proven** v0.8.20 |
+| 1 | Lab secrets (post-build) | No retired lab token / hardcoded ship creds in chroot | `[stickllm] lab secret check OK (chroot (post-build))` | **proven** v0.8.20 |
+| 2 | NVIDIA bake | `nvidia-smi`, `nvidia.ko` for shipped kver, driver ≥ 575.51 via `nvidia_bake_gate.py` | `[stickllm] NVIDIA pin present in chroot (bake gate OK: nvidia-smi + nvidia.ko + driver >= 575.51)` | **proven** v0.8.20 |
+| 3 | Shipped kernel | Exactly one `6.12.121+deb13-amd64`; `cmp` `boot/vmlinuz-$KVER` ↔ `live/vmlinuz` | `STICKLLM shipped-kernel check: OK (… cmp-equal …)` | **proven** v0.8.20 |
+| 4 | Quantum binary present | Pin file + executable under install dir | `[stickllm] FileBrowser Quantum binary present in chroot (unit+gateway+desk-ui OK)` | **proven** v0.8.20 |
+| 5 | Desk UI | Desk `index.html` is StickLLM desk (not Files); `app.js` → `/apps/files/`; WinBox | `STICKLLM desk-ui check: OK (desk≠Files; …)` | **proven** v0.8.20 |
+| 6 | Files / Quantum | Binary; **symlink** wants (`test -L`); gateway `/apps/files`→8088 | `STICKLLM files-quantum check: OK (…)` | **proven** v0.8.20 |
+| 7 | ISO integrity + kernel-on-ISO | `iso-integrity-check.sh`; shipped-kernel with `--iso` | `PASS iso-integrity: …` then `docker-build-live: OK` | **proven** v0.8.20 |
+| 8 | A/B image (host, `build.sh`) | `build-ab-image.sh` → `StickLLM-vX.Y.Z.img` + `SHA256SUMS` | img ~26.58 GB + checksums printed | **proven** v0.8.20 |
+| 9 | CRED1 (host) | Overlay + grub + extract squash from ISO via 7z; no ship password hashes | `CRED1: no hardcoded/default ship credentials; SSH generator gated by stickllm.ssh.` | **proven** inside `build.sh` on Windows (v0.8.20) |
+
+**Expected non-fatal noise during NVIDIA pin install in chroot** (do not treat as bake failure if gate #2 still OK):
+
+- `Failed to enable unit: Unit nvidia-persistenced.service does not exist`
+- `WARNING: You do not appear to have an NVIDIA GPU supported by the 575.57.08…`
+- `WARNING: You specified the '--no-kernel-modules' command line option…`
+- `WARNING: Unable to find a suitable destination to install 32-bit compatibility libraries…`
+
+**Expected speech recovery:** if host `whisper-server` is missing, bake may log `gmake: *** No rule to make target 'server'.  Stop.` then rebuild `whisper-server` and continue (`bake-speech: installed whisper-server from …`).
 
 ### CRED1 Windows detail (critical)
 
@@ -188,14 +203,14 @@ After a green `build.sh`:
 
 | Artifact | Name | Notes | Status |
 |----------|------|-------|--------|
-| Source ISO | `StickLLM-vX.Y.Z-ab-source.iso` | OS-only hybrid used to build A/B | Written **proven** cycle2; green exit **unproven** post-#20 |
-| Disk image | `StickLLM-vX.Y.Z.img` | Flash this for A/B sticks | Same |
-| Checksums | `vX.Y.Z/SHA256SUMS` + repo `checksums/vX.Y.Z.sha256` | Written before CRED1 today | **proven** files on disk for 0.8.19 |
+| Source ISO | `StickLLM-vX.Y.Z-ab-source.iso` | OS-only hybrid used to build A/B | **proven** v0.8.20 green exit |
+| Disk image | `StickLLM-vX.Y.Z.img` | Flash this for A/B sticks | **proven** v0.8.20 |
+| Checksums | `vX.Y.Z/SHA256SUMS` + repo `checksums/vX.Y.Z.sha256` | Printed in bake log after img write | **proven** v0.8.20 |
 
-Accepted cycle2 artifacts (image good; gate was host-path only):
+Accepted **v0.8.20** artifacts (`bake-budget-1.log`, tip `6872c3d`):
 
-- ISO sha256 `585fb08f04120f79e2ebb12114675b2a671a0a9acc0f5221ddd390bb082b7d3f`
-- img sha256 `d9c423032f679171eef9728f14828a40dd85bb5d7a46d461780e47db38159f74`
+- ISO sha256 `9ed8248ca6510616ddbe1fdef8296fdeae0e44b62fb6af15b4206afbbad8547c`
+- img sha256 `99946c525ce49d9179bad5d38eedbaa1c6710857e827c0668e015d526c2c5c4d`
 
 ---
 
@@ -213,17 +228,19 @@ Prefer **`.img`** for v0.8.16+ A/B ([FLASH.md](FLASH.md)). Rufus DD or maintaine
 | Refuse | Disk **0** (NVMe), Disk **2** (Seagate) |
 | Elevated | Required |
 
+In-repo tool:
+
 ```text
 C:\Python314\python.exe scripts\flash-image-win.py ^
-  --image E:\stickllm-v0819-out\v0.8.19\StickLLM-v0.8.19.img ^
+  --image E:\stickllm-v0820-out\v0.8.20\StickLLM-v0.8.20.img ^
   --disk 1 --size-bytes 61865984000 --serial-suffix 4718 ^
   --refuse-disk 0 --refuse-disk 2 --allow-nonblank --i-have-explicit-go ^
-  --log E:\stickllm-v0819-out\v0.8.19\flash-disk1.log
+  --log E:\stickllm-v0820-out\v0.8.20\flash-disk1.log
 ```
 
-Expect: `OK flash verified (full SHA-256 read-back of written range)` with `match=True`.
+**Lab method that flashed v0.8.20** (same identity checks + full SHA-256 readback): elevated `E:\stickllm-v0820-out\safe-flash-lexar-v0820.py` via `Start-Process -Verb RunAs` — see `docs/FLASH-USB-RUNBOOK.md` (and lab copy `E:\stickllm-v0820-out\FLASH-USB-RUNBOOK.md`). Expect matching `READBACK_SHA256_DISK` / `READBACK_SHA256_IMG` and exit 0. Lexar may refuse `Set-Disk -IsOffline` (*Not Supported*); unplug after verify.
 
-**Status:** Lexar flash + full readback on accepted 0.8.19 img **proven** (2026-12-08). Flash of a *new* tip bake **unproven**.
+**Status:** Lexar Disk1 flash + full readback of v0.8.20 img **proven** (2026-12-08 America/Toronto).
 
 No drive letter after flash is normal on Windows isohybrid/GPT sticks — confirm with `Get-Disk`, not Explorer.
 
@@ -256,7 +273,7 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 | `cp: … are the same file` in NVIDIA pin | Hook sets `STICKLLM_NVIDIA_RUN` to workdir path; install script always `cp`’d | Skip self-`cp` when `-ef` (`e1156ce`, `nvidia-run-pin-install.sh`) | Isolated layout proof + cycle2 bake2 NVIDIA OK — **proven** |
 | `file: command not found` / live vmlinuz unparsed | Gate used `file`/`strings` absent in image | `cmp` boot vmlinuz ↔ live/vmlinuz (`3da6a5e`) | cycle2 bake2 — **proven** |
 | Quantum wants `test -e` fail on absolute symlink | Absolute wants don’t resolve outside real `/` | `test -L` + `ln -sfn` (`62871e5`) | cycle2 bake2 — **proven** |
-| CRED1 `could not extract live/filesystem.squashfs` | `/e/...` ISO path under `MSYS_NO_PATHCONV=1` → Win32 7z | `cygpath -m` in `build.sh` + harder errors in `check-release-creds.py` (**PR #20**) | Gate A/B proof — **proven**; full bake green exit — **unproven**; merge to main — **pending** |
+| CRED1 `could not extract live/filesystem.squashfs` | `/e/...` ISO path under `MSYS_NO_PATHCONV=1` → Win32 7z | `cygpath -m` in `build.sh` + harder errors in `check-release-creds.py` (**PR #20**, on `main`) | Full bake green exit v0.8.20 — **proven** |
 | Desk index looks like Files | Lab hotfix flat backup overwrote `ui/index.html` | Desk-ui gate; restore desk on stick; don’t flat-backup over desk | Gate **proven**; stick hotfix **proven** on .165 |
 | Files 503 / no Quantum | Missing gateway route and/or unit | Hook 0130 + files-quantum gate | Gate **proven** cycle2 bake2 |
 | Bake without NVIDIA in squash (historical) | Pin/hook not wired | `nvidia-driver.pin` + 0120 + bake gate | Gate **proven** |
@@ -282,7 +299,8 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 
 ## 12. What would make the next bake a fair test of this runbook
 
-1. Merge PR #20 to `main`.  
-2. Follow this file top-to-bottom without tribal memory.  
-3. Prefer a clean `stickllm-lb-work` volume if testing “from scratch” (**unproven** cold path).  
-4. Record gaps back into [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) and amend this runbook in a follow-up docs PR.
+1. Follow this file top-to-bottom without tribal memory (CRED1/`cygpath` already on `main`).  
+2. Prefer a clean `stickllm-lb-work` volume if testing “from scratch” (**unproven** cold path).  
+3. Keep counting-bake log names distinct when an aborted attempt left `bake-1.log`.  
+4. Record gaps back into [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) and amend this runbook in a follow-up docs PR.  
+5. Flash only with `docs/FLASH-USB-RUNBOOK.md` / `scripts/flash-image-win.py` identity checks + full SHA-256 readback.
