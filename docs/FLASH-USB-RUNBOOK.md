@@ -1,6 +1,6 @@
 # Lab flash runbook (Windows Lexar test USB)
 
-**Use this path only.** Do not invent alternate flashers. Consumer docs stay in [FLASH.md](FLASH.md) (Rufus DD). This note is the maintainer lab method that worked for **v0.8.20 → Lexar Disk 1** on 2026-12-08 (America/Toronto).
+**Use this path only.** Do not invent alternate flashers. Consumer docs stay in [FLASH.md](FLASH.md) (Rufus DD). This note is the maintainer lab method that worked for **v0.8.21 → Lexar Disk 1** on 2026-12-09 (America/Toronto); same pattern as v0.8.20 on 2026-12-08.
 
 Do **not** print or store stick SSH passwords here.
 
@@ -8,20 +8,22 @@ Do **not** print or store stick SSH passwords here.
 
 | Piece | Path / command |
 |---|---|
-| Image | `E:\stickllm-v0820-out\v0.8.20\StickLLM-v0.8.20.img` |
-| Expected SHA-256 | `99946c525ce49d9179bad5d38eedbaa1c6710857e827c0668e015d526c2c5c4d` |
+| Image | `E:\stickllm-v0820-out\v0.8.21\StickLLM-v0.8.21.img` |
+| Expected SHA-256 | `804cfe711f7376c6d2717e40e12bd2aea56d112f9040ac99da151a6f1fba1c3f` |
 | Python | `C:\Python314\python.exe` |
-| Flasher | `E:\stickllm-v0820-out\safe-flash-lexar-v0820.py` (Clear-Disk + `CreateFileW` exclusive + `WriteFile` + full readback) |
-| Elevation wrapper | `E:\stickllm-v0820-out\_flash-v0820-elev.ps1` launched via `Start-Process … -Verb RunAs` from `_run-flash-v0820.ps1` |
-| Logs | `flash-v0820-elev.log`, `flash-lexar-v0820.out`, `flash-lexar-v0820.err`, exit files next to the flasher |
+| Flasher | `E:\stickllm-v0820-out\safe-flash-lexar-v0821.py` (Clear-Disk + `CreateFileW` exclusive + `WriteFile` + full readback; copy of the Lexar-auth v0820 flasher with log paths retargeted) |
+| Elevation wrapper | `E:\stickllm-v0820-out\_flash-v0821-elev.ps1` launched via `Start-Process … -Verb RunAs` from `_run-flash-v0821.ps1` |
+| Logs | `flash-v0821-elev.log`, `flash-lexar-v0821.out`, `flash-lexar-v0821.err`, exit files next to the flasher |
+
+Prior ship (same Lexar Disk 1): v0.8.20 img `99946c52…5c4d` via `safe-flash-lexar-v0820.py` / `_run-flash-v0820.ps1`.
 
 In-repo equivalent for later ships: elevated `scripts/flash-image-win.py` (same CreateFileW / SHA-256 readback rules; requires `--i-have-explicit-go`). Prefer copying a known-good Lexar auth flasher next to the `.img` when repeating this lab stick.
 
 ## 1. Confirm the image (before any write)
 
 ```powershell
-$img = "E:\stickllm-v0820-out\v0.8.20\StickLLM-v0.8.20.img"
-$want = "99946c525ce49d9179bad5d38eedbaa1c6710857e827c0668e015d526c2c5c4d"
+$img = "E:\stickllm-v0820-out\v0.8.21\StickLLM-v0.8.21.img"
+$want = "804cfe711f7376c6d2717e40e12bd2aea56d112f9040ac99da151a6f1fba1c3f"
 $got = (Get-FileHash $img -Algorithm SHA256).Hash.ToLower()
 if ($got -ne $want) { throw "IMG_SHA_MISMATCH $got" }
 "IMG_OK $got"
@@ -44,6 +46,7 @@ $path = [string]$d.Path + " " + [string]$d.UniqueId
 - FriendlyName contains **Lexar**, BusType = **USB**
 - Size ≈ **61.9 GB** (`61865984000` bytes; band ~50–70 GB)
 - Path / UniqueId contains serial suffix **`4718`** (full id ends `…22474718`)
+- USB hardware id **`21c4:0cd1`** (VID_21C4&PID_0CD1) when enumerated via PnP
 - No *other* disk is Lexar or contains `4718`
 
 **Refuse** if Disk 0 (NVMe), Seagate hub, Samsung, wrong serial, wrong size, or ambiguity. No letter in Explorer does **not** mean the stick is missing.
@@ -54,17 +57,17 @@ Must be elevated. On this lab PC, `ConsentPromptBehaviorAdmin=0` so `-Verb RunAs
 
 ```powershell
 # From a normal PowerShell (not already admin):
-powershell -NoProfile -ExecutionPolicy Bypass -File E:\stickllm-v0820-out\_run-flash-v0820.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File E:\stickllm-v0820-out\_run-flash-v0821.ps1
 ```
 
 That RunAs wrapper re-checks hash + Disk 1 Lexar/`4718`/size, then runs:
 
 ```powershell
-& C:\Python314\python.exe E:\stickllm-v0820-out\safe-flash-lexar-v0820.py `
-  E:\stickllm-v0820-out\v0.8.20\StickLLM-v0.8.20.img 1
+& C:\Python314\python.exe E:\stickllm-v0820-out\safe-flash-lexar-v0821.py `
+  E:\stickllm-v0820-out\v0.8.21\StickLLM-v0.8.21.img 1
 ```
 
-Watch `E:\stickllm-v0820-out\flash-lexar-v0820.out` for write progress (~25 MB/s on this Lexar).
+Watch `E:\stickllm-v0820-out\flash-lexar-v0821.out` for write progress (~25–27 MB/s write; ~120 MB/s readback on this Lexar).
 
 ## 4. Full readback verify (required)
 
@@ -77,7 +80,7 @@ OK readback sha256 match
 OK flash + full readback
 ```
 
-Success for v0.8.20: both digests equal `99946c52…5c4d`, process exit `0`. Any `READBACK MISMATCH` / SHA mismatch = **failed flash**; do not boot that stick.
+Success for v0.8.21: both digests equal `804cfe71…1c3f`, process exit `0` (flash window ~01:34–01:56 America/Toronto 2026-12-09). Any `READBACK MISMATCH` / SHA mismatch = **failed flash**; do not boot that stick.
 
 ## 5. Eject / hand-off
 
