@@ -219,6 +219,8 @@ def test_livepatch_script_contract():
         "O_NOFOLLOW",
         "ROLLBACK.sh",
         "MANIFEST.txt",
+        "--sha256",
+        "update-pubkey.json",
         "--rollback",
         "--list",
         "py_compile",
@@ -339,7 +341,7 @@ def test_livepatch_apply_then_rollback_restores_sha256(monkeypatch, tmp_path):
     orig_hash = hashlib.sha256(original).hexdigest()
 
     tgz = _make_tgz(tar_root / "selftest.tgz", {rel: b"patched-bytes-v2\n"})
-    assert mod.apply_tar(mod.resolve_tar(str(tgz))) == 0
+    assert mod.apply_tar(mod.resolve_tar(str(tgz)), verify=False) == 0
     assert target.read_bytes() == b"patched-bytes-v2\n"
 
     sets = mod.backup_sets()

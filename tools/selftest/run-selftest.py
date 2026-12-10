@@ -20,6 +20,13 @@ Destructive checks (SUDO-02, PATCH-01..13) run only with --destructive. They app
 test patches to /usr/local/share/stickllm through stickllm-livepatch, roll them back and
 check sha256. A check that cannot run because of permissions is reported BLOCKED (not FAIL
 and not SKIP) with the reason. Without --destructive they are SKIPPED.
+Since v0.8.24 every livepatch archive needs --sha256 and an Ed25519 .sig by the update key:
+pass --sign-seed <seed file> (kept outside the repo; never printed or sent) so the runner
+signs the test archives here and sends only archives + signatures. Without it the PATCH
+checks are BLOCKED.
+
+On the stick itself (hidden GRUB self-test entry, or a console): --local runs the commands
+directly instead of over SSH; checks that need dealcheck are SKIPPED.
 
 HARD RULE: never put a password or credential in this file, the YAML or the report.
 """
@@ -191,6 +198,83 @@ def strip_comment(cmd):
         return head
     return cmd
 
+# ---------------------------------------------------------------- signed test archives
+SIG_KIND = "stickllm-livepatch-v1"
+
+def _lib():
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "overlay", "usr", "local", "lib"))
+    for cand in (lib, "/usr/local/lib"):
+        if os.path.isfile(os.path.join(cand, "stickllm_ed25519.py")) and cand not in sys.path:
+            sys.path.insert(0, cand)
+    import stickllm_ed25519
+    return stickllm_ed25519
+
+def _tgz(members):
+    import io, tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data in members:
+            info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o644; info.mtime = 0
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+def _sig(data, name, seed):
+    import base64, hashlib
+    ed = _lib()
+    payload = {"kind": SIG_KIND, "sha256": hashlib.sha256(data).hexdigest(), "archive": name}
+    canon = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    return (json.dumps({"payload": payload, "sig": base64.b64encode(ed.sign(seed, canon)).decode("ascii")}) + "\n").encode()
+
+def build_prebuilt(seed):
+    """Shell function `prebuilt` that writes the signed test archives into $DIR."""
+    import base64
+    S = "usr/local/share/stickllm/"
+    arcs = {
+        "p1": [(S + "selftest-smoke.txt", b"selftest\n"), (S + "selftest-replace.txt", b"v1\n")],
+        "p2": [(S + "selftest-replace.txt", b"v2\n")],
+        "p3": [(S + "selftest-replace.txt", b"v3\n")],
+        "badout": [("etc/hostname", b"x\n")],
+        "dotdot": [(S + "../../../../etc/selftest-x", b"x\n")],
+        "broken": [(S + "zz-broken.py", b"def (\n")],
+        "mixed": [(S + "selftest-a-good.txt", b"partial\n"), (S + "zz-broken.py", b"def (\n")],
+        "badsig": [(S + "selftest-integrity.txt", b"wrong key\n")],
+        "nosig": [(S + "selftest-integrity.txt", b"unsigned\n")],
+    }
+    files = {}
+    for name, members in arcs.items():
+        data = _tgz(members)
+        files[name + ".tgz"] = data
+        if name == "badsig":
+            files[name + ".tgz.sig"] = _sig(data, name + ".tgz", os.urandom(32))  # throwaway key, never stored
+        elif name != "nosig":
+            files[name + ".tgz.sig"] = _sig(data, name + ".tgz", seed)
+    files["tampered.tgz"] = _tgz([(S + "selftest-integrity.txt", b"tampered\n")])
+    files["tampered.tgz.sig"] = files["p1.tgz.sig"]   # signature of a different archive
+    out = ["prebuilt(){"]
+    for fn, data in files.items():
+        out.append("base64 -d > \"$DIR/%s\" <<'B64'" % fn)
+        out.append(base64.b64encode(data).decode("ascii"))
+        out.append("B64")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+class Local:
+    """Run checks on this machine (the stick itself)."""
+    def __init__(self, a):
+        self.a = a; self.base = []; self.target = "localhost"
+
+    def run_kiosk(self, cmd, timeout):
+        try:
+            p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout)
+            return p.returncode, p.stdout, p.stderr, False
+        except subprocess.TimeoutExpired:
+            return 124, "", "timeout", True
+
+    run_local = run_kiosk
+
+    def master_alive(self):
+        return True, "local"
+
 class SSH:
     def __init__(self, a):
         self.a = a
@@ -226,6 +310,13 @@ def run_suite(ssh, a):
         return 127, "", "suite file not found: " + a.suite
     with open(a.suite, encoding="utf-8") as f:
         body = f.read()
+    if getattr(a, "sign_seed", ""):
+        with open(os.path.expanduser(a.sign_seed), "rb") as f:
+            seed = f.read()
+        if len(seed) != 32:
+            return 2, "", "--sign-seed must point at a 32-byte seed file"
+        lines_ = body.split("\n")
+        body = "\n".join(lines_[:1] + [build_prebuilt(seed)] + lines_[1:])
     try:
         p = subprocess.run(ssh.base + [ssh.target, "bash -s"], input=body, capture_output=True, text=True,
                            timeout=max(180, a.timeout * 8))
@@ -254,12 +345,16 @@ def main():
                     help="also run the destructive checks (SUDO-02, PATCH-01..13): applies and rolls back test patches on the stick")
     ap.add_argument("--suite", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "patch_suite.sh"),
                     help="path of patch_suite.sh (used with --destructive)")
+    ap.add_argument("--sign-seed", default="", help="32-byte update signing seed file used to sign the test archives (with --destructive)")
+    ap.add_argument("--local", action="store_true", help="run on the stick itself (no SSH); dealcheck checks are skipped")
     ap.add_argument("--only", default="", help="comma list of check ids to run")
     a = ap.parse_args()
+    if a.local and a.destructive:
+        print("--destructive is not allowed with --local"); sys.exit(2)
 
     doc = load_yaml(a.yaml)
     checks = doc["checks"]
-    ssh = SSH(a)
+    ssh = Local(a) if a.local else SSH(a)
     ok, msg = ssh.master_alive()
     if not ok:
         print("SSH master not usable, stopping (no password will be tried):", msg)
@@ -296,6 +391,8 @@ def main():
         local = "from dealcheck" in str(c.get("automated", "")).lower() or cmd.startswith("From dealcheck")
         if cmd.startswith("From dealcheck:"):
             cmd = cmd[len("From dealcheck:"):].strip()
+        if a.local and (local or cid in ("NET-03", "SEC-04")):
+            row.update(result="SKIP", reason="needs dealcheck (runs over SSH)"); results.append(row); continue
         if cid == "NET-03":
             local = True
             cmd = " ".join(shlex.quote(x) for x in ssh.base + ["-o", "ConnectTimeout=10"]) + " " + ssh.target + " 'echo SSH_OK'"
