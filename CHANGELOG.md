@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.22)
 
+- **Maintenance SSH v5.2 follow-up (ISS-260).** Dedicated `stickllm-test` account; KexAlgorithms from `sshd -Q kex` (sntrup761 first on bookworm); PerSourceMaxStartups/NetBlockSize on; PerSourcePenalties if accepted.
 - **Maintenance SSH v5.2 (ISS-260 / SSHv52).** No boot password; F10/console grant after vault passcode; EFF 5-word single-use grant; unified lock; release ignores stickllm.ssh. Acceptance matrix pending-on-stick.
 
 - **A0 wipe parent gate first (ISS-259 / A0P1).** Parent-file status before any wipe; readable repos included; early full-wipe blocked; delete nothing on layer_parent_unreadable. Unit tests i–iii.

@@ -131,13 +131,13 @@ ssh_password_line() {
   if [[ "${PLAIN_FALLBACK:-1}" -eq 0 ]] && [[ "$mode" == "chat" || "$mode" == "local" || "$LOCAL_YIELD" -eq 1 ]]; then
     center "+----------------------------------------------------+"
     center "SSH maintenance — no password until F10 / stickllm-ssh-grant"
-    if [[ -n "$ip" ]]; then center "host stickllm@${host}"; else center "SSH: Not connected (no LAN IP yet)"; fi
+    if [[ -n "$ip" ]]; then center "host stickllm-test@${host}"; else center "SSH: Not connected (no LAN IP yet)"; fi
     center "+----------------------------------------------------+"
     return 0
   fi
   say "  ------------------------------------------------"
   say "  SSH maintenance (GRUB 2/3/4)"
-  say "  user: stickllm"
+  say "  user: stickllm-test"
   say "  host: ${host}"
   say "  No password at boot — press F10 or run stickllm-ssh-grant"
   say "  ------------------------------------------------"

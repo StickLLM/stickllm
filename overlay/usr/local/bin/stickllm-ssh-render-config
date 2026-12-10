@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Render maintenance sshd drop-in from `sshd -Q kex` (build-time + boot).
+
+No credentials. Writes AllowUsers stickllm-test, preferred KexAlgorithms,
+PerSourceMaxStartups / PerSourceNetBlockSize; PerSourcePenalties if accepted.
+"""
+from __future__ import annotations
+
+import sys
+
+sys.path.insert(0, "/usr/local/lib")
+import stickllm_ssh_sshd as s  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    # Optional: path to a file containing `sshd -Q kex` output (unit tests / offline).
+    available = None
+    if argv and argv[0] == "--kex-from":
+        text = open(argv[1], encoding="utf-8").read()
+        available = s.parse_sshd_q_kex(text)
+    try:
+        summary = s.write_sshd_dropins(available_kex=available)
+    except Exception as exc:  # noqa: BLE001
+        print(f"stickllm-ssh-render-config: {exc}", file=sys.stderr)
+        return 1
+    # Machine-readable summary for bake logs / tests (no secrets).
+    print(
+        "kexalgorithms={kexalgorithms} allowusers={allowusers} "
+        "persourcemaxstartups={persourcemaxstartups} "
+        "persourcenetblocksize={persourcenetblocksize} "
+        "persourcepenalties={persourcepenalties}".format(**summary)
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

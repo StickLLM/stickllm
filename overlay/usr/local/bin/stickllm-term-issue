@@ -28,12 +28,12 @@ write_issue() {
       printf '\n  StickLLM %s - Terminal READY\n\n' "$VERSION_LABEL"
       if [[ -n "$ip" ]]; then
         printf '  LAN IP:    %s\n' "$ip"
-        printf '  SSH:       ssh stickllm@%s\n' "$ip"
+        printf '  SSH:       ssh stickllm-test@%s\n' "$ip"
       else
         printf '  LAN IP:    waiting for the network (no cable or WiFi yet)\n'
-        printf '  SSH:       ssh stickllm@<lan-ip>   WiFi: stickllm-wifi-setup\n'
+        printf '  SSH:       ssh stickllm-test@<lan-ip>   WiFi: stickllm-wifi-setup\n'
       fi
-      printf '  user:      stickllm\n'
+      printf '  user:      stickllm-test\n'
       printf '  password:  none at boot — run stickllm-ssh-grant (or Physical F10)\n'
       printf '  This console logs in on its own (root). F9 = pair code.\n'
       if [[ -n "$ip" ]]; then

@@ -9260,7 +9260,7 @@ function paintSshDetails(connect, opts) {
     sshPassRevealed = false;
     return;
   }
-  const user = c.ssh_user || kioskSsh.ssh_user || "stickllm";
+  const user = c.ssh_user || kioskSsh.ssh_user || "stickllm-test";
   const host = c.ssh_host || kioskSsh.ssh_host || c.ip || "(LAN IP not up yet)";
   box.hidden = false;
   line.textContent = `${user}@${host}`;

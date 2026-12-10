@@ -3043,7 +3043,7 @@ def ssh_password_for_loopback() -> dict:
     ip = discover_lan_ip()
     return {
         "ssh_enabled": True,
-        "ssh_user": "stickllm",
+        "ssh_user": "stickllm-test",
         # 0.6.1: never advertise 127.0.0.1; the UI re-asks until the LAN is up.
         "ssh_host": ip or "",
         "ssh_note": "Physical F10 / stickllm-ssh-grant only. Not in any API.",

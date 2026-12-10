@@ -1,8 +1,9 @@
 #!/bin/bash
 # Maintenance SSH boot prep (SSH-ACCESS-PLAN v5.2).
-# No password at boot. Test account stays locked. Listener starts only after F10 / stickllm-ssh-grant.
+# No password at boot. Dedicated stickllm-test stays locked until F10 / stickllm-ssh-grant.
 set -euo pipefail
 RUN="${STICKLLM_RUN:-/run/stickllm}"
+TEST_USER="${STICKLLM_SSH_USER:-stickllm-test}"
 mkdir -p "$RUN" /run/sshd
 chmod 755 /run/sshd
 
@@ -15,19 +16,31 @@ fi
 # Ensure host keys exist (listener may start later).
 ssh-keygen -A >/dev/null 2>&1 || true
 
-# Ship locked; never leave a world-readable password file from older images.
-usermod -L stickllm 2>/dev/null || true
+# Dedicated test account (not kiosk stickllm). Ship / stay locked.
+if ! getent passwd "$TEST_USER" >/dev/null 2>&1; then
+  useradd --create-home --shell /bin/bash \
+    --comment "StickLLM maintenance SSH test account" "$TEST_USER" 2>/dev/null || true
+fi
+# Never put stickllm-test in video/render/audio/sudo — kiosk/desktop stays stickllm only.
+gpasswd -d "$TEST_USER" sudo 2>/dev/null || true
+gpasswd -d "$TEST_USER" video 2>/dev/null || true
+gpasswd -d "$TEST_USER" render 2>/dev/null || true
+gpasswd -d "$TEST_USER" audio 2>/dev/null || true
+passwd -l "$TEST_USER" 2>/dev/null || true
+usermod -L "$TEST_USER" 2>/dev/null || true
+
+# Clear legacy boot password files from older images.
 rm -f /etc/stickllm/ssh-password.txt 2>/dev/null || true
 rm -f "$RUN/ssh-password.txt" 2>/dev/null || true
 rm -f /etc/ssh/sshd_config.d/99-stickllm-test-empty.conf 2>/dev/null || true
 
-# Sudo: password every time (timestamp_timeout=0); log commands only.
+# Sudo for the test account only: password every time; log commands only.
 umask 022
-cat >/etc/sudoers.d/stickllm-ssh <<'EOF'
-# Installed by stickllm-ssh-bootstrap. Password required every time.
-Defaults:stickllm timestamp_timeout=0
-Defaults:stickllm logfile=/var/log/stickllm-sudo.log
-stickllm ALL=(ALL:ALL) ALL
+cat >/etc/sudoers.d/stickllm-ssh <<EOF
+# Installed by stickllm-ssh-bootstrap. Dedicated maintenance account only.
+Defaults:${TEST_USER} timestamp_timeout=0
+Defaults:${TEST_USER} logfile=/var/log/stickllm-sudo.log
+${TEST_USER} ALL=(ALL:ALL) ALL
 EOF
 chmod 440 /etc/sudoers.d/stickllm-ssh
 if ! visudo -cf /etc/sudoers.d/stickllm-ssh >/dev/null 2>&1; then
@@ -61,13 +74,10 @@ if [[ -f "$PAM_SSHD" ]]; then
   fi
 fi
 
-# Prefer mlkem hybrid KEX when this OpenSSH accepts it (plan §9); else keep bookworm defaults.
-KEX_DROP=/etc/ssh/sshd_config.d/stickllm-kex-mlkem.conf
-cat >"$KEX_DROP" <<'EOF'
-KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
-EOF
-if ! sshd -t 2>/dev/null; then
-  rm -f "$KEX_DROP"
+# Build KexAlgorithms from this OpenSSH's `sshd -Q kex` (bake also runs this).
+if [[ -x /usr/local/bin/stickllm-ssh-render-config ]]; then
+  /usr/local/bin/stickllm-ssh-render-config >&2 || \
+    echo "stickllm-ssh-bootstrap: WARNING sshd config render failed" >&2
 fi
 
-echo "stickllm-ssh-bootstrap: account locked; grant via F10 / stickllm-ssh-grant" >&2
+echo "stickllm-ssh-bootstrap: ${TEST_USER} locked; grant via F10 / stickllm-ssh-grant" >&2

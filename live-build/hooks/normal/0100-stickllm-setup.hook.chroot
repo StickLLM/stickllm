@@ -21,6 +21,7 @@ chmod 755 /usr/local/bin/stickllm-status \
           /usr/local/bin/stickllm-ssh-pam-logout \
           /usr/local/bin/stickllm-ssh-sessiond \
           /usr/local/bin/stickllm-ssh-hotkey \
+          /usr/local/bin/stickllm-ssh-render-config \
           /usr/local/bin/stickllm-show-secrets \
           /usr/local/bin/stickllm-lan-ip \
           /usr/local/bin/stickllm-wifi-apply \
@@ -98,14 +99,32 @@ if ! getent passwd stickllm-llama >/dev/null 2>&1; then
 fi
 usermod -aG video,render stickllm-llama 2>/dev/null || true
 
-# Interactive SSH/console user — NOT in sudo group (ISS-007/008)
+# Kiosk / desktop session user — NOT the maintenance SSH account (ISS-007/008).
 if ! getent passwd stickllm >/dev/null 2>&1; then
   useradd -m -s /bin/bash stickllm || true
 fi
 usermod -aG video,render,audio stickllm 2>/dev/null || true
 gpasswd -d stickllm sudo 2>/dev/null || true
-# v5.2: account stays locked until F10 / stickllm-ssh-grant (not baked).
 passwd -l stickllm 2>/dev/null || true
+
+# Dedicated maintenance SSH test account (SSH-ACCESS-PLAN v5.2). Not kiosk/desktop.
+# Ships locked (`!` in shadow). Grant sets hash only after F10 / stickllm-ssh-grant.
+if ! getent passwd stickllm-test >/dev/null 2>&1; then
+  useradd -m -s /bin/bash --comment "StickLLM maintenance SSH test account" stickllm-test || true
+fi
+gpasswd -d stickllm-test sudo 2>/dev/null || true
+gpasswd -d stickllm-test video 2>/dev/null || true
+gpasswd -d stickllm-test render 2>/dev/null || true
+gpasswd -d stickllm-test audio 2>/dev/null || true
+passwd -l stickllm-test 2>/dev/null || true
+usermod -L stickllm-test 2>/dev/null || true
+
+# Build-time KexAlgorithms from this chroot's `sshd -Q kex` (nothing weaker).
+if [[ -x /usr/local/bin/stickllm-ssh-render-config ]]; then
+  /usr/local/bin/stickllm-ssh-render-config || \
+    echo "STICKLLM WARN: stickllm-ssh-render-config failed in chroot" >&2
+fi
+
 # 0.8.20: PipeWire client + ALSA fallbacks for the kiosk user home.
 if [[ -d /home/stickllm ]]; then
   install -o stickllm -g stickllm -m 644 /usr/local/share/stickllm/home-stickllm/.asoundrc /home/stickllm/.asoundrc 2>/dev/null \

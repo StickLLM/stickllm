@@ -40,6 +40,7 @@ Unit/behavioural coverage now: `tests/test_ssh_v52_grant.py` (+ related). Stick 
 
 1. **GRUB 4 Safe boot** previously lacked `stickllm.ssh` (had `stickllm.chat` only). Plan requires SSH on option 4 → added `stickllm.ssh`, dropped chat-only for safe recovery. *(Summary sometimes implied Safe stayed chat-only; plan wins.)*
 2. **OpenSSH on bookworm (~9.2)** may not support `mlkem768x25519-sha256` or `PerSourcePenalties`. Bootstrap probes mlkem into a drop-in if `sshd -t` accepts; PerSource* deferred with MaxAuthTries/MaxStartups/LoginGraceTime. *(Summary/plan both want hybrid KEX; runtime probe is the ship compromise.)*
-3. **Test account name**: plan says "test account"; tree uses existing `stickllm` user (AllowUsers stickllm) — not a separate `test` unix user.
+3. **Test account name**: dedicated `stickllm-test` (not kiosk `stickllm`). AllowUsers stickllm-test only; ships locked (`!`).
 4. **Production "no test sshd"**: release bake writes `/etc/stickllm/release-no-maintenance-ssh` + `build-kind=release`; units ConditionPathExists and grant refuse.
 5. **/etc/shadow persistence**: plan prefers RAM-backed shadow or PAM tmpfs verifier. Live image keeps Debian `/etc/shadow` on the overlay; bootstrap locks at boot and grant writes via `chpasswd`. Cold-reboot lock is still required on-stick (acceptance 14).
+6. **KEX / PerSource**: Prefer `sshd -Q kex`; Debian 12 OpenSSH 9.2 `sshd` lacks `-Q`, so bake/boot falls back to `ssh -Q kex` (same package). Order: mlkem if listed, else sntrup761@openssh.com first. PerSourceMaxStartups + PerSourceNetBlockSize always; PerSourcePenalties only if `sshd -t` accepts.

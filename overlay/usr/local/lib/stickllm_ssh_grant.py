@@ -29,7 +29,8 @@ EFF_PATHS = (
     Path(__file__).resolve().parents[2] / "share" / "stickllm" / "eff_large_wordlist.txt",
 )
 EFF_SHA256 = "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e"
-TEST_USER = os.environ.get("STICKLLM_SSH_USER", "stickllm")
+# Dedicated maintenance account — never the kiosk/desktop `stickllm` user.
+TEST_USER = os.environ.get("STICKLLM_SSH_USER", "stickllm-test")
 DATA_MNT = Path(os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data"))
 SETUP_FILE = Path(os.environ.get("STICKLLM_SETUP_FILE", str(DATA_MNT / "stickllm-setup.json")))
 META_DIR = Path(os.environ.get("STICKLLM_VAULT_META", str(DATA_MNT / "vault-meta")))

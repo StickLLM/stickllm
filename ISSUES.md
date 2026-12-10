@@ -25,7 +25,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Short id** | SSHv52 |
 | **Found by** | Nink — SSH-ACCESS-PLAN.md status v5.2 |
 | **Summary** | No boot password; F10 / stickllm-ssh-grant after vault passcode; single-use 5-min grant; EFF 5-word password; unified lock; release images ignore stickllm.ssh. |
-| **Fix (in tree)** | Grant module + PAM consume + prep/sessiond/hotkey; remove `__stickllmKioskSsh`; Safe boot gets stickllm.ssh; acceptance matrix docs/SSH-V52-ACCEPTANCE.md. |
+| **Fix (in tree)** | Grant module + PAM consume + prep/sessiond/hotkey; remove `__stickllmKioskSsh`; Safe boot gets stickllm.ssh; dedicated `stickllm-test`; Kex from `sshd -Q kex`; PerSourceMaxStartups/NetBlockSize; acceptance matrix docs/SSH-V52-ACCEPTANCE.md. |
 
 
 

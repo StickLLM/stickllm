@@ -15,16 +15,20 @@ WORDLIST = ROOT / "overlay/usr/local/share/stickllm/bip39-english.txt"
 
 def test_bootstrap_no_boot_password():
     text = BOOT.read_text(encoding="utf-8")
-    assert "usermod -L stickllm" in text
+    assert 'TEST_USER="${STICKLLM_SSH_USER:-stickllm-test}"' in text
+    assert 'usermod -L "$TEST_USER"' in text
     assert "chpasswd" not in text
     assert "ssh_word_phrase" not in text
-    assert "passwd -d stickllm" not in text
+    # Avoid matching `gpasswd -d` — require a real unlock/delete-password command.
+    assert "\npasswd -d " not in text and "passwd -d stickllm" not in text
     assert "PermitEmptyPasswords" not in text
     assert "99-stickllm-test-empty.conf" in text
     assert "/etc/sudoers.d/stickllm-ssh" in text
     assert "timestamp_timeout=0" in text
-    assert "stickllm ALL=(ALL:ALL) ALL" in text
+    assert "${TEST_USER} ALL=(ALL:ALL) ALL" in text
+    assert "stickllm ALL=(ALL:ALL) ALL" not in text
     assert "NOPASSWD: ALL" not in text
+    assert "stickllm-ssh-render-config" in text
 
 
 def test_eff_wordlist_for_grant_password():
