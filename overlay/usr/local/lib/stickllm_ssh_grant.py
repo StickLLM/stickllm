@@ -378,9 +378,11 @@ def consume_grant_atomic(
         try:
             import fcntl
 
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        except ImportError:
-            pass  # Windows unit tests: best-effort without fcntl.
+            # Other Windows tests may stub sys.modules['fcntl'] without flock.
+            if hasattr(fcntl, "flock") and hasattr(fcntl, "LOCK_EX"):
+                fcntl.flock(fd, fcntl.LOCK_EX)
+        except (ImportError, AttributeError, OSError):
+            pass  # Windows / stub fcntl: still fail-closed via grant.json CAS.
         return _consume_grant_locked(conn_id=conn_id, now=now)
     finally:
         try:
