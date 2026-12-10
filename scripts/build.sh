@@ -16,7 +16,7 @@ PROFILE="amd-rtx3090"
 # Next unshipped bake. Override only for a *new* version name.
 # Never point this at a published or lab ISO (see refuse list below).
 # Do not rebuild under 0.7.0–0.8.14 / methodc-a / nvidia-kms — those names are cut.
-VERSION="${STICKLLM_VERSION:-0.8.18}"
+VERSION="${STICKLLM_VERSION:-0.8.23}"
 VERSION_DIR="v${VERSION}"
 # 0.8.16: STICKLLM_LAYOUT=ab (default) builds an OS-only source ISO and then the partitioned A/B
 # disk image StickLLM-vX.Y.Z.img (scripts/lib/build-ab-image.sh). STICKLLM_LAYOUT=iso keeps the

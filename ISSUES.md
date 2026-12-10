@@ -2,7 +2,7 @@
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 
-**Current ship:** **v0.8.18** (N) · lab **v0.8.19** accepted img · next bake **v0.8.20** (manuals/audio). See [docs/NEXT-BAKE-FIXES.md](docs/NEXT-BAKE-FIXES.md). Historical NEXT files remain for inventory only.
+**Current ship:** **v0.8.18** (N) · lab **v0.8.22** flashed · next bake **v0.8.23** (APPATCH1 + ISS-260–269). See [docs/NEXT-0.8.23.md](docs/NEXT-0.8.23.md) / [docs/NEXT-BAKE-FIXES.md](docs/NEXT-BAKE-FIXES.md).
 
 **How to add an entry**
 1. Pick the next `ISS-NNN` ID.
