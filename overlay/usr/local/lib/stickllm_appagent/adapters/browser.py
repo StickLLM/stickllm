@@ -225,13 +225,21 @@ class SolitaireApp(ClientApp):
         if legal:
             # Bug K: surface auto-suggested legal moves (best first) like the browser adapter.
             shown = []
+            only_draw = True
             for m in legal[:12]:
                 if isinstance(m, dict) and m.get("move"):
+                    only_draw = False
                     shown.append("move " + m["move"] + ((" " + m["card"]) if m.get("card") else ""))
                 elif isinstance(m, dict) and m.get("draw"):
                     shown.append("draw")
+                else:
+                    only_draw = False
             if shown:
-                lines.append("LEGAL MOVES (best first): " + ", ".join(shown))
+                # v7 harness / MANUAL: sole draw → "none, so draw" (not bare "draw").
+                if only_draw and shown == ["draw"]:
+                    lines.append("LEGAL MOVES (best first): none, so draw")
+                else:
+                    lines.append("LEGAL MOVES (best first): " + ", ".join(shown))
         return "\n".join(lines) + "\nTop card is last. # = face down."
     def do(self, line):
         tk = _toks(line.strip()); v = tk[0].lower() if tk else ""
