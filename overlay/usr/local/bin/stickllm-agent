@@ -1019,11 +1019,31 @@ cmd_run_container() {
   fi
   : >>/run/stickllm/a0-init.log
 
+  # ISS-263: bind-mount StickLLM sitecustomize into the A0 venv (read-only).
+  # Path recorded at bake in a0-venv-site-packages.path; common fallbacks otherwise.
+  local SITECUSTOMIZE_ARGS=()
+  local SITE_SRC="${STICKLLM_A0_SITECUSTOMIZE:-/usr/local/lib/stickllm_a0_sitecustomize.py}"
+  local SITE_DST=""
+  if [[ -f "$SITE_SRC" ]]; then
+    SITE_DST="$(tr -d '\r\n' </usr/local/share/stickllm/a0-venv-site-packages.path 2>/dev/null || true)"
+    if [[ -z "$SITE_DST" ]]; then
+      for _cand in /opt/venv-a0/lib/python3.12/site-packages \
+                   /opt/venv-a0/lib/python3.11/site-packages \
+                   /opt/venv-a0/lib/python3.10/site-packages; do
+        SITE_DST="$_cand"
+        break
+      done
+    fi
+    if [[ -n "$SITE_DST" ]]; then
+      SITECUSTOMIZE_ARGS=(-v "${SITE_SRC}:${SITE_DST}/sitecustomize.py:ro")
+    fi
+  fi
+
   # ISS-088: do NOT arm step-6 status until docker run succeeds — a background
   # writer used to overwrite a real error with endless "waiting…".
   a0_docker_run() {
     docker_cli run -d --name "$CONTAINER" \
-      --log-driver none \
+      --log-driver local --log-opt max-size=5m --log-opt max-file=2 \
       --network "$NETWORK" \
       --add-host llama:host-gateway \
       --add-host host.docker.internal:host-gateway \
@@ -1083,6 +1103,7 @@ cmd_run_container() {
       -v "${ADDON}/empty-ro:/a0/usr/extensions:ro" \
       "${CHAT_NAMING_ARGS[@]}" \
       "${OFFICE_HOTFIX_ARGS[@]}" \
+      "${SITECUSTOMIZE_ARGS[@]}" \
       -v "${PORTABLE}/open-app.token:/stickllm-open-app.token:ro" \
       -v /run/stickllm/a0-init.log:/tmp/a0-init.log \
       -v "${ENTRY}:/stickllm-entrypoint.sh:ro" \

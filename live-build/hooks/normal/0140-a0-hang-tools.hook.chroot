@@ -1,0 +1,28 @@
+#!/bin/bash
+# ISS-263: host-side hang tooling for maintenance builds only.
+# Do not install anything into the A0 container. Record the A0 venv
+# site-packages path when the seed image is present for sitecustomize bind-mount.
+set -euo pipefail
+
+KIND="$(tr -d '\r\n' </etc/stickllm/build-kind 2>/dev/null || echo lab)"
+echo "[stickllm] a0 hang tools (build-kind=${KIND})"
+
+mkdir -p /usr/local/share/stickllm
+# Default path; bake/seed tooling may overwrite after docker load.
+if [[ ! -f /usr/local/share/stickllm/a0-venv-site-packages.path ]]; then
+  printf '%s\n' '/opt/venv-a0/lib/python3.12/site-packages' \
+    >/usr/local/share/stickllm/a0-venv-site-packages.path
+fi
+
+if [[ "$KIND" == "release" ]]; then
+  echo "[stickllm] release bake: skip py-spy on host"
+  exit 0
+fi
+
+# Maintenance / lab only: py-spy on the host for attach during hang diagnosis.
+if command -v pip3 >/dev/null 2>&1; then
+  pip3 install --break-system-packages 'py-spy>=0.3.14' >/tmp/stickllm-pyspy-install.log 2>&1 \
+    || echo "[stickllm] py-spy pip install failed (non-fatal); see /tmp/stickllm-pyspy-install.log" >&2
+else
+  echo "[stickllm] pip3 missing; skip py-spy" >&2
+fi
