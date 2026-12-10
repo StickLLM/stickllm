@@ -1,6 +1,6 @@
 # NEXT — v0.8.24 (lab test bake)
 
-**Status:** Local commits only on `cursor/app-patches-dec8-gaps-982b` (2026-12-10). No push, bake, flash, upload or signing until Nink's go; the 2-bake rule applies to the bake.
+**Status:** On `cursor/app-patches-dec8-gaps-982b` ([PR #26](https://github.com/StickLLM/stickllm/pull/26)); lab bake + Lexar flash on Nink's go (2026-12-10). Not pushed to main; not a release.
 
 Source: v0.8.23 stick tests (`E:\stickllm-manuals\TEST-RESULTS-v0.8.23-2026-12-10.md` + run2/run3).
 
@@ -12,15 +12,22 @@ Source: v0.8.23 stick tests (`E:\stickllm-manuals\TEST-RESULTS-v0.8.23-2026-12-1
 | F10LOCK | FIX 10: one F10 grant dialog at a time; process-group kill; zenity timeout; desktop reload clears (ISS-273) | In tree → bake v0.8.24 (security review) |
 | F10TXT | FIX 11: "Enter vault password" prompt; result = password + "Use within 5 minutes" + "SSH stays open 59 minutes" (ISS-274) | In tree → bake v0.8.24 |
 | A0PROG1 | FIX 12: install/start progress on kiosk; no "status monitor stopped" while activating (ISS-275) | In tree → bake v0.8.24 |
-| AAGENT1 | FIX 13: app agent stays on demand; acceptance D/M + SVC-08/09 start it first (ISS-276) | In tree → bake v0.8.24 |
+| AAGENT1 | Item 14 (supersedes FIX 13 / item 8): app agent enabled at boot (ISS-276) | In tree → bake v0.8.24 |
 | TOKS1 | FIX 14: health caption "Prompt: ~X tok/s · Generation: ~Y tok/s" from the last real request (ISS-277) | In tree → bake v0.8.24 |
 | MDEF1 | Nit: "Model defaults" button fills sampling from the model's GGUF metadata (Qwen3.5 fallback) (ISS-278) | In tree → bake v0.8.24 |
-| CTXSHOW1 | Nit: Config card shows requested + loaded ctx; reconcile profile 32768 vs UI 65536; surface `--fit` drop (ISS-279) | Agreed → implement |
-| ADVMERGE1 | Nit: merge Advanced panel into the Model card, list where each setting moved (ISS-280) | Agreed → implement |
+| CTXSHOW1 | Item 12: Config card shows requested + loaded ctx; profile 65536 = UI; `--fit` drop shown (ISS-279) | In tree → bake v0.8.24 |
+| ADVMERGE1 | Item 10: Advanced panel merged into the Models page cards; map in APP-PATCH-ACCEPTANCE (ISS-280) | In tree → bake v0.8.24 |
+| SUDOX1 | Security review: explicit sudoers unit list, no wildcards; kiosk `stickllm-hotfix` NOPASSWD removed (ISS-281) | In tree → bake v0.8.24 |
+| TERMF10 | Item 13: Terminal-mode F10 line-mode TTY read; SSH hint with LAN IP; `stickllm-net-up` (ISS-282) | In tree → bake v0.8.24 |
+| SELFTEST1 | Item 15: hidden GRUB self-test boot + baked `tools/selftest` (ISS-283) | In tree → bake v0.8.24 |
+| NOSAFE1 | Item 16: Safe mode removed (ISS-284) | In tree → bake v0.8.24 |
+| KPARAM1 | Items 17–18: ppfeaturemask / iommu=pt / THP madvise / amd_pstate on Default + Test (ISS-285) | In tree → bake v0.8.24 |
+| TTM1 | Item 18: boot-time ttm/GTT sizing on AMD APUs (ISS-286) | In tree → bake v0.8.24 |
+| LPATCH2 | Items 2, 19–23: livepatch dir, create-only rollback, no stray backups, validate-first, sha256 + Ed25519 sig, updater non-root error (ISS-287) | In tree → bake v0.8.24 |
 
 ## Acceptance
 
-[APP-PATCH-ACCEPTANCE.md](APP-PATCH-ACCEPTANCE.md) items G (re-run) and I–N.
+[APP-PATCH-ACCEPTANCE.md](APP-PATCH-ACCEPTANCE.md) items G (re-run), I–O and the v0.8.24 fix list (items 1–23). Self-test: `tools/selftest/run-selftest.py` (+ `--destructive --sign-seed`).
 
 ## Truth
 
@@ -28,3 +35,4 @@ Source: v0.8.23 stick tests (`E:\stickllm-manuals\TEST-RESULTS-v0.8.23-2026-12-1
 |-------|---------|
 | v0.8.23 lab stick | Has FIX 7 sudo for the wrong user; none of the items above |
 | Shipped in ISO | Only after the v0.8.24 bake + flash + Nink stick pass |
+| Untested | A/B slot rollback; KERN-04 on NVIDIA/Intel/RX 570; Terminal-mode network on hardware; destructive PATCH suite needs Nink's signing seed |

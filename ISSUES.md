@@ -2,7 +2,7 @@
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 
-**Current ship:** **v0.8.18** (N) · lab **v0.8.22** flashed · next bake **v0.8.23** (APPATCH1 + ISS-260–269). See [docs/NEXT-0.8.23.md](docs/NEXT-0.8.23.md) / [docs/NEXT-BAKE-FIXES.md](docs/NEXT-BAKE-FIXES.md).
+**Current ship:** **v0.8.18** (N) · lab **v0.8.22** flashed · lab **v0.8.23** flashed · next bake **v0.8.24** (ISS-272–287). See [docs/NEXT-0.8.24.md](docs/NEXT-0.8.24.md) / [docs/NEXT-BAKE-FIXES.md](docs/NEXT-BAKE-FIXES.md).
 
 **How to add an entry**
 1. Pick the next `ISS-NNN` ID.
@@ -15,16 +15,94 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-287 — Livepatch integrity and rollback gaps (items 2, 19–23)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Livepatch / updater |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | LPATCH2 |
+| **Found by** | Fix list v0.8.24 items 2, 19–23 |
+| **Fix (in tree)** | Archives only from `/home/stickllm-test/livepatch/`; create-only rollback deletes created files; rejected apply leaves no backup set, unique backup ids, clean error on corrupt gzip; all members validated before the first write, atomic writes; `--sha256` required plus Ed25519 `<archive>.sig` over the sha256 with the baked update key (`scripts/sign-livepatch.py`); `stickllm-updater` as non-root → one-line error. Tests: `tests/test_livepatch_integrity.py`, `tools/selftest/patch_suite.sh` (PATCH-01..13, `--destructive --sign-seed`). A/B slot rollback untested. |
+
+### ISS-286 — Boot-time ttm / GTT sizing on AMD APUs
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Boot / kernel |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | TTM1 |
+| **Found by** | Fix list v0.8.24 item 18 |
+| **Fix (in tree)** | `stickllm-ttm-opts` via `/etc/modprobe.d/stickllm-ttm.conf` install hooks (copied into the initrd): ttm `pages_limit` = `page_pool_size` = MemTotal minus 8 GiB (32 GiB RAM and up) or 4 GiB; `amdgpu.gttsize` only on kernels < 6.10; nothing under 12 GiB, on Intel or discrete-only; `stickllm.nottm` opt-out. KERN-01. |
+
+### ISS-285 — Kernel parameters for Default and Test boots
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Boot / GRUB |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | KPARAM1 |
+| **Found by** | Fix list v0.8.24 items 17–18 |
+| **Fix (in tree)** | `$stickllm_tune` = `amdgpu.ppfeaturemask=0xfff7ffff iommu=pt transparent_hugepage=madvise amd_pstate=active` on entries 1 and 3 (grub.cfg, grub-ab.cfg, isolinux). `pcie_aspm=off` once; no `mitigations=off`. Tests: `tests/test_v0824_grub_kernel.py`; KERN-01..03 on the stick, KERN-04 (other hardware) needs a person. |
+
+### ISS-284 — Safe mode boot entry removed
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Boot / GRUB |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | NOSAFE1 |
+| **Found by** | Fix list v0.8.24 item 16 |
+| **Fix (in tree)** | Removed from grub.cfg, grub-ab.cfg and isolinux; menu is 1 Server / Local, 2 Terminal, 3 Test - SSH Enabled. Runbooks/selftest drop MODE-SAFE-*; MODE-NOSAFE-01 added. |
+
+### ISS-283 — Hidden GRUB self-test boot
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Boot / test |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | SELFTEST1 |
+| **Found by** | Fix list v0.8.24 item 15 |
+| **Fix (in tree)** | GRUB `function selftest` (no menu line; `c` → `selftest`), isolinux hidden label. `stickllm-selftest-boot.service` (only with `stickllm.selftest`) runs `run-selftest.py --local` from `/usr/local/share/stickllm/selftest/`, shows PASS/FAIL on tty9, saves the report on the Data partition (else `/run/stickllm`), reboots on a key. MODE-SELFTEST-01. |
+
+### ISS-282 — Terminal mode: F10 vault prompt hangs; no network for SSH
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Term |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | TERMF10 |
+| **Found by** | Fix list v0.8.24 item 13 (Nink on v0.8.23 GRUB Terminal) |
+| **Fix (in tree)** | Cause: under bash `bind -x` readline leaves the TTY raw, so `input()`/getpass never see Enter (reproduced). Fix: `stickllm-ssh-grant` reads with a line-mode termios helper on /dev/tty; the profile wrapper runs `stty sane` and prints `ssh stickllm-test@<LAN IP>`. `stickllm-net-up.service` (stickllm.ssh without chat) brings up wired + live Wi-Fi. Saved Wi-Fi is vault-encrypted (ISS-166): needs `stickllm-vault unlock`. Tests: `tests/test_terminal_f10_tty.py`. Untested on the stick. |
+
+### ISS-281 — Security review: test-mode sudoers wildcard and kiosk hotfix NOPASSWD
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Security |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | SUDOX1 |
+| **Found by** | Nink security review of FIX 9–14 (v0.8.24) |
+| **Fix (in tree)** | `/etc/sudoers.d/stickllm-testmode` lists explicit units (restart/status for 12 StickLLM units), livepatch and `stickllm-updater check|install|commit|status` — no wildcards, so `restart stickllm-docs sshd` cannot match. Kiosk `/etc/sudoers.d/stickllm` no longer has passwordless `stickllm-hotfix` (it installs sudoers files = root); `scripts/vm.ps1` vmtest now needs a password for it. SUDO-08/09. |
+
 ### ISS-280 — Advanced panel duplicates the Model card (merge them)
 
 | | |
 |---|---|
 | **Date** | 2026-12-10 |
 | **Mode** | Local / UI |
-| **Status** | Agreed → implement (v0.8.24 nit; recorded, not implemented — large UI merge) |
+| **Status** | In tree → bake v0.8.24 |
 | **Short id** | ADVMERGE1 |
 | **Found by** | Nink, v0.8.23 review |
 | **Notes** | Remove `#sec-advanced`; move its settings onto the Model card (Ctx slider + quick-pick) with nothing lost. Current Advanced settings: allowed GPUs (`advGpus`), pin models to one GPU (`advPin`), default model (`advDefaultModel`), per-model load: model / ctx / `-ngl` / parallel / `-ctk` / `-ctv` / `--override-tensor` / GPU for this model / mmap / mlock (`advModel`…`advMlock`, `saveAdvModel`), override flags (`advOverride`), app agent toggle (`advAppAgent`). Most per-model fields already exist on the Config card (`openModelConfig` / `mcfgCollect`); GPU allow/pin, default model, override flags and app agent need a new home. Deliverable must list where each old setting lives. |
+| **Fix (in tree)** | `#sec-advanced` and the Models-page Advanced panel removed. Models page Model card: context quick pick, Ctx slider + VRAM bar, KV, sampling. GPUs card: allowed GPUs, pin, default model, override flags, app agent toggle. Config card adds parallel, override tensor, GPU for this model, mmap, mlock. Map in `docs/APP-PATCH-ACCEPTANCE.md` item 10. Test: `tests/test_v0824_model_card_merge.py`. |
 
 ### ISS-279 — Config card does not show the context actually loaded
 
@@ -32,10 +110,11 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-10 |
 | **Mode** | Local / UI + control |
-| **Status** | Agreed → implement (v0.8.24 nit; recorded, not implemented — touches control, profile and launch) |
+| **Status** | In tree → bake v0.8.24 |
 | **Short id** | CTXSHOW1 |
 | **Found by** | Nink, v0.8.23 review |
 | **Notes** | Show requested and actual loaded context (llama `n_ctx`) on the Config card. Reconcile `overlay/etc/stickllm/profile.toml` `ctx_size = 32768` with control `LLAMA_CTX_DEFAULT = 65536` (UI default). When `--fit` drops context (e.g. to 8192) say so on the card instead of silently. |
+| **Fix (in tree)** | Control `llama_loaded_ctx()` reads `/props` `n_ctx`; `load_settings_get` returns `ctx_status` (requested, loaded, note when `--fit` loaded less); Config card shows it. `profile.toml` `ctx_size = 65536` (both profiles). Test: `tests/test_v0824_model_card_merge.py`. |
 
 ### ISS-278 — "Qwen3.5 defaults" button applies Qwen numbers to every model
 
@@ -67,7 +146,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-10 |
 | **Mode** | App agent / acceptance |
-| **Status** | Open — In tree → bake v0.8.24 (docs/tests; no runtime change) |
+| **Status** | Superseded by item 14 — app agent enabled at boot, In tree → bake v0.8.24 |
 | **Short id** | AAGENT1 |
 | **Found by** | v0.8.23 stick test SVC-08 / SVC-09 (run 1 FAIL; run 2 PASS after the chat loaded it) |
 | **Cause** | By design since 0.5.6/0.5.9 the app agent is experimental and on demand: the bake hook disables it and the chat "App agent: on" toggle runs `appagent_load` (systemctl start + port wait). The selftest expected it active at boot and probed `/` (404 even when up). |

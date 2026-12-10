@@ -1,28 +1,30 @@
 # NEW-STICK-SELFTEST.yaml - machine-readable companion to NEW-STICK-TEST-RUNBOOK.md
-# Created 2026-12-10 (America/Toronto). First version under test: v0.8.23 (lab/test build).
+# Created 2026-12-10 (America/Toronto). First version under test: v0.8.23; updated for v0.8.24 (lab/test build).
 # HARD RULE: never put a password or credential in this file. Use <PASSWORD> only, supplied in memory at run time.
 # '(verify)' = not confirmed on the stick yet.
 meta:
   name: StickLLM new-stick self-test
-  version_under_test: v0.8.23
+  version_under_test: v0.8.24
   build_kind: lab
   run_from: dealcheck (SSH) or the kiosk console
   ssh: "ssh -o ControlPath=~/.ssh/cm-kiosk-%r@%h -o UserKnownHostsFile=~/.ssh/known_hosts_kiosk_v0823 stickllm-test@10.0.0.165"
   kiosk_ip: 10.0.0.165
-# Runner: run-selftest.py --host <ip> --control-path ... --known-hosts <per-stick file>
+# Runner: tools/selftest/run-selftest.py --host <ip> --control-path ... --known-hosts <per-stick file>
+#   add --destructive --sign-seed <seed file> for SUDO-02 + PATCH-01..13; on the stick: --local
+#   (the hidden GRUB self-test runs --local itself: GRUB menu, c, selftest, Enter).
 checks:
   - id: PRE-01
     section: "Before you start"
     title: "Image SHA-256 matches the bake report (Windows)"
-    cmd: "(Get-FileHash \"E:\\stickllm-v0820-out\\v0.8.23\\StickLLM-v0.8.23.img\" -Algorithm SHA256).Hash.ToLower()"
-    expect: "a265f69940a523065043eaedb0f14647df56f2045fdaa1b87a3cba73a8c87b7d (ISO: bd50ca71891e995d01752a4456489983164c9d6e3df82b1cc163124502858945). Image path verified: E:\\stickllm-v0820-out\\v0.8.23\\ (PASS on v0.8.23 test run)"
+    cmd: "(Get-FileHash \"E:\\stickllm-v0820-out\\v0.8.24\\StickLLM-v0.8.24.img\" -Algorithm SHA256).Hash.ToLower()"
+    expect: "Equals the IMG SHA-256 in the v0.8.24 bake report (checksums/v0.8.24.sha256); ISO likewise"
     automated: "yes (Windows)"
     severity: "blocker"
     notes: "docs/FLASH-USB-RUNBOOK.md section 1"
   - id: PRE-02
     section: "Before you start"
     title: "Flash readback matched"
-    cmd: "Read the flash log: grep -E 'READBACK_SHA256_(DISK|IMG)|OK readback sha256 match|FLASH_EXIT' E:\\stickllm-v0820-out\\flash-v0823-elev.log"
+    cmd: "Read the flash log: grep -E 'READBACK_SHA256_(DISK|IMG)|OK readback sha256 match|FLASH_EXIT' E:\\stickllm-v0820-out\\flash-v0824-elev.log"
     expect: "Both READBACK_SHA256 lines equal the IMG hash; 'OK readback sha256 match'; FLASH_EXIT=0"
     automated: "yes (Windows log)"
     severity: "blocker"
@@ -229,9 +231,9 @@ checks:
     section: "Services and health endpoints"
     title: "App agent service"
     cmd: "systemctl is-active stickllm-appagent"
-    expect: "active"
+    expect: "active (item 14: the app agent is enabled at boot; stickllm-appagent-llm stays on demand)"
     automated: "yes"
-    severity: "warning"
+    severity: "blocker"
     acceptance: [D]
   - id: SVC-09
     section: "Services and health endpoints"
@@ -443,9 +445,9 @@ checks:
     acceptance: [F]
   - id: SUDO-01
     section: "Test-mode sudo allow-list"
-    title: "Test-mode sudoers file present (test mode ON)"
-    cmd: "ls -l /etc/sudoers.d/90-stickllm-testmode"
-    expect: "Exists, mode 0440, root root (confirmed). NOTE it grants NOPASSWD to user `stickllm` (kiosk), not to the SSH user `stickllm-test`"
+    title: "Test-mode sudoers file present (stickllm.ssh boot)"
+    cmd: "ls -l /etc/sudoers.d/stickllm-testmode"
+    expect: "Exists, mode 0440, root root. Grants NOPASSWD to the SSH user stickllm-test only, as an explicit list (no wildcards)"
     automated: "yes"
     severity: "blocker"
     acceptance: [G]
@@ -460,8 +462,8 @@ checks:
   - id: SUDO-03
     section: "Test-mode sudo allow-list"
     title: "Allowed: status of stickllm services"
-    cmd: "sudo -n systemctl status stickllm-agent --no-pager >/dev/null; echo rc=$?"
-    expect: "rc=0 (or 3 if inactive, but not a sudo refusal)"
+    cmd: "sudo -n systemctl status stickllm-agent >/dev/null; echo rc=$?"
+    expect: "rc=0 (or 3 if inactive, but not a sudo refusal). Extra arguments such as --no-pager are refused by design"
     automated: "yes"
     severity: "warning"
     acceptance: [G]
@@ -485,7 +487,7 @@ checks:
     section: "Test-mode sudo allow-list"
     title: "List what sudo allows"
     cmd: "sudo -n -l"
-    expect: "Only: systemctl restart stickllm-*, systemctl status stickllm-*, /usr/local/sbin/stickllm-livepatch (plus any pre-existing helper alias from /etc/sudoers.d/stickllm, e.g. stickllm-status (verify))"
+    expect: "Only: /usr/bin/systemctl restart <unit> and status <unit> for the listed StickLLM units (appagent, appagent-llm, control, ui, llama, kiosk, agent, files, filebrowser-quantum, kokoro, whisper, docs), /usr/local/sbin/stickllm-livepatch, stickllm-updater check / install / commit / status. No '*' anywhere; no stickllm-hotfix"
     automated: "yes"
     severity: "blocker"
     acceptance: [G]
@@ -493,21 +495,37 @@ checks:
     section: "Test-mode sudo allow-list"
     title: "Test mode OFF removes the allow-list"
     cmd: "Turn test mode off, reboot, then: sudo -n -l"
-    expect: "/etc/sudoers.d/90-stickllm-testmode gone; sudo -n -l lists nothing"
+    expect: "/etc/sudoers.d/stickllm-testmode gone (stickllm-ssh-bootstrap removes it on non-test boots); sudo -n -l as stickllm-test lists nothing"
     automated: "partly (reboot + mode change by human)"
+    severity: "blocker"
+    acceptance: [G]
+  - id: SUDO-08
+    section: "Test-mode sudo allow-list"
+    title: "Refused: extra unit names after an allowed one"
+    cmd: "sudo -n systemctl restart stickllm-docs sshd; echo rc=$?"
+    expect: "rc != 0 (security review A: no wildcard can match 'stickllm-x sshd')"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: SUDO-09
+    section: "Test-mode sudo allow-list"
+    title: "stickllm-hotfix is not passwordless for anyone"
+    cmd: "grep -c stickllm-hotfix /etc/sudoers.d/stickllm; sudo -n /usr/local/bin/stickllm-hotfix --help >/dev/null 2>&1; echo rc=$?"
+    expect: "first line 0 (not in the kiosk user's baked sudoers) and rc != 0 (security review B)"
+    automated: "yes"
     severity: "blocker"
     acceptance: [G]
   - id: PATCH-01
     section: "Livepatch apply and rollback"
     title: "Build a harmless smoke-test archive"
-    cmd: "mkdir -p /home/stickllm/livepatch/stage/usr/local/share/stickllm && echo 'selftest' > /home/stickllm/livepatch/stage/usr/local/share/stickllm/selftest-smoke.txt && tar -C /home/stickllm/livepatch/stage -czf /home/stickllm/livepatch/selftest-smoke.tgz usr/local/share/stickllm/selftest-smoke.txt"
-    expect: "Archive created; members are relative paths under an allowed dir (as the livepatch source requires). Note: if the target is new, rollback has no original to restore (verify)"
+    cmd: "Built and signed on the PC by run-selftest.py --sign-seed (patch_suite.sh): selftest-smoke.tgz + .sig copied to /home/stickllm-test/livepatch/"
+    expect: "Archive + detached Ed25519 signature present; members are relative paths under an allowed dir"
     automated: "yes"
     severity: "warning"
   - id: PATCH-02
     section: "Livepatch apply and rollback"
     title: "Apply"
-    cmd: "sudo -n stickllm-livepatch /home/stickllm/livepatch/selftest-smoke.tgz"
+    cmd: "sudo -n stickllm-livepatch --sha256 <hex> /home/stickllm-test/livepatch/selftest-smoke.tgz"
     expect: "exit 0; prints 'ok: patched N file(s); backup <date-id>'"
     automated: "yes"
     severity: "blocker"
@@ -539,22 +557,22 @@ checks:
     section: "Livepatch apply and rollback"
     title: "Rollback restored originals (sha256)"
     cmd: "For a replaced existing file: sha256sum <target> compared with the pre-patch hash recorded before PATCH-02"
-    expect: "Hashes equal. For a newly created file, rollback behaviour (verify)"
+    expect: "Hashes equal; rollback checks every recorded sha256 before and after restoring"
     automated: "yes"
     severity: "blocker"
     acceptance: [G]
   - id: PATCH-07
     section: "Livepatch apply and rollback"
     title: "Rejects a target outside allowed dirs"
-    cmd: "Archive containing etc/hostname in /home/stickllm/livepatch/: sudo -n stickllm-livepatch /home/stickllm/livepatch/bad-outside.tgz"
-    expect: "Non-zero exit; 'target outside allowed dirs'"
+    cmd: "Signed archive containing etc/hostname in /home/stickllm-test/livepatch/, and an archive outside /home/stickllm-test/livepatch/: both refused"
+    expect: "Non-zero exit; 'target outside allowed dirs' / archive must be in the livepatch dir"
     automated: "yes"
     severity: "blocker"
     acceptance: [G]
   - id: PATCH-08
     section: "Livepatch apply and rollback"
     title: "Rejects '..' path"
-    cmd: "sudo -n stickllm-livepatch /home/stickllm/livepatch/../livepatch/selftest-smoke.tgz"
+    cmd: "sudo -n stickllm-livepatch --sha256 <hex> /home/stickllm-test/livepatch/../livepatch/selftest-smoke.tgz; and a member path with '..'"
     expect: "Non-zero exit; \"rejected path with '..'\""
     automated: "yes"
     severity: "blocker"
@@ -562,15 +580,15 @@ checks:
   - id: PATCH-09
     section: "Livepatch apply and rollback"
     title: "Clean up smoke file"
-    cmd: "Remove /usr/local/share/stickllm/selftest-smoke.txt if rollback left it (verify)"
-    expect: "Gone"
+    cmd: "After the suite rolls back its sets: ls /usr/local/share/stickllm/selftest-*"
+    expect: "Nothing left behind"
     automated: "yes"
     severity: "warning"
   - id: PATCH-10
     section: "Livepatch"
     title: "Rollback of a set that CREATED a file removes it"
     cmd: "Run by run-selftest.py --destructive (patch_suite.sh): apply an archive that creates a file, then sudo -n stickllm-livepatch --rollback <date-id>"
-    expect: "rollback rc 0 and the created file is gone. v0.8.23 FAILS: a set with only new files has no manifest entries, `--rollback` says 'no recorded files' and the file stays"
+    expect: "rollback rc 0 and the created file is gone (create-only sets are recorded in MANIFEST)"
     automated: "yes (--destructive)"
     severity: "blocker"
     acceptance: [G]
@@ -578,7 +596,7 @@ checks:
     section: "Livepatch"
     title: "Rollback-latest still works after a rejected apply"
     cmd: "--destructive suite: apply good patch, apply a broken one (rejected), then --rollback with no id"
-    expect: "The good patch is rolled back. v0.8.23 FAILS (simulated): every rejected apply leaves an empty backup set that becomes 'latest', so --rollback with no id fails until the date-id is given"
+    expect: "The good patch is rolled back; a rejected apply leaves no backup set"
     automated: "yes (--destructive)"
     severity: "blocker"
     acceptance: [G]
@@ -586,15 +604,15 @@ checks:
     section: "Livepatch"
     title: "Apply is all-or-nothing"
     cmd: "--destructive suite: archive with a good file then a broken .py"
-    expect: "Nothing is written when any member is rejected. v0.8.23 FAILS (simulated): the good file is written before the broken member is rejected, with no rollback metadata"
+    expect: "Nothing is written when any member is rejected (all members validated before the first write)"
     automated: "yes (--destructive)"
     severity: "blocker"
     acceptance: [G]
   - id: PATCH-13
     section: "Livepatch"
     title: "Archive integrity: sha256 / signature"
-    cmd: "sudo -n stickllm-livepatch --help (look for a sha256 or signature option)"
-    expect: "Tool requires or offers an expected sha256 or a detached Ed25519 signature, and rollback verifies restored files by sha256. v0.8.23 FAILS: neither exists; a tampered but valid archive is accepted"
+    cmd: "--destructive suite: tampered archive, wrong-key signature, missing .sig, wrong --sha256, no --sha256"
+    expect: "All five refused with a one-line error; only an archive whose sha256 matches --sha256 AND whose .sig verifies with the baked update public key is applied"
     automated: "yes (--destructive)"
     severity: "blocker"
     acceptance: [G]
@@ -659,7 +677,7 @@ checks:
   - id: SEC-08
     section: "Security"
     title: "Release images have no maintenance SSH / test-mode sudo"
-    cmd: "Only for release builds: check /etc/stickllm/release-no-maintenance-ssh and absence of /etc/sudoers.d/90-stickllm-testmode"
+    cmd: "Only for release builds: check /etc/stickllm/release-no-maintenance-ssh and absence of /etc/sudoers.d/stickllm-testmode"
     expect: "Release marker present; sudoers file absent. Skip for v0.8.23 lab build"
     automated: "yes"
     severity: "warning"
@@ -729,7 +747,7 @@ checks:
     section: "Boot modes"
     title: "GRUB Terminal mode boots"
     cmd: "At the StickLLM GRUB menu pick the {name} entry (or the Terminal option from GRUB's own menu for GRUB Terminal) and boot"
-    expect: "Boots without a kernel panic or hang within 3 minutes. Record the exact menu label and kernel flags (verify: label and flags not yet confirmed for GRUB Terminal)"
+    expect: "Boots without a kernel panic or hang within 3 minutes; wired network (and Wi-Fi already live this boot) comes up without the UI"
     automated: "no"
     severity: "blocker"
     human: "Needs a person at the stick (pending: Nink to run)"
@@ -737,7 +755,7 @@ checks:
     section: "Boot modes"
     title: "GRUB Terminal mode: what it lands on"
     cmd: "Look at the stick's screen after boot"
-    expect: "Record what appears (kiosk browser / console / terminal) and the READY text; GRUB Terminal is expected to land on a text console and Safe on a reduced desktop (verify: both unconfirmed)"
+    expect: "Record what appears and the READY text. GRUB Terminal lands on the tty1 root console with the LAN IP banner; Test lands on the kiosk"
     automated: "no"
     severity: "warning"
     human: "Needs a person at the stick (pending: Nink to run)"
@@ -745,7 +763,7 @@ checks:
     section: "Boot modes"
     title: "GRUB Terminal mode: F10 works"
     cmd: "Press F10 on the stick's own keyboard"
-    expect: "Test mode: password dialog then single-use password. GRUB Terminal / Safe: record whether F10 is the same, refused, or does nothing (verify)"
+    expect: "Test: password dialog then single-use password. Terminal: F10 asks for the vault password on the console, shows the single-use password, then 'ssh stickllm-test@<LAN IP>' (never 127.0.0.1). No hang"
     automated: "no"
     severity: "blocker"
     human: "Needs a person at the stick (pending: Nink to run)"
@@ -753,7 +771,7 @@ checks:
     section: "Boot modes"
     title: "GRUB Terminal mode: SSH works or is refused as expected"
     cmd: "From dealcheck: ssh -o ConnectTimeout=8 stickllm-test@10.0.0.165 'echo SSH_OK' (use the F10 single-use password only after F10 succeeded; never write it down)"
-    expect: "Test mode: SSH_OK after F10. Safe mode: expected refused or no sshd until F10 (verify). GRUB Terminal: record which (verify). Never log the password"
+    expect: "SSH_OK after F10 in both Test and Terminal. Never log the password"
     automated: "no"
     severity: "blocker"
     human: "Needs a person at the stick (pending: Nink to run)"
@@ -769,7 +787,7 @@ checks:
     section: "Boot modes"
     title: "Test mode: what it lands on"
     cmd: "Look at the stick's screen after boot"
-    expect: "Record what appears (kiosk browser / console / terminal) and the READY text; GRUB Terminal is expected to land on a text console and Safe on a reduced desktop (verify: both unconfirmed)"
+    expect: "Record what appears and the READY text. GRUB Terminal lands on the tty1 root console with the LAN IP banner; Test lands on the kiosk"
     automated: "no"
     severity: "warning"
     human: "Needs a person at the stick (pending: Nink to run)"
@@ -777,7 +795,7 @@ checks:
     section: "Boot modes"
     title: "Test mode: F10 works"
     cmd: "Press F10 on the stick's own keyboard"
-    expect: "Test mode: password dialog then single-use password. GRUB Terminal / Safe: record whether F10 is the same, refused, or does nothing (verify)"
+    expect: "Test: password dialog then single-use password. Terminal: F10 asks for the vault password on the console, shows the single-use password, then 'ssh stickllm-test@<LAN IP>' (never 127.0.0.1). No hang"
     automated: "no"
     severity: "blocker"
     human: "Needs a person at the stick (pending: Nink to run)"
@@ -785,47 +803,31 @@ checks:
     section: "Boot modes"
     title: "Test mode: SSH works or is refused as expected"
     cmd: "From dealcheck: ssh -o ConnectTimeout=8 stickllm-test@10.0.0.165 'echo SSH_OK' (use the F10 single-use password only after F10 succeeded; never write it down)"
-    expect: "Test mode: SSH_OK after F10. Safe mode: expected refused or no sshd until F10 (verify). GRUB Terminal: record which (verify). Never log the password"
+    expect: "SSH_OK after F10 in both Test and Terminal. Never log the password"
     automated: "no"
     severity: "blocker"
     human: "Needs a person at the stick (pending: Nink to run)"
-  - id: MODE-SAFE-01
+  - id: MODE-SELFTEST-01
     section: "Boot modes"
-    title: "Safe mode boots"
-    cmd: "At the StickLLM GRUB menu pick the {name} entry (or the Terminal option from GRUB's own menu for GRUB Terminal) and boot"
-    expect: "Boots without a kernel panic or hang within 3 minutes. Record the exact menu label and kernel flags (verify: label and flags not yet confirmed for Safe)"
-    automated: "no"
-    severity: "blocker"
-    human: "Needs a person at the stick (pending: Nink to run)"
-  - id: MODE-SAFE-02
-    section: "Boot modes"
-    title: "Safe mode: what it lands on"
-    cmd: "Look at the stick's screen after boot"
-    expect: "Record what appears (kiosk browser / console / terminal) and the READY text; GRUB Terminal is expected to land on a text console and Safe on a reduced desktop (verify: both unconfirmed)"
+    title: "Hidden GRUB self-test"
+    cmd: "At the StickLLM GRUB menu press c, type selftest, Enter (no menu line shows it)"
+    expect: "Boots like Test, runs run-selftest.py --local once (non-destructive), shows SELF-TEST PASS or FAIL with the counts on screen, saves the JSON report on the Data partition (stickllm/selftest/), then any key reboots to the GRUB menu"
     automated: "no"
     severity: "warning"
-    human: "Needs a person at the stick (pending: Nink to run)"
-  - id: MODE-SAFE-03
+    human: "Needs a person at the stick"
+  - id: MODE-NOSAFE-01
     section: "Boot modes"
-    title: "Safe mode: F10 works"
-    cmd: "Press F10 on the stick's own keyboard"
-    expect: "Test mode: password dialog then single-use password. GRUB Terminal / Safe: record whether F10 is the same, refused, or does nothing (verify)"
+    title: "Safe mode is gone"
+    cmd: "Look at the GRUB menu"
+    expect: "Entries 1 Server / Local, 2 Terminal, 3 Test - SSH Enabled only; no Safe boot"
     automated: "no"
-    severity: "blocker"
-    human: "Needs a person at the stick (pending: Nink to run)"
-  - id: MODE-SAFE-04
-    section: "Boot modes"
-    title: "Safe mode: SSH works or is refused as expected"
-    cmd: "From dealcheck: ssh -o ConnectTimeout=8 stickllm-test@10.0.0.165 'echo SSH_OK' (use the F10 single-use password only after F10 succeeded; never write it down)"
-    expect: "Test mode: SSH_OK after F10. Safe mode: expected refused or no sshd until F10 (verify). GRUB Terminal: record which (verify). Never log the password"
-    automated: "no"
-    severity: "blocker"
-    human: "Needs a person at the stick (pending: Nink to run)"
+    severity: "warning"
+    human: "Visual"
   - id: KERN-01
     section: "Kernel parameters"
-    title: "Boot parameters present in /proc/cmdline (Default and Test entries)"
-    cmd: "for p in iommu=pt transparent_hugepage=madvise amd_pstate=active pcie_aspm=off amdgpu.ppfeaturemask=0xfff7ffff; do grep -qw -- \"$p\" /proc/cmdline && echo present:$p || echo absent:$p; done; ig=0; for c in /sys/class/drm/card?/device; do [ \"$(cat $c/vendor 2>/dev/null)\" = 0x1002 ] && [ \"$(cat $c/mem_info_vram_total 2>/dev/null || echo 99999999999)\" -lt 3221225472 ] && ig=1; done; if [ $ig = 1 ]; then for p in ttm.pages_limit ttm.page_pool_size; do grep -q \"$p=\" /proc/cmdline && echo present:$p || echo absent:$p; done; pl=$(grep -o 'ttm.pages_limit=[0-9]*' /proc/cmdline | cut -d= -f2); mem=$(awk '/MemTotal/{print $2*1024}' /proc/meminfo); [ -n \"$pl\" ] && [ $((pl*4096)) -gt $((mem-4*1073741824)) ] && echo absent:ttm.pages_limit-leaves-4GiB-for-OS; else echo na:no-AMD-iGPU-so-no-ttm-params; fi"
-    expect: "present: iommu=pt, transparent_hugepage=madvise, amd_pstate=active, pcie_aspm=off, amdgpu.ppfeaturemask=0xfff7ffff; on an AMD iGPU also ttm.pages_limit and ttm.page_pool_size, computed from MemTotal leaving at least 4 GB (never a fixed value). Not-AMD-iGPU boxes report 'na' for the ttm pair. FAILS until fix-list items 17 and 18 are baked (only pcie_aspm=off is present on v0.8.23)"
+    title: "Boot parameters (Default and Test) and boot-time ttm sizing"
+    cmd: "for p in iommu=pt transparent_hugepage=madvise amd_pstate=active pcie_aspm=off amdgpu.ppfeaturemask=0xfff7ffff; do n=$(tr ' ' '\\n' </proc/cmdline | grep -cx -- \"$p\"); [ \"$n\" = 1 ] && echo present:$p || echo absent:$p-count-$n; done; if grep -q AuthenticAMD /proc/cpuinfo && grep -m1 '^model name' /proc/cpuinfo | grep -qi radeon; then pl=$(cat /sys/module/ttm/parameters/pages_limit 2>/dev/null); pp=$(cat /sys/module/ttm/parameters/page_pool_size 2>/dev/null); mem=$(awk '/MemTotal/{print $2*1024}' /proc/meminfo); [ \"${pl:-0}\" -gt 0 ] && echo present:ttm.pages_limit=$pl || echo absent:ttm.pages_limit; [ \"${pp:-0}\" -gt 0 ] && echo present:ttm.page_pool_size=$pp || echo absent:ttm.page_pool_size; [ \"${pl:-0}\" -gt 0 ] && [ $((pl*4096)) -gt $((mem-4*1073741824)) ] && echo absent:ttm-leaves-4GiB-for-OS; dmesg 2>/dev/null | grep -m1 'stickllm-ttm:' || true; else echo na:not-an-AMD-APU-so-no-ttm-change; fi"
+    expect: "present exactly once: iommu=pt, transparent_hugepage=madvise, amd_pstate=active, pcie_aspm=off, amdgpu.ppfeaturemask=0xfff7ffff. On an AMD APU (AMD CPU with Radeon graphics) /sys/module/ttm/parameters/pages_limit and page_pool_size are set by stickllm-ttm-opts at boot from MemTotal, leaving at least 4 GB (8 GB from 32 GB RAM up); never on the kernel command line. Other boxes report 'na'"
     automated: "yes"
     severity: "warning"
   - id: KERN-02
@@ -846,7 +848,7 @@ checks:
     section: "Kernel parameters"
     title: "Repeat KERN-01..03 on an NVIDIA box, an Intel box and the RX 570 box"
     cmd: "Boot the stick on each machine, run run-selftest.py, record the three results per machine"
-    expect: "Every box boots clean (no hang, no OOM, no kernel panic, models load); ttm.* only appears on AMD iGPUs; amd_pstate=active falls back silently on CPUs without it"
+    expect: "Every box boots clean (no hang, no OOM, no kernel panic, models load); ttm sizing only happens on AMD APUs; amd_pstate=active falls back silently on CPUs without it"
     automated: "no"
     severity: "blocker"
     human: "Needs a person (boot on each machine type)"

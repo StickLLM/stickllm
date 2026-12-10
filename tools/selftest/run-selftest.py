@@ -155,7 +155,9 @@ def judge(cid, rc, out, err, ctx):
         m = re.search(r"rc=(\d+)", o)
         if "a password is required" in o + err or "not allowed" in o + err: return ("FAIL", "sudo refused (known fix-list item 1)")
         return j(bool(m) and m.group(1) in ("0", "3"))
-    if cid in ("SUDO-04", "SUDO-05"):
+    if cid == "SUDO-09":
+        m = re.search(r"rc=(\d+)", o); return j(bool(L) and L[0] == "0" and bool(m) and m.group(1) != "0")
+    if cid in ("SUDO-04", "SUDO-05", "SUDO-08"):
         m = re.search(r"rc=(\d+)", o); return j(bool(m) and m.group(1) != "0")
     if cid == "SUDO-06":
         if "a password is required" in o + err: return ("FAIL", "sudo -n -l refused: no allow-list for the SSH user (known fix-list item 1)")

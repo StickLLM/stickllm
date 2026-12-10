@@ -1,15 +1,22 @@
 ## Unreleased (→ v0.8.24)
 
-Local commits only (no push/bake/flash until Nink's go). From the v0.8.23 stick tests.
+Lab test bake on Nink's go (PR #26 branch; not main). From the v0.8.23 stick tests and Nink's v0.8.24 fix list.
 
 - **Test-mode sudo for the SSH user (ISS-272 / SUDO9, FIX 9).** Narrow NOPASSWD (systemctl restart/status `stickllm-*`, `stickllm-livepatch`) moves from kiosk `stickllm` to `stickllm-test` in `/etc/sudoers.d/stickllm-testmode` (sorts after `stickllm-ssh`); livepatch archives in `/home/stickllm-test/livepatch` (0700), opened without following symlinks.
 - **F10 single dialog, no orphans (ISS-273 / F10LOCK, FIX 10).** Grant holds a non-blocking flock (second F10 focuses the open dialog); dialogs run in their own process group, killed on timeout/exit; `zenity --timeout=60`; desktop reload closes stray SSH dialogs.
 - **F10 wording (ISS-274 / F10TXT, FIX 11).** Prompt field "Enter vault password"; result screen shows only the password, "Use within 5 minutes" and "SSH stays open 59 minutes".
 - **A0 progress, not a false error (ISS-275 / A0PROG1, FIX 12).** "Status monitor stopped" only for a dead step-6 poller, never while an Agent Zero unit is activating; kiosk shows "Agent Zero installing…/starting… (step N of 6: name NN%)".
-- **App agent stays on demand (ISS-276 / AAGENT1, FIX 13).** Not enabled at boot by design; acceptance D/M and selftest SVC-08/09 start it first (chat toggle or test-mode sudo) and check `/health`.
+- **App agent on at boot (ISS-276 / AAGENT1, item 14; supersedes FIX 13).** Enabled by the bake hook; chat toggle still turns it off/on.
 - **Measured speed in the health caption (ISS-277 / TOKS1, FIX 14).** "Prompt: ~X tok/s · Generation: ~Y tok/s" from the last real chat reply; the planner's "about N tok/s" guess is no longer shown there.
 - **"Model defaults" button (ISS-278 / MDEF1).** Replaces "Qwen3.5 defaults"; fills sampling from the model file's own `general.sampling.*` values (Qwen3.5 recommendation for Qwen3.5 files without them; otherwise leaves the fields alone).
-- Recorded, not yet implemented: Config card loaded-context display + ctx default reconcile (ISS-279 / CTXSHOW1); Advanced panel merged into the Model card (ISS-280 / ADVMERGE1).
+- **Loaded context on the Config card (ISS-279 / CTXSHOW1, item 12).** Requested vs loaded `n_ctx` from llama `/props`; `--fit` drop stated; `profile.toml` `ctx_size = 65536`.
+- **Advanced panel merged (ISS-280 / ADVMERGE1, item 10).** Settings → Advanced removed; every setting on the Models page Model / GPUs / Config cards.
+- **Sudoers hardening (ISS-281 / SUDOX1, security review).** Explicit unit list, no wildcards; kiosk `stickllm-hotfix` NOPASSWD removed.
+- **Terminal-mode F10 + network (ISS-282 / TERMF10, item 13).** Line-mode TTY prompt under `bind -x`; `ssh stickllm-test@<LAN IP>` hint; `stickllm-net-up.service`.
+- **Hidden GRUB self-test (ISS-283 / SELFTEST1, item 15).** GRUB `c` → `selftest`; baked `tools/selftest`; PASS/FAIL on screen, report on Data.
+- **Safe mode removed (ISS-284 / NOSAFE1, item 16).**
+- **Kernel parameters (ISS-285 / KPARAM1, items 17–18)** and **boot-time ttm sizing on AMD APUs (ISS-286 / TTM1).**
+- **Livepatch integrity (ISS-287 / LPATCH2, items 2, 19–23).** sha256 + Ed25519 signature required; validate-first; create-only rollback; no stray backups; updater non-root error.
 
 ## Unreleased (→ v0.8.23 lab test bake)
 

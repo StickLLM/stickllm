@@ -156,6 +156,33 @@ export MSYS_NO_PATHCONV=1
 
 **Status:** preflight pattern **proven** 2026-12-10 (ISS-271 isolated gate + pytest 7 passed → bake 2 green). Mirror pair **proven** v0.8.22 recovery.
 
+## 2c. v0.8.24 deltas (what changed in the image and how to check it)
+
+| Area | What the bake now does | Check |
+|---|---|---|
+| Version | `v0.8.24` in `scripts/build.sh` default, `overlay/opt/stickllm/ui/stickllm.json`, CHANGELOG / NEXT / ISSUES. Lab test stick: `STICKLLM_BUILD_KIND=lab`, profile `amd-rtx3090`. 2-bake rule unchanged (§8). | `grep -n 0.8.24 scripts/build.sh overlay/opt/stickllm/ui/stickllm.json` |
+| Self-test baked | `docker-build-live.sh` installs `tools/selftest/{run-selftest.py,yamlite.py,patch_suite.sh}` and `docs/NEW-STICK-SELFTEST.yaml` (CRLF stripped) to `/usr/local/share/stickllm/selftest/`; `stickllm-selftest-boot.service` is enabled (runs only with `stickllm.selftest`). | On the stick: `ls /usr/local/share/stickllm/selftest/` |
+| Hidden GRUB self-test | `boot/grub-ab.cfg` and `boot/grub.cfg` define `function selftest` (no menu line). At the GRUB menu: `c`, type `selftest`, Enter. ISO isolinux has a `menu hide` label `selftest`. Runs the non-destructive self-test once, shows PASS/FAIL on tty9, saves the report on the Data partition, reboots to the menu. GRUB is not A/B-updatable, so this needs a bake. Upstream GRUB 2.06 has no `hiddenentry`, so there is no hold-a-key entry. | MODE-SELFTEST-01 in the test runbook |
+| Safe mode removed | Menu is 1 Server / Local, 2 Terminal, 3 Test - SSH Enabled (grub.cfg, grub-ab.cfg, isolinux). No `amd_iommu=off` anywhere. | `tests/test_v0824_grub_kernel.py` |
+| Kernel parameters | Default (1) and Test (3) get `$stickllm_tune` = `amdgpu.ppfeaturemask=0xfff7ffff iommu=pt transparent_hugepage=madvise amd_pstate=active`; `pcie_aspm=off` stays once (in `$stickllm_common`). Never `mitigations=off`. | KERN-01 / KERN-02 |
+| Boot-time ttm (AMD APU only) | `/etc/modprobe.d/stickllm-ttm.conf` install hooks call `stickllm-ttm-opts` for `ttm` and `amdgpu`: `pages_limit` = `page_pool_size` = (MemTotal − 8 GiB from 32 GiB RAM up, else − 4 GiB) / 4 KiB; `amdgpu.gttsize` only on kernels < 6.10. Nothing under 12 GiB RAM, on Intel, or on a discrete-only Radeon. Plain-load fallback if the helper fails; `stickllm.nottm` opts out. `/etc/initramfs-tools/hooks/stickllm-ttm` copies the helpers into the initrd. `docker-build-live.sh` now chmods `/usr/local/sbin/*` and initramfs hooks 755. | On the stick: `cat /sys/module/ttm/parameters/pages_limit`; `dmesg \| grep stickllm-ttm` |
+| Test-mode sudo | `stickllm-ssh-bootstrap` (stickllm.ssh boots only) writes `/etc/sudoers.d/stickllm-testmode`: NOPASSWD for `stickllm-test` on an explicit list, no wildcards: `/usr/bin/systemctl restart <unit>` / `status <unit>` for stickllm-appagent, -appagent-llm, -control, -ui, -llama, -kiosk, -agent, -files, -filebrowser-quantum, -kokoro, -whisper, -docs; `/usr/local/sbin/stickllm-livepatch`; `/usr/local/bin/stickllm-updater check`, `install`, `commit`, `status`. The kiosk user's baked `/etc/sudoers.d/stickllm` no longer has `stickllm-hotfix` (it installs units/sudoers = root); `scripts/vm.ps1` vmtest `sudo -n stickllm-hotfix` now needs a password. | SUDO-01..09 |
+| Livepatch | Archives only from `/home/stickllm-test/livepatch/`, only with `--sha256 <hex>` and `<archive>.sig` (Ed25519, baked update public key). Sign on the PC: `scripts/sign-livepatch.py --seed-file <seed outside the repo> <archive>`. | PATCH-01..13 |
+| Terminal mode | `stickllm-net-up.service` (stickllm.ssh without stickllm.chat) brings up wired + live Wi-Fi; F10 on tty1 reads the vault password on the console TTY. | MODE-GT-01..04 |
+
+**Running the self-test from the PC (dealcheck):**
+
+```bash
+# Read-only checks over an existing SSH master (never prompts for a password):
+python3 tools/selftest/run-selftest.py --host <kiosk ip> --control-path '~/.ssh/cm-kiosk-%r@%h' \
+  --known-hosts ~/.ssh/known_hosts_kiosk_v0824 --json report.json
+# Plus SUDO-02 and PATCH-01..13 (applies and rolls back harmless test patches; archives are
+# signed here with the update key seed, which is never copied to the stick or printed):
+python3 tools/selftest/run-selftest.py --host <kiosk ip> --control-path '~/.ssh/cm-kiosk-%r@%h' \
+  --known-hosts ~/.ssh/known_hosts_kiosk_v0824 --destructive --sign-seed <seed file> --json report-destructive.json
+# On the stick itself (what the hidden GRUB entry runs): sudo python3 /usr/local/share/stickllm/selftest/run-selftest.py --local
+```
+
 ---
 
 ## 3. Pins and caches
