@@ -1,0 +1,14 @@
+[Unit]
+Description=StickLLM flush journal snapshot on shutdown (ISS-265)
+DefaultDependencies=no
+Before=shutdown.target
+After=local-fs.target
+ConditionPathIsMountPoint=/mnt/stickllm-data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/stickllm-journal-persist
+TimeoutStartSec=20
+
+[Install]
+WantedBy=shutdown.target

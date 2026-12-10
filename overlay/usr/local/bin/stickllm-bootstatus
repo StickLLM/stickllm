@@ -954,6 +954,12 @@ draw() {
   if [[ -n "${last_failed:-}" ]]; then say "  FAILED: $last_failed"; fi
   say ""
   say "  UI/gateway: $([[ "$ui_ok" -eq 1 ]] && echo up || echo starting…)"
+  # ISS-265: make an offline stick visible on the console status screen.
+  if [[ "$ui_ok" -eq 1 ]]; then
+    say "  Backend liveness: gateway answering on loopback"
+  else
+    say "  Backend liveness: gateway NOT answering — stick may be offline or still booting"
+  fi
   say "  Model API:  $([[ "$api_ok" -eq 1 ]] && echo up || echo starting…)"
   say ""
   draw_connect_steps "$ip" "$ui_ok" 0

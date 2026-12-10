@@ -1,8 +1,11 @@
 #!/bin/bash
 # Copy recent journal to STICKLLM-DATA so hangs are readable after reboot.
+# ISS-265: rename current → previous BEFORE writing the new current.
 set -euo pipefail
 DATA="${STICKLLM_DATA_MNT:-/mnt/stickllm-data}"
 DEST="$DATA/logs"
+MAX_BYTES=$((5 * 1024 * 1024))
+KEEP_BOOTS=3
 if ! findmnt -n "$DATA" >/dev/null 2>&1; then
   exit 0
 fi
@@ -19,14 +22,52 @@ redact() {
     -e 's/(Authorization:?[ ]+(Bearer|Basic)?[ ]*)[^[:space:]]+/\1[redacted]/Ig' \
     -e 's/Bearer[ ]+[A-Za-z0-9._~+\/=-]{12,}/Bearer [redacted]/g' \
     -e 's/\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}/[redacted-key]/g' \
-    -e 's/\b(hf|ghp|gho|ghs|github_pat|xox[bap])[-_][A-Za-z0-9_-]{16,}/[redacted-key]/g'
+    -e 's/\b(hf|ghp|gho|ghs|github_pat|xox[bap])[-_][A-Za-z0-9_-]{16,}/[redacted-key]/g' \
+    -e 's/(sudo:[^:]*:).*/\1 [cmdline redacted]/'
 }
-# Snapshot current journal (best-effort; ignore permission noise)
-journalctl -b -n 5000 --no-pager 2>/dev/null | redact >"$DEST/journal-current.txt" || true
-# Keep last boot too if available
-journalctl -b -1 -n 5000 --no-pager 2>/dev/null | redact >"$DEST/journal-previous.txt" || true
+bound_copy() {
+  local src="$1" dest="$2"
+  if [[ ! -f "$src" ]]; then
+    : >"$dest"
+    return 0
+  fi
+  # Keep the last MAX_BYTES of the snapshot.
+  local sz
+  sz="$(wc -c <"$src" 2>/dev/null || echo 0)"
+  if [[ "${sz:-0}" -gt "$MAX_BYTES" ]]; then
+    tail -c "$MAX_BYTES" "$src" >"$dest" || cp -f "$src" "$dest" || true
+  else
+    cp -f "$src" "$dest" || true
+  fi
+}
+
+TMP="$DEST/.journal-snap.$$"
+# Snapshot running boot first into a temp file.
+journalctl -b -n 20000 --no-pager 2>/dev/null | redact >"$TMP" || true
+
+# Rotate: current → previous BEFORE replacing current (fixes 0-byte previous).
+if [[ -f "$DEST/journal-current.txt" && -s "$DEST/journal-current.txt" ]]; then
+  # Archive prior boots (keep last KEEP_BOOTS including previous+current).
+  if [[ -f "$DEST/journal-previous.txt" && -s "$DEST/journal-previous.txt" ]]; then
+    ts="$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || date +%s)"
+    cp -f "$DEST/journal-previous.txt" "$DEST/journal-boot-${ts}.txt" 2>/dev/null || true
+  fi
+  mv -f "$DEST/journal-current.txt" "$DEST/journal-previous.txt" 2>/dev/null || \
+    cp -f "$DEST/journal-current.txt" "$DEST/journal-previous.txt" 2>/dev/null || true
+fi
+
+bound_copy "$TMP" "$DEST/journal-current.txt"
+rm -f "$TMP" 2>/dev/null || true
+
+# If previous is still missing/empty and journald has -b -1, fill once.
+if [[ ! -s "$DEST/journal-previous.txt" ]]; then
+  journalctl -b -1 -n 20000 --no-pager 2>/dev/null | redact >"$DEST/journal-previous.txt" || true
+fi
+
 # Kernel ring specifically (amdgpu failures show here)
-dmesg -T >"$DEST/dmesg-current.txt" 2>/dev/null || true
-# Rotate lightly
-ls -1t "$DEST"/journal-*.txt 2>/dev/null | tail -n +6 | xargs -r rm -f || true
+dmesg -T 2>/dev/null | redact | tail -c "$MAX_BYTES" >"$DEST/dmesg-current.txt" || true
+
+# Keep last N boot archives + current/previous.
+ls -1t "$DEST"/journal-boot-*.txt 2>/dev/null | tail -n +"$((KEEP_BOOTS + 1))" | xargs -r rm -f || true
+# Prefer root-readable logs on DATA; still world-readable for kiosk debugging.
 chmod -R a+rX "$DEST" 2>/dev/null || true

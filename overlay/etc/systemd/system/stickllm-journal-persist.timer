@@ -2,9 +2,10 @@
 Description=Periodic StickLLM journal snapshot to DATA
 
 [Timer]
-OnBootSec=90s
-OnUnitActiveSec=5min
-AccuracySec=30s
+# ISS-265: flush running boot journal to DATA every 60 s (and on shutdown via service).
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=15s
 Persistent=true
 
 [Install]

@@ -9296,19 +9296,43 @@ if ($("#sshPastePass")) {
   };
 }
 async function issueSshHotkey() {
-  // v5.2: browser must not trigger grant or see the password (plan §2 console boundary).
-  // Physical F10 is handled by stickllm-ssh-hotkey outside Chromium; this JS path only informs.
+  // ISS-265 / ISS-267: never show raw "Failed to fetch". Local kiosk asks control to show OSD.
   try {
     const r = await fetch("/api/health", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
     const c = j.connect || {};
     paintSshDetails(c, { reveal: false });
-    if (c.ssh_enabled) {
-      toast("Use physical F10 (or stickllm-ssh-grant on the console) — browser cannot show the SSH password");
-    } else {
-      toast("SSH disabled on this boot (use GRUB Terminal / Test / Safe)");
+    if (!c.ssh_enabled) {
+      toast("SSH is not available in this boot mode. Reboot to Terminal/Test/Safe from GRUB.");
+      return;
     }
-  } catch (e) { showError(e); }
+    if (detectLocalHost()) {
+      try {
+        const show = await control("ssh_show_osd", {});
+        if (show && show.ok) {
+          toast("SSH password is on this screen, top-centre (OSD). Dismiss with Esc or wait ~30 s.");
+        } else if (show && show.fallback) {
+          toast(String(show.message || "OSD unavailable — run stickllm-ssh-grant on the console."));
+        } else {
+          toast("Could not show the OSD — run stickllm-ssh-grant on the console.");
+        }
+      } catch (ce) {
+        toast("Could not show the OSD — run stickllm-ssh-grant on the console.");
+      }
+      return;
+    }
+    toast("Use physical F10 on the stick (or stickllm-ssh-grant on the console) — password is never in the browser");
+  } catch (e) {
+    const msg = "StickLLM backend is not responding (is the stick still running?)";
+    let extra = "";
+    try {
+      // health.connect.ssh_enabled=false when /proc/cmdline lacks stickllm.ssh
+      if (!window.__stickllmLastSshEnabled) {
+        extra = " SSH is not available in this boot mode. Reboot to Terminal/Test/Safe from GRUB.";
+      }
+    } catch (_) {}
+    toast(msg + extra);
+  }
 }
 $("#remint").onclick = () => { issuePairHotkey(); };
 if ($("#pairQrRefresh")) {
