@@ -1,0 +1,679 @@
+# NEW-STICK-SELFTEST.yaml - machine-readable companion to NEW-STICK-TEST-RUNBOOK.md
+# Created 2026-12-10 (America/Toronto). First version under test: v0.8.23 (lab/test build).
+# HARD RULE: never put a password or credential in this file. Use <PASSWORD> only, supplied in memory at run time.
+# '(verify)' = not confirmed on the stick yet.
+meta:
+  name: StickLLM new-stick self-test
+  version_under_test: v0.8.23
+  build_kind: lab
+  run_from: dealcheck (SSH) or the kiosk console
+  ssh: "ssh -o ControlPath=~/.ssh/cm-kiosk-%r@%h stickllm@10.0.0.165"
+  kiosk_ip: 10.0.0.165
+checks:
+  - id: PRE-01
+    section: "Before you start"
+    title: "Image SHA-256 matches the bake report (Windows)"
+    cmd: "(Get-FileHash \"E:\\stickllm-v0820-out\\v0.8.23\\StickLLM-v0.8.23.img\" -Algorithm SHA256).Hash.ToLower()"
+    expect: "a265f69940a523065043eaedb0f14647df56f2045fdaa1b87a3cba73a8c87b7d (ISO: bd50ca71891e995d01752a4456489983164c9d6e3df82b1cc163124502858945). Image folder path for v0.8.23 (verify)"
+    automated: "yes (Windows)"
+    severity: "blocker"
+    notes: "docs/FLASH-USB-RUNBOOK.md section 1"
+  - id: PRE-02
+    section: "Before you start"
+    title: "Flash readback matched"
+    cmd: "Read the flash log: grep -E 'READBACK_SHA256_(DISK|IMG)|OK readback sha256 match|FLASH_EXIT' <flash log>"
+    expect: "Both READBACK_SHA256 lines equal the IMG hash; 'OK readback sha256 match'; FLASH_EXIT=0"
+    automated: "yes (Windows log)"
+    severity: "blocker"
+  - id: BOOT-01
+    section: "Boot and version"
+    title: "Boot menu: pick '3 Test - SSH Enabled'"
+    cmd: "At the StickLLM GRUB menu choose entry 3 (Test - SSH Enabled)"
+    expect: "Boots with kernel flags stickllm.chat stickllm.ssh (verify) for v0.8.23 menu labels"
+    automated: "no"
+    severity: "blocker"
+    human: "Needs someone at the stick's keyboard/screen"
+    acceptance: [A]
+  - id: BOOT-02
+    section: "Boot and version"
+    title: "Kernel command line has test-mode SSH flag"
+    cmd: "grep -o 'stickllm\\.ssh' /proc/cmdline"
+    expect: "exit 0 and prints stickllm.ssh"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [A]
+  - id: BOOT-03
+    section: "Boot and version"
+    title: "Version matches v0.8.23 (gateway health JSON)"
+    cmd: "curl -s http://127.0.0.1/api/health | python3 -c 'import sys,json; print(json.load(sys.stdin)[\"version\"])'"
+    expect: "0.8.23 (or v0.8.23; format (verify)). Source: gateway stickllm_version() reads /opt/stickllm/ui/stickllm.json"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [A]
+  - id: BOOT-04
+    section: "Boot and version"
+    title: "Version file on disk"
+    cmd: "python3 -c 'import json; print(json.load(open(\"/opt/stickllm/ui/stickllm.json\"))[\"version\"])'"
+    expect: "Same value as BOOT-03"
+    automated: "yes"
+    severity: "warning"
+  - id: BOOT-05
+    section: "Boot and version"
+    title: "Boot screen shows the v-number"
+    cmd: "Look at the boot / READY screen"
+    expect: "v-number on screen = v0.8.23"
+    automated: "no"
+    severity: "warning"
+    human: "Visual"
+    acceptance: [A]
+  - id: BOOT-06
+    section: "Boot and version"
+    title: "No systemd units failed"
+    cmd: "systemctl --failed --no-legend | grep -c . "
+    expect: "0 (nvidia-persistenced may be listed as optional; HW-BOOT-CHECKLIST says it must not be fatal)"
+    automated: "yes"
+    severity: "warning"
+  - id: HW-01
+    section: "Hardware detection"
+    title: "CPU has AVX2"
+    cmd: "grep -o -w avx2 /proc/cpuinfo | sort -u"
+    expect: "prints avx2 (exit 0). AVX-512: grep -o -w avx512f /proc/cpuinfo (optional)"
+    automated: "yes"
+    severity: "blocker"
+    notes: "llama.cpp CPU path needs AVX2 on x86_64 (verify)"
+  - id: HW-02
+    section: "Hardware detection"
+    title: "RAM at least 16 GB (advertised minimum)"
+    cmd: "awk '/MemTotal/ {printf \"%.1f GB\\n\", $2/1048576}' /proc/meminfo"
+    expect: ">= 16 GB"
+    automated: "yes"
+    severity: "blocker"
+    notes: "docs/HARDWARE.md minimum 16 GB"
+  - id: HW-03
+    section: "Hardware detection"
+    title: "GPU detected"
+    cmd: "lspci | grep -iE 'vga|3d|display'"
+    expect: "At least one line naming NVIDIA or AMD (Intel if used). Known test boxes: RTX 3090, RX 570, RX 580"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [A]
+  - id: HW-04
+    section: "Hardware detection"
+    title: "NVIDIA driver loaded (NVIDIA boxes only)"
+    cmd: "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader"
+    expect: "exit 0 and one line per NVIDIA GPU. Skip on AMD-only boxes"
+    automated: "yes"
+    severity: "blocker (NVIDIA) / skip (AMD)"
+    acceptance: [A]
+  - id: HW-05
+    section: "Hardware detection"
+    title: "Vulkan works (RX 570 / AMD)"
+    cmd: "vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName'"
+    expect: "Lists the AMD GPU (RADV) (verify) (use llama-server-vulkan --list-devices if vulkaninfo is missing)"
+    automated: "yes"
+    severity: "blocker (AMD) / warning (NVIDIA)"
+    acceptance: [A]
+  - id: HW-06
+    section: "Hardware detection"
+    title: "llama.cpp sees a GPU device"
+    cmd: "llama-server --list-devices   # AMD/Intel: llama-server-vulkan --list-devices"
+    expect: "Shows CUDA0 or Vulkan0, not only CPU"
+    automated: "yes"
+    severity: "warning"
+    notes: "docs/BOOT.md: backend order CUDA -> Vulkan -> CPU"
+  - id: HW-07
+    section: "Hardware detection"
+    title: "Stick partitions present (boot + data)"
+    cmd: "lsblk -o NAME,SIZE,LABEL,FSTYPE"
+    expect: "Labels STICKLLM-OSA (slot a) and STICKLLM-DATA present"
+    automated: "yes"
+    severity: "blocker"
+  - id: HW-08
+    section: "Hardware detection"
+    title: "Free space on STICKLLM-DATA"
+    cmd: "df -h /mnt/stickllm-data"
+    expect: "Mounted; record free space (no fixed threshold)"
+    automated: "yes"
+    severity: "warning"
+  - id: NET-01
+    section: "Network and SSH"
+    title: "LAN IPv4 address present"
+    cmd: "ip -4 -o addr show scope global"
+    expect: "At least one address; lab kiosk is 10.0.0.165 (verify) (DHCP may change it)"
+    automated: "yes"
+    severity: "blocker"
+  - id: NET-02
+    section: "Network and SSH"
+    title: "Network devices up"
+    cmd: "nmcli -t -f DEVICE,TYPE,STATE device"
+    expect: "ethernet (or wifi) device in state 'connected'"
+    automated: "yes"
+    severity: "warning"
+  - id: NET-03
+    section: "Network and SSH"
+    title: "SSH reachable from dealcheck"
+    cmd: "ssh -o ControlPath=~/.ssh/cm-kiosk-%r@%h stickllm@10.0.0.165 'echo SSH_OK'"
+    expect: "Prints SSH_OK, exit 0 (password from F10 or boot OSD, typed at the prompt, never saved)"
+    automated: "yes (needs the password entered)"
+    severity: "blocker"
+    acceptance: [A]
+  - id: NET-04
+    section: "Network and SSH"
+    title: "Gateway health from the LAN"
+    cmd: "curl -sk -o /dev/null -w '%{http_code}\\n' https://10.0.0.165/api/health"
+    expect: "200"
+    automated: "yes (from dealcheck)"
+    severity: "blocker"
+  - id: SVC-01
+    section: "Services and health endpoints"
+    title: "List all stickllm services"
+    cmd: "systemctl list-units --all 'stickllm-*' --no-pager"
+    expect: "Record the list. Known names: stickllm-agent, stickllm-dockerd, stickllm-llama, stickllm-appagent, stickllm-kokoro, stickllm-filebrowser-quantum, stickllm-filebrowser-sync, stickllm-docs, stickllm-ssh-osd, stickllm-exp-engine (verify) for the full v0.8.23 list"
+    automated: "yes"
+    severity: "warning"
+  - id: SVC-02
+    section: "Services and health endpoints"
+    title: "Agent Zero service active"
+    cmd: "systemctl is-active stickllm-agent"
+    expect: "active"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [B]
+  - id: SVC-03
+    section: "Services and health endpoints"
+    title: "Agent Zero health endpoint"
+    cmd: "curl -s -o /dev/null -w '%{http_code}\\n' --max-time 5 http://127.0.0.1:5099/api/health"
+    expect: "200 (ready = HTTP 200 only, not a TCP accept)"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [B]
+  - id: SVC-04
+    section: "Services and health endpoints"
+    title: "Docker daemon for A0"
+    cmd: "systemctl is-active stickllm-dockerd"
+    expect: "active"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [B]
+  - id: SVC-05
+    section: "Services and health endpoints"
+    title: "llama.cpp model server service"
+    cmd: "systemctl is-active stickllm-llama"
+    expect: "active (only after a model is activated; docs/BOOT.md: no auto-load at boot) (verify)"
+    automated: "yes"
+    severity: "warning"
+  - id: SVC-06
+    section: "Services and health endpoints"
+    title: "llama.cpp health endpoint"
+    cmd: "curl -s --max-time 5 http://127.0.0.1:8080/health"
+    expect: "JSON with \"status\":\"ok\" (verify)"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [C]
+  - id: SVC-07
+    section: "Services and health endpoints"
+    title: "Gateway health (loopback)"
+    cmd: "curl -s --max-time 5 http://127.0.0.1/api/health | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d[\"gateway\"], d[\"llama_ok\"], d[\"backend\"])'"
+    expect: "First field 'ok'; llama_ok True once a model is loaded; backend one of cuda, vulkan, cpu"
+    automated: "yes"
+    severity: "blocker"
+  - id: SVC-08
+    section: "Services and health endpoints"
+    title: "App agent service"
+    cmd: "systemctl is-active stickllm-appagent"
+    expect: "active"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [D]
+  - id: SVC-09
+    section: "Services and health endpoints"
+    title: "App agent loopback port"
+    cmd: "curl -s -o /dev/null -w '%{http_code}\\n' --max-time 5 http://127.0.0.1:8795/"
+    expect: "An HTTP status (not connection refused); exact path and code (verify)"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [D]
+  - id: SVC-10
+    section: "Services and health endpoints"
+    title: "Kokoro TTS service"
+    cmd: "systemctl is-active stickllm-kokoro; ss -lnt | grep -c ':8179 '"
+    expect: "active and port 8179 listening (verify)"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [F]
+  - id: SVC-11
+    section: "Services and health endpoints"
+    title: "Files app (filebrowser) service"
+    cmd: "systemctl is-active stickllm-filebrowser-quantum; ss -lnt | grep -c ':8088 '"
+    expect: "active and 8088 listening (verify)"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [D]
+  - id: SVC-12
+    section: "Services and health endpoints"
+    title: "ONLYOFFICE docs backend"
+    cmd: "ss -lnt | grep -c ':8083 '; curl -s http://127.0.0.1/api/docs/status"
+    expect: "8083 listening; /api/docs/status returns JSON (verify)"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [E]
+  - id: SVC-13
+    section: "Services and health endpoints"
+    title: "Node-RED add-on"
+    cmd: "ss -lnt | grep -E ':(1880|8105) '"
+    expect: "Node-RED port listening if the add-on is installed (1880 or 8105) (verify)"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [D]
+  - id: LLM-01
+    section: "Model loading and inference"
+    title: "Default model loaded (Spark X2.6 4B Q8_0)"
+    cmd: "curl -s http://127.0.0.1:8080/v1/models"
+    expect: "JSON listing the loaded model (verify)"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [C]
+  - id: LLM-02
+    section: "Model loading and inference"
+    title: "Backend in use"
+    cmd: "grep -hE '^(STICKLLM_)?[Bb][Aa][Cc][Kk][Ee][Nn][Dd]=' /run/stickllm/llama-runtime.env /run/stickllm/cuda.env 2>/dev/null"
+    expect: "backend=cuda or vulkan on GPU boxes; cpu only if no GPU"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [A]
+  - id: LLM-03
+    section: "Model loading and inference"
+    title: "Short inference on the GPU backend"
+    cmd: "curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word: pong\"}],\"max_tokens\":16}'"
+    expect: "JSON with choices[0].message.content non-empty; record seconds taken"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [C]
+  - id: LLM-04
+    section: "Model loading and inference"
+    title: "GPU actually used for inference"
+    cmd: "nvidia-smi --query-gpu=memory.used --format=csv,noheader   # AMD: check llama log for Vulkan device"
+    expect: "Memory used > 0 MiB on the GPU (docs/BOOT.md: 0 MiB means CUDA never attached)"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [A]
+  - id: LLM-05
+    section: "Model loading and inference"
+    title: "Short inference on CPU backend"
+    cmd: "Restart llama on CPU only (how to force CPU: (verify)), then repeat LLM-03"
+    expect: "Non-empty reply; slower than GPU is expected"
+    automated: "partly (needs a way to force CPU)"
+    severity: "warning"
+    notes: "docs/MODELS.md: on CPU the model runs but very slowly"
+  - id: LLM-06
+    section: "Model loading and inference"
+    title: "Qwen3.5-9B 64K config card"
+    cmd: "In Models, select the saved Qwen3.5-9B 64K card (q8_0 cache, flash-attn, mmproj on CPU) and Activate"
+    expect: "Loads with no \"won't run in 64K\" error; then LLM-03 returns a reply"
+    automated: "no"
+    severity: "warning"
+    human: "UI action"
+    acceptance: [C]
+  - id: KIOSK-01
+    section: "Agent Zero and kiosk UI"
+    title: "Kiosk UI page served"
+    cmd: "curl -s -o /dev/null -w '%{http_code}\\n' http://127.0.0.1/"
+    expect: "200"
+    automated: "yes"
+    severity: "blocker"
+  - id: KIOSK-02
+    section: "Agent Zero and kiosk UI"
+    title: "UI boot ready marker"
+    cmd: "curl -s http://127.0.0.1/api/ui-boot"
+    expect: "Reports ready (ui-boot.ready) (verify)"
+    automated: "yes"
+    severity: "warning"
+  - id: KIOSK-03
+    section: "Agent Zero and kiosk UI"
+    title: "Kiosk browser on the stick's screen"
+    cmd: "Look at the stick's monitor"
+    expect: "Kiosk UI visible, keyboard works"
+    automated: "no"
+    severity: "blocker"
+    human: "Visual"
+  - id: KIOSK-04
+    section: "Agent Zero and kiosk UI"
+    title: "Agent Zero reachable through the gateway"
+    cmd: "curl -s http://127.0.0.1/api/agent/status"
+    expect: "JSON status healthy/running, no hang (verify)"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [B]
+  - id: KIOSK-05
+    section: "Agent Zero and kiosk UI"
+    title: "Agent Zero simple task + app_act"
+    cmd: "In the Agent Zero chat: a simple question, then an app action (e.g. open Solitaire)"
+    expect: "Answer returned; app opens"
+    automated: "no"
+    severity: "blocker"
+    human: "Chat interaction"
+    acceptance: [B]
+  - id: APP-01
+    section: "Apps, Office, Vision, Audio"
+    title: "Solitaire via App agent"
+    cmd: "Open Solitaire; App agent 'play'; legal/illegal move"
+    expect: "STATE contains \"LEGAL MOVES\"; first legal move copied; legal accepted, illegal refused"
+    automated: "no"
+    severity: "warning"
+    human: "UI"
+    acceptance: [D]
+  - id: APP-02
+    section: "Apps, Office, Vision, Audio"
+    title: "Files delete via App agent"
+    cmd: "Create a.txt; ask 'delete a.txt'"
+    expect: "a.txt gone"
+    automated: "no"
+    severity: "warning"
+    human: "UI"
+    acceptance: [D]
+  - id: APP-03
+    section: "Apps, Office, Vision, Audio"
+    title: "Notepad save as"
+    cmd: "Notepad: 'write eggs' then 'save as groceries.txt'"
+    expect: "~/groceries.txt exists, no alert dialog"
+    automated: "no"
+    severity: "warning"
+    human: "UI"
+    acceptance: [D]
+  - id: APP-04
+    section: "Apps, Office, Vision, Audio"
+    title: "Calculator"
+    cmd: "'12 times 7' twice"
+    expect: "84 both times"
+    automated: "no"
+    severity: "warning"
+    human: "UI"
+    acceptance: [D]
+  - id: APP-05
+    section: "Apps, Office, Vision, Audio"
+    title: "Node-RED / Slides / Browser"
+    cmd: "One basic action each from the shipped manual"
+    expect: "Action succeeds"
+    automated: "no"
+    severity: "warning"
+    human: "UI"
+    acceptance: [D]
+  - id: APP-06
+    section: "Apps, Office, Vision, Audio"
+    title: "Office docs and slides"
+    cmd: "Open a doc, type, save; open slides"
+    expect: "Saved; no slides restart loop"
+    automated: "no"
+    severity: "warning"
+    human: "UI"
+    acceptance: [E]
+  - id: APP-07
+    section: "Apps, Office, Vision, Audio"
+    title: "Vision"
+    cmd: "Ask one question about an image"
+    expect: "Answer returned"
+    automated: "no"
+    severity: "warning"
+    human: "UI"
+    acceptance: [F]
+  - id: APP-08
+    section: "Apps, Office, Vision, Audio"
+    title: "Audio: Kokoro TTS"
+    cmd: "Have TTS speak a short sentence"
+    expect: "Audio plays"
+    automated: "no"
+    severity: "warning"
+    human: "Listen"
+    acceptance: [F]
+  - id: SUDO-01
+    section: "Test-mode sudo allow-list"
+    title: "Test-mode sudoers file present (test mode ON)"
+    cmd: "ls -l /etc/sudoers.d/90-stickllm-testmode"
+    expect: "Exists, mode 0440, root root (verify) (listing may need root)"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: SUDO-02
+    section: "Test-mode sudo allow-list"
+    title: "Allowed: restart a stickllm service"
+    cmd: "sudo -n systemctl restart stickllm-appagent; echo rc=$?"
+    expect: "rc=0"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: SUDO-03
+    section: "Test-mode sudo allow-list"
+    title: "Allowed: status of stickllm services"
+    cmd: "sudo -n systemctl status stickllm-agent --no-pager >/dev/null; echo rc=$?"
+    expect: "rc=0 (or 3 if inactive, but not a sudo refusal)"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [G]
+  - id: SUDO-04
+    section: "Test-mode sudo allow-list"
+    title: "Refused: shell"
+    cmd: "sudo -n bash -c true; echo rc=$?"
+    expect: "rc != 0 and 'a password is required' / 'not allowed'"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: SUDO-05
+    section: "Test-mode sudo allow-list"
+    title: "Refused: read /etc/shadow"
+    cmd: "sudo -n cat /etc/shadow >/dev/null; echo rc=$?"
+    expect: "rc != 0"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: SUDO-06
+    section: "Test-mode sudo allow-list"
+    title: "List what sudo allows"
+    cmd: "sudo -n -l"
+    expect: "Only: systemctl restart stickllm-*, systemctl status stickllm-*, /usr/local/sbin/stickllm-livepatch (plus any pre-existing helper alias from /etc/sudoers.d/stickllm, e.g. stickllm-status (verify))"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: SUDO-07
+    section: "Test-mode sudo allow-list"
+    title: "Test mode OFF removes the allow-list"
+    cmd: "Turn test mode off, reboot, then: sudo -n -l"
+    expect: "/etc/sudoers.d/90-stickllm-testmode gone; sudo -n -l lists nothing"
+    automated: "partly (reboot + mode change by human)"
+    severity: "blocker"
+    acceptance: [G]
+  - id: PATCH-01
+    section: "Livepatch apply and rollback"
+    title: "Build a harmless smoke-test archive"
+    cmd: "mkdir -p /home/stickllm/livepatch/stage/usr/local/share/stickllm && echo 'selftest' > /home/stickllm/livepatch/stage/usr/local/share/stickllm/selftest-smoke.txt && tar -C /home/stickllm/livepatch/stage -czf /home/stickllm/livepatch/selftest-smoke.tgz usr/local/share/stickllm/selftest-smoke.txt"
+    expect: "Archive created; members are relative paths under an allowed dir (as the livepatch source requires). Note: if the target is new, rollback has no original to restore (verify)"
+    automated: "yes"
+    severity: "warning"
+  - id: PATCH-02
+    section: "Livepatch apply and rollback"
+    title: "Apply"
+    cmd: "sudo -n stickllm-livepatch /home/stickllm/livepatch/selftest-smoke.tgz"
+    expect: "exit 0; prints 'ok: patched N file(s); backup <date-id>'"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: PATCH-03
+    section: "Livepatch apply and rollback"
+    title: "List backup sets"
+    cmd: "sudo -n stickllm-livepatch --list"
+    expect: "Shows the <date-id> from PATCH-02 and its files"
+    automated: "yes"
+    severity: "warning"
+    acceptance: [G]
+  - id: PATCH-04
+    section: "Livepatch apply and rollback"
+    title: "Patched file content"
+    cmd: "cat /usr/local/share/stickllm/selftest-smoke.txt"
+    expect: "selftest"
+    automated: "yes"
+    severity: "warning"
+  - id: PATCH-05
+    section: "Livepatch apply and rollback"
+    title: "Rollback"
+    cmd: "sudo -n stickllm-livepatch --rollback <date-id>"
+    expect: "exit 0; prints 'ok: restored N file(s) from <date-id>'"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: PATCH-06
+    section: "Livepatch apply and rollback"
+    title: "Rollback restored originals (sha256)"
+    cmd: "For a replaced existing file: sha256sum <target> compared with the pre-patch hash recorded before PATCH-02"
+    expect: "Hashes equal. For a newly created file, rollback behaviour (verify)"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: PATCH-07
+    section: "Livepatch apply and rollback"
+    title: "Rejects a target outside allowed dirs"
+    cmd: "Archive containing etc/hostname in /home/stickllm/livepatch/: sudo -n stickllm-livepatch /home/stickllm/livepatch/bad-outside.tgz"
+    expect: "Non-zero exit; 'target outside allowed dirs'"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: PATCH-08
+    section: "Livepatch apply and rollback"
+    title: "Rejects '..' path"
+    cmd: "sudo -n stickllm-livepatch /home/stickllm/livepatch/../livepatch/selftest-smoke.tgz"
+    expect: "Non-zero exit; \"rejected path with '..'\""
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [G]
+  - id: PATCH-09
+    section: "Livepatch apply and rollback"
+    title: "Clean up smoke file"
+    cmd: "Remove /usr/local/share/stickllm/selftest-smoke.txt if rollback left it (verify)"
+    expect: "Gone"
+    automated: "yes"
+    severity: "warning"
+  - id: SEC-01
+    section: "Security"
+    title: "Boot OSD shows the test-mode password"
+    cmd: "Watch the boot screen (~8 s into boot)"
+    expect: "SSH user + password shown (kept on purpose as fallback)"
+    automated: "no"
+    severity: "blocker"
+    human: "Visual"
+    acceptance: [H]
+  - id: SEC-02
+    section: "Security"
+    title: "F10 shows the password above the kiosk"
+    cmd: "Press F10 on the stick's own keyboard"
+    expect: "Full-screen SSH user + password above the kiosk browser, same as boot OSD; hides after 60 s or Esc"
+    automated: "no"
+    severity: "blocker"
+    human: "Visual"
+    acceptance: [H]
+  - id: SEC-03
+    section: "Security"
+    title: "F10 with test mode OFF"
+    cmd: "Test mode off: press F10"
+    expect: "'Test mode is off'"
+    automated: "no"
+    severity: "warning"
+    human: "Visual"
+    acceptance: [H]
+  - id: SEC-04
+    section: "Security"
+    title: "F10/secrets endpoint refused from the LAN"
+    cmd: "From dealcheck: curl -sk -o /dev/null -w '%{http_code}\\n' https://10.0.0.165/<f10-endpoint>"
+    expect: "Refused (403 or 404). Exact endpoint path (verify)"
+    automated: "yes (from dealcheck)"
+    severity: "blocker"
+    acceptance: [H]
+  - id: SEC-05
+    section: "Security"
+    title: "Password absent from logs and journal"
+    cmd: "Type the password into a hidden shell variable (read -rs PW), then: journalctl -b 2>/dev/null | grep -cF -- \"$PW\"; grep -rcF -- \"$PW\" /var/log 2>/dev/null; unset PW"
+    expect: "All counts 0. Some logs are root-only; without root this is partial (verify)"
+    automated: "yes (password supplied in memory)"
+    severity: "blocker"
+    acceptance: [H]
+  - id: SEC-06
+    section: "Security"
+    title: "Password absent from gateway / API responses on the LAN"
+    cmd: "From dealcheck: curl -sk https://10.0.0.165/api/health and curl -sk https://10.0.0.165/ ; grep for the password in memory"
+    expect: "0 matches (HARD RULE v0.8.21: no credentials in /api/health)"
+    automated: "yes (from dealcheck)"
+    severity: "blocker"
+    acceptance: [H]
+  - id: SEC-07
+    section: "Security"
+    title: "Root has no usable password"
+    cmd: "passwd -S root"
+    expect: "Second field L (locked) or NP (no password) (verify); may need root to run"
+    automated: "yes"
+    severity: "blocker"
+  - id: SEC-08
+    section: "Security"
+    title: "Release images have no maintenance SSH / test-mode sudo"
+    cmd: "Only for release builds: check /etc/stickllm/release-no-maintenance-ssh and absence of /etc/sudoers.d/90-stickllm-testmode"
+    expect: "Release marker present; sudoers file absent. Skip for v0.8.23 lab build"
+    automated: "yes"
+    severity: "warning"
+  - id: PERS-01
+    section: "Persistence across reboot"
+    title: "Livepatch is lost on cold boot (expected)"
+    cmd: "Before reboot record livepatch state; cold boot; sudo -n stickllm-livepatch --list"
+    expect: "Backup sets under /root may be gone because the live root is reset on cold boot (verify). Fixes must be baked"
+    automated: "partly (reboot)"
+    severity: "warning"
+  - id: PERS-02
+    section: "Persistence across reboot"
+    title: "DATA partition content survives"
+    cmd: "Before reboot: ls -la /mnt/stickllm-data > /home/stickllm/persist-before.txt (home is on DATA (verify)). After reboot: diff /home/stickllm/persist-before.txt <(ls -la /mnt/stickllm-data)"
+    expect: "diff exit 0 (same entries: vault, models, addons on DATA)"
+    automated: "partly (reboot)"
+    severity: "warning"
+  - id: PERS-03
+    section: "Persistence across reboot"
+    title: "SSH password changes on reboot"
+    cmd: "Compare F10 user after reboot with before (visually)"
+    expect: "New password; old one no longer works"
+    automated: "no"
+    severity: "warning"
+    human: "Visual"
+  - id: PERS-04
+    section: "Persistence across reboot"
+    title: "Services come back after reboot"
+    cmd: "Re-run SVC-02, SVC-03, SVC-07, KIOSK-01 after reboot"
+    expect: "Same results as before"
+    automated: "yes after reboot"
+    severity: "blocker"
+  - id: PERS-05
+    section: "Persistence across reboot"
+    title: "Test-mode sudo still present if test mode is still on"
+    cmd: "After reboot in test mode: sudo -n -l"
+    expect: "Allow-list present"
+    automated: "yes after reboot"
+    severity: "warning"
+    acceptance: [G]
+acceptance_map:
+  A:
+    text: "Boot: v-number matches; NVIDIA driver on NVIDIA boxes; Vulkan on RX 570; test-mode SSH works"
+    checks: [BOOT-01, BOOT-02, BOOT-03, BOOT-05, HW-03, HW-04, HW-05, LLM-02, LLM-04, NET-03]
+  B:
+    text: "Agent Zero: starts with no hang; simple task; app_act works"
+    checks: [SVC-02, SVC-03, SVC-04, KIOSK-04, KIOSK-05]
+  C:
+    text: "Models: Qwen3.5-9B 64K config card loads; Spark default still loads"
+    checks: [SVC-06, LLM-01, LLM-03, LLM-06]
+  D:
+    text: "Apps: Solitaire LEGAL MOVES + play; Files delete; Notepad save as; Calculator; Node-RED/Slides/Browser"
+    checks: [SVC-08, SVC-09, SVC-11, SVC-13, APP-01, APP-02, APP-03, APP-04, APP-05]
+  E:
+    text: "Office: open doc, type, save; slides no restart loop"
+    checks: [SVC-12, APP-06]
+  F:
+    text: "Vision: one image; Audio: Kokoro TTS"
+    checks: [SVC-10, APP-07, APP-08]
+  G:
+    text: "Test-mode sudo (FIX 7) works as specified, gone after test mode off"
+    checks: [SUDO-01, SUDO-02, SUDO-03, SUDO-04, SUDO-05, SUDO-06, SUDO-07, PATCH-02, PATCH-03, PATCH-05, PATCH-06, PATCH-07, PATCH-08, PERS-05]
+  H:
+    text: "F10 (FIX 8) shows password on top of kiosk browser, matching boot OSD, in no log or remote response"
+    checks: [SEC-01, SEC-02, SEC-03, SEC-04, SEC-05, SEC-06]
