@@ -34,6 +34,9 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 | A0PROG1 | 2026-12-10 | v0.8.23: kiosk "Agent Zero status monitor stopped" while A0 installs/starts | Stale-poller check ran on steps 1–5 (no poller yet) | **In tree → bake v0.8.24** (ISS-275, FIX 12) |
 | AAGENT1 | 2026-12-10 | v0.8.23: `stickllm-appagent` disabled, nothing on 8795 | On demand by design (chat toggle); selftest expected it at boot | **In tree → bake v0.8.24** (ISS-276, FIX 13: keep on demand; acceptance starts it) |
 | TOKS1 | 2026-12-10 | v0.8.23: health caption "about 128 tok/s", measured ~33 | Caption is the planner estimate | **In tree → bake v0.8.24** (ISS-277, FIX 14) |
+| MDEF1 | 2026-12-10 | Nit: "Qwen3.5 defaults" button on every model | Hard-coded Qwen numbers | **In tree → bake v0.8.24** (ISS-278): "Model defaults" from GGUF `general.sampling.*`, Qwen3.5 fallback, else nothing |
+| CTXSHOW1 | 2026-12-10 | Nit: Config card hides actual loaded ctx; profile 32768 vs UI 65536; `--fit` drop to 8192 silent | No `n_ctx` readback on the card; two defaults | **Agreed → implement** (ISS-279) — recorded only; touches control + profile + launch |
+| ADVMERGE1 | 2026-12-10 | Nit: Advanced panel duplicates Model card | Two places for per-model load settings | **Agreed → implement** (ISS-280) — recorded only; large UI merge; setting list in ISS-280 |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row

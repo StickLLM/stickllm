@@ -15,6 +15,39 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-280 — Advanced panel duplicates the Model card (merge them)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local / UI |
+| **Status** | Agreed → implement (v0.8.24 nit; recorded, not implemented — large UI merge) |
+| **Short id** | ADVMERGE1 |
+| **Found by** | Nink, v0.8.23 review |
+| **Notes** | Remove `#sec-advanced`; move its settings onto the Model card (Ctx slider + quick-pick) with nothing lost. Current Advanced settings: allowed GPUs (`advGpus`), pin models to one GPU (`advPin`), default model (`advDefaultModel`), per-model load: model / ctx / `-ngl` / parallel / `-ctk` / `-ctv` / `--override-tensor` / GPU for this model / mmap / mlock (`advModel`…`advMlock`, `saveAdvModel`), override flags (`advOverride`), app agent toggle (`advAppAgent`). Most per-model fields already exist on the Config card (`openModelConfig` / `mcfgCollect`); GPU allow/pin, default model, override flags and app agent need a new home. Deliverable must list where each old setting lives. |
+
+### ISS-279 — Config card does not show the context actually loaded
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local / UI + control |
+| **Status** | Agreed → implement (v0.8.24 nit; recorded, not implemented — touches control, profile and launch) |
+| **Short id** | CTXSHOW1 |
+| **Found by** | Nink, v0.8.23 review |
+| **Notes** | Show requested and actual loaded context (llama `n_ctx`) on the Config card. Reconcile `overlay/etc/stickllm/profile.toml` `ctx_size = 32768` with control `LLAMA_CTX_DEFAULT = 65536` (UI default). When `--fit` drops context (e.g. to 8192) say so on the card instead of silently. |
+
+### ISS-278 — "Qwen3.5 defaults" button applies Qwen numbers to every model
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local / UI |
+| **Status** | Open — In tree → bake v0.8.24 |
+| **Short id** | MDEF1 |
+| **Found by** | Nink, v0.8.23 review |
+| **Fix (in tree)** | Button renamed "Model defaults" (`mcfgModelDefaults`). `load_settings_get` returns `sample_defaults` from the model's GGUF `general.sampling.temp/top_k/top_p/min_p`; a Qwen3.5 file without those keys gets the Qwen3.5 recommendation; any other model gets nothing and the button says so and leaves the fields alone. Test: `tests/test_model_defaults_button.py`. |
+
 ### ISS-277 — Health caption shows a planner guess ("about 128 tok/s") instead of real speed
 
 | | |

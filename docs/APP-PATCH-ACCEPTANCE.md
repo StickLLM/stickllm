@@ -20,6 +20,7 @@ Output: `E:\stickllm-manuals\ACCEPTANCE-<version>.md` (PASS/FAIL table; log for 
 | L | A0 progress (FIX 12): from a cold boot (or Retry), poll `/api/agent/status` every 2 s until running: state goes installing → starting → running with `step`/`progress` set and never `error` / "status monitor stopped"; kiosk shows "Agent Zero installing…/starting… (step N of 6: … NN%)"; `sudo systemctl stop stickllm-agent-ready` (password sudo; not in the NOPASSWD list) at step 6 (while A0 is not answering) → error appears within ~15 s | |
 | M | App agent on demand (FIX 13): after boot `systemctl is-enabled stickllm-appagent` = disabled and nothing on 8795 (expected); chat "App agent: on" → active + `/health` 200 within ~5 s; "App agent: off" → stopped; the chat model stays loaded both ways | |
 | N | Measured speed (FIX 14): before any chat, `/api/health` `llama_load.caption` has no tok/s number; after one reply in the StickLLM chat (through the gateway; direct calls to :8080 are not seen) it ends "Prompt: ~X tok/s · Generation: ~Y tok/s" and Y matches the speed the chat shows under that reply; load another model → number cleared until its first reply | |
+| O | Model defaults (ISS-278): Config card button reads "Model defaults"; on a Qwen3.5 model it fills temp 0.7 / top_p 0.8 / top_k 20 / presence 1.5 / thinking off (or the file's own `general.sampling.*` values if present); on a model with no sampling metadata it says so and changes nothing; nothing saved until Save | |
 
 ## Conflict note (test-mode vs SSH v5.2)
 

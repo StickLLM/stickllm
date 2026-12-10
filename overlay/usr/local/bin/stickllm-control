@@ -10960,6 +10960,34 @@ QWEN35_SAMPLE_DEFAULTS = {
     "presence_penalty": 1.5,
     "thinking": False,
 }
+GGUF_SAMPLE_KEYS = {
+    "general.sampling.temp": ("temp", float),
+    "general.sampling.top_k": ("top_k", int),
+    "general.sampling.top_p": ("top_p", float),
+    "general.sampling.min_p": ("min_p", float),
+}
+_QWEN35_RE = re.compile(r"qwen[-_ ]?3[._]?5", re.I)
+
+
+def model_sample_defaults(path: str, name: str = "") -> tuple[dict, str]:
+    """Sampling defaults for one model: the GGUF's own general.sampling.* keys,
+    else the Qwen3.5 recommendation for Qwen3.5 files, else nothing."""
+    meta = read_gguf_meta(path) if path else {}
+    out: dict = {}
+    for key, (field, cast) in GGUF_SAMPLE_KEYS.items():
+        if key in meta:
+            try:
+                out[field] = cast(meta[key])
+            except (TypeError, ValueError):
+                continue
+    if out:
+        return out, "gguf"
+    label = " ".join(str(x) for x in (name, Path(path).name if path else "", meta.get("general.name") or ""))
+    if _QWEN35_RE.search(label):
+        return dict(QWEN35_SAMPLE_DEFAULTS), "qwen35"
+    return {}, ""
+
+
 # --override-tensor is a regex=buffer list. It goes to llama-server as one argv
 # item read from a file (never sourced), so shell metacharacters are inert.
 _OT_RE = re.compile(r"^[A-Za-z0-9_.*+?\[\](){}|\\^$=,:-]{3,400}$")
@@ -14238,9 +14266,14 @@ def _handle_action(action: str, params: dict) -> dict:
         mid = str(params.get("id") or "").strip()
         st = load_settings_for(mid)
         mm_list: list[str] = []
+        sample_defaults: dict = {}
+        sample_source = ""
         try:
             row = next((x for x in enrich_models() if x.get("id") == mid), None)
             p = split_first_part((row or {}).get("path") or (row or {}).get("local_path") or "")
+            sample_defaults, sample_source = model_sample_defaults(
+                p if p and Path(p).is_file() else "", str((row or {}).get("name") or mid)
+            )
             if p and Path(p).is_file():
                 parent = Path(p).parent
                 for f in sorted(parent.glob("mmproj*.gguf")):
@@ -14261,6 +14294,8 @@ def _handle_action(action: str, params: dict) -> dict:
             "spec_modes": list(LOAD_SPEC_MODES),
             "mmproj_choices": mm_list,
             "sample_defaults_qwen35": dict(QWEN35_SAMPLE_DEFAULTS),
+            "sample_defaults": sample_defaults,
+            "sample_defaults_source": sample_source,
             "gpu": gpu_prefs(),
         }
     if action == "load_settings_set":

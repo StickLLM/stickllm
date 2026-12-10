@@ -14,6 +14,9 @@ Source: v0.8.23 stick tests (`E:\stickllm-manuals\TEST-RESULTS-v0.8.23-2026-12-1
 | A0PROG1 | FIX 12: install/start progress on kiosk; no "status monitor stopped" while activating (ISS-275) | In tree → bake v0.8.24 |
 | AAGENT1 | FIX 13: app agent stays on demand; acceptance D/M + SVC-08/09 start it first (ISS-276) | In tree → bake v0.8.24 |
 | TOKS1 | FIX 14: health caption "Prompt: ~X tok/s · Generation: ~Y tok/s" from the last real request (ISS-277) | In tree → bake v0.8.24 |
+| MDEF1 | Nit: "Model defaults" button fills sampling from the model's GGUF metadata (Qwen3.5 fallback) (ISS-278) | In tree → bake v0.8.24 |
+| CTXSHOW1 | Nit: Config card shows requested + loaded ctx; reconcile profile 32768 vs UI 65536; surface `--fit` drop (ISS-279) | Agreed → implement |
+| ADVMERGE1 | Nit: merge Advanced panel into the Model card, list where each setting moved (ISS-280) | Agreed → implement |
 
 ## Acceptance
 

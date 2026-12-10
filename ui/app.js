@@ -10339,6 +10339,8 @@ function mcfgCollect() {
   if (think === "1") settings.thinking = true;
   return settings;
 }
+let mcfgSampleDefaults = {};
+let mcfgSampleSource = "";
 function mcfgPaintMeasured(st) {
   const el = $("#mcfgMeasured");
   if (!el) return;
@@ -10353,6 +10355,8 @@ async function openModelConfig(id) {
   if ($("#mcfgSub")) $("#mcfgSub").textContent = "Per-model settings survive reboot (vault when unlocked). Precedence: this card › Advanced override › planner auto.";
   const j = await control("load_settings_get", { id });
   const st = j.settings || {};
+  mcfgSampleDefaults = (j && typeof j.sample_defaults === "object" && j.sample_defaults) || {};
+  mcfgSampleSource = String((j && j.sample_defaults_source) || "");
   const presets = [8192, 16384, 32768, 65536, 131072];
   const ctx = st.ctx != null ? Number(st.ctx) : null;
   if ($("#mcfgCtx")) {
@@ -10402,13 +10406,22 @@ if ($("#modelCfg")) {
   $("#mcfgNglMode") && ($("#mcfgNglMode").onchange = () => {
     if ($("#mcfgNglWrap")) $("#mcfgNglWrap").hidden = $("#mcfgNglMode").value !== "number";
   });
-  $("#mcfgQwen35") && ($("#mcfgQwen35").onclick = () => {
-    if ($("#mcfgTemp")) $("#mcfgTemp").value = "0.7";
-    if ($("#mcfgTopP")) $("#mcfgTopP").value = "0.8";
-    if ($("#mcfgTopK")) $("#mcfgTopK").value = "20";
-    if ($("#mcfgPresence")) $("#mcfgPresence").value = "1.5";
-    if ($("#mcfgThinking")) $("#mcfgThinking").value = "0";
-    toast("Qwen3.5 non-thinking sampling filled in — Save to keep");
+  $("#mcfgModelDefaults") && ($("#mcfgModelDefaults").onclick = () => {
+    const d = mcfgSampleDefaults || {};
+    if (!Object.keys(d).length) {
+      toast("This model has no sampling defaults in its file — fields left as they are");
+      return;
+    }
+    const set = (sel, v) => { if ($(sel) && v != null) $(sel).value = String(v); };
+    set("#mcfgTemp", d.temp);
+    set("#mcfgTopP", d.top_p);
+    set("#mcfgTopK", d.top_k);
+    set("#mcfgMinP", d.min_p);
+    set("#mcfgPresence", d.presence_penalty);
+    if (d.thinking === false) set("#mcfgThinking", "0");
+    if (d.thinking === true) set("#mcfgThinking", "1");
+    const from = mcfgSampleSource === "gguf" ? "the model file" : "the Qwen3.5 recommendation";
+    toast(`Sampling filled from ${from} — Save to keep`);
   });
   $("#mcfgReset") && ($("#mcfgReset").onclick = async () => {
     if (!mcfgId) return;

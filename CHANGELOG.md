@@ -8,6 +8,8 @@ Local commits only (no push/bake/flash until Nink's go). From the v0.8.23 stick 
 - **A0 progress, not a false error (ISS-275 / A0PROG1, FIX 12).** "Status monitor stopped" only for a dead step-6 poller, never while an Agent Zero unit is activating; kiosk shows "Agent Zero installing…/starting… (step N of 6: name NN%)".
 - **App agent stays on demand (ISS-276 / AAGENT1, FIX 13).** Not enabled at boot by design; acceptance D/M and selftest SVC-08/09 start it first (chat toggle or test-mode sudo) and check `/health`.
 - **Measured speed in the health caption (ISS-277 / TOKS1, FIX 14).** "Prompt: ~X tok/s · Generation: ~Y tok/s" from the last real chat reply; the planner's "about N tok/s" guess is no longer shown there.
+- **"Model defaults" button (ISS-278 / MDEF1).** Replaces "Qwen3.5 defaults"; fills sampling from the model file's own `general.sampling.*` values (Qwen3.5 recommendation for Qwen3.5 files without them; otherwise leaves the fields alone).
+- Recorded, not yet implemented: Config card loaded-context display + ctx default reconcile (ISS-279 / CTXSHOW1); Advanced panel merged into the Model card (ISS-280 / ADVMERGE1).
 
 ## Unreleased (→ v0.8.23 lab test bake)
 
