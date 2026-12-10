@@ -7344,6 +7344,91 @@ def agent_request_denied(method: str, path: str, body: bytes | None = None) -> s
     return ""
 
 
+def a0_prestart_scan(addon: Path | None = None, *, stop_mtime: float | None = None) -> dict:
+    """ISS-266: read-only scan of bind-mounted add-on state; quarantine bad chat.json only."""
+    root = addon or addon_root()
+    init_log = Path(os.environ.get("STICKLLM_A0_INIT_LOG", "/run/stickllm/a0-init.log"))
+    findings: list[str] = []
+    quarantined: list[str] = []
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for sub in ("chats", "memory", "logs", "state"):
+        base = root / sub if sub != "chats" else root / "state" / "chats"
+        # Also scan shared chats mount sibling when present under state.
+        candidates = [root / "state" / "chats", root / "chats", root / "memory", root / "logs"]
+        break
+    candidates = [root / "state" / "chats", root / "chats", root / "memory", root / "logs"]
+    seen: set[Path] = set()
+    for base in candidates:
+        try:
+            if not base.is_dir() or base in seen:
+                continue
+            seen.add(base)
+            for path in base.rglob("*"):
+                try:
+                    if not path.is_file():
+                        continue
+                    name = path.name
+                    st = path.stat()
+                    flag = ""
+                    if st.st_size == 0:
+                        flag = "zero-byte"
+                    elif name.endswith((".lock", ".tmp")):
+                        flag = name.rsplit(".", 1)[-1]
+                    elif stop_mtime is not None and st.st_mtime > stop_mtime:
+                        flag = "newer-than-stop"
+                    if flag:
+                        line = f"prestart {flag}: {path}"
+                        findings.append(line)
+                    if name == "chat.json":
+                        try:
+                            json.loads(path.read_text(encoding="utf-8"))
+                        except (OSError, ValueError, json.JSONDecodeError):
+                            qdir = root / "quarantine" / stamp / "chats"
+                            qdir.mkdir(parents=True, exist_ok=True)
+                            dest = qdir / f"{path.parent.name}-chat.json"
+                            try:
+                                path.replace(dest)
+                                quarantined.append(str(dest))
+                                findings.append(f"quarantined bad chat.json -> {dest}")
+                            except OSError as exc:
+                                findings.append(f"quarantine failed {path}: {exc}")
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    try:
+        init_log.parent.mkdir(parents=True, exist_ok=True)
+        with init_log.open("a", encoding="utf-8") as fh:
+            fh.write(f"# a0-prestart-scan {stamp} findings={len(findings)} quarantined={len(quarantined)}\n")
+            for line in findings[:200]:
+                fh.write(line + "\n")
+    except OSError:
+        pass
+    return {"ok": True, "findings": findings[:200], "quarantined": quarantined}
+
+
+def a0_record_start(*, reason: str = "ephemeral") -> dict:
+    """Record start_count_this_boot + reason in agent-status.json (ISS-266)."""
+    saved = read_status() or {}
+    try:
+        count = int(saved.get("start_count_this_boot") or 0) + 1
+    except (TypeError, ValueError):
+        count = 1
+    reasons = saved.get("start_reasons") if isinstance(saved.get("start_reasons"), list) else []
+    reasons = list(reasons) + [str(reason)[:40]]
+    reasons = reasons[-8:]
+    doc = write_status(
+        str(saved.get("state") or "starting"),
+        **{
+            **{k: v for k, v in saved.items() if k != "state"},
+            "start_count_this_boot": count,
+            "start_reason": str(reason)[:40],
+            "start_reasons": reasons,
+        },
+    )
+    return {"ok": True, "start_count_this_boot": count, "start_reason": reason, "status": doc.get("state")}
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "docker-may-start":
@@ -7614,6 +7699,30 @@ def main(argv: list[str]) -> int:
         if cmd == "a0-hang-capture":
             return int(cli_a0_hang_capture(argv[2:]))
         return int(cli_a0_watchdog(argv[2:]))
+    if cmd == "a0-prestart-scan":
+        addon = ""
+        args = argv[2:]
+        i = 0
+        while i < len(args):
+            if args[i] == "--addon" and i + 1 < len(args):
+                addon = args[i + 1]
+                i += 2
+                continue
+            i += 1
+        print(json.dumps(a0_prestart_scan(Path(addon) if addon else None)))
+        return 0
+    if cmd == "a0-record-start":
+        reason = "ephemeral"
+        args = argv[2:]
+        i = 0
+        while i < len(args):
+            if args[i] == "--reason" and i + 1 < len(args):
+                reason = args[i + 1]
+                i += 2
+                continue
+            i += 1
+        print(json.dumps(a0_record_start(reason=reason)))
+        return 0
     if cmd == "status":
         doc = status_document(
             vault_open=docker_may_start(),

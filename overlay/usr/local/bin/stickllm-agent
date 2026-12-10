@@ -810,9 +810,34 @@ use_systemd() {
 }
 
 stop_container() {
-  if [[ -S "$SOCK" ]]; then
-    docker_cli rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  # ISS-266: graceful stop before remove (never kill dockerd while A0 runs).
+  if [[ ! -S "$SOCK" ]]; then
+    return 0
   fi
+  if ! docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; then
+    return 0
+  fi
+  docker_cli stop -t 20 "$CONTAINER" >/dev/null 2>&1 || true
+  local i
+  for i in $(seq 1 30); do
+    # Wait until the container is not running (supervisord children exit).
+    local st
+    st="$(docker_cli inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo false)"
+    [[ "$st" == "false" || "$st" == "False" ]] && break
+    sleep 1
+  done
+  docker_cli rm -f "$CONTAINER" >/dev/null 2>&1 || true
+}
+
+a0_prepare_clean_start() {
+  # Idempotent pre-start: stop leftover container, scan add-on state, record start.
+  local reason="${1:-ephemeral}"
+  if [[ -S "$SOCK" ]] && docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; then
+    echo "stickllm-agent: leftover A0 container — stop then remove (no dockerd restart)" >&2
+    stop_container
+  fi
+  "$PYBIN" "$LIB" a0-prestart-scan --addon "${ADDON}" >/dev/null 2>&1 || true
+  "$PYBIN" "$LIB" a0-record-start --reason "$reason" >/dev/null 2>&1 || true
 }
 
 # start_step PHASE STEP MESSAGE: "installing" during a fresh install (one
@@ -1022,7 +1047,12 @@ cmd_run_container() {
     fi
   fi
   start_step starting 5 "starting the container"
-  stop_container
+  # ISS-266: single clean start — graceful stop leftover, scan state, record reason.
+  local start_reason="${STICKLLM_A0_START_REASON:-ephemeral}"
+  if "$PYBIN" "$LIB" vault-mounted >/dev/null 2>&1; then
+    start_reason="${STICKLLM_A0_START_REASON:-vault_unlock}"
+  fi
+  a0_prepare_clean_start "$start_reason"
   local DNS_ARGS=()
   mapfile -t DNS_ARGS < <(dns_args)
   # Own bridge: llama relay and the internet only. UI is published on loopback.
