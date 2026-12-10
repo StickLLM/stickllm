@@ -129,9 +129,49 @@ def merge_status_fields(*, path: Path | None = None, **fields: Any) -> dict:
     return write_status_atomic(state, path=path, **{k: v for k, v in merged.items() if k != "state"})
 
 
+AGENT_UNITS = (
+    "stickllm-agent-install.service",
+    "stickllm-agent.service",
+    "stickllm-agent-ready.service",
+)
+
+
+def agent_units_activating(units: tuple[str, ...] = AGENT_UNITS) -> bool:
+    """True while systemd still reports any Agent Zero unit as activating."""
+    import subprocess
+
+    try:
+        p = subprocess.run(
+            ["systemctl", "is-active", *units],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(s in ("activating", "reloading") for s in (p.stdout or "").split())
+
+
+def _at_health_step(saved: dict) -> bool:
+    """Only step 6 (phase health) has a poller; steps 1–5 never heartbeat."""
+    phase = str(saved.get("phase") or "")
+    if phase:
+        return phase == "health"
+    step = saved.get("step")
+    if step in (None, ""):
+        return True
+    try:
+        return int(step) == 6
+    except (TypeError, ValueError):
+        return True
+
+
 def poller_stale(saved: dict | None, *, now: float | None = None, max_age: float = POLLER_STALE_S) -> bool:
-    """True when state=starting and poller_ts is missing or older than max_age."""
+    """True when step 6 is starting and poller_ts is missing or older than max_age."""
     if not saved or str(saved.get("state") or "") != "starting":
+        return False
+    if not _at_health_step(saved):
         return False
     now = time.time() if now is None else now
     try:
@@ -139,16 +179,29 @@ def poller_stale(saved: dict | None, *, now: float | None = None, max_age: float
     except (TypeError, ValueError):
         return True
     if ts <= 0:
-        return True
+        # Step 6 was just written; the poller gets max_age to send its first beat.
+        try:
+            return (now - STATUS_PATH.stat().st_mtime) > max_age
+        except OSError:
+            return True
     return (now - ts) > max_age
 
 
-def apply_stale_poller_to_status_doc(doc: dict, saved: dict | None, *, now: float | None = None) -> dict:
+def apply_stale_poller_to_status_doc(
+    doc: dict,
+    saved: dict | None,
+    *,
+    now: float | None = None,
+    activating_fn: Callable[[], bool] | None = None,
+) -> dict:
     """When the poller heartbeat is stale, surface a visible error (not hidden)."""
     if not poller_stale(saved, now=now):
         return doc
     # If A0 itself is already answering, prefer running over monitor-stopped.
     if doc.get("state") == "running" or doc.get("running") is True:
+        return doc
+    # A unit still activating is progress, not a dead monitor.
+    if (activating_fn or agent_units_activating)():
         return doc
     out = dict(doc)
     out["state"] = "error"

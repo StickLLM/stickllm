@@ -15,6 +15,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-275 — "Agent Zero status monitor stopped" while Agent Zero is still installing/starting
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Kiosk / Agent Zero status |
+| **Status** | Open — In tree → bake v0.8.24 |
+| **Short id** | A0PROG1 |
+| **Found by** | v0.8.23 stick test KIOSK-06 / KIOSK-04 (Nink saw an error starting A0) |
+| **Cause** | ISS-261 stale-poller check fired on any `state=starting`; steps 1–5 (written by `start_step`, no poller yet) have no `poller_ts`, so the status flipped to error until step 6. A retry could also carry an old `poller_ts`. |
+| **Fix (in tree)** | FIX 12: stale check only at step 6 (phase `health`); missing first beat gets `POLLER_STALE_S` from the status-file mtime; never error while `stickllm-agent-install` / `stickllm-agent` / `stickllm-agent-ready` is `activating`. Kiosk line: "Agent Zero installing… (step N of 6: name NN%)" / "Agent Zero starting… (…)". A dead step-6 poller still surfaces. |
+
+
 ### ISS-274 — F10 prompt/result wording (vault password; minimal result screen)
 
 | | |

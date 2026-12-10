@@ -390,8 +390,8 @@ function agentProgressLine(s) {
   const pct = Number.isFinite(Number(s.progress)) && s.progress !== null && s.progress !== "" ? Math.round(Number(s.progress)) : null;
   const tail = pct !== null ? " " + Math.max(0, Math.min(99, pct)) + "%" : "";
   if (s.state !== "installing" && s.state !== "starting") return "";
-  const who = s.state === "starting" ? "Starting Agent Zero" : "Installing Agent Zero";
-  if (s.step && s.steps) return `${who} — step ${s.step} of ${s.steps}: ${s.step_name || s.phase || ""}…${tail}`;
+  const who = s.state === "starting" ? "Agent Zero starting…" : "Agent Zero installing…";
+  if (s.step && s.steps) return `${who} (step ${s.step} of ${s.steps}: ${s.step_name || s.phase || ""}${tail})`;
   const phase = {
     loading: "Loading Agent Zero from the stick…",
     downloading: "Downloading Agent Zero…",
