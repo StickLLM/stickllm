@@ -219,17 +219,17 @@ checks:
     severity: "blocker"
   - id: SVC-08
     section: "Services and health endpoints"
-    title: "App agent service"
-    cmd: "systemctl is-active stickllm-appagent"
-    expect: "active"
+    title: "App agent service (on demand; FIX 13)"
+    cmd: "systemctl is-enabled stickllm-appagent; sudo -n systemctl restart stickllm-appagent; sleep 3; systemctl is-active stickllm-appagent"
+    expect: "disabled (on demand by design, not a FAIL), then active after the start"
     automated: "yes"
     severity: "warning"
     acceptance: [D]
   - id: SVC-09
     section: "Services and health endpoints"
     title: "App agent loopback port"
-    cmd: "curl -s -o /dev/null -w '%{http_code}\\n' --max-time 5 http://127.0.0.1:8795/"
-    expect: "An HTTP status (not connection refused); exact path and code (verify)"
+    cmd: "curl -s -o /dev/null -w '%{http_code}\\n' --max-time 5 http://127.0.0.1:8795/health"
+    expect: "200 after SVC-08 started it (bare / is 404 even when up)"
     automated: "yes"
     severity: "warning"
     acceptance: [D]

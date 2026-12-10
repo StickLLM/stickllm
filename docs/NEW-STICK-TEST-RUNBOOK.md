@@ -69,8 +69,8 @@
 | SVC-05 | llama.cpp model server service | `systemctl is-active stickllm-llama` | active (only after a model is activated; docs/BOOT.md: no auto-load at boot) (verify) | yes | warning |  |
 | SVC-06 | llama.cpp health endpoint | `curl -s --max-time 5 http://127.0.0.1:8080/health` | JSON with "status":"ok" (verify) | yes | blocker | C |
 | SVC-07 | Gateway health (loopback) | `curl -s --max-time 5 http://127.0.0.1/api/health \| python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["gateway"], d["llama_ok"], d["backend"])'` | First field 'ok'; llama_ok True once a model is loaded; backend one of cuda, vulkan, cpu | yes | blocker |  |
-| SVC-08 | App agent service | `systemctl is-active stickllm-appagent` | active | yes | warning | D |
-| SVC-09 | App agent loopback port | `curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 http://127.0.0.1:8795/` | An HTTP status (not connection refused); exact path and code (verify) | yes | warning | D |
+| SVC-08 | App agent service (on demand; FIX 13) | `systemctl is-enabled stickllm-appagent; sudo -n systemctl restart stickllm-appagent; sleep 3; systemctl is-active stickllm-appagent` | disabled (on demand by design, not a FAIL), then active after the start | yes | warning | D |
+| SVC-09 | App agent loopback port | `curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 http://127.0.0.1:8795/health` | 200 after SVC-08 started it (bare / is 404 even when up) | yes | warning | D |
 | SVC-10 | Kokoro TTS service | `systemctl is-active stickllm-kokoro; ss -lnt \| grep -c ':8179 '` | active and port 8179 listening (verify) | yes | warning | F |
 | SVC-11 | Files app (filebrowser) service | `systemctl is-active stickllm-filebrowser-quantum; ss -lnt \| grep -c ':8088 '` | active and 8088 listening (verify) | yes | warning | D |
 | SVC-12 | ONLYOFFICE docs backend | `ss -lnt \| grep -c ':8083 '; curl -s http://127.0.0.1/api/docs/status` | 8083 listening; /api/docs/status returns JSON (verify) | yes | warning | E |

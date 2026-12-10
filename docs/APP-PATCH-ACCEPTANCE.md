@@ -9,7 +9,7 @@ Output: `E:\stickllm-manuals\ACCEPTANCE-<version>.md` (PASS/FAIL table; log for 
 | A | Boot: v-number matches; NVIDIA driver on NVIDIA boxes; Vulkan on RX 570; test-mode SSH works | |
 | B | Agent Zero: starts with no hang (ISS-261–268); simple task; app_act works | |
 | C | Models: Qwen3.5-9B 64K config card loads; Spark default still loads (ISS-269) | |
-| D | Apps: Solitaire LEGAL MOVES + play; Files delete; Notepad save as; Calculator; Node-RED/Slides/Browser one action each | |
+| D | Apps (start the app agent first — it is on demand, disabled at boot by design (FIX 13): chat "App agent: on" or over SSH `sudo -n systemctl restart stickllm-appagent`; then `curl 127.0.0.1:8795/health` → 200): Solitaire LEGAL MOVES + play; Files delete; Notepad save as; Calculator; Node-RED/Slides/Browser one action each | |
 | E | Office: open doc, type, save; slides no restart loop | |
 | F | Vision: one image; Audio: Kokoro TTS | |
 | G | Test-mode sudo (FIX 7): `sudo -n systemctl restart stickllm-appagent` works; `sudo -n bash` / `cat /etc/shadow` refused; livepatch rejects outside/`..`; apply then `--rollback` restores sha256; test mode off + reboot → sudoers gone | |
@@ -18,6 +18,7 @@ Output: `E:\stickllm-manuals\ACCEPTANCE-<version>.md` (PASS/FAIL table; log for 
 | J | F10 single instance (FIX 10): press F10 three times quickly → exactly one dialog (`pgrep -u stickllm -fc 'zenity .*StickLLM SSH'` = 1); leave it → gone after ~60 s with no zenity left; Cancel → none left; reload the desktop with a dialog open → none left | |
 | K | F10 wording (FIX 11): field label reads exactly "Enter vault password" (typing hidden); result screen shows only the password, "Use within 5 minutes", "SSH stays open 59 minutes"; password absent from journal, `/var/log`, `/run/stickllm`, LAN `/api/*` (SEC-05/06 as root) | |
 | L | A0 progress (FIX 12): from a cold boot (or Retry), poll `/api/agent/status` every 2 s until running: state goes installing → starting → running with `step`/`progress` set and never `error` / "status monitor stopped"; kiosk shows "Agent Zero installing…/starting… (step N of 6: … NN%)"; `sudo systemctl stop stickllm-agent-ready` (password sudo; not in the NOPASSWD list) at step 6 (while A0 is not answering) → error appears within ~15 s | |
+| M | App agent on demand (FIX 13): after boot `systemctl is-enabled stickllm-appagent` = disabled and nothing on 8795 (expected); chat "App agent: on" → active + `/health` 200 within ~5 s; "App agent: off" → stopped; the chat model stays loaded both ways | |
 
 ## Conflict note (test-mode vs SSH v5.2)
 

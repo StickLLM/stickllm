@@ -15,6 +15,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-276 — App agent disabled at boot; acceptance treated it as a failure
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | App agent / acceptance |
+| **Status** | Open — In tree → bake v0.8.24 (docs/tests; no runtime change) |
+| **Short id** | AAGENT1 |
+| **Found by** | v0.8.23 stick test SVC-08 / SVC-09 (run 1 FAIL; run 2 PASS after the chat loaded it) |
+| **Cause** | By design since 0.5.6/0.5.9 the app agent is experimental and on demand: the bake hook disables it and the chat "App agent: on" toggle runs `appagent_load` (systemctl start + port wait). The selftest expected it active at boot and probed `/` (404 even when up). |
+| **Fix (in tree)** | FIX 13 decision: keep on demand (no boot RAM/CPU, DynamicUser, loopback only; uses the shared chat model). Acceptance D (+ new M) starts it first (chat toggle, or `sudo -n systemctl restart stickllm-appagent` under FIX 9), then `/health` 200. SVC-08/09 updated; tests pin hook-disabled + control start path. |
+
+
 ### ISS-275 — "Agent Zero status monitor stopped" while Agent Zero is still installing/starting
 
 | | |
