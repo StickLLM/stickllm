@@ -1,0 +1,15 @@
+[Unit]
+Description=StickLLM Terminal mode network bring-up (wired + live Wi-Fi)
+# Terminal (GRUB 2) only: chat/kiosk boots keep their own path.
+ConditionKernelCommandLine=stickllm.ssh
+ConditionKernelCommandLine=!stickllm.chat
+After=NetworkManager.service stickllm-pcie-pm.service
+Wants=NetworkManager.service
+
+[Service]
+# simple: never holds up multi-user.target / the tty1 login while DHCP runs.
+Type=simple
+ExecStart=/usr/local/sbin/stickllm-net-up
+
+[Install]
+WantedBy=multi-user.target

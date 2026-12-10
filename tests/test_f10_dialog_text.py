@@ -40,7 +40,7 @@ def test_prompt_label_exact(monkeypatch):
 
 def test_tty_prompt_label():
     src = GRANT.read_text(encoding="utf-8")
-    assert 'getpass.getpass(f"{PROMPT_LABEL}: ")' in src
+    assert '_tty_ask(f"{PROMPT_LABEL}: ", secret=True)' in src
     assert "Vault passcode (does not unlock the vault)" not in src
 
 

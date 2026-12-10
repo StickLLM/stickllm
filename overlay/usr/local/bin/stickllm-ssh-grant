@@ -7,7 +7,6 @@ Never prints the password to stdout/journal; shows it on the local screen only.
 from __future__ import annotations
 
 import atexit
-import getpass
 import os
 import signal
 import subprocess
@@ -186,6 +185,46 @@ RESULT_LOGIN_LINE = "Use within %d minutes" % (g.LOGIN_WINDOW_S // 60)
 RESULT_SESSION_LINE = "SSH stays open %d minutes" % ((g.SESSION_CAP_S - 60) // 60)
 
 
+def _tty_ask(prompt: str, *, secret: bool = False) -> str:
+    """Read one line on the console TTY this process owns.
+
+    F10 in Terminal mode runs from bash `bind -x`, where readline has the TTY in
+    raw mode (no ICANON, no ICRNL): input()/getpass would never see Enter. Force a
+    sane line mode for this read and restore the caller's settings afterwards.
+    """
+    import termios
+
+    fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    try:
+        old = termios.tcgetattr(fd)
+        new = termios.tcgetattr(fd)
+        new[0] |= termios.ICRNL
+        new[0] &= ~(termios.INLCR | termios.IGNCR)
+        new[3] |= termios.ICANON | termios.ISIG
+        if secret:
+            new[3] &= ~termios.ECHO
+        else:
+            new[3] |= termios.ECHO
+        new[6][termios.VMIN] = 1
+        new[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSADRAIN, new)
+        try:
+            os.write(fd, prompt.encode("utf-8"))
+            buf = b""
+            while b"\n" not in buf:
+                chunk = os.read(fd, 1024)
+                if not chunk:
+                    raise EOFError
+                buf += chunk.replace(b"\r", b"\n")
+            if secret:
+                os.write(fd, b"\n")
+            return buf.split(b"\n", 1)[0].decode("utf-8", "replace")
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    finally:
+        os.close(fd)
+
+
 def _prompt_passcode_gui() -> str | None:
     rc, out = _run_zenity(
         [
@@ -255,15 +294,16 @@ def _show_local(password: str, keep_until: float | None) -> None:
             rc, _ = _run_dialog(_kiosk_cmd(tool), text_in=body, timeout_s=t)
             if rc != 127:
                 return
-    # TTY fallback: write to the controlling terminal only.
+    # TTY fallback: the console TTY only (never stdout, which may be a pipe or log).
     try:
-        tty = os.ttyname(1)
-        with open(tty, "w", encoding="utf-8") as fh:
-            fh.write(body)
-            fh.write("\nPress Enter to clear…\n")
+        with open("/dev/tty", "w", encoding="utf-8") as fh:
+            fh.write("\n" + body)
             fh.flush()
-        input()
-        with open(tty, "w", encoding="utf-8") as fh:
+        try:
+            _tty_ask("\nPress Enter to clear...")
+        except EOFError:
+            pass
+        with open("/dev/tty", "w", encoding="utf-8") as fh:
             fh.write("\033[2J\033[H")
     except OSError:
         print("stickllm-ssh-grant: could not display on local console", file=sys.stderr)
@@ -317,9 +357,10 @@ def main(argv: list[str]) -> int:
                 return 1
             confirm_fresh = True
         else:
-            print('Fresh stick: type YES to "Enable maintenance access": ', end="", file=sys.stderr)
-            sys.stderr.flush()
-            ans = input().strip()
+            try:
+                ans = _tty_ask('Fresh stick: type YES to "Enable maintenance access": ').strip()
+            except (EOFError, OSError):
+                ans = ""
             if ans != "YES":
                 print("stickllm-ssh-grant: cancelled", file=sys.stderr)
                 return 1
@@ -347,16 +388,14 @@ def main(argv: list[str]) -> int:
                 keep_open = _ask_keep_open_gui()
         else:
             try:
-                passcode = getpass.getpass(f"{PROMPT_LABEL}: ")
-            except EOFError:
+                passcode = _tty_ask(f"{PROMPT_LABEL}: ", secret=True)
+            except (EOFError, OSError):
                 print("stickllm-ssh-grant: passcode required", file=sys.stderr)
                 return 1
             if not keep_open and sys.stdin.isatty():
-                print("Keep SSH open? [y/N]: ", end="", file=sys.stderr)
-                sys.stderr.flush()
                 try:
-                    keep_open = input().strip().lower() in ("y", "yes")
-                except EOFError:
+                    keep_open = _tty_ask("Keep SSH open? [y/N]: ").strip().lower() in ("y", "yes")
+                except (EOFError, OSError):
                     keep_open = False
 
     if state == "fresh" and use_gui and not keep_open:
