@@ -1,4 +1,4 @@
-"""FIX 13: stickllm-appagent stays on demand (not enabled at boot); acceptance D starts it."""
+"""Item 14 (supersedes FIX 13 / item 8): stickllm-appagent is enabled at boot."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,20 +13,22 @@ SELFTEST = ROOT / "docs/NEW-STICK-SELFTEST.yaml"
 BOOT = ROOT / "overlay/usr/local/bin/stickllm-ssh-bootstrap"
 
 
-def test_not_enabled_at_boot():
+def test_enabled_at_boot_helper_model_stays_off():
     hook = HOOK.read_text(encoding="utf-8")
-    assert "systemctl disable stickllm-appagent.service" in hook
-    assert "systemctl enable stickllm-appagent.service" not in hook
+    assert "systemctl enable stickllm-appagent.service\n" in hook
+    assert "systemctl disable stickllm-appagent.service" not in hook
+    assert "systemctl disable stickllm-appagent-llm.service" in hook
+    assert "systemctl enable stickllm-appagent-llm.service" not in hook
     unit = UNIT.read_text(encoding="utf-8")
+    assert "WantedBy=multi-user.target" in unit
     assert "127.0.0.1:8795" in unit
     assert "DynamicUser=yes" in unit
 
 
-def test_control_load_starts_and_waits_for_port():
+def test_chat_toggle_still_starts_and_stops_it():
     src = CONTROL.read_text(encoding="utf-8")
     fn = src[src.index("def appagent_set(") : src.index("_IGNORED_NETWORK_IFACES")]
     assert '["systemctl", "start" if on else "stop", APPAGENT_UNIT]' in fn
-    assert "_appagent_port_open()" in fn
     assert 'action == "appagent_load"' in src
 
 
@@ -34,17 +36,15 @@ def test_health_route_exists():
     assert 'u.path == "/health"' in SERVICE.read_text(encoding="utf-8")
 
 
-def test_acceptance_d_starts_app_agent_first():
-    text = ACCEPT.read_text(encoding="utf-8")
-    row = next(line for line in text.splitlines() if line.startswith("| D |"))
-    assert "App agent: on" in row
-    assert "8795/health" in row
+def test_selftest_and_acceptance_expect_active():
     sel = SELFTEST.read_text(encoding="utf-8")
     block = sel[sel.index("id: SVC-08") : sel.index("id: SVC-10")]
-    assert "systemctl restart stickllm-appagent" in block
+    assert 'cmd: "systemctl is-active stickllm-appagent"' in block
     assert "8795/health" in block
+    text = ACCEPT.read_text(encoding="utf-8")
+    m = next(line for line in text.splitlines() if line.startswith("| M |"))
+    assert "enabled" in m and "8795/health" in m
 
 
-def test_testmode_sudo_can_start_it():
-    # Acceptance D over SSH relies on the FIX 9 allow-list (restart stickllm-*).
-    assert "/usr/bin/systemctl restart stickllm-*" in BOOT.read_text(encoding="utf-8")
+def test_testmode_sudo_can_restart_it():
+    assert "stickllm-appagent stickllm-appagent-llm" in BOOT.read_text(encoding="utf-8")

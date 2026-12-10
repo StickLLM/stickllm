@@ -304,7 +304,7 @@ def test_control_user_load_unload_and_shared_model():
     for n in ("onlyoffice", "nodered", "notepad", "calculator", "solitaire", "tetris", "minesweeper", "media", "files", "browser"):
         assert n in w
     hook = HOOK.read_text(encoding="utf-8")
-    assert "systemctl enable stickllm-appagent.service" not in hook
+    assert "systemctl enable stickllm-appagent-llm.service" not in hook  # v0.8.24: only the agent runs at boot
     unit = (UNITS / "stickllm-appagent.service").read_text(encoding="utf-8")
     assert "stickllm-appagent-llm" not in unit.split("[Install]")[0].split("After=")[-1].split("\n")[0]
 

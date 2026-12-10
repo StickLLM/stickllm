@@ -1,7 +1,7 @@
 [Unit]
 Description=StickLLM app agent (chat -> app actions, 127.0.0.1:8795 only)
-# 0.5.6: not enabled at boot. The user loads it from the chat page (control
-# appagent_load). It uses the shared chat llama-server; it never pulls in a model.
+# v0.8.24: enabled at boot (item 14). It uses the shared chat llama-server; it never
+# pulls in a model. The chat page can still stop/start it (control appagent_load).
 After=network.target
 
 [Service]
