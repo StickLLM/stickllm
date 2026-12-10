@@ -20,10 +20,20 @@ id="${1:-home}"
 # flickers. (SwiftShader was for opaque menus on Wayland; Xfce/X11 does not
 # need it. Override Debian's --enable-gpu-rasterization when software GL is
 # forced via STICKLLM_KIOSK_SW_GL=1.)
-if [[ "${STICKLLM_KIOSK_SW_GL:-0}" == "1" ]]; then
+# Item 29: stickllm-kiosk (no hardware GL on the X screen) or the home watchdog below
+# (GPU process errors and no first paint) drop /run/stickllm/kiosk-sw-gl; Chromium then
+# runs with --disable-gpu instead of painting a white page.
+SW_GL_MARK="${STICKLLM_KIOSK_SW_GL_MARK:-/run/stickllm/kiosk-sw-gl}"
+KIOSK_LOG="${STICKLLM_KIOSK_LOG:-/run/stickllm/kiosk.log}"
+sw_gl_wanted() {
+  [[ "${STICKLLM_KIOSK_SW_GL:-0}" == "1" || -e "$SW_GL_MARK" ]]
+}
+build_common() {
+if sw_gl_wanted; then
   common=(
     --ozone-platform=x11
-    --use-gl=angle --use-angle=swiftshader
+    --disable-gpu
+    --disable-gpu-compositing
     --disable-gpu-rasterization
     --num-raster-threads=1
   )
@@ -46,6 +56,8 @@ common+=(
   --enable-logging=stderr
   --v=0
 )
+}
+build_common
 # Chromium chrome_debug.log under the kiosk profile (also mirrored below).
 export CHROME_LOG_FILE="${CHROME_LOG_FILE:-/run/stickllm/chromium-kiosk.log}"
 mkdir -p "$(dirname "$CHROME_LOG_FILE")" 2>/dev/null || true
@@ -165,23 +177,70 @@ schedule_home_reload() {
   ) &
 }
 
+# Item 29/32: log the first real paint of the desktop page (app.js posts ui-boot) as a
+# STICKLLM_KIOSK_T phase so the self-test can time boot -> visible UI. If the page has not
+# painted after 20 s and Chromium logged GPU failures, restart it once in software mode.
+GPU_FAIL_RE='eglGetSyncValuesCHROMIUM|glXGetSyncValuesOML|GPU process isn.t usable|Exiting GPU process|failed to create dri3 screen|kmsro: driver missing|Passthrough is not supported, GL is disabled'
+# Small "Starting" note on the dark root window until the first paint, so the screen
+# is never a black gap between the boot status and the desktop.
+SPLASH_PID="/run/stickllm/kiosk-splash.pid"
+start_splash() {
+  [[ -f "$UI_BOOT_READY" ]] && return 0
+  command -v zenity >/dev/null 2>&1 || return 0
+  zenity --progress --pulsate --no-cancel --auto-close --title="StickLLM" \
+    --text="Starting StickLLM…" --width=320 </dev/null >/dev/null 2>&1 &
+  echo $! >"$SPLASH_PID" 2>/dev/null || true
+  ( sleep 120; stop_splash ) >/dev/null 2>&1 &
+}
+stop_splash() {
+  local p
+  p="$(cat "$SPLASH_PID" 2>/dev/null || true)"
+  [[ -n "$p" ]] && kill "$p" 2>/dev/null
+  rm -f "$SPLASH_PID" 2>/dev/null || true
+}
+watch_first_paint() {
+  local pid="$1" log_from="$2" i up
+  for i in $(seq 1 240); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    if [[ -f "$UI_BOOT_READY" ]]; then
+      stop_splash
+      up="$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)"
+      printf 'STICKLLM_KIOSK_T phase=ui-painted up=%s sw_gl=%s\n' "$up" "$(sw_gl_wanted && echo 1 || echo 0)" \
+        >>"$KIOSK_LOG" 2>/dev/null || true
+      return 0
+    fi
+    if (( i == 40 )) && ! sw_gl_wanted \
+      && tail -c +"$log_from" "$CHROME_LOG_FILE" 2>/dev/null | grep -Eq "$GPU_FAIL_RE"; then
+      touch "$SW_GL_MARK" 2>/dev/null || true
+      echo "STICKLLM_KIOSK_SW_GL reason=chromium-gpu-errors-no-paint" >>"$KIOSK_LOG" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+      return 0
+    fi
+    sleep 0.5
+  done
+}
+
 case "$id" in
   home)
     # Plain BASE/ (no ?shell=xfce): the page uses its desktop layout.
     # 0.5.9: Chromium draws its own title bar (with minimise/close) on xfwm4
     # unless "Use system title bar" is set; set it so the WM hints above make
     # the desktop window borderless with no buttons.
+    start_splash
     system_frame_pref
     wait_gateway_ready || true
     # SSH OSD is stickllm-ssh-osd.service only (one launcher; no duplicate here).
     while true; do
+      build_common
+      _log_from=$(( $(stat -c%s "$CHROME_LOG_FILE" 2>/dev/null || echo 0) + 1 ))
       "$BROWSER" "${common[@]}" --class=stickllm-desktop --start-maximized --app="$BASE/" \
         >>"${CHROME_LOG_FILE}" 2>&1 &
       pid=$!
+      schedule_home_reload "$pid"
+      watch_first_paint "$pid" "$_log_from" &
       dress_desktop
       _wid="$(wmctrl -lx 2>/dev/null | awk 'tolower($3) ~ /stickllm-desktop/ {print $1; exit}')"
       [[ -n "$_wid" ]] && { keep_desktop_bare "$_wid" "$pid" & }
-      schedule_home_reload "$pid"
       wait "$pid"
       sleep 2
       system_frame_pref

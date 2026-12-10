@@ -826,8 +826,8 @@ checks:
   - id: KERN-01
     section: "Kernel parameters"
     title: "Boot parameters (Default and Test) and boot-time ttm sizing"
-    cmd: "for p in iommu=pt transparent_hugepage=madvise amd_pstate=active pcie_aspm=off amdgpu.ppfeaturemask=0xfff7ffff; do n=$(tr ' ' '\\n' </proc/cmdline | grep -cx -- \"$p\"); [ \"$n\" = 1 ] && echo present:$p || echo absent:$p-count-$n; done; if grep -q AuthenticAMD /proc/cpuinfo && grep -m1 '^model name' /proc/cpuinfo | grep -qi radeon; then pl=$(cat /sys/module/ttm/parameters/pages_limit 2>/dev/null); pp=$(cat /sys/module/ttm/parameters/page_pool_size 2>/dev/null); mem=$(awk '/MemTotal/{print $2*1024}' /proc/meminfo); [ \"${pl:-0}\" -gt 0 ] && echo present:ttm.pages_limit=$pl || echo absent:ttm.pages_limit; [ \"${pp:-0}\" -gt 0 ] && echo present:ttm.page_pool_size=$pp || echo absent:ttm.page_pool_size; [ \"${pl:-0}\" -gt 0 ] && [ $((pl*4096)) -gt $((mem-4*1073741824)) ] && echo absent:ttm-leaves-4GiB-for-OS; dmesg 2>/dev/null | grep -m1 'stickllm-ttm:' || true; else echo na:not-an-AMD-APU-so-no-ttm-change; fi"
-    expect: "present exactly once: iommu=pt, transparent_hugepage=madvise, amd_pstate=active, pcie_aspm=off, amdgpu.ppfeaturemask=0xfff7ffff. On an AMD APU (AMD CPU with Radeon graphics) /sys/module/ttm/parameters/pages_limit and page_pool_size are set by stickllm-ttm-opts at boot from MemTotal, leaving at least 4 GB (8 GB from 32 GB RAM up); never on the kernel command line. Other boxes report 'na'"
+    cmd: "for p in transparent_hugepage=madvise pcie_aspm=off amdgpu.ppfeaturemask=0xfff7ffff; do n=$(tr ' ' '\\n' </proc/cmdline | grep -cx -- \"$p\"); [ \"$n\" = 1 ] && echo present:$p || echo absent:$p-count-$n; done; for p in iommu=pt amd_pstate=active; do tr ' ' '\\n' </proc/cmdline | grep -qx -- \"$p\" && echo gated:$p-on-cmdline-tunetest-only || true; done; if grep -q AuthenticAMD /proc/cpuinfo && grep -m1 '^model name' /proc/cpuinfo | grep -qi radeon; then pl=$(cat /sys/module/ttm/parameters/pages_limit 2>/dev/null); pp=$(cat /sys/module/ttm/parameters/page_pool_size 2>/dev/null); mem=$(awk '/MemTotal/{print $2*1024}' /proc/meminfo); [ \"${pl:-0}\" -gt 0 ] && echo present:ttm.pages_limit=$pl || echo absent:ttm.pages_limit; [ \"${pp:-0}\" -gt 0 ] && echo present:ttm.page_pool_size=$pp || echo absent:ttm.page_pool_size; [ \"${pl:-0}\" -gt 0 ] && [ $((pl*4096)) -gt $((mem-4*1073741824)) ] && echo absent:ttm-leaves-4GiB-for-OS; dmesg 2>/dev/null | grep -m1 'stickllm-ttm:' || true; else echo na:not-an-AMD-APU-so-no-ttm-change; fi"
+    expect: "present exactly once: transparent_hugepage=madvise, pcie_aspm=off, amdgpu.ppfeaturemask=0xfff7ffff. iommu=pt and amd_pstate=active are gated off the default lines (v0.8.25 item 29) and only appear when booted with the hidden GRUB tunetest function. On an AMD APU (AMD CPU with Radeon graphics) /sys/module/ttm/parameters/pages_limit and page_pool_size are set by stickllm-ttm-opts at boot from MemTotal, leaving at least 4 GB (8 GB from 32 GB RAM up); never on the kernel command line. Other boxes report 'na'"
     automated: "yes"
     severity: "warning"
   - id: KERN-02
@@ -848,7 +848,7 @@ checks:
     section: "Kernel parameters"
     title: "Repeat KERN-01..03 on an NVIDIA box, an Intel box and the RX 570 box"
     cmd: "Boot the stick on each machine, run run-selftest.py, record the three results per machine"
-    expect: "Every box boots clean (no hang, no OOM, no kernel panic, models load); ttm sizing only happens on AMD APUs; amd_pstate=active falls back silently on CPUs without it"
+    expect: "Every box boots clean (no hang, no OOM, no kernel panic, models load); ttm sizing only happens on AMD APUs. On the RX 570 also time GRUB -> UI with `tunetest`, `tunetest iommu=pt` and `tunetest amd_pstate=active` (GRUB menu: c, type it, Enter) before either is re-enabled"
     automated: "no"
     severity: "blocker"
     human: "Needs a person (boot on each machine type)"

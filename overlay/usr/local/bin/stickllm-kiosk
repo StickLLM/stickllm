@@ -228,6 +228,39 @@ pick_console_drm() {
   return 1
 }
 
+# Item 29: a PCI display card (AMD/Intel/NVIDIA) whose KMS driver has not bound yet
+# leaves only simpledrm. Xorg on simpledrm makes Mesa fall back to kmsro ("driver
+# missing", "_gbm.so"), Chromium paints white, and the card then disappears under X
+# when amdgpu takes over. Wait (bounded) until every PCI display device has a DRM card.
+pci_display_unbound() {
+  local d cls ven
+  for d in /sys/bus/pci/devices/*; do
+    cls="$(cat "$d/class" 2>/dev/null || true)"
+    [[ "$cls" == 0x03* ]] || continue
+    ven="$(cat "$d/vendor" 2>/dev/null || true)"
+    case "$ven" in 0x1002|0x8086|0x10de) ;; *) continue ;; esac
+    compgen -G "$d/drm/card*" >/dev/null 2>&1 && continue
+    # NVIDIA without nvidia-drm modeset has no DRM card by design; ensure_nvidia_kms handles it.
+    [[ "$ven" == 0x10de ]] && continue
+    printf '%s' "$(basename "$d")"
+    return 0
+  done
+  return 1
+}
+
+wait_kms_bound() {
+  local i dev secs="${STICKLLM_KIOSK_KMS_WAIT_SECS:-30}"
+  command -v udevadm >/dev/null 2>&1 && udevadm settle -t 10 2>/dev/null || true
+  for ((i = 0; i < secs * 2; i++)); do
+    dev="$(pci_display_unbound || true)"
+    [[ -z "$dev" ]] && { (( i > 0 )) && fail_note "STICKLLM_KIOSK_KMS_BOUND after=$((i / 2))s"; return 0; }
+    (( i == 0 )) && fail_note "STICKLLM_KIOSK_KMS_WAIT pci=$dev"
+    sleep 0.5
+  done
+  fail_note "STICKLLM_KIOSK_KMS_WAIT_TIMEOUT pci=$dev secs=$secs"
+  return 0
+}
+
 # Prefer DRM card with a connected connector → exported as WLR_DRM_DEVICES.
 # Order:
 #   1) connected AMD/Intel iGPU
@@ -442,9 +475,12 @@ restore_display_console() {
   pkill -x cog 2>/dev/null || true
   pkill -x chromium 2>/dev/null || true
   pkill -x chromium-browser 2>/dev/null || true
-  # FIX 10: a desktop reload must not leave F10 SSH dialogs behind.
-  if [[ -x /usr/local/bin/stickllm-ssh-grant ]]; then
-    timeout 10 /usr/local/bin/stickllm-ssh-grant --close-dialogs >/dev/null 2>&1 || true
+  # FIX 10: a desktop reload must not leave F10 SSH dialogs behind. Item 29: only after
+  # the desktop has launched once this boot (a reload / restart), never on the first
+  # launch, and never blocking the restore (v0.8.24 spent up to 2 x 10 s here).
+  if [[ -x /usr/local/bin/stickllm-ssh-grant && -e "$RUN/kiosk-launched-once" ]]; then
+    ( timeout 2 /usr/local/bin/stickllm-ssh-grant --close-dialogs >/dev/null 2>&1 || true ) &
+    disown 2>/dev/null || true
   fi
   sleep 0.4
   chvt 1 2>/dev/null || true
@@ -1006,6 +1042,23 @@ prepare_xorg_log() {
   rm -f "$XORG_LOG.old.old" 2>/dev/null || true
 }
 
+# Item 29: no hardware GL on this X screen (weak/simple DRM, or glamor/GBM failed in
+# Xorg) -> Chromium starts in software mode (stickllm-xfce-open reads the marker)
+# instead of painting a white page while its GPU process fails.
+SW_GL_MARK="$RUN/kiosk-sw-gl"
+xorg_gl_check() {
+  local drm="$1" why=""
+  if is_weak_drm "$drm" || is_virtio_or_qemu_drm "$drm"; then
+    why="weak-drm:$(drm_driver_name "$drm")"
+  elif grep -Eqi 'glamor initialization failed|Failed to initialize glamor|failed to load driver|kmsro: driver missing' "$XORG_LOG" 2>/dev/null; then
+    why="xorg-gl-fail"
+  fi
+  if [[ -n "$why" ]]; then
+    touch "$SW_GL_MARK" 2>/dev/null || true
+    fail_note "STICKLLM_KIOSK_SW_GL reason=$why drm=$drm"
+  fi
+}
+
 # Xorg runs as root (as Xorg.wrap would); only the kiosk user may connect.
 start_xorg() {
   local drm="$1" i
@@ -1023,6 +1076,7 @@ start_xorg() {
       DISPLAY=:0 xhost "+SI:localuser:root" >/dev/null 2>&1 || true  # stickllm-control window ops
       DISPLAY=:0 xset s off -dpms >/dev/null 2>&1 || true
       kiosk_mark "xorg-up-$(basename "$drm")"
+      xorg_gl_check "$drm"
       return 0
     fi
     kill -0 "$XORG_PID" 2>/dev/null || break
@@ -1207,6 +1261,7 @@ elif ! grep -Eqw 'stickllm\.(local|kiosk)' /proc/cmdline 2>/dev/null; then
 fi
 
 mkdir -p "$RUN"
+rm -f "$RUN/kiosk-sw-gl" 2>/dev/null || true
 prepare_kiosk_user || hold_error "no unprivileged console user"
 touch "$RUN/local-mode"
 serial_note "STICKLLM_KIOSK_START chat=$CHAT_MODE fails=$(fail_count)"
@@ -1312,6 +1367,8 @@ if ! any_display_connected; then
 
 # Restore fbcon so status text is visible while we pick DRM, then release in try_launch.
 restore_display_console "pre-launch"
+touch "$RUN/kiosk-launched-once" 2>/dev/null || true
+wait_kms_bound
 
 
 DISPLAY_DRM="$(pick_display_drm || true)"

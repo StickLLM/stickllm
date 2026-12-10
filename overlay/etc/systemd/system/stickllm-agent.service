@@ -15,6 +15,9 @@ Type=simple
 # No image on the host SSD: the unit is skipped (no dockerd, no ExecStop).
 ExecCondition=/usr/local/bin/stickllm-agent image-ready
 ExecStart=/usr/local/bin/stickllm-agent run
+# Item 29: idle I/O class so Agent Zero's unpack never starves the desktop start on USB.
+IOSchedulingClass=idle
+Nice=10
 ExecStop=/usr/local/bin/stickllm-agent stop
 # on-failure, not always: every deliberate early exit (settings_missing,
 # needs_install, no_ssd, smoke/run error) is `exit 0` with the reason in
