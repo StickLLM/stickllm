@@ -6,14 +6,27 @@ Never prints the password to stdout/journal; shows it on the local screen only.
 """
 from __future__ import annotations
 
+import atexit
 import getpass
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
 import stickllm_ssh_grant as g  # noqa: E402
+
+DIALOG_TITLE = "StickLLM SSH"
+DIALOG_TIMEOUT_S = 60
+RESULT_TIMEOUT_S = 300
+# Grace on top of zenity's own --timeout before the whole process group is killed.
+KILL_GRACE_S = 15
+LOCK_PATH = Path(os.environ.get("STICKLLM_SSH_GRANT_LOCK", "/run/stickllm/ssh-grant-dialog.lock"))
+
+_dialog_groups: set[int] = set()
+_lock_handle = None
 
 
 def _gui_available() -> bool:
@@ -21,22 +34,150 @@ def _gui_available() -> bool:
     return display.startswith(":")
 
 
-def _run_zenity(args: list[str], *, password: bool = False, text_in: str | None = None) -> tuple[int, str]:
-    user_name = os.environ.get("STICKLLM_KIOSK_USER", "stickllm")
+def _kiosk_user() -> str:
+    return os.environ.get("STICKLLM_KIOSK_USER", "stickllm")
+
+
+def _kiosk_cmd(tool: list[str]) -> list[str]:
     display = os.environ.get("DISPLAY", ":0")
-    cmd = ["runuser", "-u", user_name, "--", "env", f"DISPLAY={display}", "zenity", *args]
+    return ["runuser", "-u", _kiosk_user(), "--", "env", f"DISPLAY={display}", *tool]
+
+
+def _kill_group(pgid: int) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            return
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pgid, 0)
+            except (ProcessLookupError, PermissionError, OSError):
+                return
+            time.sleep(0.05)
+
+
+def _kill_all_dialogs() -> None:
+    for pgid in list(_dialog_groups):
+        _kill_group(pgid)
+        _dialog_groups.discard(pgid)
+
+
+def _on_signal(signum, _frame) -> None:
+    _kill_all_dialogs()
+    sys.exit(128 + int(signum))
+
+
+def acquire_single_instance():
+    """Non-blocking flock; returns the open handle or None when another grant runs."""
+    import fcntl
+
     try:
-        p = subprocess.run(
-            cmd,
-            input=(text_in.encode("utf-8") if text_in is not None else None),
-            capture_output=True,
+        LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError:
+        return None
+    fh = os.fdopen(fd, "r+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f"{os.getpid()}\n")
+    fh.flush()
+    return fh
+
+
+def _lock_holder_pid() -> int:
+    try:
+        return int(LOCK_PATH.read_text(encoding="utf-8").strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def _focus_existing_dialog() -> None:
+    for tool in (["wmctrl", "-a", DIALOG_TITLE], ["xdotool", "search", "--name", DIALOG_TITLE, "windowactivate"]):
+        try:
+            subprocess.run(
+                _kiosk_cmd(tool),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+            )
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+
+
+def close_dialogs() -> int:
+    """Desktop reload: end a running grant (its handler kills its dialogs) and stray ones."""
+    probe = acquire_single_instance()
+    if probe is None:
+        pid = _lock_holder_pid()
+        if pid > 1 and pid != os.getpid():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+    else:
+        probe.close()
+    try:
+        subprocess.run(
+            ["pkill", "-TERM", "-u", _kiosk_user(), "-f", f"zenity .*--title={DIALOG_TITLE}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             check=False,
-            timeout=600,
+            timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
+        pass
+    return 0
+
+
+def _run_dialog(cmd: list[str], *, text_in: str | None = None, timeout_s: int = DIALOG_TIMEOUT_S) -> tuple[int, str]:
+    """Run one dialog in its own process group; kill the whole group on timeout."""
+    try:
+        p = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE if text_in is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
         return 127, ""
-    out = (p.stdout or b"").decode("utf-8", "replace").rstrip("\n")
-    return int(p.returncode), out
+    _dialog_groups.add(p.pid)
+    try:
+        out, _ = p.communicate(
+            input=(text_in.encode("utf-8") if text_in is not None else None),
+            timeout=timeout_s + KILL_GRACE_S,
+        )
+    except subprocess.TimeoutExpired:
+        _kill_group(p.pid)
+        try:
+            p.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        return 124, ""
+    finally:
+        # zenity may leave helpers in the group even after a clean exit.
+        _kill_group(p.pid)
+        _dialog_groups.discard(p.pid)
+    return int(p.returncode), (out or b"").decode("utf-8", "replace").rstrip("\n")
+
+
+def _run_zenity(args: list[str], *, text_in: str | None = None, timeout_s: int = DIALOG_TIMEOUT_S) -> tuple[int, str]:
+    return _run_dialog(
+        _kiosk_cmd(["zenity", *args, f"--timeout={timeout_s}"]),
+        text_in=text_in,
+        timeout_s=timeout_s,
+    )
 
 
 def _prompt_passcode_gui() -> str | None:
@@ -115,25 +256,15 @@ def _show_local(password: str, fingerprint: str, user: str, keep_until: float | 
         lines.append(f"Keep SSH open: {left // 60}m remaining (reboot clears).")
     body = "\n".join(lines) + "\n"
     if _gui_available():
-        user_name = os.environ.get("STICKLLM_KIOSK_USER", "stickllm")
-        display = os.environ.get("DISPLAY", ":0")
+        t = RESULT_TIMEOUT_S
         for tool in (
-            ["zenity", "--text-info", "--title=StickLLM SSH", "--width=560", "--height=280"],
-            ["yad", "--text-info", "--title=StickLLM SSH", "--width=560", "--height=280"],
-            ["xmessage", "-center", "-buttons", "OK:0", "-default", "OK", "-file", "-"],
+            ["zenity", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=560", "--height=280"],
+            ["yad", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=560", "--height=280"],
+            ["xmessage", "-center", "-timeout", str(t), "-buttons", "OK:0", "-default", "OK", "-file", "-"],
         ):
-            try:
-                subprocess.run(
-                    ["runuser", "-u", user_name, "--", "env", f"DISPLAY={display}", *tool],
-                    input=body.encode("utf-8"),
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=600,
-                )
+            rc, _ = _run_dialog(_kiosk_cmd(tool), text_in=body, timeout_s=t)
+            if rc != 127:
                 return
-            except (OSError, subprocess.TimeoutExpired):
-                continue
     # TTY fallback: write to the controlling terminal only.
     try:
         tty = os.ttyname(1)
@@ -150,6 +281,19 @@ def _show_local(password: str, fingerprint: str, user: str, keep_until: float | 
 
 
 def main(argv: list[str]) -> int:
+    global _lock_handle
+    if "--close-dialogs" in argv:
+        return close_dialogs()
+    _lock_handle = acquire_single_instance()
+    if _lock_handle is None:
+        if _gui_available():
+            _focus_existing_dialog()
+        print("stickllm-ssh-grant: already open on this screen", file=sys.stderr)
+        return 0
+    atexit.register(_kill_all_dialogs)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, _on_signal)
+
     if g.production_ignores_ssh():
         print("stickllm-ssh-grant: production image — maintenance SSH disabled", file=sys.stderr)
         return 1

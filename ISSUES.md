@@ -15,6 +15,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-273 — F10 opens a new grant dialog per press; zenity orphaned after timeout
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Test-mode SSH (`stickllm.ssh`) / local F10 |
+| **Status** | Open — In tree → bake v0.8.24 (security review required) |
+| **Short id** | F10LOCK |
+| **Found by** | v0.8.23 stick tests SEC-09 / SEC-10 |
+| **Cause** | No single-instance lock in `stickllm-ssh-grant`; `subprocess.run(timeout=600)` killed `runuser` only, leaving the `zenity` child; no zenity timeout; nothing cleared stray dialogs on a desktop reload. |
+| **Fix (in tree)** | FIX 10: non-blocking `flock` on `/run/stickllm/ssh-grant-dialog.lock` (second press focuses the open dialog and exits); every dialog runs with `start_new_session=True` and its process group is killed on timeout, on exit (atexit + SIGTERM/HUP/INT) and after it closes; `zenity --timeout=60` on prompts (result screen 300 s); `stickllm-ssh-grant --close-dialogs` called from `restore_display_console` on every desktop (re)start. Offline: 3 concurrent presses → 1 dialog; timed-out child gone (Linux). |
+
+
 ### ISS-272 — Test-mode NOPASSWD granted to kiosk user, not the SSH user (livepatch unusable)
 
 | | |

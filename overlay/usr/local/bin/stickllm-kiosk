@@ -442,6 +442,10 @@ restore_display_console() {
   pkill -x cog 2>/dev/null || true
   pkill -x chromium 2>/dev/null || true
   pkill -x chromium-browser 2>/dev/null || true
+  # FIX 10: a desktop reload must not leave F10 SSH dialogs behind.
+  if [[ -x /usr/local/bin/stickllm-ssh-grant ]]; then
+    timeout 10 /usr/local/bin/stickllm-ssh-grant --close-dialogs >/dev/null 2>&1 || true
+  fi
   sleep 0.4
   chvt 1 2>/dev/null || true
   # Re-bind framebuffer consoles (simpledrm/efifb/amdgpu).
