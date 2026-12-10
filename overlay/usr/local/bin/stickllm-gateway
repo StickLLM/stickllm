@@ -2800,6 +2800,58 @@ def _same_model_file(a: str, b: str) -> bool:
     return bool(ka) and ka == kb
 
 
+_LAST_LLAMA_TIMINGS: dict = {}
+_LAST_LLAMA_TIMINGS_LOCK = threading.Lock()
+_PLAN_TOK_S_ESTIMATE = re.compile(r",?\s*about \d+(?:\.\d+)? tok/s")
+
+
+def record_llama_timings(doc: dict) -> None:
+    """Keep prompt/generation speed from the last real llama reply (its `timings`)."""
+    t = doc.get("timings") if isinstance(doc, dict) else None
+    if not isinstance(t, dict):
+        return
+    try:
+        prompt = float(t.get("prompt_per_second") or 0)
+        gen = float(t.get("predicted_per_second") or 0)
+        n_gen = int(t.get("predicted_n") or 0)
+    except (TypeError, ValueError):
+        return
+    if gen <= 0 or n_gen <= 0:
+        return
+    model = str(_parse_env_kv(read_text_safe(RUN_DIR / "model.env")).get("STICKLLM_MODEL") or "")
+    with _LAST_LLAMA_TIMINGS_LOCK:
+        prev = dict(_LAST_LLAMA_TIMINGS)
+        _LAST_LLAMA_TIMINGS.clear()
+        _LAST_LLAMA_TIMINGS.update(
+            {
+                "gen_tok_s": gen,
+                # A fully cached prompt reports no prefill rate; keep the last real one.
+                "prompt_tok_s": prompt if prompt > 0 else (prev.get("prompt_tok_s") if prev.get("model") == model else None),
+                "model": model,
+                "at": time.time(),
+            }
+        )
+
+
+def _fmt_tok_s(v: float) -> str:
+    return f"{v:.1f}" if v < 10 else f"{round(v)}"
+
+
+def llama_perf_caption(plan_caption: str, last: dict | None, cur_model: str) -> str:
+    """Planner caption without its tok/s guess, plus measured speed once there is one."""
+    base = _PLAN_TOK_S_ESTIMATE.sub("", plan_caption or "").strip().strip(",;").strip()
+    if not last or not last.get("gen_tok_s"):
+        return base
+    if cur_model and last.get("model") and not _same_model_file(str(last["model"]), cur_model):
+        return base
+    prompt = last.get("prompt_tok_s")
+    measured = "Prompt: ~%s tok/s · Generation: ~%s tok/s" % (
+        _fmt_tok_s(float(prompt)) if prompt else "?",
+        _fmt_tok_s(float(last["gen_tok_s"])),
+    )
+    return f"{base} — {measured}" if base else measured
+
+
 def llama_load_info(llama_ok: bool = False) -> dict:
     """Fit caption + last CUDA error written under /run/stickllm. No secrets.
 
@@ -2851,8 +2903,10 @@ def llama_load_info(llama_ok: bool = False) -> dict:
     except ValueError:
         ngl = 0
     fit_doc = read_json_safe(RUN_DIR / "llama-fit.json") or {}
+    with _LAST_LLAMA_TIMINGS_LOCK:
+        last = dict(_LAST_LLAMA_TIMINGS)
     return {
-        "caption": plan.get("STICKLLM_PLAN_CAPTION") or "",
+        "caption": llama_perf_caption(plan.get("STICKLLM_PLAN_CAPTION") or "", last, cur_model),
         "fit": plan.get("STICKLLM_PLAN_FIT") or "",
         "gpu_count": gpu_count,
         "n_gpu_layers": ngl,
@@ -11169,6 +11223,8 @@ class Handler(SimpleHTTPRequestHandler):
                     continue
                 if isinstance(ev.get("usage"), dict):
                     usage = ev["usage"]
+                if isinstance(ev.get("timings"), dict):
+                    record_llama_timings(ev)
                 choices = ev.get("choices") or []
                 choice0 = choices[0] if choices and isinstance(choices[0], dict) else {}
                 fr = choice0.get("finish_reason")
@@ -11427,6 +11483,7 @@ class Handler(SimpleHTTPRequestHandler):
                         data = http_json_llama(LLAMA + "/v1/chat/completions", retry_upstream, timeout=300)
                     except Exception as e:
                         _web_log(f"tool_call retry failed: {e.__class__.__name__}: {e}")
+                record_llama_timings(data)
                 _strip_choice_tool_calls(data)
                 data["stickllm_web"] = web
                 data["stickllm_session"] = {**_direct_chat_session_meta(), "model": selected_model}

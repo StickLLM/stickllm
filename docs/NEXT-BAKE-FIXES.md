@@ -33,6 +33,7 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 | F10TXT | 2026-12-10 | v0.8.23: F10 prompt says "Vault passcode…"; result screen busy | UI wording | **In tree → bake v0.8.24** (ISS-274, FIX 11) |
 | A0PROG1 | 2026-12-10 | v0.8.23: kiosk "Agent Zero status monitor stopped" while A0 installs/starts | Stale-poller check ran on steps 1–5 (no poller yet) | **In tree → bake v0.8.24** (ISS-275, FIX 12) |
 | AAGENT1 | 2026-12-10 | v0.8.23: `stickllm-appagent` disabled, nothing on 8795 | On demand by design (chat toggle); selftest expected it at boot | **In tree → bake v0.8.24** (ISS-276, FIX 13: keep on demand; acceptance starts it) |
+| TOKS1 | 2026-12-10 | v0.8.23: health caption "about 128 tok/s", measured ~33 | Caption is the planner estimate | **In tree → bake v0.8.24** (ISS-277, FIX 14) |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row

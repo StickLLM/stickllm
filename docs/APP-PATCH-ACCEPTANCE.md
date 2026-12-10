@@ -19,6 +19,7 @@ Output: `E:\stickllm-manuals\ACCEPTANCE-<version>.md` (PASS/FAIL table; log for 
 | K | F10 wording (FIX 11): field label reads exactly "Enter vault password" (typing hidden); result screen shows only the password, "Use within 5 minutes", "SSH stays open 59 minutes"; password absent from journal, `/var/log`, `/run/stickllm`, LAN `/api/*` (SEC-05/06 as root) | |
 | L | A0 progress (FIX 12): from a cold boot (or Retry), poll `/api/agent/status` every 2 s until running: state goes installing → starting → running with `step`/`progress` set and never `error` / "status monitor stopped"; kiosk shows "Agent Zero installing…/starting… (step N of 6: … NN%)"; `sudo systemctl stop stickllm-agent-ready` (password sudo; not in the NOPASSWD list) at step 6 (while A0 is not answering) → error appears within ~15 s | |
 | M | App agent on demand (FIX 13): after boot `systemctl is-enabled stickllm-appagent` = disabled and nothing on 8795 (expected); chat "App agent: on" → active + `/health` 200 within ~5 s; "App agent: off" → stopped; the chat model stays loaded both ways | |
+| N | Measured speed (FIX 14): before any chat, `/api/health` `llama_load.caption` has no tok/s number; after one reply in the StickLLM chat (through the gateway; direct calls to :8080 are not seen) it ends "Prompt: ~X tok/s · Generation: ~Y tok/s" and Y matches the speed the chat shows under that reply; load another model → number cleared until its first reply | |
 
 ## Conflict note (test-mode vs SSH v5.2)
 

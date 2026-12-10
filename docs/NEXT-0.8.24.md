@@ -13,6 +13,7 @@ Source: v0.8.23 stick tests (`E:\stickllm-manuals\TEST-RESULTS-v0.8.23-2026-12-1
 | F10TXT | FIX 11: "Enter vault password" prompt; result = password + "Use within 5 minutes" + "SSH stays open 59 minutes" (ISS-274) | In tree → bake v0.8.24 |
 | A0PROG1 | FIX 12: install/start progress on kiosk; no "status monitor stopped" while activating (ISS-275) | In tree → bake v0.8.24 |
 | AAGENT1 | FIX 13: app agent stays on demand; acceptance D/M + SVC-08/09 start it first (ISS-276) | In tree → bake v0.8.24 |
+| TOKS1 | FIX 14: health caption "Prompt: ~X tok/s · Generation: ~Y tok/s" from the last real request (ISS-277) | In tree → bake v0.8.24 |
 
 ## Acceptance
 

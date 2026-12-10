@@ -15,6 +15,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-277 — Health caption shows a planner guess ("about 128 tok/s") instead of real speed
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local / health |
+| **Status** | Open — In tree → bake v0.8.24 |
+| **Short id** | TOKS1 |
+| **Found by** | v0.8.23 stick test LLM-04 (caption ~128 tok/s; measured ~33 tok/s on RX 570) |
+| **Cause** | `/api/health` `llama_load.caption` is the pre-load planner caption (`estimate_tok_s` ballpark). |
+| **Fix (in tree)** | FIX 14: gateway records `timings` (`prompt_per_second`, `predicted_per_second`) from the last real chat reply (stream final chunk and non-stream); caption = planner text without its guess + "Prompt: ~X tok/s · Generation: ~Y tok/s". No request yet → no number; another model loaded → no borrowed number; fully cached prompt keeps the last real prompt rate. Model picker estimate unchanged. |
+
+
 ### ISS-276 — App agent disabled at boot; acceptance treated it as a failure
 
 | | |
