@@ -688,6 +688,137 @@ class TestWipeA0FailSafeL1L5(unittest.TestCase):
             self.assertFalse((docker / "overlay2" / t["caches"][4]).exists(), "a4 must be removed")
             self.assertTrue((t["vol"] / "keep.txt").is_file())
 
+    def _l5r_readable_repos_tree(self, docker: Path, *, oo_parent_mode: str):
+        """Shared A0+OO graph with a *readable* repositories.json (not fail-safe repos)."""
+        t = self._l5r_five_layer_tree(docker, oo_parent_mode=oo_parent_mode)
+        driver = t["driver"]
+        oo_id = "sha256:" + "c" * 64
+        a0_id = "sha256:" + "d" * 64
+        cfg_dir = driver / "imagedb" / "content" / "sha256"
+        cfg_dir.mkdir(parents=True)
+        # OO tip layer is eee… (not the config base) so a bad parent is never a "proven base".
+        (cfg_dir / oo_id[7:]).write_text(
+            json.dumps({"rootfs": {"diff_ids": ["sha256:" + "9" * 64]}}),
+            encoding="utf-8",
+        )
+        (cfg_dir / a0_id[7:]).write_text(
+            json.dumps({"rootfs": {"diff_ids": t["a0_diff"]}}),
+            encoding="utf-8",
+        )
+        repos = {
+            "Repositories": {
+                "onlyoffice/docs": {"latest": oo_id},
+                "stickllm/agent-zero": {"v2": a0_id},
+            }
+        }
+        (driver / "repositories.json").write_text(json.dumps(repos), encoding="utf-8")
+        t["oo_id"] = oo_id
+        t["a0_id"] = a0_id
+        t["cfg_dir"] = cfg_dir
+        t["repos_path"] = driver / "repositories.json"
+        t["repos_text"] = (driver / "repositories.json").read_text(encoding="utf-8")
+        return t
+
+    def _assert_graph_untouched(self, docker: Path, t: dict):
+        layerdb = t["layerdb"]
+        for cid in t["chains"]:
+            self.assertTrue((layerdb / cid[7:]).is_dir(), f"layerdb {cid} removed")
+        self.assertTrue((layerdb / t["oo_hex"]).is_dir(), "OO layerdb removed")
+        for cache in t["caches"]:
+            self.assertTrue((docker / "overlay2" / cache).exists(), f"cache {cache} removed")
+        self.assertTrue((docker / "overlay2" / t["oo_cache"]).exists(), "OO cache removed")
+        self.assertTrue((t["cfg_dir"] / t["oo_id"][7:]).is_file(), "OO imagedb config removed")
+        self.assertTrue((t["cfg_dir"] / t["a0_id"][7:]).is_file(), "A0 imagedb config removed")
+        self.assertEqual(
+            t["repos_path"].read_text(encoding="utf-8"),
+            t["repos_text"],
+            "repositories.json was modified",
+        )
+
+    def test_l5r_readable_repos_missing_parent_deletes_nothing(self):
+        """(i) Readable repositories.json + missing parent → no wipe; reflash_required."""
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._l5r_readable_repos_tree(docker, oo_parent_mode="missing")
+            res, _ = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("ok"), res)
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertEqual(res.get("error"), "reflash_required:layer_parent_unreadable")
+            self.assertEqual(res.get("layers_removed"), 0)
+            self.assertEqual(res.get("caches_removed"), 0)
+            self.assertEqual(res.get("repos_keys_removed"), 0)
+            self._assert_graph_untouched(docker, t)
+
+    def test_l5r_readable_repos_empty_parent_deletes_nothing(self):
+        """(ii) Readable repositories.json + blank parent → no wipe; reflash_required."""
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._l5r_readable_repos_tree(docker, oo_parent_mode="empty")
+            res, _ = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("ok"), res)
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertEqual(res.get("error"), "reflash_required:layer_parent_unreadable")
+            self.assertEqual(res.get("layers_removed"), 0)
+            self.assertEqual(res.get("caches_removed"), 0)
+            self.assertEqual(res.get("repos_keys_removed"), 0)
+            self._assert_graph_untouched(docker, t)
+
+    def test_l5r_early_full_wipe_blocked_by_unreadable_parent(self):
+        """(iii) A0-only early full-wipe candidate + foreign unreadable parent → delete nothing."""
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            driver = docker / "image" / "overlay2"
+            layerdb = driver / "layerdb" / "sha256"
+            a0_diff = ["sha256:" + "2" * 64, "sha256:" + "3" * 64]
+            a0_chains = _chain_ids(a0_diff)
+            a0_caches = ["a0_c0", "a0_c1"]
+            for i, cid in enumerate(a0_chains):
+                (layerdb / cid[7:]).mkdir(parents=True)
+                (layerdb / cid[7:] / "cache-id").write_text(a0_caches[i], encoding="utf-8")
+                if i > 0:
+                    (layerdb / cid[7:] / "parent").write_text(a0_chains[i - 1], encoding="utf-8")
+                p = docker / "overlay2" / a0_caches[i] / "diff" / "bin"
+                p.mkdir(parents=True)
+                (p / "sh").write_bytes(b"A0")
+            # Foreign layer (not in A0 chains) with unreadable parent — would be ignored by
+            # require_layer_attr=False and full-wiped without the parent gate.
+            foreign_hex = "e" * 64
+            foreign_cache = "foreign_bad"
+            (layerdb / foreign_hex).mkdir(parents=True)
+            (layerdb / foreign_hex / "cache-id").write_text(foreign_cache, encoding="utf-8")
+            # No parent file = unreadable parent link (not a proven true base).
+            (docker / "overlay2" / foreign_cache / "diff" / "bin").mkdir(parents=True)
+            (docker / "overlay2" / foreign_cache / "diff" / "bin" / "sh").write_bytes(b"FOREIGN")
+            a0_id = "sha256:" + "d" * 64
+            cfg_dir = driver / "imagedb" / "content" / "sha256"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / a0_id[7:]).write_text(
+                json.dumps({"rootfs": {"diff_ids": a0_diff}}), encoding="utf-8"
+            )
+            repos_path = driver / "repositories.json"
+            repos_text = json.dumps(
+                {"Repositories": {"stickllm/agent-zero": {"v2": a0_id}}}
+            )
+            repos_path.write_text(repos_text, encoding="utf-8")
+            res, _ = self._wipe(mod, data, docker, a0_diff)
+            self.assertFalse(res.get("ok"), res)
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertEqual(res.get("error"), "reflash_required:layer_parent_unreadable")
+            for cache in a0_caches:
+                self.assertTrue((docker / "overlay2" / cache).exists(), f"{cache} wiped")
+            self.assertTrue((docker / "overlay2" / foreign_cache).exists(), "foreign cache wiped")
+            for cid in a0_chains:
+                self.assertTrue((layerdb / cid[7:]).is_dir())
+            self.assertTrue((layerdb / foreign_hex).is_dir())
+            self.assertTrue((cfg_dir / a0_id[7:]).is_file(), "A0 imagedb config wiped")
+            self.assertEqual(repos_path.read_text(encoding="utf-8"), repos_text)
+
 
 class TestInstallRunningGuardsWipe(unittest.TestCase):
     def test_cmd_start_skips_wipe_when_install_lock_held(self):

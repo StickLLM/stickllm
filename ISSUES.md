@@ -14,6 +14,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+
+### ISS-259 — A0 wipe parent gate before any deletion (A0P1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero / DATA docker graph |
+| **Status** | Open — In tree → bake v0.8.23 (post-v0.8.22) |
+| **Short id** | A0P1 |
+| **Found by** | Nink stick test (partial FAIL on wipe_a0_image) |
+| **Cause** | Parent check only ran inside `fail_safe`; readable `repositories.json` skipped missing/empty parents; fail-safe still scrubbed A0 imagedb/repos; early `_full_docker_graph_wipe` ran before parent gate. |
+| **Fix (in tree)** | Compute parent-file status first; gate every selective and early full-wipe path; on bad parent delete nothing (no chains/imagedb/repos/full wipe); `ok=False` + `reflash_required:layer_parent_unreadable`. Unit tests (i)(ii)(iii). |
+
+
 ### ISS-258 — Wi-Fi psk vault + live NM only (WIFI1)
 
 | | |

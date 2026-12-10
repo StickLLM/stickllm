@@ -1494,6 +1494,68 @@ def _known_non_a0_base_chains(image_driver: Path, a0_ids: set[str]) -> set[str]:
     return bases
 
 
+def _foreign_layer_parent_unreadable(
+    layerdb: Path,
+    a0_chains: set[str],
+    *,
+    known_base_chains: set[str] | None = None,
+    scan_all_when_no_a0: bool = False,
+) -> str | None:
+    """Return ``layer_parent_unreadable`` if a non-A0 / foreign parent link is bad.
+
+    True base layers (diff_ids index 0) may lack a parent file. Everything else
+    with missing / empty / unreadable ``parent`` fails closed. When
+    ``a0_chains`` is empty, only scan when ``scan_all_when_no_a0`` is set (known
+    non-A0 content); otherwise leave A0-only mid-load orphans alone.
+    """
+    if not layerdb.is_dir():
+        return None
+    bases = known_base_chains or set()
+    try:
+        entries = list(layerdb.iterdir())
+    except OSError:
+        return "layer_parent_unreadable"
+    if not a0_chains and not scan_all_when_no_a0:
+        return None
+    for ent in entries:
+        if not ent.is_dir() or len(ent.name) != 64:
+            continue
+        cid = "sha256:" + ent.name
+        if a0_chains and cid in a0_chains:
+            continue
+        _parent, perr = _layerdb_parent_status(layerdb, cid)
+        if perr:
+            if cid in bases and perr in ("missing", "empty"):
+                continue
+            return "layer_parent_unreadable"
+    return None
+
+
+def _drivers_parent_unreadable(
+    drivers: set[Path],
+    a0_ids: set[str],
+    *,
+    non_a0_ids: set[str] | None = None,
+) -> str | None:
+    """Parent-file gate before any wipe decision (selective or full)."""
+    non_a0 = non_a0_ids or set()
+    for driver in drivers:
+        layerdb = _layerdb_dir(driver)
+        known_a0 = _known_a0_image_ids(a0_ids)
+        a0_chains = _positive_a0_chains(driver, known_a0)
+        bases = _known_non_a0_base_chains(driver, a0_ids)
+        scan_all = bool(non_a0) or _driver_foreign_imagedb(driver, a0_ids)
+        err = _foreign_layer_parent_unreadable(
+            layerdb,
+            a0_chains,
+            known_base_chains=bases,
+            scan_all_when_no_a0=scan_all,
+        )
+        if err:
+            return err
+    return None
+
+
 def _a0_chains_safe_to_delete(
     layerdb: Path,
     a0_chains: set[str],
@@ -1510,6 +1572,11 @@ def _a0_chains_safe_to_delete(
     if not a0_chains or not layerdb.is_dir():
         return set(a0_chains), None
     bases = known_base_chains or set()
+    parent_err = _foreign_layer_parent_unreadable(
+        layerdb, a0_chains, known_base_chains=bases, scan_all_when_no_a0=False
+    )
+    if parent_err:
+        return set(), parent_err
     shared: set[str] = set()
     try:
         entries = list(layerdb.iterdir())
@@ -1523,10 +1590,7 @@ def _a0_chains_safe_to_delete(
             continue
         parent, perr = _layerdb_parent_status(layerdb, cid)
         if perr:
-            # True base layers have no parent by design; anything else is unsafe.
-            if cid in bases and perr in ("missing", "empty"):
-                continue
-            return set(), "layer_parent_unreadable"
+            continue  # already gated above
         if parent in a0_chains:
             shared.add(parent)
     # Transitive: walk each shared chain's parent while still inside the A0 set.
@@ -1749,6 +1813,31 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
                     repos_why = repos_why or "repositories_malformed_id"
 
     drivers = {p.parent for p in repos_paths} | _image_dir_drivers(image_dir)
+    if not drivers:
+        drivers = {image_dir / "overlay2"} if (image_dir / "overlay2").is_dir() else set()
+
+    def _abort_parent_unreadable(why: str = "layer_parent_unreadable") -> dict:
+        out["ok"] = False
+        out["keep_error"] = why
+        out["error"] = f"reflash_required:{why}"
+        out["layers_removed"] = 0
+        out["caches_removed"] = 0
+        out["repos_keys_removed"] = 0
+        out["full_wipe"] = False
+        if not load_was_interrupted():
+            mark_load_incomplete()
+        clear_smoke_pending()
+        out["marker"] = str(load_incomplete_marker())
+        _surface_reflash_status(out)
+        return out
+
+    # Parent-file status first — before any wipe decision (incl. early full wipe).
+    check_drivers = drivers or _image_dir_drivers(image_dir)
+    parent_gate = _drivers_parent_unreadable(
+        check_drivers, a0_ids, non_a0_ids=non_a0_ids
+    )
+    if parent_gate:
+        return _abort_parent_unreadable(parent_gate)
 
     # L1: repositories.json missing while imagedb/layerdb still has entries.
     if not repos_paths:
@@ -1758,6 +1847,9 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
             repos_unsafe = True
             repos_why = repos_why or "repositories_missing"
         elif not (image_dir.is_dir() and any(image_dir.iterdir())):
+            # Re-check parents on the (possibly empty) driver set before full wipe.
+            if _drivers_parent_unreadable(check_drivers, a0_ids, non_a0_ids=non_a0_ids):
+                return _abort_parent_unreadable()
             details = _full_docker_graph_wipe(root)
             out.update(details)
             if not load_was_interrupted():
@@ -1776,7 +1868,6 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
             if repos:
                 repos_empty = False
                 break
-        check_drivers = drivers or _image_dir_drivers(image_dir)
         foreign = False
         for driver in check_drivers:
             if not _driver_only_a0(
@@ -1790,6 +1881,22 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
                 "repositories_empty_foreign_graph" if repos_empty or not a0_ids else "imagedb_foreign_config"
             )
         else:
+            # Foreign layerdb with bad parents (require_layer_attr=False path).
+            if _drivers_parent_unreadable(check_drivers, a0_ids, non_a0_ids=non_a0_ids):
+                return _abort_parent_unreadable()
+            # Also block when positive A0 chains exist beside unreadable foreign parents.
+            for driver in check_drivers:
+                known_a0 = _known_a0_image_ids(a0_ids)
+                a0_chains = _positive_a0_chains(driver, known_a0)
+                bases = _known_non_a0_base_chains(driver, a0_ids)
+                err = _foreign_layer_parent_unreadable(
+                    _layerdb_dir(driver),
+                    a0_chains,
+                    known_base_chains=bases,
+                    scan_all_when_no_a0=False,
+                )
+                if err:
+                    return _abort_parent_unreadable(err)
             details = _full_docker_graph_wipe(root)
             out.update(details)
             if not load_was_interrupted():
@@ -1799,13 +1906,8 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
             out["marker"] = str(load_incomplete_marker())
             return out
 
-    # Selective / fail-safe path. Always unmount before touching layer dirs.
-    unmount_overlay_binds(root)
-    layers_removed = 0
-    caches_removed = 0
-    if not drivers:
-        drivers = {image_dir / "overlay2"} if (image_dir / "overlay2").is_dir() else set()
-    any_positive = False
+    # Selective / fail-safe path. Parent check every driver before any deletion.
+    per_driver: list[tuple[Path, set[str], set[str], set[str], bool]] = []
     fail_safe_any = False
     for driver in drivers:
         keep_chains: set[str] = set()
@@ -1813,8 +1915,6 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
         keep_err: str | None = None
         if non_a0_ids and not repos_unsafe:
             keep_chains, keep_caches, keep_err = _all_layer_refs_for_image_ids(driver, non_a0_ids)
-        # Fail-safe: unreadable/missing/malformed repos OR bad non-A0 config →
-        # no orphan sweep, no full wipe; only positively attributed A0 chains.
         fail_safe = repos_unsafe or bool(keep_err)
         if fail_safe:
             fail_safe_any = True
@@ -1826,19 +1926,21 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
         known_a0 = _known_a0_image_ids(a0_ids)
         a0_chains = _positive_a0_chains(driver, known_a0)
         layerdb = _layerdb_dir(driver)
-        if fail_safe:
-            # L5: keep A0 ancestors of non-A0; if any non-A0 parent link is
-            # missing/empty/unreadable (and not a proven true base), delete nothing.
-            bases = _known_non_a0_base_chains(driver, a0_ids)
-            a0_chains, parent_err = _a0_chains_safe_to_delete(
-                layerdb, a0_chains, known_base_chains=bases
-            )
-            if parent_err:
-                out["keep_error"] = parent_err
-                fail_safe_any = True
-                a0_chains = set()
-        if a0_chains:
-            any_positive = True
+        bases = _known_non_a0_base_chains(driver, a0_ids)
+        # Always gate on parent links (readable repositories.json included).
+        a0_chains, parent_err = _a0_chains_safe_to_delete(
+            layerdb, a0_chains, known_base_chains=bases
+        )
+        if parent_err:
+            return _abort_parent_unreadable(parent_err)
+        per_driver.append((driver, a0_chains, keep_chains, keep_caches, fail_safe))
+
+    unmount_overlay_binds(root)
+    layers_removed = 0
+    caches_removed = 0
+    for driver, a0_chains, keep_chains, keep_caches, fail_safe in per_driver:
+        layerdb = _layerdb_dir(driver)
+        known_a0 = _known_a0_image_ids(a0_ids)
         lr, cr = _remove_chain_set(
             root, layerdb, a0_chains, keep_chains=keep_chains, keep_caches=keep_caches
         )
@@ -1846,7 +1948,6 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
         caches_removed += cr
 
         if not fail_safe and layerdb.is_dir():
-            # Orphan sweep only when we fully trust the non-A0 keep-set.
             orphans = {
                 "sha256:" + ent.name
                 for ent in layerdb.iterdir()
@@ -1866,7 +1967,6 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
             except OSError:
                 pass
 
-    # Scrub A0 names from readable Repositories files only.
     removed_keys = 0
     for repos_path in repos_paths:
         repos = _read_repositories_file(repos_path)
@@ -1893,7 +1993,6 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
     out["marker"] = str(load_incomplete_marker())
 
     if fail_safe_any:
-        # Prefer the most specific keep_error (e.g. layer_parent_unreadable).
         if out.get("keep_error"):
             out["error"] = f"reflash_required:{out['keep_error']}"
         elif repos_unsafe:

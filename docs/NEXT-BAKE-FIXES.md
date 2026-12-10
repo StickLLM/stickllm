@@ -16,6 +16,7 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 | FBCH1 | 2026-12-09 | filebrowser-quantum CHDIR loop at boot | `WorkingDirectory` + UTF-8 BOM | **In v0.8.22 ISO/img** (ISS-257) — stick proof pending |
 | ABMIRROR1 | 2026-12-09 | A/B assemble apt `bookworm-updates` fetch fail after green ISO | Transient deb.debian.org connectex | **Proven:** preflight apt + retry A/B only (`finish-ab-v0822`) — recorded in BUILD-RUNBOOK |
 | WIFI1 | 2026-12-09 | Wi-Fi psk plaintext concern | Live NM + LUKS vault only (by design) | **Closed — confirmed** (ISS-258); no code change |
+| A0P1 | 2026-12-09 | A0 wipe deleted despite missing/blank layerdb parent with readable repos | Parent check only under fail_safe; early full wipe skipped gate | **In tree → bake** (ISS-259) |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row
