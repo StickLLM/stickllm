@@ -50,7 +50,7 @@ class NotepadApp(ClientApp):
   append "TEXT"           add TEXT at the end (starts a new line when the document is not empty)
   replace "OLD" "NEW"     replace every OLD with NEW
   clear                   empty the document
-  saveas                  open Notepad's Save As dialog (the user picks the file name)
+  saveas ["NAME"]         save to Home/vault as NAME (default notes.txt). Never opens a file picker.
   undo                    put back the text from before the previous request
   done                    finish this request"""
     def __init__(self, start=None):
@@ -74,6 +74,18 @@ class NotepadApp(ClientApp):
     def _set(self, t):
         self.client_state = dict(self.client_state, text=t)
         self.actions.append({"set_text": t})
+    def _saveas_name(self, raw: str) -> tuple[bool, str]:
+        """Return (ok, name_or_error). JS adapter needs a string name (never true)."""
+        name = str(raw or "").strip() or "notes.txt"
+        # Reject path tricks before normalizing (backslash, drive letters, ..).
+        if "\\" in name or ":" in name or name.startswith("/") or ".." in name:
+            return False, "ERROR: bad save-as name"
+        name = name.lstrip("/").split("/")[-1].strip()
+        if not name or name in {".", ".."}:
+            return False, "ERROR: bad save-as name"
+        if "." not in name:
+            name = name + ".txt"
+        return True, name
     def do(self, line):
         tk = _toks(line.strip()); v = tk[0].lower() if tk else ""
         if v == "undo" and len(tk) == 1: return self.undo()
@@ -87,7 +99,13 @@ class NotepadApp(ClientApp):
             if not old or old not in t: return False, "ERROR: %r is not in the document" % old
             self._set(t.replace(old, new)); return True, "OK replaced %d" % t.count(old)
         if v == "clear" and len(tk) == 1: self._set(""); return True, "OK cleared"
-        if v == "saveas" and len(tk) == 1: self.actions.append({"save_as": True}); return True, "OK Save As opened"
+        if v == "saveas" and len(tk) in (1, 2):
+            raw = tk[1] if len(tk) == 2 else "notes.txt"
+            ok, name = self._saveas_name(raw)
+            if not ok:
+                return False, name
+            self.actions.append({"save_as": name})
+            return True, "OK saved as %s" % name
         return False, "ERROR: unknown or malformed action %r" % line
 
 

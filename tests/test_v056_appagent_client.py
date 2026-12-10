@@ -51,7 +51,11 @@ def test_notepad_actions_and_undo():
     assert not a.do("undo")[0], "undo is not pushed onto the history"
     a.end_request()
     a.begin_request("save")
-    assert a.do("saveas")[0] and a.actions == [{"save_as": True}]
+    assert a.do("saveas")[0] and a.actions == [{"save_as": "notes.txt"}]
+    a.begin_request("save named")
+    assert a.do('saveas "groceries.txt"')[0] and a.actions == [{"save_as": "groceries.txt"}]
+    a.begin_request("bad")
+    assert not a.do('saveas "../x"')[0]
 
 
 def test_calculator_keys():
