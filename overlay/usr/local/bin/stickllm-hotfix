@@ -175,6 +175,20 @@ if [[ -d "$SRC/etc/systemd/system/systemd-timesyncd.service.d" ]]; then
   done
   shopt -u nullglob
 fi
+# v0.8.25 item 30: the old After=network.target drop-in made an ordering cycle.
+if [[ -f /etc/systemd/system/systemd-timesyncd.service.d/stickllm-network.conf ]]; then
+  rm -f /etc/systemd/system/systemd-timesyncd.service.d/stickllm-network.conf
+  rmdir /etc/systemd/system/systemd-timesyncd.service.d 2>/dev/null || true
+  echo "removed systemd-timesyncd.service.d/stickllm-network.conf (ordering cycle)"
+  units_changed=1
+fi
+if [[ -f "$SRC/etc/systemd/system/stickllm-timesync-kick.service" ]]; then
+  sed -i 's/\r$//' "$SRC/etc/systemd/system/stickllm-timesync-kick.service" 2>/dev/null || true
+  install -m 644 "$SRC/etc/systemd/system/stickllm-timesync-kick.service" /etc/systemd/system/stickllm-timesync-kick.service
+  systemctl enable stickllm-timesync-kick.service >/dev/null 2>&1 || true
+  units_changed=1
+  installed=1
+fi
 # NTP kick when any interface gets an address (Wi‑Fi / ethernet).
 if [[ -f "$SRC/etc/NetworkManager/dispatcher.d/99-stickllm-clock" ]]; then
   install -d -m 755 /etc/NetworkManager/dispatcher.d
