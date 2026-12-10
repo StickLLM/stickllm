@@ -18,6 +18,13 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 | WIFI1 | 2026-12-09 | Wi-Fi psk plaintext concern | Live NM + LUKS vault only (by design) | **Closed — confirmed** (ISS-258); no code change |
 | SSHv52 | 2026-12-09 | Maintenance SSH redesign | SSH-ACCESS-PLAN v5.2 + follow-up (`stickllm-test`, KEX from `-Q kex`, PerSource*) | **In tree → bake** (ISS-260); stick tests pending |
 | A0P1 | 2026-12-09 | A0 wipe deleted despite missing/blank layerdb parent with readable repos | Parent check only under fail_safe; early full wipe skipped gate | **In tree → bake** (ISS-259) |
+| A0POL1 | 2026-12-09 | A0 status stuck step 6 while /api/health 200 | bash errexit + empty a0-init.log killed poller (ISS-199) | **In tree → bake** (ISS-261) |
+| A0WD1 | 2026-12-09 | A0 can hang in init_a0 forever | No watchdog / restart | **In tree → bake** (ISS-262/263) |
+| A0OFF1 | 2026-12-09 | Offline / watch-tree risks on A0 init | HF online + caches under /a0/usr | **In tree → bake** (ISS-264) |
+| F10J1 | 2026-12-09 | F10 Failed to fetch; journal-previous 0 bytes | Toast + rotation order | **In tree → bake** (ISS-265) |
+| A0S5 | 2026-12-09 | Second A0 start after dockerd restart (H3) | Leftover container / unclean halt | **In tree → bake** (ISS-266) |
+| SSOSD1 | 2026-12-09 | F10 OSD not shown / not triggered | No control action; OSD behind kiosk | **In tree → bake** (ISS-267) |
+| SM1 | 2026-12-10 | Last model never auto-loads | restore_last_model never called | **In tree → bake** (ISS-268) |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row

@@ -15,6 +15,105 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-268 — Last/default model never auto-loads on boot (SM1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local kiosk / vault unlock |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | SM1 |
+| **Found by** | Nink — dealcheck over SSH on v0.8.22 test boot |
+| **Cause** | `stickllm-llama.service` needs `/run/stickllm/model.env`; `restore_last_model()` existed but nothing called it after the OOM fix removed ensure-addons restore. Advanced Default model was display-only. |
+| **Fix (in tree)** | Settings → Advanced: Startup model dropdown + Load at startup. Persist `startup-model.json` (vault/USB). `stickllm-startup-model.service` runs once after A0 running/error (never parallel with A0 init). |
+
+
+### ISS-267 — F10 SSH password OSD not visible / not triggered (SSOSD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 / root-cause update 2026-12-10 |
+| **Mode** | Test/Terminal kiosk (stickllm.ssh) |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | SSOSD1 |
+| **Found by** | Nink — F10 from desktop; dealcheck over SSH |
+| **Cause** | (1) `issueSshHotkey()` only fetched `/api/health` and never triggered OSD. (2) `stickllm-ssh-osd.service` oneshot at boot only. (3) Hotkey unit may be missing on image. (4) No plain F10 in xfce shortcuts. (5) Help text claimed F10 shows password. OSD also could sit behind fullscreen Chromium. |
+| **Fix (in tree)** | Local F10 → control `ssh_show_osd` (show only; no secret in JSON). OSD `--on-top` / wmctrl raise, ~30s dismiss. Help text matches. Fallback: `stickllm-ssh-grant` on console. |
+
+
+### ISS-266 — Second A0 start in same boot / unclean leftover container (A0S5)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero start (hypothesis H3) |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0S5 |
+| **Found by** | Nink RCA — hung boot was a second start after dockerd restart |
+| **Fix (in tree)** | Graceful `docker stop -t 20` before run; stop A0 before dockerd halt; pre-start scan + quarantine bad `chat.json`; `start_count_this_boot` + start reason in status. |
+
+
+### ISS-265 — F10 "Failed to fetch" + empty journal-previous (F10J1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Local kiosk |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | F10J1 |
+| **Found by** | Nink — 23:04 boot: current 230 KB, previous 0 bytes |
+| **Fix (in tree)** | Honest F10 offline toast; rotate current→previous before rewrite; 60s + shutdown flush; gateway liveness on bootstatus. |
+
+
+### ISS-264 — A0 init network / watch-tree dependence (A0OFF1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero first start |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0OFF1 |
+| **Found by** | Nink RCA (H2) |
+| **Fix (in tree)** | Default HF/transformers/datasets offline + short hub timeouts; HF/ST caches outside `/a0/usr`; wait DATA/SSD + dockerd socket + egress (30s) before `docker run`. |
+
+
+### ISS-263 — A0 hang diagnostics (A0DIAG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero hang |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0DIAG1 |
+| **Found by** | Nink RCA (defect B not pinned) |
+| **Fix (in tree)** | StickLLM sitecustomize (faulthandler SIGUSR2 + 180s dump); host capture stacks/proc/net (no Env); docker log-driver local 5m×2; host py-spy on non-release bakes. |
+
+
+### ISS-262 — Bounded A0 startup watchdog (A0WD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero start |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0WD1 |
+| **Found by** | Nink RCA |
+| **Fix (in tree)** | 240s (600s first install) deadline → diagnostics + `docker restart` (max 2, 10s/30s backoff) → visible error with top frame. Status shows attempt N of 3. Never wipe images/volumes. Related: ISS-088. |
+
+
+### ISS-261 — Readiness poller dies silently on empty a0-init.log (A0POL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero start (confirmed healthy boot 23:05) |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0POL1 |
+| **Found by** | Nink RCA — root cause A PROVEN |
+| **Cause** | Bash step-6 subshell under `set -euo pipefail`: `detail="$(grep…\|…)"` exits 1 on empty log → poller dies iteration 1; status freezes at step 6; timeout never runs. Same class as ISS-199. |
+| **Fix (in tree)** | Python `a0-readiness` / `a0-watchdog` via `stickllm-agent-ready.service`; heartbeats `poller_ts`; stale → "Agent Zero status monitor stopped". Root-causes ISS-199. Related: ISS-088, ISS-099. |
+
+
 ### ISS-260 — Maintenance SSH v5.2 (SSHv52)
 
 | | |
@@ -741,10 +840,11 @@ gram / metadata) from model list + auto-restore. |
 |---|---|
 | **Date** | 2026-12-04 |
 | **Mode** | First-boot / vault unlock (A/B bake 5, Drive F @ 10.0.0.165) |
-| **Status** | Open — observe; bake if still stale after next A0 start path change |
+| **Status** | Open — root-caused by ISS-261 (A0POL1); bake with ISS-261 |
 | **Found by** | Nink hardware test; SSH check after Test entry |
 | **Summary** | `/run/stickllm/agent-status.json` stayed at `state=starting` / step 6 health wait while `stickllm-agent` was active, A0 websockets accepted, and StickLLM chat returned PONG. Desktop usable; status chip can look stuck. |
-| **Notes** | Not blocking tonight's setup hotfix. Confirm whether status writer only flips on a specific health URL. |
+| **Root cause** | ISS-261: bash step-6 poller died on empty `a0-init.log` under `set -euo pipefail` (confirmed 2026-12-09 healthy boot: health 200 @ 23:05:08, status mtime frozen at container create, no poller child). |
+| **Notes** | Fix lands with ISS-261 Python readiness unit. Related: ISS-088, ISS-099. |
 
 ### ISS-198 — System monitor "USB ~27 GB free" sums boot + Data + settings (MON1)
 

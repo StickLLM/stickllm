@@ -1,3 +1,9 @@
+## Unreleased (→ v0.8.23)
+
+- **A0 startup hang failsafe (ISS-261–266).** Python readiness poller + ready unit (ISS-261 / closes root cause of ISS-199); watchdog retries (ISS-262); hang diagnostics + sitecustomize + local log-driver (ISS-263); offline HF env + cache mounts outside `/a0/usr` (ISS-264); F10/journal fixes (ISS-265); single clean start + prestart scan (ISS-266). Related: ISS-088, ISS-099.
+- **F10 OSD via control API (ISS-267).** Local `ssh_show_osd` (no secret in JSON); OSD above fullscreen Chromium ~30s.
+- **Startup model after A0 (ISS-268).** Advanced Startup model + Load at startup; once per boot after A0 running.
+
 ## Unreleased (→ v0.8.22)
 
 - **Maintenance SSH v5.2 follow-up (ISS-260).** Dedicated `stickllm-test` account; KexAlgorithms from `sshd -Q kex` (sntrup761 first on bookworm); PerSourceMaxStartups/NetBlockSize on; PerSourcePenalties if accepted.
