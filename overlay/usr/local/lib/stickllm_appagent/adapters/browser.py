@@ -210,7 +210,12 @@ class SolitaireApp(ClientApp):
     def state(self):
         st = self.client_state; piles = st.get("piles") or {}
         if not piles: return "SOLITAIRE: no state (is the game open?)"
-        lines = ["SOLITAIRE score=%s stock=%s%s" % (st.get("score", ""), st.get("stock_count", "?"), " WON" if st.get("won") else "")]
+        head = "SOLITAIRE score=%s stock=%s%s" % (
+            st.get("score", ""),
+            st.get("stock_count", "?"),
+            " WON" if st.get("won") else (" STUCK" if st.get("stuck") else ""),
+        )
+        lines = [head]
         for k in ["waste", "f1", "f2", "f3", "f4", "t1", "t2", "t3", "t4", "t5", "t6", "t7"]:
             if k not in piles:
                 continue
@@ -240,6 +245,8 @@ class SolitaireApp(ClientApp):
                     lines.append("LEGAL MOVES (best first): none, so draw")
                 else:
                     lines.append("LEGAL MOVES (best first): " + ", ".join(shown))
+        if st.get("stuck"):
+            lines.append("STUCK: real loss — full stock cycle with no new move.")
         return "\n".join(lines) + "\nTop card is last. # = face down."
     def do(self, line):
         tk = _toks(line.strip()); v = tk[0].lower() if tk else ""

@@ -6,6 +6,7 @@
 - `-` = empty pile. waste: only the LAST card on the waste line can be played.
 - f1-f4 are foundations. t1-t7 are the tableau.
 - LEGAL MOVES (last line of STATE) lists the moves the game accepts now, best first.
+- STUCK means a real loss: a full stock cycle finished with no new move and only draw left. Report it plainly and stop. Never say the deal cannot be won while LEGAL MOVES lists a move, or while the stock or waste still has cards to draw.
 - Ranks low to high: A 2 3 4 5 6 7 8 9 T J Q K. H and D are red. S and C are black.
 
 ## Start "understanding" with the top cards
@@ -38,6 +39,13 @@ Never say the deal cannot be won, is unwinnable or is stuck while LEGAL MOVES li
 ## Where a card fits (for checking a move the user names)
 - Foundation: an ace on an empty foundation; else the next rank up of the SAME suit (2H on AH, 5C on 4C).
 - Tableau: one rank LOWER and the OTHER colour (9H on TS or TC). Only a K goes on an empty pile.
+
+## Worked example (short)
+1. LEGAL MOVES first is `move t4->f1` (AS). Reason: ace to foundation. plan: `["move t4->f1"]`
+2. Next first is `move waste->t3` (9H on TS). Reason: waste onto tableau. plan: `["move waste->t3"]`
+3. Next first is `move t6->t3 8C`. Reason: whole face-up run that sits on a face-down card — flips a hidden card. plan: `["move t6->t3 8C"]`
+4. LEGAL MOVES: `none, so draw`. plan: `["draw"]`
+5. If STATE says STUCK after a full stock cycle with only draw left: stop and say this deal is a real loss.
 
 ## Examples
 Request "put the ace up" (t4: "## AS", f1: "-"):

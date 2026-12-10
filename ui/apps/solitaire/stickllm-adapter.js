@@ -9,6 +9,11 @@
   const SUITS = { 1: "S", 2: "H", 3: "D", 4: "C" };
   const RANKS = { 1: "A", 10: "T", 100: "J", 101: "Q", 102: "K" };
   const SETTLE_MS = 300;
+  // v8: track progress so new_game is idempotent and a real loss can be flagged.
+  let movesMade = 0;              // non-draw plays since deal (for new_game no-op)
+  let sawStockEmpty = false;      // stock hit 0 during the current pass
+  let progressSinceEmpty = false; // a real move since we last saw stock empty / recycle
+  let stuckFlag = false;
 
   function pileEls() {
     return Array.prototype.slice.call(document.querySelectorAll(".pile"));
@@ -106,14 +111,54 @@
     });
     const stock = find(piles, "stock");
     const score = document.querySelector(".gameScore");
+    const legal = legalMoves(out);
     return {
       piles: out,
       stock_count: stock ? stock.cards.length : 0,
       won: !!document.querySelector(".card.won"),
       score: score ? String(score.textContent || "").trim() : "",
-      legal_moves: legalMoves(out),
-      help: "legal_moves = moves the game accepts now, best first. Top card is last. f1-f4 are foundations, t1-t7 tableau. #=face down.",
+      legal_moves: legal,
+      stuck: !!stuckFlag,
+      help: "legal_moves = moves the game accepts now, best first. Top card is last. f1-f4 are foundations, t1-t7 tableau. #=face down. stuck=true means a full stock cycle with no new move — a real loss.",
     };
+  }
+
+  function scoreLooksFresh(score) {
+    const s = String(score || "").trim();
+    return !s || /^0\b/.test(s) || s.indexOf("0 /") === 0;
+  }
+
+  function onlyDraw(legal) {
+    return Array.isArray(legal) && legal.length === 1 && legal[0] && legal[0].draw === true && !legal[0].move;
+  }
+
+  function resetDealTracking() {
+    movesMade = 0;
+    sawStockEmpty = false;
+    progressSinceEmpty = false;
+    stuckFlag = false;
+  }
+
+  function noteProgressMove() {
+    movesMade += 1;
+    progressSinceEmpty = true;
+    stuckFlag = false;
+  }
+
+  function noteDrawResult(beforeStock, after) {
+    const afterStock = after && after.stock_count != null ? after.stock_count : 0;
+    const recycled = beforeStock === 0 || afterStock > beforeStock;
+    if (recycled) {
+      // Full stock cycle complete: emptied, then waste→stock. No new move + only draw → stuck.
+      if (sawStockEmpty && !progressSinceEmpty && onlyDraw(after.legal_moves)) {
+        stuckFlag = true;
+      }
+      sawStockEmpty = false;
+      progressSinceEmpty = false;
+    }
+    if (afterStock === 0) sawStockEmpty = true;
+    after.stuck = !!stuckFlag;
+    return after;
   }
 
   function fire(target, type, x, y) {
@@ -222,19 +267,41 @@
     if (action.draw) {
       const stock = find(layout(), "stock");
       if (!stock) return fail("no_stock");
+      const beforeStock = stock.cards.length;
       const top = stock.cards.length ? stock.cards[stock.cards.length - 1].el : stock.el;
       clickEl(top);
-      return settle(snapshot);
+      const after = await settle(snapshot);
+      return noteDrawResult(beforeStock, after);
     }
     if (typeof action.click === "string") {
       const pile = find(layout(), action.click);
       if (!pile) return fail("bad_pile");
       const top = pile.cards.length ? pile.cards[pile.cards.length - 1].el : pile.el;
       clickEl(top);
+      const after = await settle(snapshot);
+      noteProgressMove();
+      return after;
+    }
+    if (typeof action.move === "string") {
+      const before = fingerprint();
+      const result = await doMove(action);
+      if (result && result.ok === false) return result;
+      if (fingerprint() !== before) noteProgressMove();
+      return result;
+    }
+    if (action.new_game) {
+      const cur = snapshot();
+      // Idempotent: A0 often sends new_game twice at start. No moves + fresh score → no-op.
+      if (movesMade === 0 && scoreLooksFresh(cur.score)) {
+        return Object.assign({ ok: true }, cur);
+      }
+      const el = document.getElementById("newGameButton");
+      if (!el) return fail("no_button");
+      el.click();
+      resetDealTracking();
       return settle(snapshot);
     }
-    if (typeof action.move === "string") return doMove(action);
-    const button = action.new_game ? "newGameButton" : action.undo ? "undoButton" : action.redo ? "redoButton" : "";
+    const button = action.undo ? "undoButton" : action.redo ? "redoButton" : "";
     if (button) {
       const el = document.getElementById(button);
       if (!el) return fail("no_button");
@@ -254,5 +321,19 @@
     },
     state: snapshot,
     act: act,
+  };
+  // Test hook (FIX 4): drive stock-cycle / stuck tracking without a full Klondike DOM.
+  window.stickllmApp._v8 = {
+    noteDrawResult: noteDrawResult,
+    noteProgressMove: noteProgressMove,
+    resetDealTracking: resetDealTracking,
+    trackers: function () {
+      return {
+        movesMade: movesMade,
+        sawStockEmpty: sawStockEmpty,
+        progressSinceEmpty: progressSinceEmpty,
+        stuckFlag: stuckFlag,
+      };
+    },
   };
 })();
