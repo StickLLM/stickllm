@@ -142,7 +142,7 @@ def test_ssh_user_narrow_commands_nopasswd(command):
     assert _sudo_decision(_render_runtime_sudoers(), "stickllm-test", command) == "NOPASSWD"
 
 
-# SUDO-04 / SUDO-05: shell and /etc/shadow still need the password.
+# SUDO-04 / SUDO-05 / item 31: everything else is refused (no password fallback).
 @pytest.mark.parametrize(
     "command",
     [
@@ -157,8 +157,8 @@ def test_ssh_user_narrow_commands_nopasswd(command):
         "/usr/bin/sudo -i",
     ],
 )
-def test_ssh_user_other_commands_need_password(command):
-    assert _sudo_decision(_render_runtime_sudoers(), "stickllm-test", command) == "PASSWD"
+def test_ssh_user_other_commands_refused(command):
+    assert _sudo_decision(_render_runtime_sudoers(), "stickllm-test", command) is None
 
 
 def test_testmode_sudoers_has_no_wildcards():
@@ -182,7 +182,7 @@ def test_kiosk_user_has_no_hotfix_nopasswd():
     """Security review B: stickllm-hotfix installs units/sudoers (root); not for the kiosk user."""
     files = _render_runtime_sudoers()
     assert _sudo_decision(files, "stickllm", "/usr/local/bin/stickllm-hotfix") is None
-    assert _sudo_decision(files, "stickllm-test", "/usr/local/bin/stickllm-hotfix") == "PASSWD"
+    assert _sudo_decision(files, "stickllm-test", "/usr/local/bin/stickllm-hotfix") is None
     assert "stickllm-hotfix," not in (BAKED_SUDOERS / "stickllm").read_text(encoding="utf-8")
 
 
@@ -379,4 +379,4 @@ def test_ssh_bootstrap_testmode_still_locks_test_user():
     text = BOOT.read_text(encoding="utf-8")
     assert 'TEST_USER="${STICKLLM_SSH_USER:-stickllm-test}"' in text
     assert 'usermod -L "$TEST_USER"' in text
-    assert "${TEST_USER} ALL=(ALL:ALL) ALL" in text
+    assert "ALL=(ALL:ALL) ALL" not in text

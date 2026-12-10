@@ -27,6 +27,12 @@ gpasswd -d "$TEST_USER" sudo 2>/dev/null || true
 gpasswd -d "$TEST_USER" video 2>/dev/null || true
 gpasswd -d "$TEST_USER" render 2>/dev/null || true
 gpasswd -d "$TEST_USER" audio 2>/dev/null || true
+# Item 31: read logs (journalctl -b, /var/log) without sudo. stickllm-console-setup
+# removes these groups again on boots without stickllm.ssh.
+for _g in systemd-journal adm; do
+  getent group "$_g" >/dev/null 2>&1 && usermod -aG "$_g" "$TEST_USER" 2>/dev/null || true
+done
+unset _g
 passwd -l "$TEST_USER" 2>/dev/null || true
 usermod -L "$TEST_USER" 2>/dev/null || true
 
@@ -35,13 +41,13 @@ rm -f /etc/stickllm/ssh-password.txt 2>/dev/null || true
 rm -f "$RUN/ssh-password.txt" 2>/dev/null || true
 rm -f /etc/ssh/sshd_config.d/99-stickllm-test-empty.conf 2>/dev/null || true
 
-# Sudo for the test account only: password every time; log commands only.
+# Sudo logging for the test account. Item 31: no ALL rule for anyone — the only commands
+# stickllm-test may run as root are the explicit list in stickllm-testmode below.
 umask 022
 cat >/etc/sudoers.d/stickllm-ssh <<EOF
-# Installed by stickllm-ssh-bootstrap. Dedicated maintenance account only.
+# Installed by stickllm-ssh-bootstrap. Defaults only; no command grants here.
 Defaults:${TEST_USER} timestamp_timeout=0
 Defaults:${TEST_USER} logfile=/var/log/stickllm-sudo.log
-${TEST_USER} ALL=(ALL:ALL) ALL
 EOF
 chmod 440 /etc/sudoers.d/stickllm-ssh
 if ! visudo -cf /etc/sudoers.d/stickllm-ssh >/dev/null 2>&1; then
@@ -52,8 +58,6 @@ fi
 # FIX 9: narrow NOPASSWD for the SSH user (not the kiosk user): livepatch, the A/B updater
 # verbs and restart/status of named StickLLM units. Never baked into a normal image; written
 # only on stickllm.ssh boots; removed when off.
-# sudo reads sudoers.d in lexical order and the last match wins: this file must sort
-# after stickllm-ssh (password ALL for the same user) or NOPASSWD never applies.
 # No wildcards: a `*` in a sudoers command also matches spaces ("stickllm-x sshd").
 rm -f /etc/sudoers.d/90-stickllm-testmode
 _units=(stickllm-appagent stickllm-appagent-llm stickllm-control stickllm-ui
