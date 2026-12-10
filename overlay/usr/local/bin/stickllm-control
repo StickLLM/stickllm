@@ -3280,6 +3280,8 @@ def model_unload() -> dict:
 
 
 LAST_MODEL_NAME = "last-model.json"
+STARTUP_MODEL_NAME = "startup-model.json"
+STARTUP_MODEL_ONCE = RUN / "startup-model.done"
 WARMUP_PATH = RUN / "llama-warmup.json"
 # /run/stickllm is often root:stickllm-llama 775 — stickllm CLI cannot create files
 # there. Keep a /tmp fallback so unlock/Activate warmup state is still visible.
@@ -3545,6 +3547,81 @@ def spawn_llama_warmup(wait: float = 600.0) -> None:
         _write_warmup_state({"status": "error", "error": f"spawn failed: {e}"[:200], "ts": int(time.time())})
 
 
+def _startup_model_paths() -> list[Path]:
+    out: list[Path] = []
+    for base in (SETTINGS_MNT,):
+        try:
+            if os.path.ismount(str(base)):
+                out.append(base / STARTUP_MODEL_NAME)
+        except OSError:
+            pass
+    try:
+        vd = vault_settings_dir()
+        if vd is not None:
+            out.append(vd / STARTUP_MODEL_NAME)
+    except Exception:
+        pass
+    out.append(RUN / STARTUP_MODEL_NAME)
+    seen: set[str] = set()
+    uniq: list[Path] = []
+    for p in out:
+        s = str(p)
+        if s not in seen:
+            seen.add(s)
+            uniq.append(p)
+    return uniq
+
+
+def read_startup_model_settings() -> dict:
+    """ISS-268: Startup model + Load at startup prefs (vault settings, else USB, else /run)."""
+    for path in _startup_model_paths():
+        try:
+            if not path.is_file():
+                continue
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                return doc
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+    # Defaults: existing users with last-model.json → Load=Yes + Last used; fresh → Load=No.
+    has_last = False
+    try:
+        has_last = bool(str(read_last_model().get("id") or "").strip())
+    except Exception:
+        has_last = False
+    return {
+        "model_id": "last",
+        "load_at_startup": bool(has_last),
+        "defaulted": True,
+        "has_last_model": has_last,
+    }
+
+
+def write_startup_model_settings(params: dict | None = None) -> dict:
+    params = dict(params or {})
+    mid = str(params.get("model_id") or params.get("id") or "last").strip() or "last"
+    load = params.get("load_at_startup")
+    if load is None:
+        load = params.get("load")
+    load_b = bool(load) if load is not None else True
+    doc = {
+        "model_id": mid[:200],
+        "load_at_startup": load_b,
+        "updated": time.time(),
+    }
+    written: list[str] = []
+    for path in _startup_model_paths():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+            written.append(str(path))
+        except OSError:
+            continue
+    return {"ok": bool(written), "settings": doc, "written": written}
+
+
 def restore_last_model() -> dict:
     """After vault unlock / setup: reload the last Activated model if none is up.
 
@@ -3591,6 +3668,62 @@ def restore_last_model() -> dict:
     r["from"] = mid
     r["warmup"] = "spawned"
     return r
+
+
+def run_startup_model_once(*, force: bool = False) -> dict:
+    """ISS-268: load startup model once per boot AFTER A0 is running (or errored)."""
+    if not force and STARTUP_MODEL_ONCE.is_file():
+        return {"ok": True, "skipped": True, "note": "already ran this boot"}
+    settings = read_startup_model_settings()
+    if not settings.get("load_at_startup"):
+        try:
+            STARTUP_MODEL_ONCE.parent.mkdir(parents=True, exist_ok=True)
+            STARTUP_MODEL_ONCE.write_text("skipped\n", encoding="utf-8")
+        except OSError:
+            pass
+        return {"ok": True, "skipped": True, "note": "load_at_startup=false"}
+    # Ordering: wait until A0 is running or terminal error/deadline (never parallel with A0 init).
+    deadline = time.time() + 420
+    a0_state = "unknown"
+    while time.time() < deadline:
+        try:
+            st = json.loads(Path("/run/stickllm/agent-status.json").read_text(encoding="utf-8"))
+            a0_state = str(st.get("state") or "")
+        except (OSError, ValueError, json.JSONDecodeError, TypeError):
+            a0_state = "missing"
+        if a0_state in ("running", "error", "stopped", "needs_install", "settings_missing", "no_ssd"):
+            break
+        # No A0 image path: do not block forever.
+        if a0_state in ("", "missing") and not Path("/run/stickllm/agent-status.json").is_file():
+            time.sleep(2)
+            continue
+        time.sleep(2)
+    mid = str(settings.get("model_id") or "last").strip() or "last"
+    if mid == "last":
+        res = restore_last_model()
+    else:
+        try:
+            res = activate_model(mid, None, None)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "restored": False, "error": str(exc)[:200], "id": mid}
+        if not res.get("ok"):
+            msg = str(res.get("error") or "model missing")
+            res = {
+                "ok": False,
+                "restored": False,
+                "error": msg,
+                "message": f"Startup model unavailable: {msg}. Load nothing.",
+                "id": mid,
+            }
+    res = dict(res or {})
+    res["a0_state"] = a0_state
+    res["startup_model_id"] = mid
+    try:
+        STARTUP_MODEL_ONCE.parent.mkdir(parents=True, exist_ok=True)
+        STARTUP_MODEL_ONCE.write_text(json.dumps({"done": True, "result": res.get("ok")}) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return res
 
 
 APPAGENT_UNIT = "stickllm-appagent.service"
@@ -12291,6 +12424,76 @@ def clipboard_set_x11(text: str) -> dict:
     return {"ok": True, "clipboard": "clipboard" in selections, "primary": "primary" in selections}
 
 
+def ssh_show_osd(params: dict | None = None) -> dict:
+    """ISS-267: ask the stick to show the SSH OSD locally. Never returns a secret.
+
+    Control already binds 127.0.0.1 only. Triggers grant GUI (passcode on screen)
+    or re-shows OSD when a tmpfs password file already exists.
+    """
+    del params
+    try:
+        cmdline = Path("/proc/cmdline").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        cmdline = ""
+    if "stickllm.ssh" not in cmdline.split():
+        return {
+            "ok": False,
+            "fallback": True,
+            "message": "SSH is not available in this boot mode. Reboot to Terminal/Test/Safe from GRUB.",
+        }
+    if Path("/etc/stickllm/release-no-maintenance-ssh").is_file():
+        return {
+            "ok": False,
+            "fallback": True,
+            "message": "Maintenance SSH is disabled on this image.",
+        }
+    pass_file = Path(os.environ.get("STICKLLM_SSH_PASSWORD_FILE", "/run/stickllm/ssh-password.txt"))
+    env = os.environ.copy()
+    env["DISPLAY"] = env.get("DISPLAY") or ":0"
+    try:
+        if pass_file.is_file() and pass_file.stat().st_size > 0:
+            subprocess.Popen(
+                ["/usr/local/bin/stickllm-ssh-osd"],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return {
+                "ok": True,
+                "shown": True,
+                "message": "SSH password is on this screen, top-centre.",
+            }
+        # No password yet: physical grant path (passcode prompt on the stick).
+        grant = Path("/usr/local/bin/stickllm-ssh-grant")
+        if grant.is_file():
+            subprocess.Popen(
+                [str(grant)],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return {
+                "ok": True,
+                "shown": True,
+                "started_grant": True,
+                "message": "SSH grant started on this screen, top-centre. Enter the vault passcode when prompted.",
+            }
+        return {
+            "ok": False,
+            "fallback": True,
+            "message": "OSD unavailable — run stickllm-ssh-grant on the console.",
+        }
+    except OSError as exc:
+        return {
+            "ok": False,
+            "fallback": True,
+            "message": "OSD unavailable — run stickllm-ssh-grant on the console.",
+            "error": str(exc)[:120],
+        }
+
+
 def terminal_ssh_password_clipboard(params: dict | None = None) -> dict:
     """Refused: SSH password is screen-OSD only (never clipboard)."""
     del params
@@ -13834,6 +14037,15 @@ def _handle_action(action: str, params: dict) -> dict:
             return {"ok": True, "locked": True}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)[:160]}
+    if action == "ssh_show_osd":
+        # ISS-267: localhost control only says "show" — never returns the password.
+        return ssh_show_osd(params)
+    if action == "startup_model_get":
+        return {"ok": True, "settings": read_startup_model_settings()}
+    if action == "startup_model_set":
+        return write_startup_model_settings(params)
+    if action == "startup_model_run":
+        return run_startup_model_once(force=bool((params or {}).get("force")))
     if action == "vault_delete" or action == "vault_destroy":
         return vault_action("destroy", params)
     if action == "vault_erase_setup":
@@ -14689,6 +14901,10 @@ def main() -> int:
         return 0 if out.get("ok") else 1
     if len(sys.argv) > 1 and sys.argv[1] == "--restore-last-model":
         out = restore_last_model()
+        print(json.dumps(out), flush=True)
+        return 0 if out.get("ok", True) else 1
+    if len(sys.argv) > 1 and sys.argv[1] == "--run-startup-model":
+        out = run_startup_model_once(force="--force" in sys.argv[2:])
         print(json.dumps(out), flush=True)
         return 0 if out.get("ok", True) else 1
     RUN.mkdir(parents=True, exist_ok=True)

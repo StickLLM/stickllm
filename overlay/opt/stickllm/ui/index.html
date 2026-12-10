@@ -738,7 +738,7 @@
   <div class="group">
     <div class="row"><div><b>Loading a model</b><small>No model loads at boot. Go to Models, pick one, choose a preset, then Reload.</small></div><button class="btn sm" data-sec-go="models">Open Models</button></div>
     <div class="row"><div><b>Connecting another device</b><small>Open the LAN address and enter the pair code from the stick's screen.</small></div><button class="btn sm" data-sec-go="devices">Open Pairing</button></div>
-    <div class="row"><div><b>Terminal access (SSH)</b><small>F9 makes a new pair code. F10 shows the SSH password. Both work from any StickLLM screen.</small></div><button class="btn sm" id="showSsh" type="button">Show SSH password</button></div>
+    <div class="row"><div><b>Terminal access (SSH)</b><small>F9 makes a new pair code. On the stick screen, F10 shows the SSH password on this screen (top-centre OSD) after the vault passcode — never in the browser. GRUB Terminal/Test/Safe only.</small></div><button class="btn sm" id="showSsh" type="button">Show SSH password</button></div>
   </div>
 </section>
 
@@ -754,6 +754,16 @@
   <p class="muted small">Power presets use the card's own limits (eco, long job, default, boost). Limits reset when the stick reboots.</p>
   <h3>Model load settings</h3>
   <div class="row"><span>Default model</span><span id="advDefaultModel">—</span></div>
+  <div class="row"><label for="startupModel">Startup model</label>
+    <select id="startupModel" aria-label="Startup model">
+      <option value="last">Last used</option>
+    </select>
+  </div>
+  <div class="row"><span>Load at startup</span>
+    <label class="switch"><input type="checkbox" id="startupModelLoad" checked><span>Yes</span></label>
+  </div>
+  <p class="muted small" id="startupModelHint">After vault unlock, load once Agent Zero is running (never in parallel with A0 start). Missing model → clear message, load nothing.</p>
+  <p class="muted small" id="startupModelStatus" hidden></p>
   <div class="row2">
     <label class="field"><span>Model</span><select id="advModel"></select></label>
     <label class="field"><span>Context (tokens)</span><input id="advCtx" inputmode="numeric" placeholder="auto"></label>
@@ -837,9 +847,9 @@
     <h3 style="margin-top:16px">Keyboard (stick screen)</h3>
     <div class="group kbd">
       <div class="row"><span>New PAIR CODE</span><span><kbd>F9</kbd></span></div>
-      <div class="row"><span>Show SSH password</span><span><kbd>F10</kbd></span></div>
+      <div class="row"><span>Show SSH password on this screen (OSD)</span><span><kbd>F10</kbd></span></div>
     </div>
-    <p class="muted small">F9 and F10 work from any screen in this UI. SSH must be enabled this boot (GRUB menu 2 or 3).</p>
+    <p class="muted small">F9 and F10 work from the stick kiosk. F10 asks the stick to show the password on this screen, top-centre (never in the browser). SSH must be enabled this boot (GRUB Terminal / Test / Safe). If the OSD cannot show, run <code>stickllm-ssh-grant</code> on the console.</p>
   </div>
 </section>
 

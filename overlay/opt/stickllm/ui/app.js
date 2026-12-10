@@ -4094,6 +4094,49 @@ function paintDefaultModelRows() {
   ["#aboutModel", "#advDefaultModel"].forEach((sel) => { const el = $(sel); if (el) el.innerHTML = html; });
 }
 
+/** ISS-268: Startup model dropdown + Load at startup switch. */
+async function refreshStartupModelUi() {
+  const sel = $("#startupModel");
+  const loadEl = $("#startupModelLoad");
+  if (!sel || !loadEl) return;
+  let settings = { model_id: "last", load_at_startup: false };
+  try {
+    const j = await control("startup_model_get", {});
+    if (j && j.settings) settings = j.settings;
+  } catch (_) {}
+  const installed = (lastCatalog || []).filter((m) => m && m.installed && m.id);
+  const opts = ['<option value="last">Last used</option>']
+    .concat(installed.map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`));
+  sel.innerHTML = opts.join("");
+  const want = String(settings.model_id || "last");
+  if (![...sel.options].some((o) => o.value === want)) sel.value = "last";
+  else sel.value = want;
+  loadEl.checked = !!settings.load_at_startup;
+}
+async function saveStartupModelUi() {
+  const sel = $("#startupModel");
+  const loadEl = $("#startupModelLoad");
+  const st = $("#startupModelStatus");
+  if (!sel || !loadEl) return;
+  try {
+    await control("startup_model_set", {
+      model_id: sel.value || "last",
+      load_at_startup: !!loadEl.checked,
+    });
+    if (st) { st.hidden = false; st.textContent = "Startup model saved."; }
+  } catch (e) {
+    if (st) { st.hidden = false; st.textContent = String(e.message || e); }
+  }
+}
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (!t) return;
+  if (t.id === "startupModel" || t.id === "startupModelLoad") saveStartupModelUi().catch(() => {});
+});
+// Populate when Advanced is shown / models refresh.
+window.addEventListener("stickllm:models", () => { refreshStartupModelUi().catch(() => {}); });
+setTimeout(() => { refreshStartupModelUi().catch(() => {}); }, 1500);
+
 function renderModelsList() {
   const list = $("#modelList");
   if (!list) return;
