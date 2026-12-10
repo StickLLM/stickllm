@@ -23,10 +23,13 @@ CONSOLE = ROOT / "overlay/usr/local/bin/stickllm-console-setup"
 LIVEPATCH = ROOT / "overlay/usr/local/sbin/stickllm-livepatch"
 BAKED_SUDOERS = ROOT / "overlay/etc/sudoers.d"
 
-NARROW = (
-    "ALL=(root) NOPASSWD: /usr/bin/systemctl restart stickllm-*, "
-    "/usr/bin/systemctl status stickllm-*, /usr/local/sbin/stickllm-livepatch"
-)
+UPDATER_VERBS = ("check", "install", "commit", "status")
+
+
+def _testmode_units(text: str) -> list[str]:
+    m = re.search(r"_units=\((.*?)\)", text, re.S)
+    assert m
+    return m.group(1).split()
 
 
 def _heredoc(text: str, target: str) -> str:
@@ -41,7 +44,12 @@ def _render_runtime_sudoers(test_user: str = "stickllm-test") -> dict[str, str]:
     text = BOOT.read_text(encoding="utf-8")
     files = {p.name: p.read_text(encoding="utf-8") for p in BAKED_SUDOERS.iterdir() if p.is_file()}
     files["stickllm-ssh"] = _heredoc(text, "/etc/sudoers.d/stickllm-ssh").replace("${TEST_USER}", test_user)
-    files["stickllm-testmode"] = _heredoc(text, '"$_tmp_sudo"').replace("${TEST_USER}", test_user)
+    cmds = "".join(
+        f"/usr/bin/systemctl restart {u}, /usr/bin/systemctl status {u}, " for u in _testmode_units(text)
+    )
+    files["stickllm-testmode"] = (
+        _heredoc(text, '"$_tmp_sudo"').replace("${TEST_USER}", test_user).replace("${_cmds}", cmds)
+    )
     return files
 
 
@@ -75,7 +83,9 @@ def _sudo_decision(files: dict[str, str], user: str, command: str) -> str | None
                 c = c.strip()
                 cmds.extend(aliases.get(c, [c]))
             for c in cmds:
-                if c == "ALL" or c == command or fnmatch.fnmatchcase(command, c):
+                # A command with no arguments in sudoers allows any arguments.
+                bare = " " not in c and command.split(" ", 1)[0] == c
+                if c == "ALL" or c == command or bare or fnmatch.fnmatchcase(command, c):
                     decision = tag
     return decision
 
@@ -87,8 +97,8 @@ def test_no_baked_testmode_sudoers_in_overlay():
 
 def test_bootstrap_writes_narrow_nopasswd_for_ssh_user_only():
     text = BOOT.read_text(encoding="utf-8")
-    body = _heredoc(text, '"$_tmp_sudo"')
-    assert "${TEST_USER} " + NARROW in body
+    body = _render_runtime_sudoers()["stickllm-testmode"]
+    assert "stickllm-test ALL=(root) NOPASSWD: STICKLLM_TESTMODE" in body
     assert "\nstickllm " not in "\n" + body
     assert "NOPASSWD: ALL" not in text
     assert "visudo -cf" in text
@@ -123,6 +133,9 @@ def test_testmode_file_sorts_after_password_rule():
         "/usr/bin/systemctl restart stickllm-appagent",
         "/usr/bin/systemctl status stickllm-agent",
         "/usr/local/sbin/stickllm-livepatch",
+        "/usr/local/sbin/stickllm-livepatch --list",
+        "/usr/local/bin/stickllm-updater check",
+        "/usr/local/bin/stickllm-updater status",
     ],
 )
 def test_ssh_user_narrow_commands_nopasswd(command):
@@ -130,9 +143,47 @@ def test_ssh_user_narrow_commands_nopasswd(command):
 
 
 # SUDO-04 / SUDO-05: shell and /etc/shadow still need the password.
-@pytest.mark.parametrize("command", ["/bin/bash", "/usr/bin/cat /etc/shadow", "/usr/bin/systemctl restart ssh"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/bin/bash",
+        "/usr/bin/cat /etc/shadow",
+        "/usr/bin/systemctl restart ssh",
+        "/usr/bin/systemctl restart stickllm-appagent sshd",
+        "/usr/bin/systemctl restart stickllm-x sshd",
+        "/usr/bin/systemctl restart stickllm-ssh",
+        "/usr/local/bin/stickllm-updater check --evil",
+        "/usr/local/bin/stickllm-hotfix",
+        "/usr/bin/sudo -i",
+    ],
+)
 def test_ssh_user_other_commands_need_password(command):
     assert _sudo_decision(_render_runtime_sudoers(), "stickllm-test", command) == "PASSWD"
+
+
+def test_testmode_sudoers_has_no_wildcards():
+    body = _render_runtime_sudoers()["stickllm-testmode"]
+    rules = [ln for ln in body.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    assert rules
+    for ln in rules:
+        assert "*" not in ln and "?" not in ln and "[" not in ln, ln
+    for verb in UPDATER_VERBS:
+        assert f"/usr/local/bin/stickllm-updater {verb}" in body
+
+
+def test_testmode_units_exist_in_overlay():
+    units = ROOT / "overlay/etc/systemd/system"
+    for u in _testmode_units(BOOT.read_text(encoding="utf-8")):
+        assert (units / f"{u}.service").is_file(), u
+        assert u not in ("stickllm-ssh", "stickllm-ssh-hotkey", "stickllm-ssh-sessiond", "stickllm-console-setup")
+
+
+def test_kiosk_user_has_no_hotfix_nopasswd():
+    """Security review B: stickllm-hotfix installs units/sudoers (root); not for the kiosk user."""
+    files = _render_runtime_sudoers()
+    assert _sudo_decision(files, "stickllm", "/usr/local/bin/stickllm-hotfix") is None
+    assert _sudo_decision(files, "stickllm-test", "/usr/local/bin/stickllm-hotfix") == "PASSWD"
+    assert "stickllm-hotfix," not in (BAKED_SUDOERS / "stickllm").read_text(encoding="utf-8")
 
 
 def test_kiosk_user_has_no_testmode_nopasswd():
