@@ -300,6 +300,18 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 | SSH OSD password in argv; dual launchers; 644 mode | zenity `--text="$MSG"`; xfce-open + unit; not in chmod list | Stdin stream to zenity/yad/`xmessage -file -` (no msg file/argv/env); service-only; hook `chmod 755` | Behavioural — **unit-proven, stick-unproven** |
 | SSH clipboard copy | control `terminal_ssh_password_clipboard` | Refuse 403; UI screen-only (no new SSH design yet) | Behavioural — **proven** |
 | Quantum unit UTF-8 BOM | EF BB BF before `[Unit]` | Strip BOM | Behavioural — **proven** |
+| A/B assemble `Failed to fetch … bookworm-updates/InRelease` + `not signed` after green ISO | Transient host→deb.debian.org TCP timeout (`connectex` / 403) during `build-ab-image.sh` `apt-get update` in `debian:bookworm` | Preflight `docker run --rm debian:bookworm bash -lc 'apt-get update -qq'`; retry A/B+CRED1 from existing ISO (do not burn full bake 2 for mirror-only) | **proven** v0.8.22 2026-12-09: bake-1 ISO OK; `prove-apt-mirror-v0822.txt` `APT_MIRROR_OK`; `finish-ab-v0822.log` `FINISH_AB END rc=0` |
+
+### 2026-12-09 — v0.8.22 counting bake (tip `79623f6`, America/Toronto)
+
+- **Worktree:** `C:\Users\peter\stickllm-v056-wt` branch `cursor/v0821-review-51d6f65-982b` / PR #25 tip `79623f6`.
+- **Env:** `STICKLLM_VERSION=0.8.22` `STICKLLM_OUT_DIR=/e/stickllm-v0820-out` `MSYS_NO_PATHCONV=1` (warm voice cache on E:).
+- **Bake 1 log:** `E:\stickllm-v0820-out\bake-1-of-2-v0822.log` — `docker-build-live: OK`; ISO written; then A/B mirror fail (quoted above). Appended `BAKE=1_of_2 END rc=1`.
+- **Finish A/B (not a second full bake):** after isolated `APT_MIRROR_OK`, `finish-ab-v0822-run.sh` → img + CRED1 OK.
+- **Accepted artifacts** (`v0.8.22/SHA256SUMS` + `checksums/v0.8.22.sha256`):
+  - ISO `E:\stickllm-v0820-out\v0.8.22\StickLLM-v0.8.22-ab-source.iso` — `89bcc16d3e295cae13ff434ba20344a0ccf0581295b3595c22a30daa61fd7508`
+  - IMG `E:\stickllm-v0820-out\v0.8.22\StickLLM-v0.8.22.img` — `e907eb424add48a366574eaabeb3c948675371b75540b0893eb41c6003d2a353`
+- **Bake 2:** not used (mirror-only recovery). Budget remaining if a later full rebuild is needed: 1.
 
 ---
 

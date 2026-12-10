@@ -157,6 +157,26 @@ Grok review of PR tip `7bafbb8`: A0 marker cleared by wipe; smoke used `timeout 
 
 Items 4–6 (Quantum BOM / smoke `docker_bin` / clipboard) already passed. Remaining: OSD still wrote `/run/stickllm/ssh-osd.msg` (hard rule: no credential in any file → stdin only); `cmd_start` wiped while install held the lock; smoke timeout left in-progress marker so next start wiped; A0 wipe did not remove poisoned layerdb/overlay2 and scrubbed flat repos keys (real shape is `{"Repositories":…}`); window title always `StickLLM` so blank pages never F5; `a0_wipe_graph` used `ensure_dockerd` in `||` (exits). Follow-up on PR #25: stdin OSD, smoke-pending, install-lock guard, real layer wipe + Repositories scrub, `/api/ui-boot` → `ui-boot.ready`, dockerd halt before offline wipe. **Stick proof for item 4 (before bake):** mid-`docker load`, `kill -9` dockerd; confirm 0-byte `/bin/sh` under overlay2; run wipe path; confirm poisoned cache-ids gone (or full graph wipe if A0-only); reload+smoke without ONLYOFFICE loss when shared.
 
+### 2026-12-09 — v0.8.22 flash (Lexar `21c4:0cd1`, tip `79623f6`)
+
+**Image:** `E:\stickllm-v0820-out\v0.8.22\StickLLM-v0.8.22.img`  
+**Expected SHA-256:** `e907eb424add48a366574eaabeb3c948675371b75540b0893eb41c6003d2a353`  
+**Target:** Disk 1 Lexar USB, `USB\VID_21C4&PID_0CD1\4832346722474718`, size `61865984000`  
+**Flasher:** elevated `_run-flash-v0822.ps1` → `safe-flash-lexar-v0822.py` (CreateFileW + full readback)  
+**Window (America/Toronto):** ~20:27–20:48  
+
+Quoted verify:
+
+```text
+READBACK_SHA256_DISK=e907eb424add48a366574eaabeb3c948675371b75540b0893eb41c6003d2a353
+READBACK_SHA256_IMG=e907eb424add48a366574eaabeb3c948675371b75540b0893eb41c6003d2a353
+OK readback sha256 match
+OK flash + full readback
+FLASH_EXIT=0
+```
+
+Logs: `E:\stickllm-v0820-out\flash-lexar-v0822.out`, `flash-v0822-elev.log`. Prefer physical unplug after verify; no Explorer letter is normal.
+
 ---
 
 ## Standing rule (LAST)

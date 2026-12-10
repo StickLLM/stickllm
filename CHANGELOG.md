@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.22)
 
+- **Lab bake+flash v0.8.22 (2026-12-09 America/Toronto).** Tip `79623f6` → ISO `89bcc16d…7508` / img `e907eb42…a353`; Lexar `21c4:0cd1` Disk 1 full readback OK. A/B stage hit transient Debian mirror timeout after green ISO; proved with `APT_MIRROR_OK` then finished A/B+CRED1 (no full bake 2). Stick software proof still pending.
 - **Review of dda4346 (Grok).** L5-R: missing/empty/unreadable non-A0 layerdb `parent` → delete no A0 chains + `reflash_required:layer_parent_unreadable` (never fail open). No bake/flash/SSH redesign.
 - **Review of 19bf111 (Grok).** L5 wipe keep is transitive (A0 ancestors of shared parents); clamp `0`→default 4096; Continue last-assistant proven under node. No bake/flash/SSH redesign.
 - **Review of 2bf77b9 (Grok).** Wipe fail-safe L1–L5 (missing/empty/malformed repos, invalid non-A0 config/diff_ids, shared-parent keep); `reflash_required` via write-status; BUILD-RUNBOOK stale “proven” rows corrected; gateway `clamp_chat_max_tokens` shipped fn; Continue notice only on last assistant. No bake/flash/SSH redesign.
