@@ -1447,33 +1447,86 @@ def _normalize_chain_id(raw: str) -> str:
 
 
 def _layerdb_parent(layerdb: Path, chain_id: str) -> str:
+    """Best-effort parent chain id (empty when absent/unreadable)."""
+    parent, _err = _layerdb_parent_status(layerdb, chain_id)
+    return parent or ""
+
+
+def _layerdb_parent_status(
+    layerdb: Path, chain_id: str
+) -> tuple[str | None, str | None]:
+    """Return ``(parent_id, error)`` for a layerdb entry's ``parent`` file.
+
+    ``error`` is ``missing`` / ``empty`` / ``unreadable`` when the parent link
+    cannot be trusted. A successful empty-base parent is ``("", None)``.
+    """
     hex_id = chain_id[7:] if chain_id.startswith("sha256:") else chain_id
+    path = layerdb / hex_id / "parent"
+    if not path.exists():
+        return None, "missing"
     try:
-        return _normalize_chain_id((layerdb / hex_id / "parent").read_text(encoding="utf-8"))
+        if path.stat().st_size <= 0:
+            return None, "empty"
+        raw = path.read_text(encoding="utf-8")
     except OSError:
-        return ""
+        return None, "unreadable"
+    if not raw.strip():
+        return None, "empty"
+    parent = _normalize_chain_id(raw)
+    if not parent:
+        return None, "unreadable"
+    return parent, None
 
 
-def _a0_chains_safe_to_delete(layerdb: Path, a0_chains: set[str]) -> set[str]:
-    """Fail-safe: keep A0 chains that are ancestors of any non-A0 layerdb entry.
+def _known_non_a0_base_chains(image_driver: Path, a0_ids: set[str]) -> set[str]:
+    """First chain-id of every readable non-A0 image config (true base layers)."""
+    known_a0 = _known_a0_image_ids(a0_ids)
+    bases: set[str] = set()
+    for iid in _imagedb_ids(image_driver):
+        if iid in known_a0:
+            continue
+        diffs, err = _imagedb_config_diff_ids(image_driver, iid)
+        if err or not diffs:
+            continue
+        chains = _chain_ids_from_diff_ids(diffs)
+        if chains:
+            bases.add(chains[0])
+    return bases
 
-    Direct shared parents are not enough: if an add-on parents mid-stack ``m``,
-    base ``b`` (``m``'s parent) must also stay or the add-on stack breaks.
+
+def _a0_chains_safe_to_delete(
+    layerdb: Path,
+    a0_chains: set[str],
+    *,
+    known_base_chains: set[str] | None = None,
+) -> tuple[set[str], str | None]:
+    """Fail-safe: A0 chains safe to delete, or error if parent links are untrusted.
+
+    Keeps A0 ancestors of any non-A0 layerdb entry (transitive). If any non-A0
+    entry that is not a proven true base (diff_ids index 0) has a missing,
+    empty, or unreadable ``parent`` file, delete nothing and return
+    ``layer_parent_unreadable`` — never fail open.
     """
     if not a0_chains or not layerdb.is_dir():
-        return set(a0_chains)
+        return set(a0_chains), None
+    bases = known_base_chains or set()
     shared: set[str] = set()
     try:
         entries = list(layerdb.iterdir())
     except OSError:
-        return set()
+        return set(), "layer_parent_unreadable"
     for ent in entries:
         if not ent.is_dir() or len(ent.name) != 64:
             continue
         cid = "sha256:" + ent.name
         if cid in a0_chains:
             continue
-        parent = _layerdb_parent(layerdb, cid)
+        parent, perr = _layerdb_parent_status(layerdb, cid)
+        if perr:
+            # True base layers have no parent by design; anything else is unsafe.
+            if cid in bases and perr in ("missing", "empty"):
+                continue
+            return set(), "layer_parent_unreadable"
         if parent in a0_chains:
             shared.add(parent)
     # Transitive: walk each shared chain's parent while still inside the A0 set.
@@ -1488,7 +1541,7 @@ def _a0_chains_safe_to_delete(layerdb: Path, a0_chains: set[str]) -> set[str]:
             if not parent or parent not in a0_chains:
                 break
             cur = parent
-    return a0_chains - keep
+    return a0_chains - keep, None
 
 
 def _all_layer_refs_for_image_ids(
@@ -1774,8 +1827,16 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
         a0_chains = _positive_a0_chains(driver, known_a0)
         layerdb = _layerdb_dir(driver)
         if fail_safe:
-            # L5: do not delete an A0 chain that is parent of a non-A0 entry.
-            a0_chains = _a0_chains_safe_to_delete(layerdb, a0_chains)
+            # L5: keep A0 ancestors of non-A0; if any non-A0 parent link is
+            # missing/empty/unreadable (and not a proven true base), delete nothing.
+            bases = _known_non_a0_base_chains(driver, a0_ids)
+            a0_chains, parent_err = _a0_chains_safe_to_delete(
+                layerdb, a0_chains, known_base_chains=bases
+            )
+            if parent_err:
+                out["keep_error"] = parent_err
+                fail_safe_any = True
+                a0_chains = set()
         if a0_chains:
             any_positive = True
         lr, cr = _remove_chain_set(
@@ -1832,10 +1893,11 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
     out["marker"] = str(load_incomplete_marker())
 
     if fail_safe_any:
-        if repos_unsafe:
-            out["error"] = f"reflash_required:{repos_why or 'repositories_unreadable'}"
-        elif out.get("keep_error"):
+        # Prefer the most specific keep_error (e.g. layer_parent_unreadable).
+        if out.get("keep_error"):
             out["error"] = f"reflash_required:{out['keep_error']}"
+        elif repos_unsafe:
+            out["error"] = f"reflash_required:{repos_why or 'repositories_unreadable'}"
         else:
             out["error"] = "reflash_required:fail_safe"
         out["ok"] = False

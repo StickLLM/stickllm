@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.22)
 
+- **Review of dda4346 (Grok).** L5-R: missing/empty/unreadable non-A0 layerdb `parent` → delete no A0 chains + `reflash_required:layer_parent_unreadable` (never fail open). No bake/flash/SSH redesign.
 - **Review of 19bf111 (Grok).** L5 wipe keep is transitive (A0 ancestors of shared parents); clamp `0`→default 4096; Continue last-assistant proven under node. No bake/flash/SSH redesign.
 - **Review of 2bf77b9 (Grok).** Wipe fail-safe L1–L5 (missing/empty/malformed repos, invalid non-A0 config/diff_ids, shared-parent keep); `reflash_required` via write-status; BUILD-RUNBOOK stale “proven” rows corrected; gateway `clamp_chat_max_tokens` shipped fn; Continue notice only on last assistant. No bake/flash/SSH redesign.
 - **Review of 59f0301 (Grok).** Full A0 wipe keeps volumes/plugins; fail-safe wipe when repos/non-A0 config unreadable; bundle emits `diff_ids`; stick-proof plan in BUILD-RUNBOOK §12b (unit-proven, stick-unproven); chat default 4096 / clamp 8192 + `finish_reason=length` Continue notice. No bake/flash/SSH redesign.

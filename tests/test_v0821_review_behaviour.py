@@ -353,6 +353,11 @@ class TestWipeA0FailSafeL1L5(unittest.TestCase):
                 p = docker / "overlay2" / cache / "diff" / "bin"
                 p.mkdir(parents=True)
                 (p / "sh").write_bytes(payload)
+            # Readable parent link (non-A0 → non-A0/sentinel) so L5-R does not
+            # mask L1–L4 cases; true missing/empty parents are covered by L5-R tests.
+            (layerdb / oo_chains[0][7:] / "parent").write_text(
+                "sha256:" + "f" * 64, encoding="utf-8"
+            )
         oo_id = "sha256:" + "c" * 64
         a0_id = "sha256:" + "d" * 64
         cfg_dir = driver / "imagedb" / "content" / "sha256"
@@ -573,6 +578,115 @@ class TestWipeA0FailSafeL1L5(unittest.TestCase):
             self.assertTrue((docker / "overlay2" / caches["cm"]).exists(), "mid m must survive")
             self.assertFalse((docker / "overlay2" / caches["ct"]).exists(), "top t must be removed")
             self.assertTrue((vol / "keep.txt").is_file())
+
+    def _l5r_five_layer_tree(self, docker: Path, *, oo_parent_mode: str):
+        """Build A0 a0–a4 + add-on child of a3. oo_parent_mode: present|missing|empty."""
+        driver = docker / "image" / "overlay2"
+        layerdb = driver / "layerdb" / "sha256"
+        a0_diff = ["sha256:" + c * 64 for c in ("0", "1", "2", "3", "4")]
+        chains = _chain_ids(a0_diff)
+        caches = [f"a0_l{i}" for i in range(5)]
+        for i, cid in enumerate(chains):
+            (layerdb / cid[7:]).mkdir(parents=True)
+            (layerdb / cid[7:] / "cache-id").write_text(caches[i], encoding="utf-8")
+            if i > 0:
+                (layerdb / cid[7:] / "parent").write_text(chains[i - 1], encoding="utf-8")
+            p = docker / "overlay2" / caches[i] / "diff" / "bin"
+            p.mkdir(parents=True)
+            (p / "sh").write_bytes(b"A0")
+        oo_hex = "e" * 64
+        oo_cache = "oo_live"
+        (layerdb / oo_hex).mkdir(parents=True)
+        (layerdb / oo_hex / "cache-id").write_text(oo_cache, encoding="utf-8")
+        parent_path = layerdb / oo_hex / "parent"
+        if oo_parent_mode == "present":
+            parent_path.write_text(chains[3], encoding="utf-8")
+        elif oo_parent_mode == "empty":
+            parent_path.write_bytes(b"")
+        elif oo_parent_mode == "missing":
+            pass  # no parent file
+        else:
+            raise ValueError(oo_parent_mode)
+        oo_bin = docker / "overlay2" / oo_cache / "diff" / "bin"
+        oo_bin.mkdir(parents=True)
+        (oo_bin / "sh").write_bytes(b"ONLYOFFICE")
+        vol = docker / "volumes" / "user-docs" / "_data"
+        vol.mkdir(parents=True)
+        (vol / "keep.txt").write_text("keep-me", encoding="utf-8")
+        (driver / "repositories.json").write_bytes(b"")
+        return {
+            "driver": driver,
+            "layerdb": layerdb,
+            "a0_diff": a0_diff,
+            "chains": chains,
+            "caches": caches,
+            "oo_cache": oo_cache,
+            "oo_hex": oo_hex,
+            "vol": vol,
+        }
+
+    def test_l5r_missing_non_a0_parent_keeps_all_a0(self):
+        """Non-A0 parent file deleted → delete no A0; reflash_required:layer_parent_unreadable."""
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._l5r_five_layer_tree(docker, oo_parent_mode="missing")
+            # Shipped helper alone (no exec copy).
+            deletable, err = mod._a0_chains_safe_to_delete(
+                t["layerdb"], set(t["chains"]), known_base_chains=set()
+            )
+            self.assertEqual(err, "layer_parent_unreadable")
+            self.assertEqual(deletable, set())
+            res, _ = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("ok"), res)
+            self.assertIn("reflash_required:layer_parent_unreadable", str(res.get("error") or ""))
+            self.assertTrue((docker / "overlay2" / t["oo_cache"] / "diff" / "bin" / "sh").is_file())
+            for cache in t["caches"]:
+                self.assertTrue((docker / "overlay2" / cache).exists(), f"{cache} must survive")
+            self.assertTrue((t["vol"] / "keep.txt").is_file())
+
+    def test_l5r_empty_non_a0_parent_keeps_all_a0(self):
+        """Non-A0 parent file 0-byte → delete no A0; reflash_required:layer_parent_unreadable."""
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._l5r_five_layer_tree(docker, oo_parent_mode="empty")
+            deletable, err = mod._a0_chains_safe_to_delete(
+                t["layerdb"], set(t["chains"]), known_base_chains=set()
+            )
+            self.assertEqual(err, "layer_parent_unreadable")
+            self.assertEqual(deletable, set())
+            res, _ = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("ok"), res)
+            self.assertIn("reflash_required:layer_parent_unreadable", str(res.get("error") or ""))
+            self.assertTrue((docker / "overlay2" / t["oo_cache"]).exists())
+            for cache in t["caches"]:
+                self.assertTrue((docker / "overlay2" / cache).exists(), f"{cache} must survive")
+            self.assertTrue((t["vol"] / "keep.txt").is_file())
+
+    def test_l5r_present_parent_removes_only_exclusive_top(self):
+        """Control: parent present → a0–a3 kept, a4 removed (add-on child of a3)."""
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._l5r_five_layer_tree(docker, oo_parent_mode="present")
+            deletable, err = mod._a0_chains_safe_to_delete(
+                t["layerdb"], set(t["chains"]), known_base_chains=set()
+            )
+            self.assertIsNone(err)
+            self.assertEqual(deletable, {t["chains"][4]})
+            res, _ = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertFalse(res.get("ok"), res)
+            self.assertIn("reflash_required", str(res.get("error") or ""))
+            self.assertTrue((docker / "overlay2" / t["oo_cache"]).exists())
+            for cache in t["caches"][:4]:
+                self.assertTrue((docker / "overlay2" / cache).exists(), f"{cache} must survive")
+            self.assertFalse((docker / "overlay2" / t["caches"][4]).exists(), "a4 must be removed")
+            self.assertTrue((t["vol"] / "keep.txt").is_file())
 
 
 class TestInstallRunningGuardsWipe(unittest.TestCase):
