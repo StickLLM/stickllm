@@ -14,10 +14,12 @@ Output: `E:\stickllm-manuals\ACCEPTANCE-<version>.md` (PASS/FAIL table; log for 
 | F | Vision: one image; Audio: Kokoro TTS | |
 | G | Test-mode sudo (FIX 7): `sudo -n systemctl restart stickllm-appagent` works; `sudo -n bash` / `cat /etc/shadow` refused; livepatch rejects outside/`..`; apply then `--rollback` restores sha256; test mode off + reboot → sudoers gone | |
 | H | F10 (FIX 8): shows test-mode password on top of kiosk browser matching boot OSD; absent from logs/journal/gateway/remote responses; test mode off → "Test mode is off" | |
+| I | Test-mode sudo for the SSH user (FIX 9, re-run G as `stickllm-test`): SUDO-01 `/etc/sudoers.d/stickllm-testmode` 0440 root (no `90-stickllm-testmode`); SUDO-02/03 `sudo -n systemctl restart\|status stickllm-…` rc 0 without a password; SUDO-04/05 `sudo -n bash` / `sudo -n cat /etc/shadow` refused; SUDO-06 `sudo -n -l` lists only the three entries; kiosk `stickllm` has no livepatch/systemctl NOPASSWD; PATCH-01..09 with archives in `/home/stickllm-test/livepatch/` (0700, owner stickllm-test); symlinked or sub-folder archive refused; test mode off + reboot → file gone | |
 
 ## Conflict note (test-mode vs SSH v5.2)
 
 - **v5.2** F10 = `stickllm-ssh-grant` (vault passcode → mint password into `/run/stickllm/ssh-password.txt`).
 - **FIX 8** F10 = re-show that file via `stickllm-ssh-osd` above Chromium for 60 s when the file exists; if missing, still calls grant (v5.2 not weakened).
 - Boot OSD oneshot is **kept** (ConditionPathExists on the password file).
-- Release images still get no maintenance SSH / no `90-stickllm-testmode`.
+- Release images still get no maintenance SSH / no `stickllm-testmode` (or legacy `90-stickllm-testmode`).
+- FIX 9 (v0.8.24): the narrow NOPASSWD moved from kiosk `stickllm` to `stickllm-test`, in a file that sorts after `stickllm-ssh` (sudo: last match wins).

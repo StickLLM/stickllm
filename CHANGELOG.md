@@ -1,3 +1,9 @@
+## Unreleased (→ v0.8.24)
+
+Local commits only (no push/bake/flash until Nink's go). From the v0.8.23 stick tests.
+
+- **Test-mode sudo for the SSH user (ISS-272 / SUDO9, FIX 9).** Narrow NOPASSWD (systemctl restart/status `stickllm-*`, `stickllm-livepatch`) moves from kiosk `stickllm` to `stickllm-test` in `/etc/sudoers.d/stickllm-testmode` (sorts after `stickllm-ssh`); livepatch archives in `/home/stickllm-test/livepatch` (0700), opened without following symlinks.
+
 ## Unreleased (→ v0.8.23 lab test bake)
 
 Lab bake tip on `cursor/app-patches-dec8-gaps-982b` (Nink go 2026-12-10). `STICKLLM_BUILD_KIND=lab` — maintenance SSH / test-mode kept. Not a customer release image.

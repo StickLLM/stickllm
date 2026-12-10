@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Narrow live patch helper for stickllm.ssh / test-mode boots (FIX 7).
+"""Narrow live patch helper for stickllm.ssh / test-mode boots (FIX 7 / FIX 9).
 
 Usage (as root via sudo -n):
-  stickllm-livepatch /home/stickllm/livepatch/<name>.tgz
+  stickllm-livepatch /home/stickllm-test/livepatch/<name>.tgz
   stickllm-livepatch --list
   stickllm-livepatch --rollback
   stickllm-livepatch --rollback <date-id>
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import sys
 import tarfile
 import tempfile
@@ -38,7 +39,7 @@ ALLOWED_PREFIXES = (
     Path("/usr/local/share/stickllm"),
     Path("/opt/stickllm/ui/apps"),
 )
-TAR_ROOT = Path("/home/stickllm/livepatch")
+TAR_ROOT = Path("/home/stickllm-test/livepatch")
 BACKUP_ROOT = Path("/root")
 BACKUP_PREFIX = "stickllm-patch-backup-"
 LOG = Path("/var/log/stickllm-livepatch.log")
@@ -70,9 +71,33 @@ def resolve_tar(arg: str) -> Path:
         path.relative_to(TAR_ROOT.resolve())
     except ValueError:
         die("tarball must live under %s (got %s)" % (TAR_ROOT, path))
+    if path.parent != TAR_ROOT.resolve():
+        die("tarball must sit directly in %s (got %s)" % (TAR_ROOT, path))
     if not path.is_file():
         die("not a file: %s" % path)
     return path
+
+
+def open_tar_fd(path: Path) -> int:
+    # TAR_ROOT is writable by the SSH user, so open it and the archive without
+    # following symlinks; a swapped link must not make root read another file.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if os.open not in getattr(os, "supports_dir_fd", set()):
+        return os.open(path, os.O_RDONLY | nofollow)
+    try:
+        dfd = os.open(TAR_ROOT, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow)
+    except OSError as exc:
+        die("cannot open %s: %s" % (TAR_ROOT, exc.strerror))
+    try:
+        fd = os.open(path.name, os.O_RDONLY | nofollow, dir_fd=dfd)
+    except OSError as exc:
+        die("cannot open tarball %s: %s" % (path.name, exc.strerror))
+    finally:
+        os.close(dfd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        die("not a regular file: %s" % path)
+    return fd
 
 
 def safe_member_target(name: str) -> Path:
@@ -244,7 +269,7 @@ def apply_tar(tar_path: Path) -> int:
     backup.mkdir(parents=True, exist_ok=False)
     pairs: list[tuple[Path, Path]] = []
     changed = 0
-    with tarfile.open(tar_path, "r:*") as tf:
+    with os.fdopen(open_tar_fd(tar_path), "rb") as fh, tarfile.open(fileobj=fh, mode="r:*") as tf:
         members = [m for m in tf.getmembers() if m.isfile()]
         if not members:
             die("tarball has no files")
@@ -285,7 +310,7 @@ def apply_tar(tar_path: Path) -> int:
 def usage() -> None:
     die(
         "usage:\n"
-        "  stickllm-livepatch /home/stickllm/livepatch/<archive.tgz>\n"
+        "  stickllm-livepatch /home/stickllm-test/livepatch/<archive.tgz>\n"
         "  stickllm-livepatch --list\n"
         "  stickllm-livepatch --rollback [date-id]",
         2,

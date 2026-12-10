@@ -29,8 +29,8 @@ def test_bootstrap_no_boot_password():
     assert "stickllm ALL=(ALL:ALL) ALL" not in text
     assert "NOPASSWD: ALL" not in text
     assert "stickllm-ssh-render-config" in text
-    # FIX 7: narrow NOPASSWD for kiosk stickllm (livepatch) — not ALL.
-    assert "90-stickllm-testmode" in text
+    # FIX 9: narrow NOPASSWD for the SSH user (livepatch) — not ALL, not kiosk stickllm.
+    assert "/etc/sudoers.d/stickllm-testmode" in text
     assert "/usr/local/sbin/stickllm-livepatch" in text
 
 

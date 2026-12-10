@@ -114,29 +114,29 @@
 
 | ID | Check | Command | Expected (machine-judgeable) | Automated | Severity | Accept. |
 |----|-------|---------|------------------------------|-----------|----------|---------|
-| SUDO-01 | Test-mode sudoers file present (test mode ON) | `ls -l /etc/sudoers.d/90-stickllm-testmode` | Exists, mode 0440, root root (verify) (listing may need root) | yes | blocker | G |
+| SUDO-01 | Test-mode sudoers file present (test mode ON) | `ls -l /etc/sudoers.d/stickllm-testmode` | Exists, mode 0440, root root (verify) (listing may need root) | yes | blocker | G |
 | SUDO-02 | Allowed: restart a stickllm service | `sudo -n systemctl restart stickllm-appagent; echo rc=$?` | rc=0 | yes | blocker | G |
 | SUDO-03 | Allowed: status of stickllm services | `sudo -n systemctl status stickllm-agent --no-pager >/dev/null; echo rc=$?` | rc=0 (or 3 if inactive, but not a sudo refusal) | yes | warning | G |
 | SUDO-04 | Refused: shell | `sudo -n bash -c true; echo rc=$?` | rc != 0 and 'a password is required' / 'not allowed' | yes | blocker | G |
 | SUDO-05 | Refused: read /etc/shadow | `sudo -n cat /etc/shadow >/dev/null; echo rc=$?` | rc != 0 | yes | blocker | G |
 | SUDO-06 | List what sudo allows | `sudo -n -l` | Only: systemctl restart stickllm-*, systemctl status stickllm-*, /usr/local/sbin/stickllm-livepatch (plus any pre-existing helper alias from /etc/sudoers.d/stickllm, e.g. stickllm-status (verify)) | yes | blocker | G |
-| SUDO-07 | Test mode OFF removes the allow-list | `Turn test mode off, reboot, then: sudo -n -l` | /etc/sudoers.d/90-stickllm-testmode gone; sudo -n -l lists nothing | partly (reboot + mode change by human) | blocker | G |
+| SUDO-07 | Test mode OFF removes the allow-list | `Turn test mode off, reboot, then: sudo -n -l` | /etc/sudoers.d/stickllm-testmode gone; sudo -n -l lists nothing | partly (reboot + mode change by human) | blocker | G |
 
 ## 10. Livepatch apply and rollback
 
 | ID | Check | Command | Expected (machine-judgeable) | Automated | Severity | Accept. |
 |----|-------|---------|------------------------------|-----------|----------|---------|
-| PATCH-01 | Build a harmless smoke-test archive | `mkdir -p /home/stickllm/livepatch/stage/usr/local/share/stickllm && echo 'selftest' > /home/stickllm/livepatch/stage/usr/local/share/stickllm/selftest-smoke.txt && tar -C /home/stickllm/livepatch/stage -czf /home/stickllm/livepatch/selftest-smoke.tgz usr/local/share/stickllm/selftest-smoke.txt` | Archive created; members are relative paths under an allowed dir (as the livepatch source requires). Note: if the target is new, rollback has no original to restore (verify) | yes | warning |  |
-| PATCH-02 | Apply | `sudo -n stickllm-livepatch /home/stickllm/livepatch/selftest-smoke.tgz` | exit 0; prints 'ok: patched N file(s); backup <date-id>' | yes | blocker | G |
+| PATCH-01 | Build a harmless smoke-test archive | `mkdir -p /home/stickllm-test/livepatch/stage/usr/local/share/stickllm && echo 'selftest' > /home/stickllm-test/livepatch/stage/usr/local/share/stickllm/selftest-smoke.txt && tar -C /home/stickllm-test/livepatch/stage -czf /home/stickllm-test/livepatch/selftest-smoke.tgz usr/local/share/stickllm/selftest-smoke.txt` | Archive created; members are relative paths under an allowed dir (as the livepatch source requires). Note: if the target is new, rollback has no original to restore (verify) | yes | warning |  |
+| PATCH-02 | Apply | `sudo -n stickllm-livepatch /home/stickllm-test/livepatch/selftest-smoke.tgz` | exit 0; prints 'ok: patched N file(s); backup <date-id>' | yes | blocker | G |
 | PATCH-03 | List backup sets | `sudo -n stickllm-livepatch --list` | Shows the <date-id> from PATCH-02 and its files | yes | warning | G |
 | PATCH-04 | Patched file content | `cat /usr/local/share/stickllm/selftest-smoke.txt` | selftest | yes | warning |  |
 | PATCH-05 | Rollback | `sudo -n stickllm-livepatch --rollback <date-id>` | exit 0; prints 'ok: restored N file(s) from <date-id>' | yes | blocker | G |
 | PATCH-06 | Rollback restored originals (sha256) | `For a replaced existing file: sha256sum <target> compared with the pre-patch hash recorded before PATCH-02` | Hashes equal. For a newly created file, rollback behaviour (verify) | yes | blocker | G |
-| PATCH-07 | Rejects a target outside allowed dirs | `Archive containing etc/hostname in /home/stickllm/livepatch/: sudo -n stickllm-livepatch /home/stickllm/livepatch/bad-outside.tgz` | Non-zero exit; 'target outside allowed dirs' | yes | blocker | G |
-| PATCH-08 | Rejects '..' path | `sudo -n stickllm-livepatch /home/stickllm/livepatch/../livepatch/selftest-smoke.tgz` | Non-zero exit; "rejected path with '..'" | yes | blocker | G |
+| PATCH-07 | Rejects a target outside allowed dirs | `Archive containing etc/hostname in /home/stickllm-test/livepatch/: sudo -n stickllm-livepatch /home/stickllm-test/livepatch/bad-outside.tgz` | Non-zero exit; 'target outside allowed dirs' | yes | blocker | G |
+| PATCH-08 | Rejects '..' path | `sudo -n stickllm-livepatch /home/stickllm-test/livepatch/../livepatch/selftest-smoke.tgz` | Non-zero exit; "rejected path with '..'" | yes | blocker | G |
 | PATCH-09 | Clean up smoke file | `Remove /usr/local/share/stickllm/selftest-smoke.txt if rollback left it (verify)` | Gone | yes | warning |  |
 
-Notes: livepatch only takes archives under `/home/stickllm/livepatch/`; allowed targets are `/usr/local/lib/stickllm_appagent/`, `/usr/local/share/stickllm/` and `/opt/stickllm/ui/apps/`. Backups go to `/root/stickllm-patch-backup-<date-id>/` and changes are logged to `/var/log/stickllm-livepatch.log`. After apply or rollback, restart the affected service (`sudo -n systemctl restart stickllm-appagent`). Copy an archive from dealcheck with `scp` to `~/livepatch/`.
+Notes: livepatch only takes archives under `/home/stickllm-test/livepatch/`; allowed targets are `/usr/local/lib/stickllm_appagent/`, `/usr/local/share/stickllm/` and `/opt/stickllm/ui/apps/`. Backups go to `/root/stickllm-patch-backup-<date-id>/` and changes are logged to `/var/log/stickllm-livepatch.log`. After apply or rollback, restart the affected service (`sudo -n systemctl restart stickllm-appagent`). Copy an archive from dealcheck with `scp` to `~/livepatch/`.
 
 ## 11. Security
 
@@ -149,7 +149,7 @@ Notes: livepatch only takes archives under `/home/stickllm/livepatch/`; allowed 
 | SEC-05 | Password absent from logs and journal | `Type the password into a hidden shell variable (read -rs PW), then: journalctl -b 2>/dev/null \| grep -cF -- "$PW"; grep -rcF -- "$PW" /var/log 2>/dev/null; unset PW` | All counts 0. Some logs are root-only; without root this is partial (verify) | yes (password supplied in memory) | blocker | H |
 | SEC-06 | Password absent from gateway / API responses on the LAN | `From dealcheck: curl -sk https://10.0.0.165/api/health and curl -sk https://10.0.0.165/ ; grep for the password in memory` | 0 matches (HARD RULE v0.8.21: no credentials in /api/health) | yes (from dealcheck) | blocker | H |
 | SEC-07 | Root has no usable password | `passwd -S root` | Second field L (locked) or NP (no password) (verify); may need root to run | yes | blocker |  |
-| SEC-08 | Release images have no maintenance SSH / test-mode sudo | `Only for release builds: check /etc/stickllm/release-no-maintenance-ssh and absence of /etc/sudoers.d/90-stickllm-testmode` | Release marker present; sudoers file absent. Skip for v0.8.23 lab build | yes | warning |  |
+| SEC-08 | Release images have no maintenance SSH / test-mode sudo | `Only for release builds: check /etc/stickllm/release-no-maintenance-ssh and absence of /etc/sudoers.d/stickllm-testmode` | Release marker present; sudoers file absent. Skip for v0.8.23 lab build | yes | warning |  |
 
 For SEC-05/SEC-06, never echo the password or put it on a command line that is saved to history. Use `read -rs PW` (hidden input), grep with `"$PW"`, then `unset PW`. The kiosk v0.8.22 snapshot predates FIX 8, so the F10 endpoint path is unknown here (verify).
 

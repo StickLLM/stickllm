@@ -1,0 +1,22 @@
+# NEXT — v0.8.24 (lab test bake)
+
+**Status:** Local commits only on `cursor/app-patches-dec8-gaps-982b` (2026-12-10). No push, bake, flash, upload or signing until Nink's go; the 2-bake rule applies to the bake.
+
+Source: v0.8.23 stick tests (`E:\stickllm-manuals\TEST-RESULTS-v0.8.23-2026-12-10.md` + run2/run3).
+
+## Must bake
+
+| ID | Item | Status |
+|----|------|--------|
+| SUDO9 | FIX 9: test-mode NOPASSWD for `stickllm-test` (not kiosk); livepatch dir in `stickllm-test` home (ISS-272) | In tree → bake v0.8.24 (security review) |
+
+## Acceptance
+
+[APP-PATCH-ACCEPTANCE.md](APP-PATCH-ACCEPTANCE.md) items G (re-run) and I–N.
+
+## Truth
+
+| Claim | Reality |
+|-------|---------|
+| v0.8.23 lab stick | Has FIX 7 sudo for the wrong user; none of the items above |
+| Shipped in ISO | Only after the v0.8.24 bake + flash + Nink stick pass |

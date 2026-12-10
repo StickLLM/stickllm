@@ -15,6 +15,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-272 — Test-mode NOPASSWD granted to kiosk user, not the SSH user (livepatch unusable)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Test-mode SSH (`stickllm.ssh`) |
+| **Status** | Open — In tree → bake v0.8.24 (security review required) |
+| **Short id** | SUDO9 |
+| **Found by** | v0.8.23 stick tests SUDO-02/03/06, PATCH-01..03 |
+| **Cause** | FIX 7 wrote `stickllm ALL=(root) NOPASSWD: …` but SSH logs in as `stickllm-test`; livepatch only accepted `/home/stickllm/livepatch` (not writable by `stickllm-test`). Also `90-stickllm-testmode` sorts before `stickllm-ssh`, whose password `ALL` rule would win for the same user (last match). |
+| **Fix (in tree)** | FIX 9: bootstrap writes `/etc/sudoers.d/stickllm-testmode` (sorts last) for `${TEST_USER}` only: systemctl restart/status `stickllm-*` + `/usr/local/sbin/stickllm-livepatch`; kiosk `stickllm` gets none; legacy `90-…` removed; console-setup removes both when `stickllm.ssh` is off; release path removes both. `TAR_ROOT=/home/stickllm-test/livepatch` (bootstrap creates, owner stickllm-test, 0700); archive must sit directly in it and is opened with `O_NOFOLLOW` via a dir fd. Offline: sudoers last-match model + `visudo -cf` + apply/rollback sha256 (Linux). |
+
+
 ### ISS-271 — ISS-099 health-subshell gate false-positive after ISS-261
 
 | | |

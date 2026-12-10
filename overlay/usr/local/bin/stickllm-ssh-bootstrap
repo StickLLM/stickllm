@@ -9,7 +9,7 @@ chmod 755 /run/sshd
 
 # Production release images: ignore stickllm.ssh entirely.
 if [[ -f /etc/stickllm/release-no-maintenance-ssh ]] || [[ "$(tr -d '[:space:]' </etc/stickllm/build-kind 2>/dev/null || true)" == "release" ]]; then
-  rm -f /etc/sudoers.d/90-stickllm-testmode
+  rm -f /etc/sudoers.d/stickllm-testmode /etc/sudoers.d/90-stickllm-testmode
   echo "stickllm-ssh-bootstrap: production image — maintenance SSH disabled" >&2
   exit 0
 fi
@@ -49,21 +49,24 @@ if ! visudo -cf /etc/sudoers.d/stickllm-ssh >/dev/null 2>&1; then
   echo "stickllm-ssh-bootstrap: WARNING sudoers rejected" >&2
 fi
 
-# FIX 7: narrow NOPASSWD for kiosk user stickllm — livepatch + stickllm-* units only.
+# FIX 9: narrow NOPASSWD for the SSH user (not the kiosk user) — livepatch + stickllm-* units only.
 # Never baked into a normal image; written only on stickllm.ssh boots; removed when off.
+# sudo reads sudoers.d in lexical order and the last match wins: this file must sort
+# after stickllm-ssh (password ALL for the same user) or NOPASSWD never applies.
+rm -f /etc/sudoers.d/90-stickllm-testmode
 _tmp_sudo="$(mktemp /tmp/stickllm-testmode-sudoers.XXXXXX)"
-cat >"$_tmp_sudo" <<'EOF'
-# Installed by stickllm-ssh-bootstrap on stickllm.ssh boots only (FIX 7).
+cat >"$_tmp_sudo" <<EOF
+# Installed by stickllm-ssh-bootstrap on stickllm.ssh boots only (FIX 9).
 # Narrow NOPASSWD for live app patches — no shell, no ALL, no /etc edits.
-stickllm ALL=(root) NOPASSWD: /usr/bin/systemctl restart stickllm-*, /usr/bin/systemctl status stickllm-*, /usr/local/sbin/stickllm-livepatch
+${TEST_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart stickllm-*, /usr/bin/systemctl status stickllm-*, /usr/local/sbin/stickllm-livepatch
 EOF
 chmod 440 "$_tmp_sudo"
 chown root:root "$_tmp_sudo" 2>/dev/null || true
 if visudo -cf "$_tmp_sudo" >/dev/null 2>&1; then
-  install -m 440 -o root -g root "$_tmp_sudo" /etc/sudoers.d/90-stickllm-testmode
-  echo "stickllm-ssh-bootstrap: installed /etc/sudoers.d/90-stickllm-testmode" >&2
+  install -m 440 -o root -g root "$_tmp_sudo" /etc/sudoers.d/stickllm-testmode
+  echo "stickllm-ssh-bootstrap: installed /etc/sudoers.d/stickllm-testmode" >&2
 else
-  echo "stickllm-ssh-bootstrap: WARNING 90-stickllm-testmode sudoers rejected; not installed" >&2
+  echo "stickllm-ssh-bootstrap: WARNING stickllm-testmode sudoers rejected; not installed" >&2
 fi
 rm -f "$_tmp_sudo"
 unset _tmp_sudo
@@ -72,9 +75,12 @@ if [[ -f /usr/local/sbin/stickllm-livepatch ]]; then
   chown root:root /usr/local/sbin/stickllm-livepatch 2>/dev/null || true
   chmod 755 /usr/local/sbin/stickllm-livepatch 2>/dev/null || true
 fi
-mkdir -p /home/stickllm/livepatch
-chown stickllm:stickllm /home/stickllm/livepatch 2>/dev/null || true
-chmod 755 /home/stickllm/livepatch 2>/dev/null || true
+_test_home="$(getent passwd "$TEST_USER" | cut -d: -f6)"
+_test_home="${_test_home:-/home/$TEST_USER}"
+mkdir -p "$_test_home/livepatch"
+chown "$TEST_USER:$TEST_USER" "$_test_home" "$_test_home/livepatch" 2>/dev/null || true
+chmod 700 "$_test_home/livepatch" 2>/dev/null || true
+unset _test_home
 
 # Tmpfs grant state (fail closed if missing).
 mkdir -p "$RUN/ssh-grant"

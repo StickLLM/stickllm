@@ -28,6 +28,7 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 | MC1 | 2026-12-10 | Qwen3.5-9B+mmproj forced to 32K | Hybrid KV overestimate + flat buffer + mmproj always charged; no per-model card / `--no-mmproj-offload` | **In tree → bake** (ISS-269) |
 | APPATCH1 | 2026-12-10 | Dec 8→v0.8.22 Files/Notepad/Solitaire gaps; no manual↔adapter CI; no livepatch sudo; F10 password OSD | Python/manuals lagged JS; files-legacy confirm; test-mode no narrow sudo; F10 toast-only / hotkey always grant | **In tree → bake v0.8.23** (ISS-270); Nink security sign-off 2026-12-10; acceptance G+H in docs/APP-PATCH-ACCEPTANCE.md |
 | A0GATE1 | 2026-12-10 | Bake-1 overlay gate: forbidden `local` in health subshell (false positive) | ISS-261 removed `) 9>&- &` health subshell; ISS-099 gate scanned to EOF | **In tree → bake v0.8.23** (ISS-271); proven pytest+isolated gate this run |
+| SUDO9 | 2026-12-10 | v0.8.23: `sudo -n` asks `stickllm-test` for a password; livepatch dir not writable | FIX 7 granted kiosk `stickllm`; `90-` file sorts before `stickllm-ssh` | **In tree → bake v0.8.24** (ISS-272, FIX 9); security review |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row

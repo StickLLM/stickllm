@@ -428,7 +428,7 @@ checks:
   - id: SUDO-01
     section: "Test-mode sudo allow-list"
     title: "Test-mode sudoers file present (test mode ON)"
-    cmd: "ls -l /etc/sudoers.d/90-stickllm-testmode"
+    cmd: "ls -l /etc/sudoers.d/stickllm-testmode"
     expect: "Exists, mode 0440, root root (verify) (listing may need root)"
     automated: "yes"
     severity: "blocker"
@@ -477,21 +477,21 @@ checks:
     section: "Test-mode sudo allow-list"
     title: "Test mode OFF removes the allow-list"
     cmd: "Turn test mode off, reboot, then: sudo -n -l"
-    expect: "/etc/sudoers.d/90-stickllm-testmode gone; sudo -n -l lists nothing"
+    expect: "/etc/sudoers.d/stickllm-testmode gone; sudo -n -l lists nothing"
     automated: "partly (reboot + mode change by human)"
     severity: "blocker"
     acceptance: [G]
   - id: PATCH-01
     section: "Livepatch apply and rollback"
     title: "Build a harmless smoke-test archive"
-    cmd: "mkdir -p /home/stickllm/livepatch/stage/usr/local/share/stickllm && echo 'selftest' > /home/stickllm/livepatch/stage/usr/local/share/stickllm/selftest-smoke.txt && tar -C /home/stickllm/livepatch/stage -czf /home/stickllm/livepatch/selftest-smoke.tgz usr/local/share/stickllm/selftest-smoke.txt"
+    cmd: "mkdir -p /home/stickllm-test/livepatch/stage/usr/local/share/stickllm && echo 'selftest' > /home/stickllm-test/livepatch/stage/usr/local/share/stickllm/selftest-smoke.txt && tar -C /home/stickllm-test/livepatch/stage -czf /home/stickllm-test/livepatch/selftest-smoke.tgz usr/local/share/stickllm/selftest-smoke.txt"
     expect: "Archive created; members are relative paths under an allowed dir (as the livepatch source requires). Note: if the target is new, rollback has no original to restore (verify)"
     automated: "yes"
     severity: "warning"
   - id: PATCH-02
     section: "Livepatch apply and rollback"
     title: "Apply"
-    cmd: "sudo -n stickllm-livepatch /home/stickllm/livepatch/selftest-smoke.tgz"
+    cmd: "sudo -n stickllm-livepatch /home/stickllm-test/livepatch/selftest-smoke.tgz"
     expect: "exit 0; prints 'ok: patched N file(s); backup <date-id>'"
     automated: "yes"
     severity: "blocker"
@@ -530,7 +530,7 @@ checks:
   - id: PATCH-07
     section: "Livepatch apply and rollback"
     title: "Rejects a target outside allowed dirs"
-    cmd: "Archive containing etc/hostname in /home/stickllm/livepatch/: sudo -n stickllm-livepatch /home/stickllm/livepatch/bad-outside.tgz"
+    cmd: "Archive containing etc/hostname in /home/stickllm-test/livepatch/: sudo -n stickllm-livepatch /home/stickllm-test/livepatch/bad-outside.tgz"
     expect: "Non-zero exit; 'target outside allowed dirs'"
     automated: "yes"
     severity: "blocker"
@@ -538,7 +538,7 @@ checks:
   - id: PATCH-08
     section: "Livepatch apply and rollback"
     title: "Rejects '..' path"
-    cmd: "sudo -n stickllm-livepatch /home/stickllm/livepatch/../livepatch/selftest-smoke.tgz"
+    cmd: "sudo -n stickllm-livepatch /home/stickllm-test/livepatch/../livepatch/selftest-smoke.tgz"
     expect: "Non-zero exit; \"rejected path with '..'\""
     automated: "yes"
     severity: "blocker"
@@ -611,7 +611,7 @@ checks:
   - id: SEC-08
     section: "Security"
     title: "Release images have no maintenance SSH / test-mode sudo"
-    cmd: "Only for release builds: check /etc/stickllm/release-no-maintenance-ssh and absence of /etc/sudoers.d/90-stickllm-testmode"
+    cmd: "Only for release builds: check /etc/stickllm/release-no-maintenance-ssh and absence of /etc/sudoers.d/stickllm-testmode"
     expect: "Release marker present; sudoers file absent. Skip for v0.8.23 lab build"
     automated: "yes"
     severity: "warning"
