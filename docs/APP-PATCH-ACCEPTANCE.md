@@ -16,6 +16,7 @@ Output: `E:\stickllm-manuals\ACCEPTANCE-<version>.md` (PASS/FAIL table; log for 
 | H | F10 (FIX 8): shows test-mode password on top of kiosk browser matching boot OSD; absent from logs/journal/gateway/remote responses; test mode off → "Test mode is off" | |
 | I | Test-mode sudo for the SSH user (FIX 9, re-run G as `stickllm-test`): SUDO-01 `/etc/sudoers.d/stickllm-testmode` 0440 root (no `90-stickllm-testmode`); SUDO-02/03 `sudo -n systemctl restart\|status stickllm-…` rc 0 without a password; SUDO-04/05 `sudo -n bash` / `sudo -n cat /etc/shadow` refused; SUDO-06 `sudo -n -l` lists only the three entries; kiosk `stickllm` has no livepatch/systemctl NOPASSWD; PATCH-01..09 with archives in `/home/stickllm-test/livepatch/` (0700, owner stickllm-test); symlinked or sub-folder archive refused; test mode off + reboot → file gone | |
 | J | F10 single instance (FIX 10): press F10 three times quickly → exactly one dialog (`pgrep -u stickllm -fc 'zenity .*StickLLM SSH'` = 1); leave it → gone after ~60 s with no zenity left; Cancel → none left; reload the desktop with a dialog open → none left | |
+| K | F10 wording (FIX 11): field label reads exactly "Enter vault password" (typing hidden); result screen shows only the password, "Use within 5 minutes", "SSH stays open 59 minutes"; password absent from journal, `/var/log`, `/run/stickllm`, LAN `/api/*` (SEC-05/06 as root) | |
 
 ## Conflict note (test-mode vs SSH v5.2)
 

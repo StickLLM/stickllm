@@ -10,6 +10,7 @@ Source: v0.8.23 stick tests (`E:\stickllm-manuals\TEST-RESULTS-v0.8.23-2026-12-1
 |----|------|--------|
 | SUDO9 | FIX 9: test-mode NOPASSWD for `stickllm-test` (not kiosk); livepatch dir in `stickllm-test` home (ISS-272) | In tree → bake v0.8.24 (security review) |
 | F10LOCK | FIX 10: one F10 grant dialog at a time; process-group kill; zenity timeout; desktop reload clears (ISS-273) | In tree → bake v0.8.24 (security review) |
+| F10TXT | FIX 11: "Enter vault password" prompt; result = password + "Use within 5 minutes" + "SSH stays open 59 minutes" (ISS-274) | In tree → bake v0.8.24 |
 
 ## Acceptance
 

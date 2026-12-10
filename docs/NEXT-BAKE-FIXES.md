@@ -30,6 +30,7 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 | A0GATE1 | 2026-12-10 | Bake-1 overlay gate: forbidden `local` in health subshell (false positive) | ISS-261 removed `) 9>&- &` health subshell; ISS-099 gate scanned to EOF | **In tree → bake v0.8.23** (ISS-271); proven pytest+isolated gate this run |
 | SUDO9 | 2026-12-10 | v0.8.23: `sudo -n` asks `stickllm-test` for a password; livepatch dir not writable | FIX 7 granted kiosk `stickllm`; `90-` file sorts before `stickllm-ssh` | **In tree → bake v0.8.24** (ISS-272, FIX 9); security review |
 | F10LOCK | 2026-12-10 | v0.8.23: each F10 opens another dialog; zenity left open after timeout | No lock; timeout killed `runuser` not its zenity child | **In tree → bake v0.8.24** (ISS-273, FIX 10); security review |
+| F10TXT | 2026-12-10 | v0.8.23: F10 prompt says "Vault passcode…"; result screen busy | UI wording | **In tree → bake v0.8.24** (ISS-274, FIX 11) |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row

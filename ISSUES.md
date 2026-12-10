@@ -15,6 +15,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-274 — F10 prompt/result wording (vault password; minimal result screen)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Test-mode SSH / local F10 |
+| **Status** | Open — In tree → bake v0.8.24 |
+| **Short id** | F10TXT |
+| **Found by** | v0.8.23 stick test SEC-11 (Nink) |
+| **Cause** | Prompt said "Vault passcode (does not unlock the vault)"; result showed user@host, host key and help text. |
+| **Fix (in tree)** | FIX 11: `zenity --forms` with field label and text exactly "Enter vault password" (hidden entry); TTY prompt same label. Result screen = password, "Use within 5 minutes", "SSH stays open 59 minutes" (keep-open shows its remaining minutes). Password only on the dialog's stdin; grant CLI has no network imports and never prints/logs it. Host key still via `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the console. |
+
+
 ### ISS-273 — F10 opens a new grant dialog per press; zenity orphaned after timeout
 
 | | |

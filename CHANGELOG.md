@@ -4,6 +4,7 @@ Local commits only (no push/bake/flash until Nink's go). From the v0.8.23 stick 
 
 - **Test-mode sudo for the SSH user (ISS-272 / SUDO9, FIX 9).** Narrow NOPASSWD (systemctl restart/status `stickllm-*`, `stickllm-livepatch`) moves from kiosk `stickllm` to `stickllm-test` in `/etc/sudoers.d/stickllm-testmode` (sorts after `stickllm-ssh`); livepatch archives in `/home/stickllm-test/livepatch` (0700), opened without following symlinks.
 - **F10 single dialog, no orphans (ISS-273 / F10LOCK, FIX 10).** Grant holds a non-blocking flock (second F10 focuses the open dialog); dialogs run in their own process group, killed on timeout/exit; `zenity --timeout=60`; desktop reload closes stray SSH dialogs.
+- **F10 wording (ISS-274 / F10TXT, FIX 11).** Prompt field "Enter vault password"; result screen shows only the password, "Use within 5 minutes" and "SSH stays open 59 minutes".
 
 ## Unreleased (→ v0.8.23 lab test bake)
 

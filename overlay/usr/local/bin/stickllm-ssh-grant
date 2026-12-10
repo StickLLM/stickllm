@@ -180,12 +180,19 @@ def _run_zenity(args: list[str], *, text_in: str | None = None, timeout_s: int =
     )
 
 
+PROMPT_LABEL = "Enter vault password"
+RESULT_LOGIN_LINE = "Use within %d minutes" % (g.LOGIN_WINDOW_S // 60)
+# One minute under the cap so the screen never promises more than the session gets.
+RESULT_SESSION_LINE = "SSH stays open %d minutes" % ((g.SESSION_CAP_S - 60) // 60)
+
+
 def _prompt_passcode_gui() -> str | None:
     rc, out = _run_zenity(
         [
-            "--password",
-            "--title=StickLLM SSH",
-            "--text=Vault passcode (does not unlock the vault)",
+            "--forms",
+            f"--title={DIALOG_TITLE}",
+            f"--text={PROMPT_LABEL}",
+            f"--add-password={PROMPT_LABEL}",
         ]
     )
     if rc != 0:
@@ -227,39 +234,22 @@ def _ask_keep_open_gui() -> bool:
     return "Keep SSH open" in out
 
 
-def _show_local(password: str, fingerprint: str, user: str, keep_until: float | None) -> None:
-    host = ""
-    try:
-        import socket
-
-        host = socket.gethostbyname(socket.gethostname())
-    except OSError:
-        host = "(no LAN IP yet)"
-    try:
-        p = subprocess.run(["hostname", "-I"], capture_output=True, text=True, check=False)
-        if p.returncode == 0 and p.stdout.strip():
-            host = p.stdout.strip().split()[0]
-    except OSError:
-        pass
-    lines = [
-        f"SSH  {user}@{host}",
-        f"Host key: {fingerprint or '(unavailable)'}",
-        "Password (single-use within 5 minutes unless Keep SSH open):",
-        password,
-        "",
-        "Shown on this screen only. Not in the browser, clipboard, API, or logs.",
-    ]
+def result_lines(password: str, keep_until: float | None, *, now: float | None = None) -> list[str]:
+    """Result screen: the password and two plain lines; no user, host or key."""
+    session_line = RESULT_SESSION_LINE
     if keep_until:
-        import time
+        left = max(0, int(keep_until - (time.time() if now is None else now)))
+        session_line = "SSH stays open %d minutes" % max(1, left // 60)
+    return [password, "", RESULT_LOGIN_LINE, session_line]
 
-        left = max(0, int(keep_until - time.time()))
-        lines.append(f"Keep SSH open: {left // 60}m remaining (reboot clears).")
-    body = "\n".join(lines) + "\n"
+
+def _show_local(password: str, keep_until: float | None) -> None:
+    body = "\n".join(result_lines(password, keep_until)) + "\n"
     if _gui_available():
         t = RESULT_TIMEOUT_S
         for tool in (
-            ["zenity", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=560", "--height=280"],
-            ["yad", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=560", "--height=280"],
+            ["zenity", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=420", "--height=200"],
+            ["yad", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=420", "--height=200"],
             ["xmessage", "-center", "-timeout", str(t), "-buttons", "OK:0", "-default", "OK", "-file", "-"],
         ):
             rc, _ = _run_dialog(_kiosk_cmd(tool), text_in=body, timeout_s=t)
@@ -357,7 +347,7 @@ def main(argv: list[str]) -> int:
                 keep_open = _ask_keep_open_gui()
         else:
             try:
-                passcode = getpass.getpass("Vault passcode: ")
+                passcode = getpass.getpass(f"{PROMPT_LABEL}: ")
             except EOFError:
                 print("stickllm-ssh-grant: passcode required", file=sys.stderr)
                 return 1
@@ -388,12 +378,7 @@ def main(argv: list[str]) -> int:
 
     password = result.pop("password")
     try:
-        _show_local(
-            password,
-            result.get("fingerprint") or "",
-            result.get("user") or g.TEST_USER,
-            result.get("keep_until"),
-        )
+        _show_local(password, result.get("keep_until"))
     finally:
         password = None  # noqa: F841
         result.clear()
