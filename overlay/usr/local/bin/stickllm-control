@@ -4541,6 +4541,52 @@ def active_ctx_size() -> int | None:
     return None
 
 
+def llama_loaded_ctx() -> int | None:
+    """Context llama-server actually allocated (GET /props n_ctx).
+
+    active_ctx_size() is what was asked for; with --fit on llama.cpp may load
+    less (e.g. 8192) to make the weights fit, and only /props says so.
+    """
+    try:
+        p = subprocess.run(
+            ["curl", "-fsS", "--max-time", "2", "http://127.0.0.1:8080/props"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if p.returncode != 0:
+            return None
+        data = json.loads(p.stdout or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    for src in (data.get("default_generation_settings"), data):
+        if isinstance(src, dict):
+            try:
+                n = int(src.get("n_ctx") or 0)
+            except (TypeError, ValueError):
+                n = 0
+            if n > 0:
+                return n
+    return None
+
+
+def ctx_status_for(mid: str, *, active: bool) -> dict:
+    """Requested vs loaded context for the Config card (ISS-279 CTXSHOW1)."""
+    out: dict = {"active": bool(active), "default": LLAMA_CTX_DEFAULT, "floor": LLAMA_CTX_FLOOR}
+    if not active:
+        return out
+    req = active_ctx_size()
+    loaded = llama_loaded_ctx()
+    out["requested"] = req
+    out["loaded"] = loaded
+    if req and loaded and loaded < req:
+        out["note"] = (
+            f"Asked for {req // 1024}K context; llama.cpp loaded {loaded // 1024}K "
+            "(--fit lowered it so the model fits in GPU memory)."
+        )
+    return out
+
+
 def _strata_live_max_context(
     mid: str = "",
     config_path: str = "",
@@ -14268,8 +14314,10 @@ def _handle_action(action: str, params: dict) -> dict:
         mm_list: list[str] = []
         sample_defaults: dict = {}
         sample_source = ""
+        ctx_status: dict = {"active": False, "default": LLAMA_CTX_DEFAULT, "floor": LLAMA_CTX_FLOOR}
         try:
             row = next((x for x in enrich_models() if x.get("id") == mid), None)
+            ctx_status = ctx_status_for(mid, active=bool((row or {}).get("active")))
             p = split_first_part((row or {}).get("path") or (row or {}).get("local_path") or "")
             sample_defaults, sample_source = model_sample_defaults(
                 p if p and Path(p).is_file() else "", str((row or {}).get("name") or mid)
@@ -14297,6 +14345,7 @@ def _handle_action(action: str, params: dict) -> dict:
             "sample_defaults": sample_defaults,
             "sample_defaults_source": sample_source,
             "gpu": gpu_prefs(),
+            "ctx_status": ctx_status,
         }
     if action == "load_settings_set":
         return save_load_settings(str(params.get("id") or ""), params.get("settings") or {})

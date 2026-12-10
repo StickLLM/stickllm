@@ -2401,7 +2401,7 @@ function appAgentExperimental() {
 function renderAppAgentBar() {
   const row = $("#appAgentRow");
   if (!row) return;
-  // 0.5.9: the app agent is experimental and off by default (Settings > Advanced).
+  // Toggle lives on the Models page (GPUs / override / app agent card); on at boot (item 14).
   row.hidden = !(appAgentExperimental() || appAgentOn);
   if ($("#advAppAgent")) $("#advAppAgent").checked = appAgentOn;
   const tog = $("#appAgentToggle");
@@ -5059,7 +5059,7 @@ function stopDlPoll() {
   if (dlPollTimer) { clearTimeout(dlPollTimer); dlPollTimer = null; }
 }
 
-// Models > Preset / Advanced. A preset is ctx + KV type + temperature; the
+// Models > Model card (quick pick / context slider). A preset is ctx + KV type + temperature; the
 // highlight follows the knobs, so moving one away from a preset shows "Custom".
 const TUNE_PRESETS = {
   // 0.6.5: Minimum 32k / Balanced 64k / Long 128k (Agent Zero wants >= 32K).
@@ -9601,7 +9601,7 @@ async function showKey(id, row) {
   } catch (e) { toast(e.code === "write_only_remote" ? "Keys can't be read back from this device" : (e.message || "Could not show the key")); }
 }
 
-// ---- 0.5.9: live Settings pages (Network, System) and Settings > Advanced ----
+// ---- 0.5.9: live Settings pages (Network, System, Models GPU card) ----
 function refreshSecLive(sec) {
   if (sec === "network") {
     refreshNetwork().catch(() => {});
@@ -9609,7 +9609,7 @@ function refreshSecLive(sec) {
   }
   if (sec === "keys") loadKeys().catch((e) => toast(e.message || String(e)));
   if (sec === "system" || sec === "about") refreshSystemInfo().catch(() => {});
-  if (sec === "advanced") refreshAdvanced().catch((e) => toast(e.message || String(e)));
+  if (sec === "models") refreshAdvanced().catch((e) => toast(e.message || String(e)));
   if (sec === "experimental") refreshExperimental().catch((e) => toast(e.message || String(e)));
 }
 
@@ -10239,20 +10239,12 @@ async function refreshAdvanced() {
   advState.allowed = Array.isArray(g.allowed) ? g.allowed : [];
   advState.pin = g.pin ?? null;
   renderAdvGpus();
-  if (!lastCatalog || !lastCatalog.length) await refreshModels().catch(() => {});
-  const sel = $("#advModel");
-  const prev = sel.value;
-  const list = (lastCatalog || []).filter((m) => m && m.installed);
-  sel.innerHTML = list.length
-    ? list.map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`).join("")
-    : '<option value="">No models on this stick yet</option>';
-  if (prev && list.some((m) => m.id === prev)) sel.value = prev;
-  await loadAdvModel();
   if ($("#advAppAgent")) $("#advAppAgent").checked = appAgentOn;
 }
 function renderAdvGpus() {
   const box = $("#advGpus");
   const rows = advState.gpus;
+  if (!box) return;
   if (!rows.length) { box.innerHTML = '<div class="row"><small>Power and clock options are for NVIDIA cards. AMD and Intel cards run through Vulkan and need no setup here; they show in the Detected line on the Models page.</small></div>'; }
   else box.innerHTML = rows.map((r) => {
     const idx = Number(r.index);
@@ -10269,23 +10261,15 @@ function renderAdvGpus() {
   const opts = rows.map((r) => `<option value="${Number(r.index)}">GPU${Number(r.index)} · ${esc(r.name || "GPU")}</option>`).join("");
   $("#advPin").innerHTML = '<option value="">Automatic (one card if the model fits, split if it doesn\'t)</option>' + opts;
   $("#advPin").value = advState.pin == null ? "" : String(advState.pin);
-  const mp = $("#advModelPin"); const keep = mp.value;
-  mp.innerHTML = '<option value="">Use the GPU setting above</option>' + opts;
-  mp.value = keep;
+  mcfgGpuOptions();
 }
-async function loadAdvModel() {
-  const id = $("#advModel").value;
-  const j = id ? await control("load_settings_get", { id }) : { settings: {}, cache_types: [] };
-  const st = j.settings || {};
-  advState.cacheTypes = j.cache_types && j.cache_types.length ? j.cache_types : advState.cacheTypes;
-  const ct = '<option value="">auto</option>' + advState.cacheTypes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
-  $("#advCtk").innerHTML = ct; $("#advCtv").innerHTML = ct;
-  $("#advCtx").value = st.ctx ?? ""; $("#advNgl").value = st.ngl ?? ""; $("#advPar").value = st.parallel ?? "";
-  $("#advCtk").value = st.ctk || ""; $("#advCtv").value = st.ctv || "";
-  $("#advOt").value = st.override_tensor || "";
-  $("#advMmap").checked = st.mmap !== false; $("#advMlock").checked = !!st.mlock;
-  $("#advModelPin").value = st.gpu_pin == null ? "" : String(st.gpu_pin);
-  $("#advLoadMsg").textContent = Object.keys(st).length ? "Custom settings saved for this model." : "Automatic.";
+function mcfgGpuOptions() {
+  const mp = $("#mcfgGpuPin");
+  if (!mp) return;
+  const keep = mp.value;
+  mp.innerHTML = '<option value="">Use the GPU setting (Models page)</option>' +
+    advState.gpus.map((r) => `<option value="${Number(r.index)}">GPU${Number(r.index)} · ${esc(r.name || "GPU")}</option>`).join("");
+  mp.value = keep;
 }
 // ISS-269: per-model config card (Models list › Config).
 let mcfgId = "";
@@ -10324,6 +10308,14 @@ function mcfgCollect() {
   else if (spec === "off") settings.spec = "off";
   const threads = mcfgNum($("#mcfgThreads")?.value);
   if (threads != null) settings.threads = threads;
+  const par = mcfgNum($("#mcfgPar")?.value);
+  if (par != null) settings.parallel = par;
+  const ot = ($("#mcfgOt")?.value || "").trim();
+  if (ot) settings.override_tensor = ot;
+  const gpuPin = mcfgNum($("#mcfgGpuPin")?.value);
+  if (gpuPin != null) settings.gpu_pin = gpuPin;
+  if ($("#mcfgMmap")?.value === "0") settings.mmap = false;
+  if ($("#mcfgMlock")?.value === "1") settings.mlock = true;
   const temp = mcfgNum($("#mcfgTemp")?.value);
   if (temp != null) settings.temp = temp;
   const topK = mcfgNum($("#mcfgTopK")?.value);
@@ -10341,6 +10333,24 @@ function mcfgCollect() {
 }
 let mcfgSampleDefaults = {};
 let mcfgSampleSource = "";
+function mcfgPaintCtx(cs, st) {
+  // ISS-279: show the context llama.cpp really loaded (--fit can lower it).
+  const el = $("#mcfgCtxLoaded");
+  if (!el) return;
+  const k = (n) => `${Math.round(Number(n) / 1024)}K`;
+  if (!cs.active) {
+    const want = st.ctx ? k(st.ctx) : `Auto (Models page slider, default ${k(cs.default || 65536)})`;
+    el.textContent = `Context: ${want}. Not loaded right now.`;
+  } else if (cs.loaded && cs.requested && cs.loaded < cs.requested) {
+    el.textContent = `Context loaded: ${k(cs.loaded)} (asked for ${k(cs.requested)}). ${cs.note || ""}`.trim();
+  } else if (cs.loaded || cs.requested) {
+    el.textContent = `Context loaded: ${k(cs.loaded || cs.requested)}.`;
+  } else {
+    el.textContent = "Context loaded: unknown (engine not answering).";
+  }
+  el.classList.toggle("warn", !!(cs.active && cs.loaded && cs.requested && cs.loaded < cs.requested));
+  el.hidden = false;
+}
 function mcfgPaintMeasured(st) {
   const el = $("#mcfgMeasured");
   if (!el) return;
@@ -10352,7 +10362,7 @@ async function openModelConfig(id) {
   mcfgId = id;
   const m = findModel(id) || {};
   if ($("#mcfgTitle")) $("#mcfgTitle").textContent = `Config · ${m.name || id}`;
-  if ($("#mcfgSub")) $("#mcfgSub").textContent = "Per-model settings survive reboot (vault when unlocked). Precedence: this card › Advanced override › planner auto.";
+  if ($("#mcfgSub")) $("#mcfgSub").textContent = "Per-model settings survive reboot (vault when unlocked). Precedence: this card › override flags (Models page) › planner auto.";
   const j = await control("load_settings_get", { id });
   const st = j.settings || {};
   mcfgSampleDefaults = (j && typeof j.sample_defaults === "object" && j.sample_defaults) || {};
@@ -10383,6 +10393,21 @@ async function openModelConfig(id) {
   }
   if ($("#mcfgSpec")) $("#mcfgSpec").value = st.spec || "off";
   if ($("#mcfgThreads")) $("#mcfgThreads").value = st.threads ?? "";
+  if ($("#mcfgPar")) $("#mcfgPar").value = st.parallel ?? "";
+  if ($("#mcfgOt")) $("#mcfgOt").value = st.override_tensor || "";
+  if ($("#mcfgGpuPin")) {
+    if (!advState.gpus.length) {
+      try {
+        const g = await control("gpu_prefs_get");
+        advState.gpus = dedupeGpuIndexRows(Array.isArray(g.inventory) ? g.inventory : []);
+      } catch (_) {}
+    }
+    mcfgGpuOptions();
+    $("#mcfgGpuPin").value = st.gpu_pin == null ? "" : String(st.gpu_pin);
+  }
+  if ($("#mcfgMmap")) $("#mcfgMmap").value = st.mmap === false ? "0" : "";
+  if ($("#mcfgMlock")) $("#mcfgMlock").value = st.mlock ? "1" : "";
+  mcfgPaintCtx(j.ctx_status || {}, st);
   if ($("#mcfgTemp")) $("#mcfgTemp").value = st.temp ?? "";
   if ($("#mcfgTopK")) $("#mcfgTopK").value = st.top_k ?? "";
   if ($("#mcfgTopP")) $("#mcfgTopP").value = st.top_p ?? "";
@@ -10468,26 +10493,7 @@ if ($("#modelCfg")) {
     } catch (e) { if ($("#mcfgMsg")) $("#mcfgMsg").textContent = e.message || String(e); showError(e); }
   });
 }
-async function saveAdvModel(clear) {
-  const id = $("#advModel").value;
-  if (!id) return toast("Pick a model first");
-  const settings = clear ? {} : {
-    ctx: advNum($("#advCtx").value), ngl: advNum($("#advNgl").value), parallel: advNum($("#advPar").value),
-    ctk: $("#advCtk").value, ctv: $("#advCtv").value, override_tensor: $("#advOt").value.trim(),
-    mlock: $("#advMlock").checked, gpu_pin: advNum($("#advModelPin").value),
-  };
-  if (!clear && !$("#advMmap").checked) settings.mmap = false;
-  try {
-    const j = await control("load_settings_set", { id, settings });
-    if (j && j.ok === false) throw new Error(j.error || "Could not save");
-    toast(clear ? "Back to automatic for this model" : "Saved. Reload the model to use it.");
-    await loadAdvModel();
-  } catch (e) { $("#advLoadMsg").textContent = e.message || String(e); }
-}
-if ($("#sec-advanced")) {
-  $("#advModel").onchange = () => loadAdvModel().catch((e) => showError(e));
-  $("#advLoadSave").onclick = () => saveAdvModel(false);
-  $("#advLoadClear").onclick = () => saveAdvModel(true);
+if ($("#modelCardAll")) {
   async function loadAdvOverride() {
     try {
       const res = await control("llama_override_get", {});
@@ -12754,7 +12760,7 @@ $$("#backendSeg button").forEach((b) => {
   b.disabled = true;
   b.onclick = (e) => { e.preventDefault(); toast("Coming soon — backend is auto-selected"); };
 });
-// Advanced: KV type goes to llama-server on the next Load; sampling goes with every Chat message.
+// Model card: KV type goes to llama-server on the next Load; sampling goes with every Chat message.
 $$("#kvSeg button").forEach((b) => (b.onclick = () => {
   setKv(b.dataset.kv || "q8");
   syncPresetHighlight(); saveTune();

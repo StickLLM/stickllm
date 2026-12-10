@@ -9,7 +9,9 @@ binary = "/opt/stickllm/bin/llama-server"
 model = "/opt/stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf"
 host = "0.0.0.0"
 port = 8080
-ctx_size = 32768
+# Same as stickllm-control LLAMA_CTX_DEFAULT (Models > Load default; CPU-only hosts use 32768).
+# The live value is what Load writes to model.env; llama.cpp --fit may load less (Config card shows it).
+ctx_size = 65536
 n_gpu_layers = -1
 threads = 8
 

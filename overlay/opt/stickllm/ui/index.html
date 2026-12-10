@@ -259,7 +259,6 @@
         <button type="button" data-sec="devices">Devices &amp; Pairing</button>
         <button type="button" data-sec="network">Network</button>
         <button type="button" data-sec="system">System</button>
-        <button type="button" data-sec="advanced">Advanced</button>
         <button type="button" data-sec="experimental">Experimental</button>
         <button type="button" data-sec="about">About</button>
       </nav>
@@ -372,7 +371,11 @@
   </div>
 
   <div id="localTune" hidden>
-  <h3>Preset</h3>
+  <div class="adv modelCard" id="modelCard">
+  <div class="advBody">
+  <h3>Model</h3>
+  <p class="muted small">Context, KV cache and sampling for the next Load. Per-model load settings (context, GPU layers, KV types, parallel slots, override tensor, GPU, mmap / mlock, vision) are on each model's Config card (gear in the list).</p>
+  <h3>Context quick pick</h3>
   <div class="presets" id="presets" role="radiogroup" aria-label="Preset">
     <button type="button" data-preset="fast" class="on"><b>Minimum</b><small>32k ctx · q8 KV · temp 0.7</small></button>
     <button type="button" data-preset="balanced"><b>Balanced</b><small>64k ctx · f16 KV · temp 0.7</small></button>
@@ -380,9 +383,7 @@
   </div>
   <p class="muted small" id="presetCustom" hidden>Custom settings (no preset matches).</p>
 
-  <details class="adv" id="advanced">
-    <summary>Advanced</summary>
-    <div class="advBody">
+    <div id="modelTune">
       <label class="field"><span>Context size <b id="ctxVal">8,192</b> tokens</span>
         <input type="range" id="ctx" min="32768" max="131072" step="1024" value="65536"></label>
       <p class="muted small" id="ctxNote">StickLLM requires at least 32,768 tokens of context. Models that cannot fit that are refused.</p>
@@ -403,7 +404,8 @@
       <p class="muted small" id="tuneApplies">Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).</p>
       <button class="link" id="resetPreset" type="button">Reset to preset</button>
     </div>
-  </details>
+  </div>
+  </div>
 
   <div class="actions sticky">
     <span class="muted" id="selHint">Select a model</span>
@@ -412,6 +414,27 @@
     <button class="btn" id="dlModel" type="button" hidden>Download</button>
     <button class="btn" id="fewerLayers" type="button" hidden>Try with fewer GPU layers</button>
     <button class="btn primary" id="activate" type="button">Load model</button>
+  </div>
+  </div>
+  <div class="adv modelCard" id="modelCardAll">
+  <div class="advBody">
+  <h3>GPUs (all models)</h3>
+  <p class="muted small">For people who know their hardware. Wrong values can make a model fail to load; clear a field to go back to automatic.</p>
+  <div class="group" id="advGpus"><div class="row"><small>Reading the GPUs…</small></div></div>
+  <div class="row2">
+    <label class="field"><span>Pin models to one GPU</span><select id="advPin"><option value="">Automatic (one card if the model fits, split if it doesn't)</option></select></label>
+  </div>
+  <div class="actions"><button class="btn sm" id="advGpuSave" type="button">Save GPU choices</button><span class="muted small" id="advGpuMsg"></span></div>
+  <p class="muted small">Power presets use the card's own limits (eco, long job, default, boost). Limits reset when the stick reboots.</p>
+  <div class="row"><span>Default model</span><span id="advDefaultModel">—</span></div>
+  <h3>Override flags (all models)</h3>
+  <p class="muted small">Optional allowlisted flags only (<code>-ngl</code>, <code>-c</code>, <code>-t</code>, KV cache types, <code>--ple</code>, spec decoding, <code>--fit</code>). Free-text args like <code>--host</code> are blocked. Cleared automatically if the model fails to load. A model's Config card wins over these.</p>
+  <label class="field"><span>Override flags</span><textarea id="advOverride" class="mono" rows="2" placeholder="-ngl 99 -c 32768 --ple /path/to/ngram.gguf" autocomplete="off" spellcheck="false"></textarea></label>
+  <div class="actions"><button class="btn primary sm" id="advOverrideSave" type="button">Save override</button><button class="btn sm ghost" id="advOverrideReset" type="button">Reset to defaults</button><span class="muted small" id="advOverrideMsg"></span></div>
+  <h3>App agent</h3>
+  <div class="group">
+    <div class="row"><div><b>App agent</b><small>Lets chat work inside your open apps. On at boot. Turning it on with no model loaded loads the baked default model from the stick (or prompts you to pick a model if that file is missing).</small></div><label class="switch"><input type="checkbox" id="advAppAgent"><span></span></label></div>
+  </div>
   </div>
   </div>
 </section>
@@ -742,50 +765,6 @@
   </div>
 </section>
 
-<!-- ADVANCED (0.5.9) -->
-<section class="sec" id="sec-advanced" data-title="Advanced" hidden>
-  <p class="muted small">For people who know their hardware. Wrong values can make a model fail to load; clear a field to go back to automatic.</p>
-  <h3>Advanced GPU</h3>
-  <div class="group" id="advGpus"><div class="row"><small>Reading the GPUs…</small></div></div>
-  <div class="row2">
-    <label class="field"><span>Pin models to one GPU</span><select id="advPin"><option value="">Automatic (one card if the model fits, split if it doesn't)</option></select></label>
-  </div>
-  <div class="actions"><button class="btn sm" id="advGpuSave" type="button">Save GPU choices</button><span class="muted small" id="advGpuMsg"></span></div>
-  <p class="muted small">Power presets use the card's own limits (eco, long job, default, boost). Limits reset when the stick reboots.</p>
-  <h3>Model load settings</h3>
-  <div class="row"><span>Default model</span><span id="advDefaultModel">—</span></div>
-  <div class="row2">
-    <label class="field"><span>Model</span><select id="advModel"></select></label>
-    <label class="field"><span>Context (tokens)</span><input id="advCtx" inputmode="numeric" placeholder="auto"></label>
-  </div>
-  <div class="row2">
-    <label class="field"><span>GPU layers (-ngl)</span><input id="advNgl" inputmode="numeric" placeholder="auto"></label>
-    <label class="field"><span>Parallel slots</span><input id="advPar" inputmode="numeric" placeholder="1"></label>
-  </div>
-  <div class="row2">
-    <label class="field"><span>K cache type (-ctk)</span><select id="advCtk"></select></label>
-    <label class="field"><span>V cache type (-ctv)</span><select id="advCtv"></select></label>
-  </div>
-  <div class="row2">
-    <label class="field"><span>Override tensor (--override-tensor)</span><input id="advOt" class="mono" placeholder="e.g. exps=CPU" autocomplete="off" spellcheck="false"></label>
-    <label class="field"><span>GPU for this model</span><select id="advModelPin"><option value="">Use the GPU setting above</option></select></label>
-  </div>
-  <div class="group">
-    <div class="row"><div><b>Memory-map the model (mmap)</b><small>Off loads the whole file into RAM first.</small></div><label class="switch"><input type="checkbox" id="advMmap" checked><span></span></label></div>
-    <div class="row"><div><b>Lock model in RAM (mlock)</b><small>Stops the system swapping it out.</small></div><label class="switch"><input type="checkbox" id="advMlock"><span></span></label></div>
-  </div>
-  <div class="actions"><button class="btn primary sm" id="advLoadSave" type="button">Save for this model</button><button class="btn sm ghost" id="advLoadClear" type="button">Back to automatic</button><span class="muted small" id="advLoadMsg"></span></div>
-  <p class="muted small">Saved settings apply the next time this model loads (Reload on the Models page).</p>
-  <h3>Advanced override</h3>
-  <p class="muted small">Optional allowlisted flags only (<code>-ngl</code>, <code>-c</code>, <code>-t</code>, KV cache types, <code>--ple</code>, spec decoding, <code>--fit</code>). Free-text args like <code>--host</code> are blocked. Cleared automatically if the model fails to load.</p>
-  <label class="field"><span>Override flags</span><textarea id="advOverride" class="mono" rows="2" placeholder="-ngl 99 -c 32768 --ple /path/to/ngram.gguf" autocomplete="off" spellcheck="false"></textarea></label>
-  <div class="actions"><button class="btn primary sm" id="advOverrideSave" type="button">Save override</button><button class="btn sm ghost" id="advOverrideReset" type="button">Reset to defaults</button><span class="muted small" id="advOverrideMsg"></span></div>
-  <h3>App agent</h3>
-  <div class="group">
-    <div class="row"><div><b>App agent</b><small>Lets chat work inside your open apps. Off by default. Turning it on with no model loaded loads the baked default model from the stick (or prompts you to pick a model if that file is missing).</small></div><label class="switch"><input type="checkbox" id="advAppAgent"><span></span></label></div>
-  </div>
-</section>
-
 <!-- EXPERIMENTAL (per-card GPU unlocks + opt-in engines) — no auto-install -->
 <section class="sec" id="sec-experimental" data-title="Experimental" hidden>
   <p class="muted small" id="expNov3">StickLLM detects cards and offers opt-in downloads/unlocks only. Nothing installs until you press Continue.</p>
@@ -984,7 +963,7 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mcfgTitle" style="max-width:560px">
       <div class="hd"><h2 id="mcfgTitle">Model config</h2><button class="x" id="mcfgClose" type="button" aria-label="Close">×</button></div>
       <div class="bd">
-        <p class="muted small" id="mcfgSub">Saved on this stick (vault when unlocked). Wins over Advanced override.</p>
+        <p class="muted small" id="mcfgSub">Saved on this stick (vault when unlocked). Wins over the override flags on the Models page.</p>
         <p class="pill warn" id="mcfgErr" hidden></p>
         <div class="row2">
           <label class="field"><span>Context</span>
@@ -1039,6 +1018,16 @@
           </label>
           <label class="field"><span>Threads</span><input id="mcfgThreads" inputmode="numeric" placeholder="auto"></label>
         </div>
+        <div class="row2">
+          <label class="field"><span>Parallel slots</span><input id="mcfgPar" inputmode="numeric" placeholder="1"></label>
+          <label class="field"><span>GPU for this model</span><select id="mcfgGpuPin"><option value="">Use the GPU setting (Models page)</option></select></label>
+        </div>
+        <label class="field"><span>Override tensor (--override-tensor)</span><input id="mcfgOt" class="mono" placeholder="e.g. exps=CPU" autocomplete="off" spellcheck="false"></label>
+        <div class="row2">
+          <label class="field"><span>Memory-map (mmap)</span><select id="mcfgMmap"><option value="">On (default)</option><option value="0">Off: load the whole file into RAM first</option></select></label>
+          <label class="field"><span>Lock in RAM (mlock)</span><select id="mcfgMlock"><option value="">Off (default)</option><option value="1">On: stop the system swapping it out</option></select></label>
+        </div>
+        <p class="muted small" id="mcfgCtxLoaded" hidden></p>
         <h3 class="muted small" style="margin:0.8rem 0 0.3rem">Sampling defaults</h3>
         <div class="row2">
           <label class="field"><span>Temperature</span><input id="mcfgTemp" inputmode="decimal" placeholder="0.7"></label>
