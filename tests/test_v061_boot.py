@@ -6,12 +6,12 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "overlay/usr/local/bin"
 
 
-def test_grub_bios_skips_theme_and_has_safe_entry():
+def test_grub_bios_skips_theme_no_safe_entry():
     g = (ROOT / "boot/grub.cfg").read_text()
     assert 'if [ "${grub_platform}" = "efi" ]' in g
     efi_block = g.split('if [ "${grub_platform}" = "efi" ]; then\n  if loadfont', 1)[1].split("\nfi\n", 1)[0]
     assert "set theme=" in efi_block and "gfxpayload=text" in g
-    assert 'menuentry "4 Safe boot' in g
+    assert 'Safe boot' not in g  # v0.8.24 item 16
 
 
 def test_terminal_autologin_dropin_gated():

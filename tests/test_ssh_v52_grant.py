@@ -173,14 +173,12 @@ class TestSshV52Grant(unittest.TestCase):
         self.assertIn("__stickllmKioskSshRemoved", src)
         self.assertNotIn("window.__stickllmKioskSsh=", src)
 
-    def test_grub_safe_has_ssh_flag(self):
+    def test_grub_terminal_and_test_have_ssh_flag(self):
         grub = (ROOT / "boot/grub-ab.cfg").read_text(encoding="utf-8")
-        # Extract menuentry 4 block roughly
-        i = grub.index('menuentry "4 Safe boot')
-        block = grub[i : grub.index("menuentry ", i + 10) if "menuentry " in grub[i + 10 :] else i + 800]
-        # next menuentry may not exist — take 40 lines
-        block = "\n".join(grub[i:].splitlines()[:40])
-        self.assertIn("stickllm.ssh", block)
+        self.assertNotIn("Safe boot", grub)  # v0.8.24 item 16
+        for title in ('menuentry "2 Terminal"', 'menuentry "3 Test - SSH Enabled"'):
+            block = "\n".join(grub[grub.index(title) :].splitlines()[:25])
+            self.assertIn("stickllm.ssh", block)
 
 
 if __name__ == "__main__":

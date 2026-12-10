@@ -1,0 +1,14 @@
+[Unit]
+Description=StickLLM hidden GRUB self-test (stickllm.selftest boots only)
+ConditionKernelCommandLine=stickllm.selftest
+# Type=simple: the script waits for llama itself; a oneshot would hold up boot targets.
+After=stickllm-llama.service stickllm-ui.service stickllm-appagent.service stickllm-console-setup.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/stickllm-selftest-boot
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

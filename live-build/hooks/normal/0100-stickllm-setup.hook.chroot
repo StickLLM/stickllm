@@ -216,6 +216,8 @@ systemctl enable stickllm-gpu-skip.service || true
 # v0.8.24 (item 14): the app agent itself runs from boot (/health on 127.0.0.1:8795; it uses
 # the shared chat llama-server and loads no model). Its separate helper model stays off.
 systemctl enable stickllm-appagent.service
+# v0.8.24 item 15: hidden GRUB self-test (ConditionKernelCommandLine=stickllm.selftest).
+systemctl enable stickllm-selftest-boot.service
 systemctl disable stickllm-appagent-llm.service 2>/dev/null || true
 # Baked /opt/stickllm must be readable by stickllm-llama (not root).
 # 0.7.8 Lexar / 0.8.0: umask 077 during factory-token bake left GGUFs 600/700 →

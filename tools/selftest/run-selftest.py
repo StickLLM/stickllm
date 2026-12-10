@@ -264,8 +264,17 @@ class Local:
         self.a = a; self.base = []; self.target = "localhost"
 
     def run_kiosk(self, cmd, timeout):
+        # As root on the stick, run as the SSH user so sudo/permission checks mean the same as over SSH.
+        pre = []
+        user = getattr(self.a, "as_user", "")
+        if user and hasattr(os, "geteuid") and os.geteuid() == 0:
+            import pwd
+            try:
+                pwd.getpwnam(user); pre = ["runuser", "-u", user, "--"]
+            except KeyError:
+                pass
         try:
-            p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run(pre + ["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout, cwd="/")
             return p.returncode, p.stdout, p.stderr, False
         except subprocess.TimeoutExpired:
             return 124, "", "timeout", True
@@ -347,6 +356,7 @@ def main():
                     help="path of patch_suite.sh (used with --destructive)")
     ap.add_argument("--sign-seed", default="", help="32-byte update signing seed file used to sign the test archives (with --destructive)")
     ap.add_argument("--local", action="store_true", help="run on the stick itself (no SSH); dealcheck checks are skipped")
+    ap.add_argument("--as-user", default="stickllm-test", help="with --local as root: run each check as this user (default stickllm-test)")
     ap.add_argument("--only", default="", help="comma list of check ids to run")
     a = ap.parse_args()
     if a.local and a.destructive:

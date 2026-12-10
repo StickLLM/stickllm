@@ -111,7 +111,16 @@ rsync -a /stickllm/overlay/ config/includes.chroot/
 # Drop-ins (*.conf), timers and sockets too: systemd warns "marked executable".
 find config/includes.chroot/etc/systemd -type f \( -name '*.service' -o -name '*.conf' -o -name '*.timer' -o -name '*.socket' -o -name '*.target' \) -exec chmod 644 {} +
 find config/includes.chroot/usr/local/bin -type f -exec chmod 755 {} +
+find config/includes.chroot/usr/local/sbin -type f -exec chmod 755 {} +
+chmod 755 config/includes.chroot/etc/initramfs-tools/hooks/* 2>/dev/null || true
 find config/includes.chroot/etc/sudoers.d -type f -exec chmod 440 {} +
+# v0.8.24 item 15: the self-test (runner, YAML reader, suite, 106-check YAML) baked in
+# for the hidden GRUB self-test boot (stickllm-selftest-boot.service).
+mkdir -p config/includes.chroot/usr/local/share/stickllm/selftest
+install -m 755 /stickllm/tools/selftest/run-selftest.py config/includes.chroot/usr/local/share/stickllm/selftest/run-selftest.py
+install -m 644 /stickllm/tools/selftest/yamlite.py config/includes.chroot/usr/local/share/stickllm/selftest/yamlite.py
+install -m 644 /stickllm/tools/selftest/patch_suite.sh config/includes.chroot/usr/local/share/stickllm/selftest/patch_suite.sh
+tr -d '\r' < /stickllm/docs/NEW-STICK-SELFTEST.yaml > config/includes.chroot/usr/local/share/stickllm/selftest/NEW-STICK-SELFTEST.yaml
 
 # Chroot hooks (0120/0130) run *inside* the lb chroot — /stickllm is not mounted
 # there. Stage pin files + NVIDIA bake-gate script into includes.chroot so the
