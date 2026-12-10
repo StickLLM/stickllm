@@ -138,6 +138,25 @@ if [[ -n "$NV_VER" && -f "/stickllm-out/cache/${NV_RUN}" ]]; then
 fi
 echo "[stickllm] staged nvidia-driver.pin + filebrowser-quantum.pin + nvidia_bake_gate.py + nvidia-run-pin-install.sh for chroot hooks"
 
+# App-patch / manual-refs gate (FIX 5): manuals and Dec 8 artifacts must match adapters.
+if [[ ! -f /stickllm/scripts/lib/check_manual_refs.py ]]; then
+  echo "[stickllm] ERROR: scripts/lib/check_manual_refs.py missing from bake mount" >&2
+  exit 1
+fi
+if [[ ! -f /stickllm/docs/APP-PATCH-MANIFEST.json ]]; then
+  echo "[stickllm] ERROR: docs/APP-PATCH-MANIFEST.json missing from bake mount" >&2
+  exit 1
+fi
+if ! python3 /stickllm/scripts/lib/check_manual_refs.py \
+    --root /stickllm \
+    --appagent /stickllm/overlay/usr/local/lib/stickllm_appagent \
+    --apps /stickllm/ui/apps \
+    --manifest /stickllm/docs/APP-PATCH-MANIFEST.json; then
+  echo "[stickllm] ERROR: manual refs / APP-PATCH-MANIFEST gate failed" >&2
+  exit 1
+fi
+echo "[stickllm] manual refs + APP-PATCH-MANIFEST gate: OK"
+
 # ISS-099 build gate: strip UTF-8 BOM and CRLF from all overlay scripts/units/libs
 # and fail the build loudly on any broken shebang, bash syntax error, Python syntax
 # error, or Agent Zero startup regression before lb build starts.
