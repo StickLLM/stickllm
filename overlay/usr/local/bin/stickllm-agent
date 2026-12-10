@@ -575,7 +575,7 @@ cache_embedding() {
   fi
   local ref
   ref="$(run_ref)"
-  mkdir -p "${ADDON}/state/.cache"
+  mkdir -p "${ADDON}/state/.cache" "${ADDON}/cache/hf" "${ADDON}/cache/st"
   local DNS_ARGS=()
   mapfile -t DNS_ARGS < <(dns_args)
   docker_cli rm -f stickllm-a0-embed stickllm-a0-embed-probe >/dev/null 2>&1 || true
@@ -590,16 +590,18 @@ cache_embedding() {
   timeout 120 env DOCKER_HOST="unix://${SOCK}" "$(docker_bin)" run --rm --name stickllm-a0-embed \
     --network "$NETWORK" \
     "${DNS_ARGS[@]}" \
-    -e HF_HUB_OFFLINE=0 \
+    -e HF_HUB_OFFLINE="${STICKLLM_HF_OFFLINE:-1}" \
     -e HF_HUB_DISABLE_TELEMETRY=1 \
-    -e HF_HUB_ETAG_TIMEOUT=20 \
-    -e HF_HUB_DOWNLOAD_TIMEOUT=60 \
+    -e HF_HUB_ETAG_TIMEOUT=5 \
+    -e HF_HUB_DOWNLOAD_TIMEOUT=10 \
     -e HTTP_PROXY=http://172.30.0.1:18080 \
     -e HTTPS_PROXY=http://172.30.0.1:18080 \
     -e http_proxy=http://172.30.0.1:18080 \
     -e https_proxy=http://172.30.0.1:18080 \
-    -e HF_HOME=/a0/usr/.cache/huggingface \
-    -e SENTENCE_TRANSFORMERS_HOME=/a0/usr/.cache/sentence-transformers \
+    -e HF_HOME=/a0/cache/hf \
+    -e SENTENCE_TRANSFORMERS_HOME=/a0/cache/st \
+    -v "${ADDON}/cache/hf:/a0/cache/hf" \
+    -v "${ADDON}/cache/st:/a0/cache/st" \
     -v "${ADDON}/state:/a0/usr" \
     --entrypoint /opt/venv-a0/bin/python3 \
     "$ref" -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device="cpu")' \
@@ -848,6 +850,43 @@ cmd_run_container() {
   export ADDON PORTABLE
   mkdir -p "$RUN_DIR" 2>/dev/null || true
   desired_profile >"$AGENT_PROFILE_FILE" 2>/dev/null || true
+  # ISS-264: wait for DATA mount + dockerd socket (bounded). Do not wait for uplink.
+  wait_prereq_path() {
+    local label="$1" path="$2" secs="${3:-30}"
+    local i
+    for i in $(seq 1 "$secs"); do
+      if [[ -e "$path" ]] || findmnt -n "$path" >/dev/null 2>&1; then
+        return 0
+      fi
+      sleep 1
+    done
+    "$PYBIN" "$LIB" write-status --state error --image_present true \
+      --message "Agent Zero did not start: ${label} not ready after ${secs}s." >/dev/null || true
+    echo "stickllm-agent: ${label} not ready after ${secs}s (${path})" >&2
+    return 1
+  }
+  wait_prereq_tcp() {
+    local label="$1" host="$2" port="$3" secs="${4:-30}"
+    local i
+    for i in $(seq 1 "$secs"); do
+      if "$PYBIN" -c "import socket;s=socket.create_connection(('${host}',${port}),2);s.close()" 2>/dev/null; then
+        return 0
+      fi
+      sleep 1
+    done
+    "$PYBIN" "$LIB" write-status --state error --image_present true \
+      --message "Agent Zero did not start: ${label} not ready after ${secs}s." >/dev/null || true
+    echo "stickllm-agent: ${label} not ready after ${secs}s (${host}:${port})" >&2
+    return 1
+  }
+  local DATA_MNT="${STICKLLM_DATA_MNT:-/mnt/stickllm-data}"
+  local HOST_MNT="${STICKLLM_HOST_MNT:-/mnt/stickllm-host}"
+  # DATA preferred; host SSD alone is enough for the docker graph (ISS-076).
+  if ! findmnt -n "$DATA_MNT" >/dev/null 2>&1 && ! findmnt -n "$HOST_MNT" >/dev/null 2>&1; then
+    if ! wait_prereq_path "DATA mount" "$DATA_MNT" 30; then
+      exit 0
+    fi
+  fi
   if ! resolve_docker_dir; then
     exit 0
   fi
@@ -857,6 +896,9 @@ cmd_run_container() {
     exit 0
   fi
   ensure_dockerd agent
+  if ! wait_prereq_path "dockerd socket" "$SOCK" 30; then
+    exit 0
+  fi
   if ! image_present; then
     "$PYBIN" "$LIB" write-status --state needs_install --image_present false --low_space false >/dev/null || true
     echo "agent image is not installed" >&2
@@ -935,14 +977,17 @@ cmd_run_container() {
   # nft + the proxy on 172.30.0.1:18080 are up.
   ensure_nft
   ensure_egress
+  # ISS-264: egress proxy must accept before docker run (bounded 30 s).
+  if ! wait_prereq_tcp "egress proxy" 172.30.0.1 18080 30; then
+    exit 0
+  fi
   ensure_relay
   ensure_apps
   ensure_open_app
   start_step creating 4 "memory model (MiniLM)"
-  STICKLLM_HF_OFFLINE=0
-  if cache_embedding; then
-    STICKLLM_HF_OFFLINE=1
-  fi
+  # ISS-264: offline-safe defaults. STICKLLM_HF_OFFLINE=0 is the explicit opt-out.
+  cache_embedding || true
+  : "${STICKLLM_HF_OFFLINE:=1}"
   export STICKLLM_HF_OFFLINE
   local ref origins
   ref="$(run_ref)"
@@ -1039,6 +1084,24 @@ cmd_run_container() {
     fi
   fi
 
+  # ISS-264: HF / sentence-transformers caches outside /a0/usr so watchdogs
+  # do not recursively watch model weights. Migrate once; keep originals until verified.
+  mkdir -p "${ADDON}/cache/hf" "${ADDON}/cache/st" "${ADDON}/logs" 2>/dev/null || true
+  if [[ -d "${ADDON}/state/.cache/huggingface" && ! -f "${ADDON}/cache/hf/.migrated" ]]; then
+    if cp -a "${ADDON}/state/.cache/huggingface/." "${ADDON}/cache/hf/" 2>/dev/null; then
+      if [[ -d "${ADDON}/cache/hf" ]] && find "${ADDON}/cache/hf" -type f 2>/dev/null | head -n 1 | grep -q .; then
+        : >"${ADDON}/cache/hf/.migrated"
+      fi
+    fi
+  fi
+  if [[ -d "${ADDON}/state/.cache/sentence-transformers" && ! -f "${ADDON}/cache/st/.migrated" ]]; then
+    if cp -a "${ADDON}/state/.cache/sentence-transformers/." "${ADDON}/cache/st/" 2>/dev/null; then
+      if [[ -d "${ADDON}/cache/st" ]] && find "${ADDON}/cache/st" -type f 2>/dev/null | head -n 1 | grep -q .; then
+        : >"${ADDON}/cache/st/.migrated"
+      fi
+    fi
+  fi
+
   # ISS-088: do NOT arm step-6 status until docker run succeeds — a background
   # writer used to overwrite a real error with endless "waiting…".
   a0_docker_run() {
@@ -1063,12 +1126,15 @@ cmd_run_container() {
       -e NVIDIA_VISIBLE_DEVICES=void \
       -e CUDA_VISIBLE_DEVICES= \
       -e "ALLOWED_ORIGINS=${origins}" \
-      -e HF_HOME=/a0/usr/.cache/huggingface \
-      -e SENTENCE_TRANSFORMERS_HOME=/a0/usr/.cache/sentence-transformers \
+      -e HF_HOME=/a0/cache/hf \
+      -e SENTENCE_TRANSFORMERS_HOME=/a0/cache/st \
       -e HF_HUB_DISABLE_TELEMETRY=1 \
-      -e HF_HUB_OFFLINE="${STICKLLM_HF_OFFLINE:-0}" \
-      -e TRANSFORMERS_OFFLINE="${STICKLLM_HF_OFFLINE:-0}" \
-      -e HF_DATASETS_OFFLINE="${STICKLLM_HF_OFFLINE:-0}" \
+      -e HF_HUB_OFFLINE="${STICKLLM_HF_OFFLINE:-1}" \
+      -e TRANSFORMERS_OFFLINE="${STICKLLM_HF_OFFLINE:-1}" \
+      -e HF_DATASETS_OFFLINE="${STICKLLM_HF_OFFLINE:-1}" \
+      -e HF_HUB_ETAG_TIMEOUT=5 \
+      -e HF_HUB_DOWNLOAD_TIMEOUT=10 \
+      -e LITELLM_LOCAL_MODEL_COST_MAP=True \
       -e HTTP_PROXY=http://172.30.0.1:18080 \
       -e HTTPS_PROXY=http://172.30.0.1:18080 \
       -e http_proxy=http://172.30.0.1:18080 \
@@ -1083,6 +1149,8 @@ cmd_run_container() {
       --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=256m \
       --tmpfs /var/tmp:rw,nosuid,nodev,mode=1777,size=64m \
       -v "${ADDON}/state:/a0/usr" \
+      -v "${ADDON}/cache/hf:/a0/cache/hf" \
+      -v "${ADDON}/cache/st:/a0/cache/st" \
       "${CHATS_ARGS[@]}" \
       -v "${ADDON}/work:/a0/usr/workdir" \
       "${DOCS_ARGS[@]}" \

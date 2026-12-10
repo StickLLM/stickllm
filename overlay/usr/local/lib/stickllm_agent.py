@@ -6220,6 +6220,10 @@ def embedding_cache_root() -> Path:
     override = os.environ.get("STICKLLM_EMBED_CACHE", "").strip()
     if override:
         return Path(override)
+    # ISS-264: prefer cache outside /a0/usr (watchdog-safe); fall back to legacy.
+    modern = addon_root() / "cache" / "st"
+    if modern.is_dir():
+        return modern
     return addon_root() / "state" / ".cache" / "sentence-transformers"
 
 
