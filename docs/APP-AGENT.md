@@ -28,7 +28,7 @@ Server-side apps (ONLYOFFICE slides, Node-RED) use adapters under `adapters/` th
 ## Files (file manager)
 
 - **Desktop / StickApp / Open Files / `open_app`** → FileBrowser Quantum at **`/apps/files/`** (pair/apps-session; kiosk loopback auto-trusted). StickApp hardcodes this href and only tunnels `/apps/*` (not `/fb`), so Quantum’s `baseURL` is `/apps/files`. Gateway still accepts `/fb/` as an alias rewritten to `/apps/files`.
-- **App agent bridge** → gateway injects `/apps/files-legacy/stickllm-adapter.js` (+ bridge) into Quantum HTML; adapter still uses `/api/files` hard excludes. Old static Files UI lives only under `/apps/files-legacy/`.
+- **App agent bridge** → gateway injects `/apps/stickllm-files-adapter.js` (+ bridge) into Quantum HTML; adapter uses `/api/files` hard excludes (`confirm:true`, no `window.confirm`). Old static Files UI (if kept) lives under `/apps/files-legacy/` with the same adapter.
 - Adapter actions: list, read, write/text, upload via UI, download/read, rename, move, delete, search, mkdir.
 - Hard excludes unchanged: vault image, identity, settings, Docker, `/opt`.
 - Destructive delete: chat request is the confirmation (`confirm:true` in the action; no `window.confirm`).
