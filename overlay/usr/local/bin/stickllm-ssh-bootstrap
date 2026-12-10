@@ -9,6 +9,7 @@ chmod 755 /run/sshd
 
 # Production release images: ignore stickllm.ssh entirely.
 if [[ -f /etc/stickllm/release-no-maintenance-ssh ]] || [[ "$(tr -d '[:space:]' </etc/stickllm/build-kind 2>/dev/null || true)" == "release" ]]; then
+  rm -f /etc/sudoers.d/90-stickllm-testmode
   echo "stickllm-ssh-bootstrap: production image — maintenance SSH disabled" >&2
   exit 0
 fi
@@ -47,6 +48,33 @@ if ! visudo -cf /etc/sudoers.d/stickllm-ssh >/dev/null 2>&1; then
   rm -f /etc/sudoers.d/stickllm-ssh
   echo "stickllm-ssh-bootstrap: WARNING sudoers rejected" >&2
 fi
+
+# FIX 7: narrow NOPASSWD for kiosk user stickllm — livepatch + stickllm-* units only.
+# Never baked into a normal image; written only on stickllm.ssh boots; removed when off.
+_tmp_sudo="$(mktemp /tmp/stickllm-testmode-sudoers.XXXXXX)"
+cat >"$_tmp_sudo" <<'EOF'
+# Installed by stickllm-ssh-bootstrap on stickllm.ssh boots only (FIX 7).
+# Narrow NOPASSWD for live app patches — no shell, no ALL, no /etc edits.
+stickllm ALL=(root) NOPASSWD: /usr/bin/systemctl restart stickllm-*, /usr/bin/systemctl status stickllm-*, /usr/local/sbin/stickllm-livepatch
+EOF
+chmod 440 "$_tmp_sudo"
+chown root:root "$_tmp_sudo" 2>/dev/null || true
+if visudo -cf "$_tmp_sudo" >/dev/null 2>&1; then
+  install -m 440 -o root -g root "$_tmp_sudo" /etc/sudoers.d/90-stickllm-testmode
+  echo "stickllm-ssh-bootstrap: installed /etc/sudoers.d/90-stickllm-testmode" >&2
+else
+  echo "stickllm-ssh-bootstrap: WARNING 90-stickllm-testmode sudoers rejected; not installed" >&2
+fi
+rm -f "$_tmp_sudo"
+unset _tmp_sudo
+# Ensure livepatch helper exists and is root-owned executable.
+if [[ -f /usr/local/sbin/stickllm-livepatch ]]; then
+  chown root:root /usr/local/sbin/stickllm-livepatch 2>/dev/null || true
+  chmod 755 /usr/local/sbin/stickllm-livepatch 2>/dev/null || true
+fi
+mkdir -p /home/stickllm/livepatch
+chown stickllm:stickllm /home/stickllm/livepatch 2>/dev/null || true
+chmod 755 /home/stickllm/livepatch 2>/dev/null || true
 
 # Tmpfs grant state (fail closed if missing).
 mkdir -p "$RUN/ssh-grant"

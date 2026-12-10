@@ -15,6 +15,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-270 — Dec 8 app-patch gaps vs v0.8.22 (Files/Notepad/Solitaire + CI + test-mode livepatch)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | App agent / Agent Zero / test-mode SSH |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | APPATCH1 |
+| **Found by** | Nink / AUDIT-APP-PATCHES-v0822.md |
+| **Cause** | Dec 8 JS adapters shipped; Python manuals lagged (Files delete missing `confirm:true`; Notepad `save_as: true` opened picker; Solitaire LEGAL MOVES wording + v8 new_game/stuck). No CI tying manuals to adapters. files-legacy adapter still had `window.confirm`. Test-mode SSH user could not live-patch without full sudo/rebake. |
+| **Fix (in tree)** | FIX1 FilesApp `confirm:true` + MANUAL_files; FIX2 NotepadApp string `save_as` + MANUAL_notepad; FIX3 LEGAL MOVES `none, so draw`; FIX4 Solitaire new_game noop + `stuck` + worked example + A0 SKILL/app_act; FIX5 `check_manual_refs.py` + `docs/APP-PATCH-MANIFEST.json` bake gate; FIX6 sync files-legacy adapter; FIX7 `/etc/sudoers.d/90-stickllm-testmode` (stickllm.ssh only) + `/usr/local/sbin/stickllm-livepatch` (`--list` / `--rollback` [date-id]). FIX8 F10 re-shows SSH password OSD above kiosk (60 s; loopback-only). No bake/flash without Nink. Security review required before bake for FIX7. |
+
+
 ### ISS-269 — Qwen3.5-9B+mmproj capped at 32K; need per-model config cards (MC1)
 
 | | |

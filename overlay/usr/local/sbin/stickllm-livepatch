@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Narrow live patch helper for stickllm.ssh / test-mode boots (FIX 7).
+
+Usage (as root via sudo -n):
+  stickllm-livepatch /home/stickllm/livepatch/<name>.tgz
+  stickllm-livepatch --list
+  stickllm-livepatch --rollback
+  stickllm-livepatch --rollback <date-id>
+
+Accepts only archive members whose install targets are under:
+  /usr/local/lib/stickllm_appagent/
+  /usr/local/share/stickllm/
+  /opt/stickllm/ui/apps/
+
+Rejects path traversal, absolute escapes, and any other root. Backs up replaced
+files under /root/stickllm-patch-backup-<date-id>/ with ROLLBACK.sh and
+MANIFEST.txt. Compiles .py before write. Logs to /var/log/stickllm-livepatch.log.
+
+--rollback restores the most recent backup set (or a named date-id). Only writes
+back files the backup recorded, inside the same allowed dirs. No reboot needed;
+restart the affected service afterwards.
+
+No shell, no sudoers edits, no systemd unit edits, no /etc, no Agent Zero upstream.
+No password, key or token is stored anywhere.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+ALLOWED_PREFIXES = (
+    Path("/usr/local/lib/stickllm_appagent"),
+    Path("/usr/local/share/stickllm"),
+    Path("/opt/stickllm/ui/apps"),
+)
+TAR_ROOT = Path("/home/stickllm/livepatch")
+BACKUP_ROOT = Path("/root")
+BACKUP_PREFIX = "stickllm-patch-backup-"
+LOG = Path("/var/log/stickllm-livepatch.log")
+
+
+def die(msg: str, code: int = 1) -> None:
+    sys.stderr.write("stickllm-livepatch: %s\n" % msg)
+    sys.exit(code)
+
+
+def log(line: str) -> None:
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), line))
+    except OSError:
+        pass
+
+
+def resolve_tar(arg: str) -> Path:
+    raw = Path(arg)
+    if ".." in raw.parts:
+        die("rejected path with '..': %s" % arg)
+    try:
+        path = raw.resolve(strict=True)
+    except FileNotFoundError:
+        die("tarball not found: %s" % arg)
+    try:
+        path.relative_to(TAR_ROOT.resolve())
+    except ValueError:
+        die("tarball must live under %s (got %s)" % (TAR_ROOT, path))
+    if not path.is_file():
+        die("not a file: %s" % path)
+    return path
+
+
+def safe_member_target(name: str) -> Path:
+    # Members are relative paths under an allowed prefix, e.g.
+    # usr/local/lib/stickllm_appagent/adapters/browser.py
+    n = name.replace("\\", "/").lstrip("/")
+    if not n or n.endswith("/"):
+        die("bad member name: %r" % name)
+    if ".." in Path(n).parts:
+        die("rejected '..' in member: %s" % name)
+    target = Path("/") / n
+    try:
+        resolved = target.resolve(strict=False)
+    except (OSError, RuntimeError):
+        die("cannot resolve member target: %s" % name)
+    for prefix in ALLOWED_PREFIXES:
+        try:
+            resolved.relative_to(prefix.resolve())
+            return resolved
+        except ValueError:
+            continue
+    die("target outside allowed dirs: %s" % resolved)
+
+
+def assert_allowed_abs(path: Path) -> Path:
+    try:
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        die("cannot resolve path: %s" % path)
+    if ".." in path.parts:
+        die("rejected '..' in path: %s" % path)
+    for prefix in ALLOWED_PREFIXES:
+        try:
+            resolved.relative_to(prefix.resolve())
+            return resolved
+        except ValueError:
+            continue
+    die("target outside allowed dirs: %s" % resolved)
+
+
+def backup_sets() -> list[Path]:
+    out = []
+    if not BACKUP_ROOT.is_dir():
+        return out
+    for p in BACKUP_ROOT.iterdir():
+        if p.is_dir() and p.name.startswith(BACKUP_PREFIX):
+            out.append(p)
+    out.sort(key=lambda p: p.name, reverse=True)
+    return out
+
+
+def date_id_of(backup: Path) -> str:
+    name = backup.name
+    if name.startswith(BACKUP_PREFIX):
+        return name[len(BACKUP_PREFIX) :]
+    return name
+
+
+def find_backup(date_id: str | None) -> Path:
+    sets = backup_sets()
+    if not sets:
+        die("no backup sets under /root/%s*" % BACKUP_PREFIX)
+    if date_id is None or date_id == "":
+        return sets[0]
+    # Accept full dir name or bare date-id.
+    want = date_id
+    if want.startswith(BACKUP_PREFIX):
+        want = want[len(BACKUP_PREFIX) :]
+    if ".." in want or "/" in want or "\\" in want:
+        die("bad date-id: %s" % date_id)
+    for p in sets:
+        if date_id_of(p) == want:
+            return p
+    die("backup not found: %s (try --list)" % date_id)
+
+
+def posix_abs(path: Path) -> str:
+    """Canonical absolute POSIX path for MANIFEST / backup layout (Linux stick)."""
+    s = path.as_posix()
+    if not s.startswith("/"):
+        s = "/" + s.lstrip("/")
+    return s
+
+
+def recorded_files(backup: Path) -> list[Path]:
+    """Absolute target paths recorded in this backup set."""
+    manifest = backup / "MANIFEST.txt"
+    targets: list[Path] = []
+    if manifest.is_file():
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            rel = line.lstrip("/")
+            if ".." in Path(rel).parts:
+                die("corrupt manifest entry: %s" % line)
+            targets.append(Path("/") / rel)
+        return targets
+    # Fallback: every file under backup except helper scripts.
+    for f in backup.rglob("*"):
+        if not f.is_file():
+            continue
+        if f.name in ("ROLLBACK.sh", "MANIFEST.txt"):
+            continue
+        rel = f.relative_to(backup).as_posix()
+        targets.append(Path("/") / rel)
+    return targets
+
+
+def write_rollback(backup: Path, pairs: list[tuple[Path, Path]]) -> None:
+    lines = ["#!/bin/bash", "set -euo pipefail", "# Auto-generated by stickllm-livepatch", ""]
+    man_lines = ["# paths restored by stickllm-livepatch --rollback %s" % date_id_of(backup)]
+    for orig, bak in pairs:
+        lines.append('install -m "$(stat -c %%a %s)" %s %s' % (bak, bak, orig))
+        man_lines.append(posix_abs(orig))
+    lines.append('echo "rollback complete"')
+    script = backup / "ROLLBACK.sh"
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    script.chmod(0o755)
+    (backup / "MANIFEST.txt").write_text("\n".join(man_lines) + "\n", encoding="utf-8")
+
+
+def cmd_list() -> int:
+    sets = backup_sets()
+    if not sets:
+        print("no backup sets")
+        return 0
+    for backup in sets:
+        files = recorded_files(backup)
+        print("%s  (%d file%s)" % (date_id_of(backup), len(files), "" if len(files) == 1 else "s"))
+        for t in files:
+            print("  %s" % t)
+    return 0
+
+
+def cmd_rollback(date_id: str | None) -> int:
+    backup = find_backup(date_id)
+    files = recorded_files(backup)
+    if not files:
+        die("backup %s has no recorded files" % backup)
+    restored = 0
+    for target in files:
+        # `target` is the MANIFEST path (/usr/..., /opt/...). Keep that relative
+        # key for the backup blob; assert_allowed may map it for tests.
+        rel = target.as_posix().lstrip("/")
+        if ".." in Path(rel).parts or rel.startswith("/") or (len(rel) >= 2 and rel[1] == ":"):
+            die("bad manifest path: %s" % target)
+        allowed = assert_allowed_abs(target)
+        bak = backup.joinpath(*rel.split("/"))
+        if not bak.is_file():
+            die("missing backup blob for %s" % allowed)
+        # Re-check bak stays under this backup dir (no symlink escape).
+        try:
+            bak.resolve(strict=True).relative_to(backup.resolve())
+        except (ValueError, FileNotFoundError, OSError):
+            die("backup blob escapes set: %s" % bak)
+        allowed.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(bak, allowed)
+        log("rollback %s <- %s" % (allowed, bak))
+        restored += 1
+    log("rollback complete set=%s files=%d" % (date_id_of(backup), restored))
+    print("ok: restored %d file(s) from %s" % (restored, date_id_of(backup)))
+    return 0
+
+
+def apply_tar(tar_path: Path) -> int:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = BACKUP_ROOT / (BACKUP_PREFIX + stamp)
+    backup.mkdir(parents=True, exist_ok=False)
+    pairs: list[tuple[Path, Path]] = []
+    changed = 0
+    with tarfile.open(tar_path, "r:*") as tf:
+        members = [m for m in tf.getmembers() if m.isfile()]
+        if not members:
+            die("tarball has no files")
+        with tempfile.TemporaryDirectory(prefix="stickllm-livepatch-") as tmp:
+            tmp_path = Path(tmp)
+            for m in members:
+                target = safe_member_target(m.name)
+                extracted = tmp_path / Path(m.name).name
+                src = tf.extractfile(m)
+                if src is None:
+                    die("cannot extract %s" % m.name)
+                data = src.read()
+                extracted.write_bytes(data)
+                if target.suffix == ".py" or str(target).endswith(".py"):
+                    import py_compile
+
+                    try:
+                        py_compile.compile(str(extracted), doraise=True)
+                    except py_compile.PyCompileError as exc:
+                        die("py_compile failed for %s: %s" % (m.name, exc))
+                if target.exists():
+                    bak = backup / target.relative_to("/")
+                    bak.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(target, bak)
+                    pairs.append((target, bak))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(extracted, target)
+                if m.mode & 0o111:
+                    os.chmod(target, 0o755)
+                log("wrote %s from %s" % (target, tar_path.name))
+                changed += 1
+    write_rollback(backup, pairs)
+    log("backup %s (%d files)" % (backup, changed))
+    print("ok: patched %d file(s); backup %s" % (changed, date_id_of(backup)))
+    return 0
+
+
+def usage() -> None:
+    die(
+        "usage:\n"
+        "  stickllm-livepatch /home/stickllm/livepatch/<archive.tgz>\n"
+        "  stickllm-livepatch --list\n"
+        "  stickllm-livepatch --rollback [date-id]",
+        2,
+    )
+
+
+def main(argv: list[str]) -> int:
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        die("must run as root (use sudo -n)", 2)
+    if len(argv) < 2:
+        usage()
+    arg1 = argv[1]
+    if arg1 in ("-h", "--help"):
+        usage()
+    if arg1 == "--list":
+        if len(argv) != 2:
+            usage()
+        return cmd_list()
+    if arg1 == "--rollback":
+        date_id = argv[2] if len(argv) >= 3 else None
+        if len(argv) > 3:
+            usage()
+        return cmd_rollback(date_id)
+    if arg1.startswith("-"):
+        usage()
+    if len(argv) != 2:
+        usage()
+    tar_path = resolve_tar(arg1)
+    return apply_tar(tar_path)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
