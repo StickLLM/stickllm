@@ -63,8 +63,12 @@ def test_journal_rotation_two_boots(tmp_path, monkeypatch):
 def test_script_renames_before_write():
     src = SCRIPT.read_text(encoding="utf-8")
     assert "journal-previous.txt" in src
-    # rename/mv current to previous before writing new current
     assert "mv -f" in src or "rename" in src.lower()
-    idx_prev = src.find("journal-previous.txt")
-    idx_write = src.find("bound_copy")
-    assert idx_prev < idx_write
+    # The rotation block that moves current→previous must run before bound_copy of new current.
+    rot = src.find("Rotate: current")
+    if rot < 0:
+        rot = src.find("journal-current.txt")
+    idx_mv = src.find("mv -f", rot)
+    idx_write = src.find('bound_copy "$TMP" "$DEST/journal-current.txt"')
+    assert idx_mv > 0 and idx_write > 0
+    assert idx_mv < idx_write
