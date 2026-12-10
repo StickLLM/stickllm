@@ -527,6 +527,53 @@ class TestWipeA0FailSafeL1L5(unittest.TestCase):
             self.assertTrue((docker / "overlay2" / t["a0_cache"] / "diff" / "bin" / "sh").is_file())
             self.assertTrue((t["vol"] / "keep.txt").is_file())
 
+    def test_l5_transitive_ancestor_a0_chains_kept(self):
+        """A0 [b,m,t] with OO parent=m: keep b+m (transitive), remove t."""
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            driver = docker / "image" / "overlay2"
+            layerdb = driver / "layerdb" / "sha256"
+            a0_diff = ["sha256:" + "b" * 64, "sha256:" + "m" * 64, "sha256:" + "t" * 64]
+            chains = _chain_ids(a0_diff)  # [cb, cm, ct]
+            cb, cm, ct = chains
+            caches = {"cb": "a0_base", "cm": "a0_mid", "ct": "a0_top", "oo": "oo_live"}
+            # A0 stack with parent links b ← m ← t
+            for cid, cache, parent in (
+                (cb, caches["cb"], ""),
+                (cm, caches["cm"], cb),
+                (ct, caches["ct"], cm),
+            ):
+                (layerdb / cid[7:]).mkdir(parents=True)
+                (layerdb / cid[7:] / "cache-id").write_text(cache, encoding="utf-8")
+                if parent:
+                    (layerdb / cid[7:] / "parent").write_text(parent, encoding="utf-8")
+                p = docker / "overlay2" / cache / "diff" / "bin"
+                p.mkdir(parents=True)
+                (p / "sh").write_bytes(b"A0")
+            # ONLYOFFICE layer whose parent is mid-stack m (not the base).
+            oo_hex = "e" * 64
+            (layerdb / oo_hex).mkdir(parents=True)
+            (layerdb / oo_hex / "cache-id").write_text(caches["oo"], encoding="utf-8")
+            (layerdb / oo_hex / "parent").write_text(cm, encoding="utf-8")
+            oo_bin = docker / "overlay2" / caches["oo"] / "diff" / "bin"
+            oo_bin.mkdir(parents=True)
+            (oo_bin / "sh").write_bytes(b"ONLYOFFICE")
+            vol = docker / "volumes" / "user-docs" / "_data"
+            vol.mkdir(parents=True)
+            (vol / "keep.txt").write_text("keep-me", encoding="utf-8")
+            (driver / "repositories.json").write_bytes(b"")  # fail-safe
+            res, _ = self._wipe(mod, data, docker, a0_diff)
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertFalse(res.get("ok"), res)
+            self.assertIn("reflash_required", str(res.get("error") or ""))
+            self.assertTrue((docker / "overlay2" / caches["oo"] / "diff" / "bin" / "sh").is_file())
+            self.assertTrue((docker / "overlay2" / caches["cb"]).exists(), "base b must survive")
+            self.assertTrue((docker / "overlay2" / caches["cm"]).exists(), "mid m must survive")
+            self.assertFalse((docker / "overlay2" / caches["ct"]).exists(), "top t must be removed")
+            self.assertTrue((vol / "keep.txt").is_file())
+
 
 class TestInstallRunningGuardsWipe(unittest.TestCase):
     def test_cmd_start_skips_wipe_when_install_lock_held(self):
@@ -979,10 +1026,11 @@ class TestChatTokenClampAndCutoff(unittest.TestCase):
         self.assertEqual(mod.clamp_chat_max_tokens(9000), 8192)
         self.assertEqual(mod.clamp_chat_max_tokens(1024), 1024)
         self.assertEqual(mod.clamp_chat_max_tokens(None), 4096)
-        self.assertEqual(mod.clamp_chat_max_tokens(0), 1)
+        self.assertEqual(mod.clamp_chat_max_tokens(0), 4096)
         self.assertEqual(mod.CHAT_MAX_TOKENS_LIMIT, 8192)
         gw = path.read_text(encoding="utf-8")
         self.assertIn("max_tokens = clamp_chat_max_tokens(", gw)
+        self.assertIn("raw or CHAT_DEFAULT_MAX_TOKENS", gw)
         self.assertNotIn("if max_tokens > 4096:", gw)
 
     def test_ui_cutoff_notice_and_default_tokens(self):
@@ -994,11 +1042,46 @@ class TestChatTokenClampAndCutoff(unittest.TestCase):
         self.assertIn("cutOffContinue", app)
         self.assertIn('finish_reason || "") === "length"', app)
         self.assertIn("function msgHtml(m, i, lastAiIdx)", app)
-        self.assertIn("i === lastAiIdx", app)
-        self.assertIn("lastAiIdx = i", app)
         html = (OVERLAY / "opt/stickllm/ui/index.html").read_text(encoding="utf-8")
         self.assertIn('id="maxtok" value="4096"', html)
         self.assertIn('max="8192"', html)
+        # Behavioural: run the shipped lastAiIdx + cut visibility rule under node.
+        # Pull the exact forEach / cut predicate text so this is not a reimplemented copy.
+        self.assertIn('c.msgs.forEach((m, i) => { if (m.r === "ai") lastAiIdx = i; });', app)
+        self.assertIn("m.cutOff && typeof lastAiIdx === \"number\" && i === lastAiIdx", app)
+        script = textwrap.dedent(
+            r"""
+            const msgs = [
+              { r: "user", cutOff: false },
+              { r: "ai", cutOff: true },
+              { r: "user", cutOff: false },
+              { r: "ai", cutOff: true },
+              { r: "system", cutOff: true },
+            ];
+            let lastAiIdx = -1;
+            msgs.forEach((m, i) => { if (m.r === "ai") lastAiIdx = i; });
+            const shown = msgs.map((m, i) =>
+              !!(m.cutOff && typeof lastAiIdx === "number" && i === lastAiIdx)
+            );
+            if (lastAiIdx !== 3) { console.error("lastAiIdx", lastAiIdx); process.exit(2); }
+            if (JSON.stringify(shown) !== JSON.stringify([false, false, false, true, false])) {
+              console.error("shown", shown); process.exit(3);
+            }
+            console.log("ok");
+            """
+        )
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        proc = subprocess.run(
+            [node, "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("ok", proc.stdout)
 
 
 if __name__ == "__main__":

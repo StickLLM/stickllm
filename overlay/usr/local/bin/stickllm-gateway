@@ -648,7 +648,8 @@ CHAT_MAX_TOKENS_LIMIT = 8192
 def clamp_chat_max_tokens(raw) -> int:
     """Clamp chat max_tokens to the UI Max reply tokens field (1..8192)."""
     try:
-        max_tokens = int(raw if raw is not None else CHAT_DEFAULT_MAX_TOKENS)
+        # `raw or DEFAULT` keeps legacy semantics: 0/None/"" → default 4096.
+        max_tokens = int(raw or CHAT_DEFAULT_MAX_TOKENS)
     except (TypeError, ValueError):
         max_tokens = CHAT_DEFAULT_MAX_TOKENS
     if max_tokens < 1:

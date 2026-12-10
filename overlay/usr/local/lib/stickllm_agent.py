@@ -1446,8 +1446,20 @@ def _normalize_chain_id(raw: str) -> str:
     return ""
 
 
+def _layerdb_parent(layerdb: Path, chain_id: str) -> str:
+    hex_id = chain_id[7:] if chain_id.startswith("sha256:") else chain_id
+    try:
+        return _normalize_chain_id((layerdb / hex_id / "parent").read_text(encoding="utf-8"))
+    except OSError:
+        return ""
+
+
 def _a0_chains_safe_to_delete(layerdb: Path, a0_chains: set[str]) -> set[str]:
-    """Fail-safe: keep A0 chains that are parents of any non-A0 layerdb entry."""
+    """Fail-safe: keep A0 chains that are ancestors of any non-A0 layerdb entry.
+
+    Direct shared parents are not enough: if an add-on parents mid-stack ``m``,
+    base ``b`` (``m``'s parent) must also stay or the add-on stack breaks.
+    """
     if not a0_chains or not layerdb.is_dir():
         return set(a0_chains)
     shared: set[str] = set()
@@ -1461,14 +1473,22 @@ def _a0_chains_safe_to_delete(layerdb: Path, a0_chains: set[str]) -> set[str]:
         cid = "sha256:" + ent.name
         if cid in a0_chains:
             continue
-        try:
-            parent_raw = (ent / "parent").read_text(encoding="utf-8")
-        except OSError:
-            continue
-        parent = _normalize_chain_id(parent_raw)
+        parent = _layerdb_parent(layerdb, cid)
         if parent in a0_chains:
             shared.add(parent)
-    return a0_chains - shared
+    # Transitive: walk each shared chain's parent while still inside the A0 set.
+    keep = set(shared)
+    for start in list(shared):
+        cur = start
+        seen: set[str] = set()
+        while cur in a0_chains and cur not in seen:
+            keep.add(cur)
+            seen.add(cur)
+            parent = _layerdb_parent(layerdb, cur)
+            if not parent or parent not in a0_chains:
+                break
+            cur = parent
+    return a0_chains - keep
 
 
 def _all_layer_refs_for_image_ids(
