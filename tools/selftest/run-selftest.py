@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""StickLLM new-stick self-test runner.
+
+Reads NEW-STICK-SELFTEST.yaml, runs every check marked `automated: yes...` over an
+existing SSH ControlMaster session from dealcheck, judges each one, prints a
+PASS/FAIL/SKIP table and writes a JSON report (no secrets).
+
+Read-only by design: checks that write, restart services, apply patches, need a
+reboot or a person, or need a password are SKIPPED. It never asks for or stores a
+password; it only uses the already-open master socket (ssh -o ControlMaster is
+NOT started by this script; BatchMode=yes so it can never prompt).
+
+Example (on dealcheck):
+  python3 run-selftest.py --host 10.0.0.167 \\
+     --control-path '~/.ssh/cm-kiosk-%r@%h' \\
+     --known-hosts ~/.ssh/known_hosts_kiosk_test2 \\
+     --yaml NEW-STICK-SELFTEST.yaml --json selftest-report.json
+
+Destructive checks (SUDO-02, PATCH-01..13) run only with --destructive. They apply harmless
+test patches to /usr/local/share/stickllm through stickllm-livepatch, roll them back and
+check sha256. A check that cannot run because of permissions is reported BLOCKED (not FAIL
+and not SKIP) with the reason. Without --destructive they are SKIPPED.
+
+HARD RULE: never put a password or credential in this file, the YAML or the report.
+"""
+import argparse, json, os, re, shlex, subprocess, sys, time, datetime
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# ---------------------------------------------------------------- YAML loading
+def load_yaml(path):
+    with open(path, encoding="utf-8") as f:
+        try:
+            import yaml
+            return yaml.safe_load(f)
+        except ImportError:
+            import yamlite          # vendored tiny reader for this YAML's subset
+            f.seek(0)
+            return yamlite.safe_load(f)
+
+# ---------------------------------------------------------------- skip policy
+# id -> reason. Everything here is skipped even if the YAML says automated.
+SKIP_IDS = {
+    "PRE-01": "Windows image hash; not runnable over SSH",
+    "PRE-02": "Windows flash log; not runnable over SSH",
+    "SEC-05": "needs the password in memory; runner never handles credentials",
+    "SEC-06": "needs the password in memory; runner never handles credentials",
+    "SEC-08": "release-build check; this is a lab build",
+    "LLM-05": "would restart llama on CPU",
+}
+DESTRUCTIVE_IDS = ["SUDO-02"] + ["PATCH-%02d" % i for i in range(1, 14)]
+SKIP_PREFIX = {
+    "PERS-": "reboot / persistence check",
+    "MODE-": "boot-mode check needs a person at the stick",
+    "APP-": "app check needs a person",
+}
+
+def skip_reason(c, destructive=False):
+    cid = c["id"]
+    if cid in DESTRUCTIVE_IDS:
+        return None if destructive else "destructive check: run with --destructive"
+    auto = str(c.get("automated", "")).strip().lower()
+    if cid in SKIP_IDS:
+        return SKIP_IDS[cid]
+    for p, r in SKIP_PREFIX.items():
+        if cid.startswith(p):
+            return r
+    if auto.startswith("no"):
+        return "human check (automated: no)"
+    if auto.startswith("partly"):
+        return "partly automated: " + auto
+    if "windows" in auto:
+        return "Windows-only check"
+    if not auto.startswith("yes"):
+        return "not marked automated: " + auto
+    return None
+
+# ---------------------------------------------------------------- judging
+def lines(out):
+    return [l.strip() for l in out.splitlines() if l.strip()]
+
+def http_status_ok(out):
+    return bool(lines(out)) and lines(out)[-1] == "200"
+
+def judge(cid, rc, out, err, ctx):
+    """Return (result, note). result in PASS / FAIL / SKIP."""
+    o = out.strip()
+    L = lines(out)
+    last = L[-1] if L else ""
+    j = lambda ok, note="": ("PASS" if ok else "FAIL", note)
+
+    if cid == "BOOT-02": return j(rc == 0 and "stickllm.ssh" in o)
+    if cid in ("BOOT-03", "BOOT-04"): return j(rc == 0 and last.lstrip("v") == ctx["version"])
+    if cid == "BOOT-06": return j(o == "0" or o == "")   # grep -c exits 1 when the count is 0
+    if cid == "HW-01": return j("avx2" in o.split())
+    if cid == "HW-02":
+        m = re.search(r"([\d.]+) GB", o); return j(bool(m) and float(m.group(1)) >= 16)
+    if cid == "HW-03": return j(bool(re.search(r"nvidia|amd|intel|ati", o, re.I)))
+    if cid == "HW-04":
+        if re.search(r"couldn't communicate|not found|command not found", o + err, re.I) or rc != 0:
+            return ("SKIP", "no NVIDIA GPU/driver on this box")
+        return j(bool(o))
+    if cid == "HW-05": return j(bool(re.search(r"Vulkan\d|CUDA\d", o)))
+    if cid == "HW-06": return j(bool(re.search(r"--device (Vulkan|CUDA)\d", o)))
+    if cid == "HW-07": return j("STICKLLM-OSA" in o and "STICKLLM-DATA" in o)
+    if cid == "HW-08": return j(rc == 0 and "/mnt/stickllm-data" in o)
+    if cid == "NET-01": return j(bool(re.search(r"inet \d+\.\d+\.\d+\.\d+", o)))
+    if cid == "NET-02": return j(bool(re.search(r"(ethernet|wifi):connected", o)))
+    if cid == "NET-03": return j(rc == 0 and "SSH_OK" in o)
+    if cid == "NET-04": return j(last == "200")
+    if cid == "SVC-01": return j("stickllm-" in o)
+    if cid in ("SVC-02", "SVC-04", "SVC-05", "SVC-08"): return j(last == "active")
+    if cid == "SVC-03": return j(last == "200")
+    if cid == "SVC-06": return j('"status"' in o and '"ok"' in o)
+    if cid == "SVC-07":
+        p = last.split(); return j(len(p) >= 3 and p[0] == "ok" and p[1] == "True" and p[2] in ("cuda", "vulkan", "cpu"))
+    if cid == "SVC-09": return j(last == "200")   # /health; the bare / path is 404 even when the app agent is up
+    if cid in ("SVC-10", "SVC-11"): return j(len(L) >= 2 and L[0] == "active" and L[-1].isdigit() and int(L[-1]) >= 1)
+    if cid == "SVC-12":
+        if '"not_installed"' in o: return ("SKIP", "Office add-on not installed")
+        return j('"ok"' in o)
+    if cid == "SVC-13":
+        if not o: return ("SKIP", "Node-RED add-on not installed")
+        return ("PASS", "")
+    if cid == "LLM-01": return j('"models"' in o)
+    if cid == "LLM-02": return j(bool(re.search(r"STICKLLM_BACKEND=(cuda|vulkan|cpu)", o)))
+    if cid == "LLM-03":
+        try:
+            d = json.loads(o); c = d["choices"][0]["message"].get("content") or ""
+            return j(bool(c.strip()), "reply=" + repr(c[:40]))
+        except Exception:
+            return ("FAIL", "no JSON reply")
+    if cid == "LLM-04":
+        if re.search(r"llama-server-vulkan|--device Vulkan", o) or "Vulkan" in o: return ("PASS", "")
+        m = re.search(r"(\d+)\s*MiB", o)
+        return j(bool(m) and int(m.group(1)) > 0)
+    if cid == "KIOSK-01": return j(last == "200")
+    if cid == "KIOSK-02": return j(rc == 0 and bool(re.match(r"\d{4}-\d\d-\d\dT", last)))
+    if cid == "KIOSK-04":
+        try:
+            d = json.loads(o); return j(d.get("ok") is True and d.get("state") == "running")
+        except Exception: return ("FAIL", "no JSON")
+    if cid == "KIOSK-06":
+        if rc != 0: return ("FAIL", "command failed rc=%d" % rc)
+        return j(not re.search(r"\berror\b|monitor stopped", o, re.I))
+    if cid == "SUDO-01": return j(rc == 0 and "-r--r-----" in o and "root root" in o)
+    if cid == "SUDO-03":
+        m = re.search(r"rc=(\d+)", o)
+        if "a password is required" in o + err or "not allowed" in o + err: return ("FAIL", "sudo refused (known fix-list item 1)")
+        return j(bool(m) and m.group(1) in ("0", "3"))
+    if cid in ("SUDO-04", "SUDO-05"):
+        m = re.search(r"rc=(\d+)", o); return j(bool(m) and m.group(1) != "0")
+    if cid == "SUDO-06":
+        if "a password is required" in o + err: return ("FAIL", "sudo -n -l refused: no allow-list for the SSH user (known fix-list item 1)")
+        return j("NOPASSWD" in o)
+    if cid == "SEC-04":
+        codes = re.findall(r" (\d{3})$", o, re.M)
+        return j(len(codes) >= 1 and all(c in ("403", "404") for c in codes))
+    if cid == "SEC-07":
+        if "may not view" in o + err: return ("SKIP", "needs root")
+        p = o.split(); return j(len(p) >= 2 and p[1] in ("L", "NP"))
+    if cid == "KERN-01":
+        absent = re.findall(r"absent:(\S+)", o)
+        pres = re.findall(r"present:(\S+)", o)
+        if not pres and not absent: return ("FAIL", "no output")
+        return j(not absent, ("missing: " + ", ".join(absent)) if absent else "all present")
+    if cid == "KERN-02": return j("mitigations=off" not in o and "OK" in o)
+    if cid == "KERN-03":
+        return j(o.splitlines()[0:1] == ["0"] and "llama_ok=True" in o, o.replace("\n", " "))
+    if cid == "HW-09":
+        m = re.search(r"speed=(\d+)", o)
+        return j(bool(m) and int(m.group(1)) >= 5000, ("stick link " + m.group(1) + "M") if m else "speed not found")
+    return ("SKIP", "no judge rule for this check")
+
+# ---------------------------------------------------------------- command overrides
+# Runner-side rewrites of YAML commands that don't work on the stick (read-only replacements).
+CMD_OVERRIDE = {
+    "LLM-03": "curl -s --max-time 120 http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word: pong\"}],\"max_tokens\":256}'",
+    "LLM-04": "ps -eo args | grep -E '^[a-z/]*llama-server' | grep -o -- '--device [A-Za-z0-9]*' | head -1",
+    "HW-09": "d=$(readlink -f /sys/block/sda); u=$(echo \"$d\" | sed -E 's#(.*/usb[0-9]+/[0-9]+-[0-9]+).*#\\1#'); echo \"stick_dev=$(basename $u) speed=$(cat $u/speed)\"",
+    "SVC-09": "curl -s -o /dev/null -w '%{http_code}\\n' --max-time 5 http://127.0.0.1:8795/health",
+    "KIOSK-06": "curl -s http://127.0.0.1/api/agent/status | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d[\"state\"], d.get(\"message\"))'",
+}
+
+def strip_comment(cmd):
+    # remove a trailing '   # ...' comment that is outside quotes
+    m = re.search(r"\s+#\s", cmd)
+    if not m: return cmd
+    head = cmd[:m.start()]
+    if head.count("'") % 2 == 0 and head.count('"') % 2 == 0:
+        return head
+    return cmd
+
+class SSH:
+    def __init__(self, a):
+        self.a = a
+        self.base = ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=no",
+                     "-o", "ControlPath=" + os.path.expanduser(a.control_path)]
+        if a.known_hosts:
+            self.base += ["-o", "UserKnownHostsFile=" + os.path.expanduser(a.known_hosts)]
+        self.target = f"{a.user}@{a.host}"
+
+    def run_kiosk(self, cmd, timeout):
+        try:
+            p = subprocess.run(self.base + [self.target, "bash -c " + shlex.quote(cmd)],
+                               capture_output=True, text=True, timeout=timeout)
+            return p.returncode, p.stdout, p.stderr, False
+        except subprocess.TimeoutExpired as e:
+            return 124, (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""), \
+                   (e.stderr or b"").decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or ""), True
+
+    def run_local(self, cmd, timeout):
+        try:
+            p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout)
+            return p.returncode, p.stdout, p.stderr, False
+        except subprocess.TimeoutExpired:
+            return 124, "", "timeout", True
+
+    def master_alive(self):
+        rc, o, e, t = self.run_kiosk("echo MASTER_OK", 15)
+        return rc == 0 and "MASTER_OK" in o, (e or o).strip()
+
+def run_suite(ssh, a):
+    """Pipe patch_suite.sh to the kiosk (bash -s). Returns (rc, stdout, stderr). Nothing is stored remotely."""
+    if not os.path.isfile(a.suite):
+        return 127, "", "suite file not found: " + a.suite
+    with open(a.suite, encoding="utf-8") as f:
+        body = f.read()
+    try:
+        p = subprocess.run(ssh.base + [ssh.target, "bash -s"], input=body, capture_output=True, text=True,
+                           timeout=max(180, a.timeout * 8))
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", "suite timeout"
+
+def clean(s, limit=400):
+    s = re.sub(r"[ \t]+", " ", s).strip()
+    return s if len(s) <= limit else s[:limit] + " ...[cut]"
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default="10.0.0.167")
+    ap.add_argument("--user", default="stickllm-test")
+    ap.add_argument("--control-path", default="~/.ssh/cm-kiosk-%r@%h")
+    ap.add_argument("--known-hosts", default="~/.ssh/known_hosts_kiosk_test2")
+    here = os.path.dirname(os.path.abspath(__file__))
+    yaml_default = next((p for p in (os.path.join(here, "NEW-STICK-SELFTEST.yaml"),
+                                     os.path.join(here, "..", "..", "docs", "NEW-STICK-SELFTEST.yaml"))
+                         if os.path.exists(p)), os.path.join(here, "..", "..", "docs", "NEW-STICK-SELFTEST.yaml"))
+    ap.add_argument("--yaml", default=os.path.normpath(yaml_default))
+    ap.add_argument("--json", default="selftest-report.json")
+    ap.add_argument("--timeout", type=float, default=30, help="per-check timeout in seconds")
+    ap.add_argument("--destructive", action="store_true",
+                    help="also run the destructive checks (SUDO-02, PATCH-01..13): applies and rolls back test patches on the stick")
+    ap.add_argument("--suite", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "patch_suite.sh"),
+                    help="path of patch_suite.sh (used with --destructive)")
+    ap.add_argument("--only", default="", help="comma list of check ids to run")
+    a = ap.parse_args()
+
+    doc = load_yaml(a.yaml)
+    checks = doc["checks"]
+    ssh = SSH(a)
+    ok, msg = ssh.master_alive()
+    if not ok:
+        print("SSH master not usable, stopping (no password will be tried):", msg)
+        sys.exit(2)
+
+    # version + context from the stick
+    rc, o, e, t = ssh.run_kiosk("cat /opt/stickllm/ui/stickllm.json", 15)
+    try: info = json.loads(o)
+    except Exception: info = {}
+    ctx = {"version": str(info.get("version", "0.8.23")).lstrip("v")}
+
+    # extra read-only check not in the YAML: USB link speed of the boot stick
+    extra = {"id": "HW-09", "title": "Boot stick USB link speed (USB 3 = >=5000M)", "automated": "yes",
+             "cmd": CMD_OVERRIDE["HW-09"], "expect": "speed >= 5000"}
+
+    results = []
+    only = {x.strip() for x in a.only.split(",") if x.strip()}
+    all_checks = list(checks)
+    if not any(c["id"] == "HW-09" for c in all_checks):
+        idx = max(i for i, c in enumerate(all_checks) if c["id"].startswith("HW-")) + 1
+        all_checks.insert(idx, extra)
+
+    t_start = time.time()
+    for c in all_checks:
+        cid = c["id"]
+        if only and cid not in only: continue
+        row = {"id": cid, "title": c.get("title", ""), "severity": c.get("severity", "")}
+        why = skip_reason(c, a.destructive)
+        if why:
+            row.update(result="SKIP", reason=why); results.append(row); continue
+        if cid in DESTRUCTIVE_IDS:
+            row.update(result="SKIP", reason="runs in the destructive suite"); results.append(row); continue
+        cmd = CMD_OVERRIDE.get(cid, strip_comment(c.get("cmd", "")))
+        local = "from dealcheck" in str(c.get("automated", "")).lower() or cmd.startswith("From dealcheck")
+        if cmd.startswith("From dealcheck:"):
+            cmd = cmd[len("From dealcheck:"):].strip()
+        if cid == "NET-03":
+            local = True
+            cmd = " ".join(shlex.quote(x) for x in ssh.base + ["-o", "ConnectTimeout=10"]) + " " + ssh.target + " 'echo SSH_OK'"
+        # host substitution: YAML is written for the old lab IP
+        cmd = cmd.replace("10.0.0.165", a.host) if local or cid == "SEC-04" else cmd
+        tmo = a.timeout * (4 if cid == "LLM-03" else 1)
+        t0 = time.time()
+        rc, out, err, timed = (ssh.run_local if local else ssh.run_kiosk)(cmd, tmo)
+        if rc == 255 and "MASTER_OK" not in out:
+            alive, m = ssh.master_alive()
+            if not alive:
+                print("SSH master died during", cid, "- stopping.", m); break
+        res, note = ("SKIP", "timeout after %.0fs" % tmo) if timed else judge(cid, rc, out, err, ctx)
+        if timed: res = "FAIL"; note = "timeout after %.0fs" % tmo
+        row.update(result=res, rc=rc, seconds=round(time.time() - t0, 2), where="dealcheck" if local else "kiosk",
+                   cmd=cmd, observed=clean(out + (("\n[stderr] " + err) if err.strip() else "")), note=note)
+        results.append(row)
+
+    if a.destructive:
+        suite_rc, suite_out, suite_err = run_suite(ssh, a)
+        byid = {r["id"]: r for r in results}
+        seen = set()
+        for line in suite_out.splitlines():
+            m = re.match(r"RESULT (\S+) (PASS|FAIL|BLOCKED|SKIP) ?(.*)", line.strip())
+            if not m: continue
+            cid, res, note = m.groups(); seen.add(cid)
+            row = byid.get(cid)
+            if row is None:
+                row = {"id": cid, "title": "", "severity": ""}; results.append(row); byid[cid] = row
+            row.pop("reason", None)
+            row.update(result=res, note=note, where="kiosk (destructive suite)")
+        for cid in DESTRUCTIVE_IDS:
+            if cid in byid and cid not in seen and byid[cid]["result"] == "SKIP" and byid[cid].get("reason") == "runs in the destructive suite":
+                byid[cid]["reason"] = "suite did not report this check (rc=%s) %s" % (suite_rc, clean(suite_err, 120))
+    counts = {k: sum(1 for r in results if r["result"] == k) for k in ("PASS", "FAIL", "BLOCKED", "SKIP")}
+    report = {
+        "tool": "run-selftest.py", "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "host": a.host, "user": a.user, "stick_info": {k: info.get(k) for k in ("version", "commit", "profile", "mode")},
+        "counts": counts, "total": len(results), "elapsed_s": round(time.time() - t_start, 1), "results": results,
+    }
+    with open(a.json, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=1)
+
+    w = max(len(r["id"]) for r in results) + 1
+    print(f"{'ID':<{w}} {'RESULT':<6} {'SECS':>6}  NOTE / OBSERVED")
+    for r in results:
+        txt = r.get("reason") or r.get("note") or ""
+        obs = (r.get("observed") or "").replace("\n", " | ")
+        if not txt and obs: txt = obs
+        elif obs and r["result"] == "FAIL": txt += " :: " + obs
+        print(f"{r['id']:<{w}} {r['result']:<6} {r.get('seconds', ''):>6}  {txt[:150]}")
+    print(f"\nPASS {counts['PASS']}  FAIL {counts['FAIL']}  BLOCKED {counts['BLOCKED']}  SKIP {counts['SKIP']}  (total {len(results)})  report: {a.json}")
+
+if __name__ == "__main__":
+    main()
