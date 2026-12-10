@@ -6,7 +6,7 @@
 
 Related: [BUILD.md](BUILD.md) (cold clone overview), [FLASH.md](FLASH.md), [DEV-WORKFLOW.md](DEV-WORKFLOW.md), [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) (running list from stick testing).
 
-**Provenance legend** (as of 2026-12-08 America/Toronto, after counting bake `bake-budget-1.log` tip `6872c3d`):
+**Provenance legend** (updated 2026-12-10 America/Toronto after v0.8.20 / v0.8.22 / v0.8.23 lab bakes):
 
 | Tag | Meaning |
 |-----|---------|
@@ -14,6 +14,8 @@ Related: [BUILD.md](BUILD.md) (cold clone overview), [FLASH.md](FLASH.md), [DEV-
 | **unproven** | Documented from code/intent; not re-verified end-to-end after the latest tip. |
 
 > **CRED1:** [PR #20](https://github.com/StickLLM/stickllm/pull/20) (`cygpath -m`) is on `main` and **ran inside** the green v0.8.20 bake (`BAKE=BUDGET_1_of_2 END rc=0`). Voice weights must be staged under `$STICKLLM_OUT_DIR/cache/{kokoro,whisper,spacy}` (plus Kitten/Whisper speech assets under `models/speech`) with checksum verify before bake (never blind-fetch in chroot).
+>
+> **Next bake succeeds in 1 try only if** §2b preflight is green **before** starting `./scripts/build.sh`. v0.8.23 bake 1 burned a full attempt on ISS-271 (ISS-099 gate false-positive) that a 30-second preflight would have caught.
 
 Never print Stick SSH / vault passwords. Never flash Disk 0 (NVMe) or Disk 2 (Seagate Backup Hub). Never overwrite a published shipping ISO/tag name.
 
@@ -34,8 +36,9 @@ Between bakes on C:: `docker builder prune` / `docker image prune`, remove idle 
 |------|----------------|--------|
 | Worktree | Local disk only (e.g. `C:\Users\peter\stickllm-kiosk-model-wt`). **Never OneDrive.** | **proven** (lab practice; tip `6872c3d`) |
 | Branch tip | Intended bake tip on `main` including CRED1 `cygpath` (PR #20) | **proven** full green bake with #20 |
-| Version name | New name only (`STICKLLM_VERSION=0.8.20` for this cut; do not reuse 0.8.19). | **proven** |
-| Out dir | Absolute Git-Bash path on a large drive, e.g. `/e/stickllm-v0820-out` | **proven** |
+| Version name | New name only (never reuse a published `vX.Y.Z`). Bump `scripts/build.sh` default + `overlay/opt/stickllm/ui/stickllm.json` + CHANGELOG/NEXT/ISSUES **before** bake. | **proven** (v0.8.20–0.8.23) |
+| Build kind | **Lab test stick** (maintenance SSH / test-mode): `STICKLLM_BUILD_KIND=lab` + `STICKLLM_ALLOW_LAB_KEY=1`. **Customer-bound image only:** `STICKLLM_BUILD_KIND=release` (prod update key). Do not bake `release` when Nink needs test-mode SSH. | **proven** v0.8.23 lab |
+| Out dir | Absolute Git-Bash path on a large drive, e.g. `/e/stickllm-v0820-out` (reuse warm `cache/` across versions) | **proven** |
 | Voice cache | `$STICKLLM_OUT_DIR/cache/{kokoro,whisper,spacy}` (+ `models/speech` Kitten/Whisper blobs) | **proven** (`OK voice seed`, speech SHA256 lines) |
 | Bake budget | **Max 2 counting bakes** per cycle. Aborted/killed bakes marked `ABORTED_DOES_NOT_COUNT=1` do **not** count. Bake 2 fail → STOP, no bake 3. | **proven** (v0.8.20: aborted `bake-1.log`, counting `bake-budget-1.log`) |
 | Report path | `$STICKLLM_OUT_DIR/BAKE-REPORT.md` on failure / stop; always keep START/END in the bake log | **proven** (log lines); green bake may omit report file |
@@ -72,12 +75,86 @@ ls "/c/Program Files/7-Zip/7z.exe"
 
 | Check | Command / note | Status |
 |-------|----------------|--------|
-| Debian reachability | From a throwaway container: `docker run --rm debian:trixie bash -lc 'apt-get update -qq'` | **unproven** this cycle as a formal preflight (assumed OK when bake progressed) |
-| NVIDIA pin URL | `live-build/nvidia-driver.pin` → `download.nvidia.com` … `575.57.08.run` | Fetch **proven** when cache miss in earlier bakes; prefer cache |
+| Debian **trixie** (live-build) | `docker run --rm debian:trixie bash -lc 'apt-get update -qq && echo APT_MIRROR_OK_TRIXIE'` | **proven** needed; include in §2b |
+| Debian **bookworm** (A/B assemble) | `docker run --rm debian:bookworm bash -lc 'apt-get update -qq && echo APT_MIRROR_OK'` | **proven** v0.8.22 — A/B failed here after green ISO; isolated `APT_MIRROR_OK` then finish A/B only |
+| NVIDIA pin URL | `live-build/nvidia-driver.pin` → `download.nvidia.com` … `575.57.08.run` | Fetch **proven** when cache miss; prefer `$STICKLLM_OUT_DIR/cache` |
 | Quantum pin URL | `live-build/filebrowser-quantum.pin` → GitHub release asset | Same |
-| Lab DNS failures | If `apt-get` / curl hang: fix host DNS / Docker DNS before spending a bake | **unproven** as a checklist item (known class of risk) |
+| Lab DNS failures | If `apt-get` / curl hang: fix host DNS / Docker DNS before spending a bake | checklist item |
 
-Do **not** burn bake #1 debugging mirrors. Preflight in a short container first.
+Do **not** burn a full counting bake debugging mirrors. Preflight in a short container first. If ISO already green and only A/B `apt-get` failed → prove `APT_MIRROR_OK` then finish A/B+CRED1 from the existing ISO (not a second full bake).
+
+---
+
+## 2b. Pre-bake preflight (mandatory — before the 45+ minute bake)
+
+Run these from **Git Bash** on the bake tip. **Do not start `./scripts/build.sh` until every line below is green.** This is how the next bake succeeds in **one** counting attempt.
+
+### Version bump (new cut only)
+
+1. Set `STICKLLM_VERSION` env for the bake **and** keep in sync: `scripts/build.sh` default `VERSION=…`, `overlay/opt/stickllm/ui/stickllm.json` `"version"`, CHANGELOG Unreleased, `docs/NEXT-0.8.xx.md`, `docs/NEXT-BAKE-FIXES.md`, ISSUES status.  
+2. Confirm the version is **not** on the refuse list in `scripts/build.sh` (shipping names exit 1).  
+3. Choose **build kind** (see §0): lab test stick vs customer `release`.
+
+### Host + disk
+
+```bash
+./scripts/verify-host.sh
+command -v cygpath && ls "/c/Program Files/7-Zip/7z.exe" && /c/Python314/python.exe -V
+# C: free ≥ 50 GB (df -Pk .); else prune Docker + compact ext4.vhdx first
+```
+
+### Mirrors (isolated; seconds, not a bake)
+
+```bash
+docker run --rm debian:trixie bash -lc 'apt-get update -qq && echo APT_MIRROR_OK_TRIXIE'
+docker run --rm debian:bookworm bash -lc 'apt-get update -qq && echo APT_MIRROR_OK'
+```
+
+### Overlay / Agent Zero / app-patch gates (the ISS-271 lesson)
+
+v0.8.23 bake 1 failed **before** `lb build` with:
+
+```text
+ERROR: overlay pre-bake gate failed:
+  - stickllm-agent: forbidden `local` in health subshell: …
+```
+
+**Cause (known):** ISS-261 removed the background health subshell ending at `) 9>&- &`; the ISS-099 gate still split on that marker and scanned to EOF (ISS-271 / A0GATE1). Fix is in tree (`docker-build-live.sh` + `smoke-iso-verify.sh` + `tests/test_overlay_integrity_099.py`): only forbid `local` when the close marker still follows `start_step health 6`.
+
+**Prove on the host tip (no Docker bake):**
+
+```bash
+# ISS-099 / Agent Zero overlay contract (must be 7 passed)
+/c/Python314/python.exe -m pytest tests/test_overlay_integrity_099.py -q --tb=short
+
+# Manual refs + APP-PATCH-MANIFEST (FIX 5) — same gate bake runs pre-lb
+/c/Python314/python.exe scripts/lib/check_manual_refs.py \
+  --root . \
+  --appagent overlay/usr/local/lib/stickllm_appagent \
+  --apps ui/apps \
+  --manifest docs/APP-PATCH-MANIFEST.json
+# expect: RESULT: PASS  (and bake log later: manual refs + APP-PATCH-MANIFEST gate: OK)
+
+# bash -n on agent (BOM/CRLF shebang is covered by the pytest above)
+bash -n overlay/usr/local/bin/stickllm-agent && echo BASH_N_OK
+
+# Release/lab key gate (matches build.sh start)
+STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 /c/Python314/python.exe scripts/check-release-key.py
+# or for customer images: STICKLLM_BUILD_KIND=release /c/Python314/python.exe scripts/check-release-key.py
+```
+
+Optional isolated CRED1 (when a prior ISO exists for this version):
+
+```bash
+export MSYS_NO_PATHCONV=1
+/c/Python314/python.exe scripts/check-release-creds.py \
+  --overlay overlay --grub boot/grub-ab.cfg \
+  --iso "$(cygpath -m "$STICKLLM_OUT_DIR/v${STICKLLM_VERSION}/StickLLM-v${STICKLLM_VERSION}-ab-source.iso")"
+```
+
+**Pass criteria:** all commands exit 0; pytest all green; mirrors print `APT_MIRROR_OK*`; key check matches intended build kind. Only then start the counting bake in §4.
+
+**Status:** preflight pattern **proven** 2026-12-10 (ISS-271 isolated gate + pytest 7 passed → bake 2 green). Mirror pair **proven** v0.8.22 recovery.
 
 ---
 
@@ -121,36 +198,50 @@ Do **not** burn bake #1 debugging mirrors. Preflight in a short container first.
 
 Example (adapt version/out; keep structure):
 
+**Run §2b preflight first.** Then (adapt version/out; keep structure):
+
 ```bash
-export STICKLLM_VERSION=0.8.20
-export STICKLLM_BUILD_KIND=release
-export STICKLLM_OUT_DIR=/e/stickllm-v0820-out
+export STICKLLM_VERSION=0.8.23            # new name only; must match stickllm.json + build.sh default
+# Lab test stick (maintenance SSH / test-mode) — Nink stick acceptance:
+export STICKLLM_BUILD_KIND=lab
+export STICKLLM_ALLOW_LAB_KEY=1
+# Customer-bound image only (no lab key; no test-mode SSH expectations):
+# export STICKLLM_BUILD_KIND=release
+export STICKLLM_OUT_DIR=/e/stickllm-v0820-out   # reuse warm cache/ across versions
 export STICKLLM_LAYOUT=ab                 # default: source ISO + StickLLM-vX.Y.Z.img
 export MSYS_NO_PATHCONV=1
-cd /c/Users/peter/stickllm-kiosk-model-wt   # local worktree
+cd /c/Users/peter/stickllm-v056-wt         # local worktree (never OneDrive)
 
 # Voice host cache must already exist (Kokoro + Whisper + spaCy under $STICKLLM_OUT_DIR/cache;
 # Kitten/Whisper speech blobs under models/speech). Bake verifies sha256.
 mkdir -p "$STICKLLM_OUT_DIR"
-LOG="$STICKLLM_OUT_DIR/bake-1.log"
+LOG="$STICKLLM_OUT_DIR/bake-1-of-2-v0823.log"
 # If an earlier attempt was aborted and marked ABORTED_DOES_NOT_COUNT=1, use a distinct
 # log name (e.g. bake-budget-1.log) and BAKE=BUDGET_1_of_2 so the counting bake is obvious.
 {
   echo "BAKE=1_of_2 START $(date '+%Y-%m-%dT%H:%M:%S%z') tip=$(git rev-parse --short HEAD) America/Toronto"
+  echo "BUILD_KIND=$STICKLLM_BUILD_KIND VERSION=$STICKLLM_VERSION"
   ./scripts/build.sh
   echo "BAKE=1_of_2 END rc=$? $(date '+%Y-%m-%dT%H:%M:%S%z')"
 } 2>&1 | tee -a "$LOG"
 ```
 
-**Status:** wrapper pattern **proven**. v0.8.20 counting bake: `E:\stickllm-v0820-out\bake-budget-1.log` → `BAKE=BUDGET_1_of_2 END rc=0 2026-12-08T18:27:13-0500` (tip `6872c3d`).
+**Status:** wrapper pattern **proven**. v0.8.20: `bake-budget-1.log` tip `6872c3d`. v0.8.23 lab: `bake-2-of-2-v0823.log` tip `3953456` → `BAKE=2_of_2 END rc=0` (bake 1 was ISS-271; would have been bake 1 if §2b had been mandatory).
 
-Optional pre-bake (cold machine):
+Cold machine extras (after §2b):
 
 ```bash
-./scripts/verify-host.sh
 ./scripts/download-model.sh
 ./scripts/build-llama-server.sh
 ```
+
+### A/B-only finish after green ISO (mirror timeout — not a full bake)
+
+If `docker-build-live: OK` / ISO written, then A/B dies on `Failed to fetch … bookworm-updates/InRelease`:
+
+1. Re-run isolated `APT_MIRROR_OK` (§2).  
+2. Finish A/B+CRED1 from the **existing** ISO (e.g. `finish-ab-v0822-run.sh` pattern) — **does not** spend bake #2.  
+3. **proven** v0.8.22 2026-12-09.
 
 ---
 
@@ -160,7 +251,8 @@ Order observed in v0.8.20 `bake-budget-1.log` (also earlier pre-`lb` checks in t
 
 | # | Gate | What it checks | Expected success line / signal | Status |
 |---|------|----------------|--------------------------------|--------|
-| 0a | Overlay BOM/CRLF + Agent Zero | Overlay syntax / BOM / A0 gate before `lb` | `[stickllm] overlay BOM/CRLF/syntax + Agent Zero gate: OK` | **proven** v0.8.20 |
+| 0a0 | Manual refs + APP-PATCH-MANIFEST | Dec 8 manuals/adapters/manifest (FIX 5) | `[stickllm] manual refs + APP-PATCH-MANIFEST gate: OK` | **proven** v0.8.23 |
+| 0a | Overlay BOM/CRLF + Agent Zero | Overlay syntax / BOM / A0 gate before `lb` (ISS-099; after ISS-261 do **not** scan past missing `) 9>&- &` — ISS-271) | `[stickllm] overlay BOM/CRLF/syntax + Agent Zero gate: OK` | **proven** v0.8.20; false-positive fixed ISS-271 **proven** v0.8.23 bake 2 |
 | 0b | Lab secrets (pre-build) | Secrets scan on `includes.chroot` | `[stickllm] lab secret check OK (includes.chroot (pre-build))` | **proven** v0.8.20 |
 | 0c | Speech + voice seed | Whisper/Kitten bake; Kokoro HF + spaCy from `$STICKLLM_OUT_DIR/cache` | `OK Kokoro ONNX…`; `OK voice seed (Kokoro + spaCy)…` | **proven** v0.8.20 |
 | 1 | Lab secrets (post-build) | No retired lab token / hardcoded ship creds in chroot | `[stickllm] lab secret check OK (chroot (post-build))` | **proven** v0.8.20 |
@@ -233,8 +325,8 @@ Prefer **`.img`** for v0.8.16+ A/B ([FLASH.md](FLASH.md)). Rufus DD or maintaine
 |-------|--------|
 | Disk number | **1** |
 | Size | `61865984000` bytes |
-| Serial suffix | `4718` |
-| Refuse | Disk **0** (NVMe), Disk **2** (Seagate) |
+| USB id | **`VID_21C4&PID_0CD1`** (durable). Serial suffix may change (`…4718` then `…6940`) — do not hard-refuse on suffix alone |
+| Refuse | Disk **0** (NVMe), Disk **2** (Seagate), non-Lexar, wrong VID/PID |
 | Elevated | Required |
 
 In-repo tool:
@@ -301,6 +393,7 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 | SSH clipboard copy | control `terminal_ssh_password_clipboard` | Refuse 403; UI screen-only (no new SSH design yet) | Behavioural — **proven** |
 | Quantum unit UTF-8 BOM | EF BB BF before `[Unit]` | Strip BOM | Behavioural — **proven** |
 | A/B assemble `Failed to fetch … bookworm-updates/InRelease` + `not signed` after green ISO | Transient host→deb.debian.org TCP timeout (`connectex` / 403) during `build-ab-image.sh` `apt-get update` in `debian:bookworm` | Preflight `docker run --rm debian:bookworm bash -lc 'apt-get update -qq'`; retry A/B+CRED1 from existing ISO (do not burn full bake 2 for mirror-only) | **proven** v0.8.22 2026-12-09: bake-1 ISO OK; `prove-apt-mirror-v0822.txt` `APT_MIRROR_OK`; `finish-ab-v0822.log` `FINISH_AB END rc=0` |
+| Overlay pre-bake: `forbidden local in health subshell` after ISS-261 | ISS-099 gate split on missing `) 9>&- &` and scanned to EOF (false positive on later function `local`s) | Only check `local` when close marker still follows `start_step health 6` (ISS-271 / A0GATE1); **preflight pytest** before bake | **proven** v0.8.23: bake 1 `BAKE_EXIT=1`; isolated gate + `pytest test_overlay_integrity_099` 7 passed → bake 2 OK |
 
 ### 2026-12-09 — v0.8.22 counting bake (tip `79623f6`, America/Toronto)
 
@@ -313,31 +406,45 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
   - IMG `E:\stickllm-v0820-out\v0.8.22\StickLLM-v0.8.22.img` — `e907eb424add48a366574eaabeb3c948675371b75540b0893eb41c6003d2a353`
 - **Bake 2:** not used (mirror-only recovery). Budget remaining if a later full rebuild is needed: 1.
 
+### 2026-12-10 — v0.8.23 lab counting bake (tip `3953456` / checksums `7c81b1b`, America/Toronto)
+
+- **Worktree:** `C:\Users\peter\stickllm-v056-wt` branch `cursor/app-patches-dec8-gaps-982b` / PR #26.
+- **Env:** `STICKLLM_VERSION=0.8.23` `STICKLLM_BUILD_KIND=lab` `STICKLLM_ALLOW_LAB_KEY=1` `STICKLLM_OUT_DIR=/e/stickllm-v0820-out` `MSYS_NO_PATHCONV=1`.
+- **Bake 1:** failed overlay ISS-099 gate (ISS-271 false positive). Exact lines in §10 table. **Would have been caught by §2b.**
+- **Proof:** isolated gate + `pytest tests/test_overlay_integrity_099.py` (7 passed) + smoke awk; commit `3953456`.
+- **Bake 2:** `bake-2-of-2-v0823.log` → `BAKE=2_of_2 END rc=0`. Artifacts:
+  - ISO `bd50ca71891e995d01752a4456489983164c9d6e3df82b1cc163124502858945`
+  - IMG `a265f69940a523065043eaedb0f14647df56f2045fdaa1b87a3cba73a8c87b7d`
+- **Flash:** Lexar Disk 1 `VID_21C4&PID_0CD1` (`…6940`); full readback match; `FLASH_EXIT=0`.
+- **Lesson:** mandatory §2b preflight so the next cut’s counting bake is attempt #1.
+
 ---
 
 ## 11. Checklist (print / tick)
 
-- [ ] Tip includes CRED1 `cygpath` (PR #20 merged or equivalent) — else Windows bake will fail at CRED1  
-- [ ] `verify-host.sh` + 7z + Python314 + cygpath  
-- [ ] **≥ 50 GB free on C:** (prune Docker + compact VHDX if short); E: holds OUT only  
-- [ ] DNS/mirror preflight container  
+- [ ] Tip includes CRED1 `cygpath` (PR #20) — else Windows bake fails at CRED1  
+- [ ] **Version bump** synced (`build.sh` default, `stickllm.json`, CHANGELOG/NEXT/ISSUES); name not on refuse list  
+- [ ] **Build kind** chosen: `lab`+`ALLOW_LAB_KEY=1` (test stick) **or** `release` (customer)  
+- [ ] **§2b preflight ALL green** (host, trixie+bookworm `APT_MIRROR_OK*`, pytest ISS-099, `check_manual_refs`, `bash -n` agent, `check-release-key`)  
+- [ ] `verify-host.sh` + 7z + Python314 + cygpath; **≥ 50 GB free on C:**; E: holds OUT only  
 - [ ] NVIDIA `.run` and Quantum caches present or network OK  
-- [ ] `STICKLLM_VERSION` / `STICKLLM_OUT_DIR` on E: / `MSYS_NO_PATHCONV=1`  
-- [ ] Bake 1 log START → watch gates 1–9 → END rc=0  
-- [ ] `SHA256SUMS` match ISO + img  
-- [ ] Flash only with explicit go; identity checks; full readback  
-- [ ] Update [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) with anything Nink’s stick test finds  
+- [ ] `STICKLLM_OUT_DIR` on E: / `MSYS_NO_PATHCONV=1`  
+- [ ] Bake 1 log START → watch gates 0a0–9 → END rc=0  
+- [ ] If A/B mirror-only fail after green ISO: `APT_MIRROR_OK` then finish A/B (not full bake 2)  
+- [ ] `SHA256SUMS` match ISO + img; commit `checksums/vX.Y.Z.sha256`  
+- [ ] Flash only with explicit go; Lexar `VID_21C4&PID_0CD1`; full readback  
+- [ ] Update [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) with stick findings  
 - [ ] Tag / R2 / StickApp **only** when separately requested  
 
 ---
 
 ## 12. What would make the next bake a fair test of this runbook
 
-1. Follow this file top-to-bottom without tribal memory (CRED1/`cygpath` already on `main`).  
+1. Follow this file top-to-bottom; **never skip §2b**.  
 2. Prefer a clean `stickllm-lb-work` volume if testing “from scratch” (**unproven** cold path).  
 3. Keep counting-bake log names distinct when an aborted attempt left `bake-1.log`.  
-4. Record gaps back into [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) and amend this runbook in a follow-up docs PR.  
-5. Flash only with `docs/FLASH-USB-RUNBOOK.md` / `scripts/flash-image-win.py` identity checks + full SHA-256 readback.
+4. Record gaps back into [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) and amend this runbook the same day.  
+5. Flash only with `docs/FLASH-USB-RUNBOOK.md` / Lexar VID/PID gate + full SHA-256 readback.
 
 ---
 
