@@ -4247,10 +4247,13 @@ function renderModelsList() {
       ? `<button class="btn sm danger ghost" data-delf="${esc(id)}" type="button" title="Permanently delete model files">Delete</button>`
       : "";
     const infoBtn = `<button class="btn sm ghost" data-info="${esc(id)}" type="button" title="Read about this model">Info</button>`;
+    const cfgBtn = have
+      ? `<button class="btn sm ghost" data-mcfg="${esc(id)}" type="button" title="Model config (context, layers, vision, sampling)">Config</button>`
+      : "";
     if (trust === "blocked") {
       actions = infoBtn + delBtn;
     } else if (have) {
-      actions = `${infoBtn}<span class="pill ok">installed</span><button class="btn sm primary" data-load="${esc(id)}" type="button" ${fit.k === "no" && m.runnable === false ? "disabled" : ""}>${run ? "Running" : loading ? "Loading…" : "Load"}</button>${(run || loading) ? `<button class="btn sm ghost" data-unload="${esc(id)}" type="button" title="Stop this model (chat and the app agent have no model until you load one)">Unload</button>` : ""}${delBtn}`;
+      actions = `${infoBtn}${cfgBtn}<span class="pill ok">installed</span><button class="btn sm primary" data-load="${esc(id)}" type="button" ${fit.k === "no" && m.runnable === false ? "disabled" : ""}>${run ? "Running" : loading ? "Loading…" : "Load"}</button>${(run || loading) ? `<button class="btn sm ghost" data-unload="${esc(id)}" type="button" title="Stop this model (chat and the app agent have no model until you load one)">Unload</button>` : ""}${delBtn}`;
     } else if (m.downloading || queueState(id) === "active" || dlActiveId === id) {
       actions = `${infoBtn}<span class="pill warn">downloading</span>`;
     } else if (queueState(id) === "pending") {
@@ -4297,6 +4300,10 @@ function renderModelsList() {
   $$("#modelList [data-info]").forEach((b) => (b.onclick = (e) => {
     e.stopPropagation();
     openModelCard(b.dataset.info);
+  }));
+  $$("#modelList [data-mcfg]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    openModelConfig(b.dataset.mcfg).catch((err) => showError(err));
   }));
   $$("#modelList [data-dl]").forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation();
@@ -10260,6 +10267,174 @@ async function loadAdvModel() {
   $("#advMmap").checked = st.mmap !== false; $("#advMlock").checked = !!st.mlock;
   $("#advModelPin").value = st.gpu_pin == null ? "" : String(st.gpu_pin);
   $("#advLoadMsg").textContent = Object.keys(st).length ? "Custom settings saved for this model." : "Automatic.";
+}
+// ISS-269: per-model config card (Models list › Config).
+let mcfgId = "";
+function mcfgNum(v) {
+  const s = String(v ?? "").trim();
+  if (!s) return undefined;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : undefined;
+}
+function mcfgCollect() {
+  const settings = {};
+  const ctxSel = $("#mcfgCtx")?.value || "";
+  if (ctxSel === "custom") {
+    const c = mcfgNum($("#mcfgCtxCustom")?.value);
+    if (c != null) settings.ctx = c;
+  } else if (ctxSel) settings.ctx = Number(ctxSel);
+  const nglMode = $("#mcfgNglMode")?.value || "auto";
+  if (nglMode && nglMode !== "auto") {
+    settings.ngl_mode = nglMode;
+    if (nglMode === "all") settings.ngl = 99;
+    if (nglMode === "number") {
+      const n = mcfgNum($("#mcfgNgl")?.value);
+      if (n != null) settings.ngl = n;
+    }
+  }
+  const ctk = $("#mcfgCtk")?.value || "";
+  const ctv = $("#mcfgCtv")?.value || "";
+  if (ctk) settings.ctk = ctk;
+  if (ctv) settings.ctv = ctv;
+  const vision = $("#mcfgVision")?.value || "";
+  if (vision) settings.vision = vision;
+  const mm = $("#mcfgMmproj")?.value || "";
+  if (mm) settings.mmproj = mm;
+  const spec = $("#mcfgSpec")?.value || "off";
+  if (spec && spec !== "off") settings.spec = spec;
+  else if (spec === "off") settings.spec = "off";
+  const threads = mcfgNum($("#mcfgThreads")?.value);
+  if (threads != null) settings.threads = threads;
+  const temp = mcfgNum($("#mcfgTemp")?.value);
+  if (temp != null) settings.temp = temp;
+  const topK = mcfgNum($("#mcfgTopK")?.value);
+  if (topK != null) settings.top_k = topK;
+  const topP = mcfgNum($("#mcfgTopP")?.value);
+  if (topP != null) settings.top_p = topP;
+  const minP = mcfgNum($("#mcfgMinP")?.value);
+  if (minP != null) settings.min_p = minP;
+  const presence = mcfgNum($("#mcfgPresence")?.value);
+  if (presence != null) settings.presence_penalty = presence;
+  const think = $("#mcfgThinking")?.value;
+  if (think === "0") settings.thinking = false;
+  if (think === "1") settings.thinking = true;
+  return settings;
+}
+function mcfgPaintMeasured(st) {
+  const el = $("#mcfgMeasured");
+  if (!el) return;
+  const vram = st.last_vram_mib != null ? `${st.last_vram_mib} MiB VRAM` : null;
+  const tok = st.last_tok_s != null ? `${st.last_tok_s} tok/s` : null;
+  el.textContent = (vram || tok) ? `Last measured: ${[vram, tok].filter(Boolean).join(" · ")}` : "Last measured: —";
+}
+async function openModelConfig(id) {
+  mcfgId = id;
+  const m = findModel(id) || {};
+  if ($("#mcfgTitle")) $("#mcfgTitle").textContent = `Config · ${m.name || id}`;
+  if ($("#mcfgSub")) $("#mcfgSub").textContent = "Per-model settings survive reboot (vault when unlocked). Precedence: this card › Advanced override › planner auto.";
+  const j = await control("load_settings_get", { id });
+  const st = j.settings || {};
+  const presets = [8192, 16384, 32768, 65536, 131072];
+  const ctx = st.ctx != null ? Number(st.ctx) : null;
+  if ($("#mcfgCtx")) {
+    if (ctx && presets.includes(ctx)) $("#mcfgCtx").value = String(ctx);
+    else if (ctx) { $("#mcfgCtx").value = "custom"; if ($("#mcfgCtxCustom")) $("#mcfgCtxCustom").value = String(ctx); }
+    else $("#mcfgCtx").value = "";
+  }
+  if ($("#mcfgCtxCustomWrap")) $("#mcfgCtxCustomWrap").hidden = ($("#mcfgCtx")?.value !== "custom");
+  const nglMode = st.ngl_mode || (st.ngl >= 99 ? "all" : (st.ngl != null ? "number" : "auto"));
+  if ($("#mcfgNglMode")) $("#mcfgNglMode").value = nglMode;
+  if ($("#mcfgNgl")) $("#mcfgNgl").value = st.ngl != null && nglMode === "number" ? String(st.ngl) : "";
+  if ($("#mcfgNglWrap")) $("#mcfgNglWrap").hidden = nglMode !== "number";
+  if ($("#mcfgCtk")) $("#mcfgCtk").value = st.ctk || "";
+  if ($("#mcfgCtv")) $("#mcfgCtv").value = st.ctv || "";
+  if ($("#mcfgVision")) $("#mcfgVision").value = st.vision || "";
+  const mmSel = $("#mcfgMmproj");
+  if (mmSel) {
+    const choices = Array.isArray(j.mmproj_choices) ? j.mmproj_choices : [];
+    mmSel.innerHTML = '<option value="">Auto-pair</option>' + choices.map((p) => {
+      const base = String(p).split(/[/\\]/).pop();
+      return `<option value="${esc(p)}">${esc(base)}</option>`;
+    }).join("");
+    if (st.mmproj) mmSel.value = st.mmproj;
+  }
+  if ($("#mcfgSpec")) $("#mcfgSpec").value = st.spec || "off";
+  if ($("#mcfgThreads")) $("#mcfgThreads").value = st.threads ?? "";
+  if ($("#mcfgTemp")) $("#mcfgTemp").value = st.temp ?? "";
+  if ($("#mcfgTopK")) $("#mcfgTopK").value = st.top_k ?? "";
+  if ($("#mcfgTopP")) $("#mcfgTopP").value = st.top_p ?? "";
+  if ($("#mcfgMinP")) $("#mcfgMinP").value = st.min_p ?? "";
+  if ($("#mcfgPresence")) $("#mcfgPresence").value = st.presence_penalty ?? "";
+  if ($("#mcfgThinking")) $("#mcfgThinking").value = st.thinking === false ? "0" : (st.thinking === true ? "1" : "");
+  mcfgPaintMeasured(st);
+  const err = $("#mcfgErr");
+  if (err) {
+    if (st.last_error) { err.hidden = false; err.textContent = st.last_error; }
+    else { err.hidden = true; err.textContent = ""; }
+  }
+  if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "";
+  if ($("#modelCfg")) $("#modelCfg").hidden = false;
+}
+if ($("#modelCfg")) {
+  $("#mcfgClose") && ($("#mcfgClose").onclick = () => { $("#modelCfg").hidden = true; });
+  $("#mcfgCtx") && ($("#mcfgCtx").onchange = () => {
+    if ($("#mcfgCtxCustomWrap")) $("#mcfgCtxCustomWrap").hidden = $("#mcfgCtx").value !== "custom";
+  });
+  $("#mcfgNglMode") && ($("#mcfgNglMode").onchange = () => {
+    if ($("#mcfgNglWrap")) $("#mcfgNglWrap").hidden = $("#mcfgNglMode").value !== "number";
+  });
+  $("#mcfgQwen35") && ($("#mcfgQwen35").onclick = () => {
+    if ($("#mcfgTemp")) $("#mcfgTemp").value = "0.7";
+    if ($("#mcfgTopP")) $("#mcfgTopP").value = "0.8";
+    if ($("#mcfgTopK")) $("#mcfgTopK").value = "20";
+    if ($("#mcfgPresence")) $("#mcfgPresence").value = "1.5";
+    if ($("#mcfgThinking")) $("#mcfgThinking").value = "0";
+    toast("Qwen3.5 non-thinking sampling filled in — Save to keep");
+  });
+  $("#mcfgReset") && ($("#mcfgReset").onclick = async () => {
+    if (!mcfgId) return;
+    try {
+      const j = await control("load_settings_set", { id: mcfgId, settings: {} });
+      if (j && j.ok === false) throw new Error(j.error || "Could not reset");
+      toast("Back to automatic for this model");
+      await openModelConfig(mcfgId);
+    } catch (e) { if ($("#mcfgMsg")) $("#mcfgMsg").textContent = e.message || String(e); }
+  });
+  $("#mcfgSave") && ($("#mcfgSave").onclick = async () => {
+    if (!mcfgId) return;
+    try {
+      const j = await control("load_settings_set", { id: mcfgId, settings: mcfgCollect() });
+      if (j && j.ok === false) throw new Error(j.error || "Could not save");
+      toast(j.note || "Saved. Reload the model to use it.");
+      if ($("#mcfgMsg")) $("#mcfgMsg").textContent = j.note || "Saved.";
+      await openModelConfig(mcfgId);
+    } catch (e) { if ($("#mcfgMsg")) $("#mcfgMsg").textContent = e.message || String(e); }
+  });
+  $("#mcfgTest") && ($("#mcfgTest").onclick = async () => {
+    if (!mcfgId) return;
+    try {
+      if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "Saving and loading…";
+      const settings = mcfgCollect();
+      const j = await control("load_settings_test", { id: mcfgId, settings });
+      if (j && j.ok === false) throw new Error(j.error || j.fit_warn || "Test load failed");
+      const note = j.fit_warn || j.ctx_note || j.note || "Load started";
+      if ($("#mcfgMsg")) $("#mcfgMsg").textContent = note;
+      toast(note);
+      // Persist measured hints when the planner returned estimates.
+      const plan = j.plan || j.offload || {};
+      const patch = { ...settings };
+      if (plan.expected_gpu_mib != null) patch.last_vram_mib = plan.expected_gpu_mib;
+      if (j.tok_s != null) patch.last_tok_s = j.tok_s;
+      else if (plan.tok_s != null) patch.last_tok_s = plan.tok_s;
+      if (patch.last_vram_mib != null || patch.last_tok_s != null) {
+        await control("load_settings_set", { id: mcfgId, settings: patch }).catch(() => {});
+      }
+      await openModelConfig(mcfgId);
+      if (typeof activateModel === "function") { /* already activated via test */ }
+      loadingModelId = mcfgId;
+      renderModelsList();
+    } catch (e) { if ($("#mcfgMsg")) $("#mcfgMsg").textContent = e.message || String(e); showError(e); }
+  });
 }
 async function saveAdvModel(clear) {
   const id = $("#advModel").value;

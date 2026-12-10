@@ -4765,6 +4765,40 @@ def find_mmproj(model_path: str) -> str:
     # Do NOT attach an unrelated projector. Wrong mmproj (e.g. VL-3B with VL-4B)
     # fails llama with n_embd mismatch. score()[0] == 0 means match == 0.
     if score(best)[0] == 0:
+        # ISS-269: bare names like mmproj-F16.gguf (Unsloth) — pair when alone, or
+        # when GGUF vision/projector metadata matches the model's architecture.
+        if len(cands) == 1:
+            return str(best)
+        try:
+            model_meta = read_gguf_meta(p)
+        except Exception:
+            model_meta = {}
+        model_arch = str(model_meta.get("general.architecture") or "").lower()
+        for cand in cands:
+            try:
+                mm = read_gguf_meta(cand)
+            except Exception:
+                continue
+            clip_arch = str(
+                mm.get("clip.projector_type")
+                or mm.get("clip.vision.projector_type")
+                or mm.get("general.architecture")
+                or ""
+            ).lower()
+            # Loose family match: qwen3 / qwen2vl / etc. appear in both.
+            if model_arch and clip_arch and (
+                model_arch in clip_arch
+                or clip_arch in model_arch
+                or model_arch.replace("vl", "")[:6] == clip_arch.replace("clip", "")[:6]
+            ):
+                return str(cand)
+            # Projector files often omit LLM arch; accept sole f16/bf16 when
+            # the model looks vision-capable by name.
+            low = cand.name.lower()
+            if ("f16" in low or "bf16" in low) and re.search(
+                r"vl|vision|qwen3\.?5|qwen35", p.name, re.I
+            ):
+                return str(cand)
         return ""
     return str(best)
 
@@ -9174,6 +9208,9 @@ def _build_download_job(params: dict) -> dict:
     if repo or hf_file:
         if not repo or not hf_file:
             return {"ok": False, "error": "repo and file are both required"}
+        # ISS-269: sanitize awkward HF names (trailing space before .gguf, etc.).
+        # Keep remote --file path for HF; sanitize only the local basename we write.
+        safe_base = sanitize_download_filename(Path(hf_file).name)
         low_file = hf_file.lower()
         if (
             not (
@@ -9217,10 +9254,11 @@ def _build_download_job(params: dict) -> dict:
         return {
             "ok": True,
             "verified": bool(pinned),
-            "id": mid or ("hf:" + repo.replace("/", "__") + ":" + Path(hf_file).name),
-            "name": (name or Path(hf_file).name)[:160],
+            "id": mid or ("hf:" + repo.replace("/", "__") + ":" + safe_base),
+            "name": (name or safe_base)[:160],
             "repo": repo,
             "file": hf_file,
+            "local_file": safe_base,
             "sha256": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
             "bytes": nbytes,
             "dest": str(dest),
@@ -10910,6 +10948,18 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
 # --- 0.5.9: per-model load settings, Advanced GPU (allowed cards / pin) and
 # GPU power presets. Saved in the vault when it is open, else for this boot.
 LOAD_CACHE_TYPES = ("f16", "bf16", "f32", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl")
+LOAD_CTX_PRESETS = (8192, 16384, 32768, 65536, 131072)
+LOAD_VISION_MODES = ("off", "gpu", "cpu")  # cpu = --no-mmproj-offload
+LOAD_NGL_MODES = ("auto", "all", "number")
+LOAD_SPEC_MODES = ("off", "ngram", "draft-mtp")
+# Qwen3.5 recommended non-thinking sampling (ISS-269).
+QWEN35_SAMPLE_DEFAULTS = {
+    "temp": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "presence_penalty": 1.5,
+    "thinking": False,
+}
 # --override-tensor is a regex=buffer list. It goes to llama-server as one argv
 # item read from a file (never sourced), so shell metacharacters are inert.
 _OT_RE = re.compile(r"^[A-Za-z0-9_.*+?\[\](){}|\\^$=,:-]{3,400}$")
@@ -10946,20 +10996,77 @@ def _opt_int(raw, lo: int, hi: int, name: str):
     return n
 
 
+def _opt_float(raw, lo: float, hi: float, name: str):
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number")
+    if n < lo or n > hi:
+        raise ValueError(f"{name} must be {lo}..{hi}")
+    return n
+
+
 def clean_load_settings(raw: dict) -> dict:
-    """Validated per-model load settings. Raises ValueError on a bad value."""
+    """Validated per-model load / config-card settings. Raises ValueError on a bad value."""
     raw = raw if isinstance(raw, dict) else {}
     out: dict = {}
-    for key, lo, hi in (("ctx", 256, 1048576), ("ngl", 0, 999), ("parallel", 1, 16)):
+    for key, lo, hi in (
+        ("ctx", 256, 1048576),
+        ("ngl", 0, 999),
+        ("parallel", 1, 16),
+        ("threads", 1, 256),
+        ("top_k", 0, 1000),
+        ("file_size", 0, 10**15),
+    ):
         n = _opt_int(raw.get(key), lo, hi, key)
         if n is not None:
             out[key] = n
+    for key, lo, hi in (
+        ("temp", 0.0, 2.0),
+        ("top_p", 0.0, 1.0),
+        ("min_p", 0.0, 1.0),
+        ("presence_penalty", -2.0, 2.0),
+        ("last_tok_s", 0.0, 1e6),
+    ):
+        n = _opt_float(raw.get(key), lo, hi, key)
+        if n is not None:
+            out[key] = n
+    last_vram = _opt_int(raw.get("last_vram_mib"), 0, 10**9, "last_vram_mib")
+    if last_vram is not None:
+        out["last_vram_mib"] = last_vram
     for key in ("ctk", "ctv"):
         v = str(raw.get(key) or "").strip().lower()
         if v:
             if v not in LOAD_CACHE_TYPES:
                 raise ValueError(f"{key} must be one of {', '.join(LOAD_CACHE_TYPES)}")
             out[key] = v
+    ngl_mode = str(raw.get("ngl_mode") or "").strip().lower()
+    if ngl_mode:
+        if ngl_mode not in LOAD_NGL_MODES:
+            raise ValueError("ngl_mode must be auto, all, or number")
+        out["ngl_mode"] = ngl_mode
+        if ngl_mode == "all":
+            out["ngl"] = int(out.get("ngl") or 99)
+    vision = str(raw.get("vision") or "").strip().lower()
+    if vision:
+        if vision not in LOAD_VISION_MODES:
+            raise ValueError("vision must be off, gpu, or cpu")
+        out["vision"] = vision
+    spec = str(raw.get("spec") or "").strip().lower()
+    if spec:
+        if spec not in LOAD_SPEC_MODES:
+            raise ValueError("spec must be off, ngram, or draft-mtp")
+        out["spec"] = spec
+    mmproj = str(raw.get("mmproj") or "").strip()
+    if mmproj:
+        # Basename or absolute path under a models dir — no shell / host tricks.
+        if any(bad in mmproj for bad in (";", "|", "&", "`", "$(", "\n", "://")):
+            raise ValueError("mmproj path rejected")
+        if ".." in Path(mmproj).parts:
+            raise ValueError("mmproj path rejected")
+        out["mmproj"] = mmproj
     ot = str(raw.get("override_tensor") or "").strip()
     if ot:
         if "=" not in ot or not _OT_RE.match(ot):
@@ -10969,10 +11076,70 @@ def clean_load_settings(raw: dict) -> dict:
         out["mmap"] = bool(raw.get("mmap"))
     if raw.get("mlock"):
         out["mlock"] = True
+    if "thinking" in raw and raw.get("thinking") is not None:
+        out["thinking"] = bool(raw.get("thinking"))
     pin = _opt_int(raw.get("gpu_pin"), 0, 63, "gpu_pin")
     if pin is not None:
         out["gpu_pin"] = pin
+    sha = str(raw.get("file_sha") or raw.get("sha256") or "").strip().lower()
+    if sha:
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError("file_sha must be a 64-char hex digest")
+        out["file_sha"] = sha
+    err = str(raw.get("last_error") or "").strip()
+    if err:
+        out["last_error"] = err[:400]
     return out
+
+
+def model_card_argv(settings: dict) -> list[str]:
+    """Allowlisted argv fragments from a model config card (appended last)."""
+    s = settings if isinstance(settings, dict) else {}
+    argv: list[str] = []
+    if s.get("ngl_mode") == "all" or int(s.get("ngl") or 0) >= 99:
+        argv.extend(["-ngl", "99", "--fit", "off"])
+    elif s.get("ngl_mode") == "number" and "ngl" in s:
+        argv.extend(["-ngl", str(int(s["ngl"])), "--fit", "off"])
+    if s.get("threads"):
+        argv.extend(["-t", str(int(s["threads"]))])
+    if s.get("temp") is not None:
+        argv.extend(["--temp", str(float(s["temp"]))])
+    if s.get("top_k") is not None:
+        argv.extend(["--top-k", str(int(s["top_k"]))])
+    if s.get("top_p") is not None:
+        argv.extend(["--top-p", str(float(s["top_p"]))])
+    if s.get("min_p") is not None:
+        argv.extend(["--min-p", str(float(s["min_p"]))])
+    if s.get("presence_penalty") is not None:
+        argv.extend(["--presence-penalty", str(float(s["presence_penalty"]))])
+    # Thinking off → reasoning-budget 0; on leaves default template.
+    if "thinking" in s and not s.get("thinking"):
+        argv.extend(["--reasoning-budget", "0"])
+        argv.extend(["--chat-template-kwargs", '{"enable_thinking":false}'])
+    spec = str(s.get("spec") or "off")
+    if spec == "ngram":
+        argv.extend(["--spec-type", "ngram-mod"])
+    elif spec == "draft-mtp":
+        argv.extend(["--spec-type", "draft-mtp"])
+    # Default OFF — do not add speculative flags when off.
+    return argv
+
+
+def sanitize_download_filename(name: str) -> str:
+    """Strip unsafe / awkward characters from a downloaded GGUF basename (ISS-269)."""
+    base = Path(str(name or "")).name
+    # Collapse whitespace (e.g. "Wrench-9B-Q4_K_M-GGUF .gguf").
+    base = re.sub(r"\s+", "", base)
+    base = base.replace("\x00", "")
+    # Keep letters, digits, and common GGUF punctuation.
+    base = re.sub(r"[^A-Za-z0-9._+\-]", "_", base)
+    base = re.sub(r"_+", "_", base).strip("._")
+    if not base.lower().endswith((".gguf", ".ninfer", ".strata")):
+        if "." not in base:
+            base = base + ".gguf"
+    if not base or base in (".", ".."):
+        base = "model.gguf"
+    return base
 
 
 def _override_prefs_path() -> Path:
@@ -11056,11 +11223,26 @@ def load_settings_all() -> dict:
     return models if isinstance(models, dict) else {}
 
 
+def _model_card_failed_note(model_id: str) -> str:
+    doc = read_json(RUN / "model-card-failed.json")
+    if not doc:
+        return ""
+    if str(doc.get("id") or "") and str(doc.get("id")) != str(model_id or ""):
+        return ""
+    fail = str(doc.get("fail") or doc.get("reason") or "").strip()
+    return fail[:400]
+
+
 def load_settings_for(model_id: str) -> dict:
     try:
-        return clean_load_settings(load_settings_all().get(str(model_id or "")) or {})
+        out = clean_load_settings(load_settings_all().get(str(model_id or "")) or {})
     except ValueError:
-        return {}
+        out = {}
+    note = _model_card_failed_note(model_id)
+    if note and not out.get("last_error"):
+        out = dict(out)
+        out["last_error"] = f"Saved config failed to load: {note}"
+    return out
 
 
 def save_load_settings(model_id: str, raw: dict) -> dict:
@@ -11071,6 +11253,15 @@ def save_load_settings(model_id: str, raw: dict) -> dict:
         clean = clean_load_settings(raw)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
+    # Saving a new card clears a previous failure banner (keep last measured stats if sent).
+    if "last_error" not in (raw or {}):
+        clean.pop("last_error", None)
+        try:
+            fail = read_json(RUN / "model-card-failed.json")
+            if str(fail.get("id") or "") == model_id:
+                (RUN / "model-card-failed.json").unlink(missing_ok=True)
+        except OSError:
+            pass
     models = load_settings_all()
     if clean:
         models[model_id] = clean
@@ -11078,6 +11269,7 @@ def save_load_settings(model_id: str, raw: dict) -> dict:
         models.pop(model_id, None)
     path = _prefs_dir() / "load-settings.json"
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"models": models}, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, path)
@@ -11085,7 +11277,11 @@ def save_load_settings(model_id: str, raw: dict) -> dict:
         return {"ok": False, "error": f"could not save: {e}"}
     return {"ok": True, "id": model_id, "settings": clean,
             "saved_in": "vault" if vault_settings_dir() is not None else "session",
-            "note": "Used the next time this model loads."}
+            "note": "Used the next time this model loads.",
+            "ctx_presets": list(LOAD_CTX_PRESETS),
+            "vision_modes": list(LOAD_VISION_MODES),
+            "ngl_modes": list(LOAD_NGL_MODES),
+            "spec_modes": list(LOAD_SPEC_MODES)}
 
 
 def gpu_prefs() -> dict:
@@ -11363,8 +11559,17 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         except (TypeError, ValueError):
             return {"ok": False, "error": "ctx_size must be an integer"}
     load = load_settings_for(model_id)
+    # Strip ephemeral failure banner from the working copy used for launch.
+    card_has = bool(load) and any(
+        k in load
+        for k in (
+            "ctx", "ngl", "ngl_mode", "ctk", "ctv", "vision", "spec",
+            "temp", "top_k", "top_p", "min_p", "presence_penalty", "thinking",
+            "threads", "mmproj",
+        )
+    )
     if load.get("ctx"):
-        ctx = int(load["ctx"])  # Settings > Advanced per-model ctx wins
+        ctx = int(load["ctx"])  # Model config card / Advanced per-model ctx wins
     # Hard floor: never start below 32K (raise requests; refuse if unfit below).
     if ctx < LLAMA_CTX_FLOOR:
         ctx = LLAMA_CTX_FLOOR
@@ -11377,10 +11582,21 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
             ),
         }
     ctx_asked = ctx
-    if ctx_hi >= LLAMA_CTX_FLOOR:
+    if ctx_hi >= LLAMA_CTX_FLOOR and not (card_has and load.get("ctx")):
         ctx = min(ctx, ctx_hi)
+    elif ctx_hi >= LLAMA_CTX_FLOOR and card_has and load.get("ctx"):
+        # Card may request above slider max; still clamp to native train max.
+        train_cap = int(m.get("max_context") or m.get("ctx_model_max") or 0) or ctx_hi
+        if train_cap > 0:
+            ctx = min(ctx, train_cap)
     # Product default is q8_0 (Minimum preset) — smaller KV helps hit the 32K floor.
-    kv = KV_TYPES.get(str(kv_type if kv_type is not None else "q8_0").strip().lower())
+    # Card ctk/ctv override the Activate kv_type when set.
+    kv_default = str(kv_type if kv_type is not None else "q8_0").strip().lower()
+    if load.get("ctk") in KV_TYPES:
+        kv_default = str(load["ctk"])
+    elif load.get("ctv") in KV_TYPES:
+        kv_default = str(load["ctv"])
+    kv = KV_TYPES.get(kv_default)
     if kv is None:
         return {"ok": False, "error": "kv_type must be f16, q8_0 or q4_0"}
     # Planner gate: refuse rather than silently drop below 32K.
@@ -11393,18 +11609,40 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         meta = read_gguf_meta(path)
     except Exception:
         meta = {}
+    vision_mode = str(load.get("vision") or "").strip().lower()
     mm_extra = 0
-    mm_guess = str(m.get("mmproj") or find_mmproj(path) or "")
+    mm_guess = ""
+    if vision_mode != "off":
+        if load.get("mmproj"):
+            cand = Path(str(load["mmproj"]))
+            if not cand.is_file():
+                cand = Path(path).parent / Path(str(load["mmproj"])).name
+            if cand.is_file():
+                mm_guess = str(cand.resolve())
+        if not mm_guess:
+            mm_guess = str(m.get("mmproj") or find_mmproj(path) or "")
+    if vision_mode == "off":
+        mm_guess = ""
     if mm_guess and Path(mm_guess).is_file():
         try:
             mm_extra = int(Path(mm_guess).stat().st_size)
         except OSError:
             mm_extra = 0
+    mmproj_on_gpu = bool(mm_guess) and vision_mode != "cpu"
+    # When vision unset on a card-less load, keep legacy behaviour (mmproj on GPU).
+    if not vision_mode and mm_guess:
+        mmproj_on_gpu = True
     # Plan against card capacity (total), not current free — the outgoing model
     # still holds VRAM until restart, which would false-refuse a valid 32K load.
     fit_gpus: list[dict] = []
     if m.get("backend") != "cpu":
         fit_gpus = planning_gpu_rows()
+    ngl_override = None
+    if load.get("ngl_mode") == "all" or int(load.get("ngl") or 0) >= 99:
+        ngl_override = 99
+    elif load.get("ngl_mode") == "number" and "ngl" in load:
+        ngl_override = int(load["ngl"])
+    honor_ctx = bool(card_has and load.get("ctx"))
     plan = plan_gpu_fit(
         file_bytes=nbytes,
         ctx=ctx,
@@ -11412,8 +11650,14 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         extra_gpu_bytes=mm_extra,
         kv_type=kv,
         gpus=fit_gpus,
+        mmproj_on_gpu=mmproj_on_gpu,
+        honor_saved_ctx=honor_ctx,
+        ngl_override=ngl_override,
     )
-    if m.get("backend") != "cpu" and (plan.get("ctx_unfit") or not plan.get("ok", True) or int(plan.get("ctx") or 0) < LLAMA_CTX_FLOOR):
+    plan_warn = str(plan.get("fit_warn") or plan.get("ctx_warn") or "")
+    if m.get("backend") != "cpu" and not honor_ctx and (
+        plan.get("ctx_unfit") or not plan.get("ok", True) or int(plan.get("ctx") or 0) < LLAMA_CTX_FLOOR
+    ):
         return {
             "ok": False,
             "error": (
@@ -11426,9 +11670,9 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
             "ctx_size": ctx,
             "plan": {k: plan.get(k) for k in ("fit", "n_cpu_moe", "expected_gpu_mib", "ctx", "caption")},
         }
-    if m.get("backend") != "cpu" and plan.get("fit") == "partial" and m.get("ram_warning"):
+    if m.get("backend") != "cpu" and plan.get("fit") == "partial" and m.get("ram_warning") and not honor_ctx:
         return {"ok": False, "error": str(m.get("ram_warning")), "ctx_size": ctx}
-    if plan.get("ctx") and int(plan["ctx"]) >= LLAMA_CTX_FLOOR:
+    if not honor_ctx and plan.get("ctx") and int(plan["ctx"]) >= LLAMA_CTX_FLOOR:
         ctx = int(plan["ctx"])
     RUN.mkdir(parents=True, exist_ok=True)
     # A normal Load uses the VRAM fit. "Fewer GPU layers" is a separate override.
@@ -11436,7 +11680,9 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         (RUN / "ngl.env").unlink(missing_ok=True)
     except Exception:
         pass
-    mmproj = "" if m.get("backend") == "cpu" else str(m.get("mmproj") or find_mmproj(path) or "")
+    mmproj = ""
+    if m.get("backend") != "cpu" and vision_mode != "off":
+        mmproj = mm_guess or str(m.get("mmproj") or find_mmproj(path) or "")
     env_txt = (
         f"STICKLLM_MODEL={path}\n"
         f"STICKLLM_MODEL_ID={model_id}\n"
@@ -11446,6 +11692,8 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     )
     if mmproj and Path(mmproj).is_file():
         env_txt += f"STICKLLM_MMPROJ={mmproj}\n"
+        if vision_mode == "cpu":
+            env_txt += "STICKLLM_NO_MMPROJ_OFFLOAD=1\n"
     # 0.5.9 per-model load settings + Advanced GPU. Every value is validated
     # (numbers / fixed words), so model.env stays safe to source.
     gp = gpu_prefs()
@@ -11454,8 +11702,12 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         env_txt += f"STICKLLM_GPU_PIN={int(pin)}\n"
     if gp.get("allowed"):
         env_txt += "STICKLLM_GPU_ALLOWED=" + ",".join(str(i) for i in gp["allowed"]) + "\n"
-    if "ngl" in load:
+    if load.get("ngl_mode") == "all" or int(load.get("ngl") or 0) >= 99:
+        env_txt += "STICKLLM_NGL_USER=99\n"
+        env_txt += "STICKLLM_FIT_OFF=1\n"
+    elif "ngl" in load and load.get("ngl_mode") != "auto":
         env_txt += f"STICKLLM_NGL_USER={int(load['ngl'])}\n"
+        env_txt += "STICKLLM_FIT_OFF=1\n"
     if load.get("parallel"):
         env_txt += f"STICKLLM_PARALLEL={int(load['parallel'])}\n"
     for key in ("ctk", "ctv"):
@@ -11465,6 +11717,8 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         env_txt += "STICKLLM_NO_MMAP=1\n"
     if load.get("mlock"):
         env_txt += "STICKLLM_MLOCK=1\n"
+    if load.get("threads"):
+        env_txt += f"STICKLLM_THREADS={int(load['threads'])}\n"
     # Attach PLE path when present so model.env / health show the real pairing.
     try:
         if "/usr/local/lib" not in sys.path:
@@ -11476,9 +11730,16 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     except Exception:
         ple_path = ""
     # Global Advanced override (allowlisted flags only). Auto-dropped on load fail.
+    # Precedence: model card > global override > planner (card argv appended last).
     ov = llama_override_get()
     if ov.get("raw"):
         env_txt += f"STICKLLM_LLAMA_OVERRIDE={ov['raw']}\n"
+    card_argv = model_card_argv(load) if card_has else []
+    if card_has:
+        env_txt += "STICKLLM_MODEL_CARD=1\n"
+        if card_argv:
+            # Shell-safe: flags are allowlisted tokens only (no spaces in values except kwargs).
+            env_txt += "STICKLLM_MODEL_CARD_ARGS=" + " ".join(card_argv) + "\n"
     ot_file = RUN / "override-tensor.txt"
     try:
         if load.get("override_tensor"):
@@ -11540,13 +11801,20 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     r["ctx_size"] = ctx
     r["ctx_requested"] = ctx_asked
     r["ctx_applied"] = ctx
-    if ctx != ctx_asked:
+    if ctx != ctx_asked and not honor_ctx:
         r["ctx_note"] = (
             f"Context reduced from {ctx_asked // 1024}K to {ctx // 1024}K "
             "to fit this GPU's memory"
         )
+    if plan_warn:
+        r["fit_warn"] = plan_warn
+        prev_note = str(r.get("ctx_note") or "").strip()
+        r["ctx_note"] = f"{prev_note} · {plan_warn}" if prev_note else plan_warn
     r["kv_type"] = kv
-    r["load_settings"] = load
+    r["load_settings"] = {k: v for k, v in load.items() if k != "last_error"}
+    r["model_card"] = bool(card_has)
+    r["vision"] = vision_mode or ("gpu" if mmproj else "off")
+    r["mmproj_on_gpu"] = bool(mmproj_on_gpu and mmproj)
     r["running"] = healthy
     r["health"] = health_msg
     r["load_state"] = "running" if healthy else "loading"
@@ -13552,7 +13820,8 @@ def _handle_action(action: str, params: dict) -> dict:
         inv = gpu_inventory()
         vram = float(inv.get("vram_gb") or 0)
         ram = detect_ram_gb()
-        watchdog = pump_download_queue() if not light else {"ok": True, "skipped": True}
+        # ISS-269: always auto-advance the download queue (light polls used to skip).
+        watchdog = pump_download_queue()
         dl_prog_pre = download_progress()
         dl_finished_now = _invalidate_on_new_terminal_download(dl_prog_pre)
         if force_refresh:
@@ -13964,10 +14233,47 @@ def _handle_action(action: str, params: dict) -> dict:
         return restore_last_model()
     if action == "load_settings_get":
         mid = str(params.get("id") or "").strip()
-        return {"ok": True, "id": mid, "settings": load_settings_for(mid),
-                "cache_types": list(LOAD_CACHE_TYPES), "gpu": gpu_prefs()}
+        st = load_settings_for(mid)
+        mm_list: list[str] = []
+        try:
+            row = next((x for x in enrich_models() if x.get("id") == mid), None)
+            p = split_first_part((row or {}).get("path") or (row or {}).get("local_path") or "")
+            if p and Path(p).is_file():
+                parent = Path(p).parent
+                for f in sorted(parent.glob("mmproj*.gguf")):
+                    mm_list.append(str(f))
+                found = find_mmproj(p)
+                if found and found not in mm_list:
+                    mm_list.insert(0, found)
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "id": mid,
+            "settings": st,
+            "cache_types": list(LOAD_CACHE_TYPES),
+            "ctx_presets": list(LOAD_CTX_PRESETS),
+            "vision_modes": list(LOAD_VISION_MODES),
+            "ngl_modes": list(LOAD_NGL_MODES),
+            "spec_modes": list(LOAD_SPEC_MODES),
+            "mmproj_choices": mm_list,
+            "sample_defaults_qwen35": dict(QWEN35_SAMPLE_DEFAULTS),
+            "gpu": gpu_prefs(),
+        }
     if action == "load_settings_set":
         return save_load_settings(str(params.get("id") or ""), params.get("settings") or {})
+    if action == "load_settings_test":
+        # Save (optional) then Activate — UI shows measured VRAM / tok/s after.
+        mid = str(params.get("id") or "").strip()
+        if params.get("settings") is not None:
+            saved = save_load_settings(mid, params.get("settings") or {})
+            if not saved.get("ok"):
+                return saved
+        raw_ctx = (params.get("settings") or {}).get("ctx") if isinstance(params.get("settings"), dict) else None
+        kv = None
+        if isinstance(params.get("settings"), dict):
+            kv = params["settings"].get("ctk") or params["settings"].get("ctv")
+        return activate_model(mid, int(raw_ctx) if raw_ctx else None, kv)
     if action == "ram_stage_prefs_get":
         return ram_stage_prefs_get()
     if action == "ram_stage_prefs_set":

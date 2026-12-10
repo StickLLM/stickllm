@@ -343,7 +343,17 @@ i=0
 BYTES_BEFORE=0
 while IFS= read -r f; do
   [[ -z "$f" ]] && continue
-  DEST="${DEST_DIR}/$(basename -- "$f")"
+  # ISS-269: sanitize local basename (HF names like "…GGUF .gguf" with a space).
+  SAFE_BASE="$(python3 -c '
+import re, sys
+from pathlib import Path
+base = Path(sys.argv[1]).name
+base = re.sub(r"\s+", "", base).replace("\x00", "")
+base = re.sub(r"[^A-Za-z0-9._+\-]", "_", base)
+base = re.sub(r"_+", "_", base).strip("._") or "model.gguf"
+print(base)
+' "$f")"
+  DEST="${DEST_DIR}/${SAFE_BASE}"
   ENC="$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))' "$f")"
   URL="https://huggingface.co/${REPO}/resolve/main/${ENC}"
   expect="$(echo "$HASHES" | sed -n "$((i+1))p" | tr '[:upper:]' '[:lower:]')"

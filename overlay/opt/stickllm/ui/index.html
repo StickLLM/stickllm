@@ -989,6 +989,94 @@
     </div>
   </div>
 
+  <!-- ISS-269: per-model config card (Models list gear) -->
+  <div class="modalWrap top2" id="modelCfg" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mcfgTitle" style="max-width:560px">
+      <div class="hd"><h2 id="mcfgTitle">Model config</h2><button class="x" id="mcfgClose" type="button" aria-label="Close">×</button></div>
+      <div class="bd">
+        <p class="muted small" id="mcfgSub">Saved on this stick (vault when unlocked). Wins over Advanced override.</p>
+        <p class="pill warn" id="mcfgErr" hidden></p>
+        <div class="row2">
+          <label class="field"><span>Context</span>
+            <select id="mcfgCtx">
+              <option value="">Auto (planner)</option>
+              <option value="8192">8K</option>
+              <option value="16384">16K</option>
+              <option value="32768">32K</option>
+              <option value="65536">64K</option>
+              <option value="131072">128K</option>
+              <option value="custom">Custom…</option>
+            </select>
+          </label>
+          <label class="field" id="mcfgCtxCustomWrap" hidden><span>Custom tokens</span><input id="mcfgCtxCustom" inputmode="numeric" placeholder="65536"></label>
+        </div>
+        <div class="row2">
+          <label class="field"><span>GPU layers</span>
+            <select id="mcfgNglMode">
+              <option value="auto">Auto (planner / --fit)</option>
+              <option value="all">All (-ngl 99, --fit off)</option>
+              <option value="number">Number…</option>
+            </select>
+          </label>
+          <label class="field" id="mcfgNglWrap" hidden><span>Layer count</span><input id="mcfgNgl" inputmode="numeric" placeholder="32"></label>
+        </div>
+        <div class="row2">
+          <label class="field"><span>KV cache K</span>
+            <select id="mcfgCtk"><option value="">auto</option><option value="f16">f16</option><option value="q8_0">q8_0</option><option value="q4_0">q4_0</option></select>
+          </label>
+          <label class="field"><span>KV cache V</span>
+            <select id="mcfgCtv"><option value="">auto</option><option value="f16">f16</option><option value="q8_0">q8_0</option><option value="q4_0">q4_0</option></select>
+          </label>
+        </div>
+        <div class="row2">
+          <label class="field"><span>Vision</span>
+            <select id="mcfgVision">
+              <option value="">Auto / unchanged</option>
+              <option value="off">Off</option>
+              <option value="gpu">On (GPU)</option>
+              <option value="cpu">On (encoder on CPU)</option>
+            </select>
+          </label>
+          <label class="field"><span>mmproj</span><select id="mcfgMmproj"><option value="">Auto-pair</option></select></label>
+        </div>
+        <div class="row2">
+          <label class="field"><span>Speculative</span>
+            <select id="mcfgSpec">
+              <option value="off">Off (default)</option>
+              <option value="ngram">n-gram</option>
+              <option value="draft-mtp">draft-MTP (when PLE present)</option>
+            </select>
+          </label>
+          <label class="field"><span>Threads</span><input id="mcfgThreads" inputmode="numeric" placeholder="auto"></label>
+        </div>
+        <h3 class="muted small" style="margin:0.8rem 0 0.3rem">Sampling defaults</h3>
+        <div class="row2">
+          <label class="field"><span>Temperature</span><input id="mcfgTemp" inputmode="decimal" placeholder="0.7"></label>
+          <label class="field"><span>top_k</span><input id="mcfgTopK" inputmode="numeric" placeholder="20"></label>
+        </div>
+        <div class="row2">
+          <label class="field"><span>top_p</span><input id="mcfgTopP" inputmode="decimal" placeholder="0.8"></label>
+          <label class="field"><span>min_p</span><input id="mcfgMinP" inputmode="decimal" placeholder=""></label>
+        </div>
+        <div class="row2">
+          <label class="field"><span>presence_penalty</span><input id="mcfgPresence" inputmode="decimal" placeholder="1.5"></label>
+          <label class="field"><span>Thinking</span>
+            <select id="mcfgThinking"><option value="">unchanged</option><option value="0">Off</option><option value="1">On</option></select>
+          </label>
+        </div>
+        <p class="muted small" id="mcfgMeasured">Last measured: —</p>
+        <div class="actions">
+          <button class="btn sm ghost" id="mcfgQwen35" type="button" title="Qwen3.5 non-thinking defaults">Qwen3.5 defaults</button>
+          <span class="grow"></span>
+          <button class="btn sm ghost" id="mcfgReset" type="button">Reset to auto</button>
+          <button class="btn sm" id="mcfgTest" type="button">Test load</button>
+          <button class="btn primary sm" id="mcfgSave" type="button">Save</button>
+        </div>
+        <p class="muted small" id="mcfgMsg"></p>
+      </div>
+    </div>
+  </div>
+
   <!-- Fixed bottom load bar: must sit above Settings modal (z-index) so Activate progress stays visible -->
   <div class="loadStatus" id="loadStatus" hidden role="status" aria-live="polite">
     <span class="loadStatusText" id="loadStatusText">Loading model…</span>
