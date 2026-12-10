@@ -26,7 +26,7 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 | SSOSD1 | 2026-12-09 | F10 OSD not shown / not triggered | No control action; OSD behind kiosk | **In tree → bake** (ISS-267) |
 | SM1 | 2026-12-10 | Last model never auto-loads | restore_last_model never called | **In tree → bake** (ISS-268) |
 | MC1 | 2026-12-10 | Qwen3.5-9B+mmproj forced to 32K | Hybrid KV overestimate + flat buffer + mmproj always charged; no per-model card / `--no-mmproj-offload` | **In tree → bake** (ISS-269) |
-| APPATCH1 | 2026-12-10 | Dec 8→v0.8.22 Files/Notepad/Solitaire gaps; no manual↔adapter CI; no livepatch sudo | Python/manuals lagged JS; files-legacy confirm; test-mode no narrow sudo | **In tree → bake** (ISS-270); FIX7 needs security review before bake |
+| APPATCH1 | 2026-12-10 | Dec 8→v0.8.22 Files/Notepad/Solitaire gaps; no manual↔adapter CI; no livepatch sudo; F10 password OSD | Python/manuals lagged JS; files-legacy confirm; test-mode no narrow sudo; F10 toast-only / hotkey always grant | **In tree → bake** (ISS-270); FIX7 needs security review before bake; acceptance G+H in docs/APP-PATCH-ACCEPTANCE.md |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row

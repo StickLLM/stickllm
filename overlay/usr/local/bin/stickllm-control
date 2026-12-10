@@ -12832,7 +12832,8 @@ def ssh_show_osd(params: dict | None = None) -> dict:
         return {
             "ok": False,
             "fallback": True,
-            "message": "SSH is not available in this boot mode. Reboot to Terminal/Test/Safe from GRUB.",
+            "test_mode": False,
+            "message": "Test mode is off",
         }
     if Path("/etc/stickllm/release-no-maintenance-ssh").is_file():
         return {
@@ -12843,6 +12844,8 @@ def ssh_show_osd(params: dict | None = None) -> dict:
     pass_file = Path(os.environ.get("STICKLLM_SSH_PASSWORD_FILE", "/run/stickllm/ssh-password.txt"))
     env = os.environ.copy()
     env["DISPLAY"] = env.get("DISPLAY") or ":0"
+    # FIX 8: F10 re-show stays up for 60 s (boot OSD path may use its own default).
+    env["STICKLLM_SSH_OSD_SECS"] = env.get("STICKLLM_SSH_OSD_SECS") or "60"
     try:
         if pass_file.is_file() and pass_file.stat().st_size > 0:
             subprocess.Popen(
@@ -12855,7 +12858,7 @@ def ssh_show_osd(params: dict | None = None) -> dict:
             return {
                 "ok": True,
                 "shown": True,
-                "message": "SSH password is on this screen, top-centre.",
+                "message": "SSH password is on this screen, top-centre (auto-hides in 60 s).",
             }
         # No password yet: physical grant path (passcode prompt on the stick).
         grant = Path("/usr/local/bin/stickllm-ssh-grant")

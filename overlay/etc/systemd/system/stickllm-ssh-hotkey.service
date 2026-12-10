@@ -1,9 +1,9 @@
 [Unit]
-Description=StickLLM F10 local SSH grant hotkey (outside kiosk browser)
-ConditionKernelCommandLine=stickllm.ssh
+Description=StickLLM F10 local SSH OSD / grant hotkey (outside kiosk browser)
+# Runs on every boot so F10 can say "Test mode is off"; script no-ops grant when not stickllm.ssh.
 ConditionPathExists=!/etc/stickllm/release-no-maintenance-ssh
-After=graphical.target stickllm-kiosk.service stickllm-ssh-prep.service
-Wants=stickllm-ssh-prep.service
+After=graphical.target stickllm-kiosk.service
+Wants=stickllm-kiosk.service
 
 [Service]
 Type=simple

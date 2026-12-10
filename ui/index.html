@@ -642,18 +642,18 @@
       <div class="mono big" id="lanUrl2">http://…/</div>
       <div class="code"><small>Pair code (press F9 on the kiosk)</small><b class="mono" id="pairCodeShow">······</b><button class="btn sm" id="remint">New code</button></div>
       <div class="sshDetails" id="sshDetails" hidden>
-        <small>SSH (GRUB Terminal / Test / Safe — Physical F10 or stickllm-ssh-grant)</small>
+        <small>SSH (GRUB Terminal / Test / Safe — Physical F10 shows the password OSD on the stick)</small>
         <p class="mono" id="sshLine"></p>
         <div class="sshPassRow" id="sshPassRow" hidden>
           <div class="sshPassBlock">
-            <small>password (Physical F10 / stickllm-ssh-grant only)</small>
+            <small>password (stick OSD only — never in this browser)</small>
             <b class="mono sshPassShow is-masked" id="sshPassShow" aria-live="polite"></b>
           </div>
           <button type="button" class="btn sm" id="sshViewPass" hidden aria-pressed="false" title="Password is only on the stick OSD after Physical F10">View</button>
           <button type="button" class="btn sm" id="sshCopyPass" hidden disabled title="Clipboard disabled — password is on the stick OSD only">Copy</button>
           <button type="button" class="btn sm" id="sshPastePass" hidden disabled title="Clipboard disabled — type the password from the stick OSD">Paste into Terminal</button>
         </div>
-        <p class="muted small" id="sshPasteHint" hidden>Use Physical F10 (or stickllm-ssh-grant on the console). Password is never in the browser, clipboard, or API.</p>
+        <p class="muted small" id="sshPasteHint" hidden>Physical F10 (or Show SSH password on the kiosk) opens the password full-screen above the browser for ~60 s. Password is never in the browser, clipboard, API, or logs. If none yet, F10 runs stickllm-ssh-grant (vault passcode). Boot OSD is unchanged.</p>
       </div>
     </div>
   </div>
@@ -738,7 +738,7 @@
   <div class="group">
     <div class="row"><div><b>Loading a model</b><small>No model loads at boot. Go to Models, pick one, choose a preset, then Reload.</small></div><button class="btn sm" data-sec-go="models">Open Models</button></div>
     <div class="row"><div><b>Connecting another device</b><small>Open the LAN address and enter the pair code from the stick's screen.</small></div><button class="btn sm" data-sec-go="devices">Open Pairing</button></div>
-    <div class="row"><div><b>Terminal access (SSH)</b><small>F9 makes a new pair code. F10 shows the SSH password. Both work from any StickLLM screen.</small></div><button class="btn sm" id="showSsh" type="button">Show SSH password</button></div>
+    <div class="row"><div><b>Terminal access (SSH)</b><small>F9 makes a new pair code. F10 shows the SSH password on the stick screen (above the browser, ~60 s). Off-boot: "Test mode is off". Password is never in the browser or API.</small></div><button class="btn sm" id="showSsh" type="button">Show SSH password</button></div>
   </div>
 </section>
 
@@ -837,9 +837,9 @@
     <h3 style="margin-top:16px">Keyboard (stick screen)</h3>
     <div class="group kbd">
       <div class="row"><span>New PAIR CODE</span><span><kbd>F9</kbd></span></div>
-      <div class="row"><span>Show SSH password</span><span><kbd>F10</kbd></span></div>
+      <div class="row"><span>Show SSH password (stick OSD, above browser)</span><span><kbd>F10</kbd></span></div>
     </div>
-    <p class="muted small">F9 and F10 work from any screen in this UI. SSH must be enabled this boot (GRUB menu 2 or 3).</p>
+    <p class="muted small">F9 and F10 work from any screen in this UI. Test/Terminal/Safe boots only; otherwise F10 says "Test mode is off". Password never leaves the stick screen.</p>
   </div>
 </section>
 

@@ -11,6 +11,7 @@ USER_NAME="${STICKLLM_KIOSK_USER:-stickllm}"
 DISPLAY_NUM="${DISPLAY:-:0}"
 LOG=/run/stickllm/ssh-osd.log
 LOCK=/run/stickllm/ssh-osd.lock
+# Boot OSD kept as-is (Nink); F10 / ssh_show_osd may set STICKLLM_SSH_OSD_SECS=60.
 OSD_SECS="${STICKLLM_SSH_OSD_SECS:-30}"
 
 # Single launcher: flock so service + accidental second start cannot stack.
