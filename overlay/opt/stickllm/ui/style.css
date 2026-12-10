@@ -853,3 +853,29 @@ body.setup-active #setupWizard.show {
 .keyRow .keyShown{font-family:var(--mono,monospace);font-size:12.5px;word-break:break-all}
 .keyRow small{font-size:12px}
 .keysList[data-locked="1"] .keyAct input,.keysList[data-locked="1"] .keyAct button{opacity:.5;pointer-events:none}
+
+/* v0.8.25 item 28: model config card. .modal is a flex ROW by default, which put the
+   header and the body side by side; the card is a column with a pinned header, a
+   scrolling body and the Save/Test/Reset row pinned at the bottom of the body. */
+#modelCfg .modal{flex-direction:column;width:min(720px,96vw);max-width:720px;min-width:min(640px,96vw);height:auto;max-height:90vh;overflow:hidden}
+#modelCfg .modal>.hd{display:flex;align-items:center;gap:12px;flex:0 0 auto;padding:14px 18px;border-bottom:1px solid var(--line)}
+#modelCfg .mcfgHeadText{flex:1 1 auto;min-width:0}
+#modelCfg #mcfgTitle{min-width:0;margin:0;font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#modelCfg #mcfgFile{margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+#modelCfg #mcfgFile:empty{display:none}
+#modelCfg #mcfgClose{margin-left:auto;flex:0 0 auto;width:34px;height:34px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--ink);font-size:20px;line-height:1;cursor:pointer}
+#modelCfg #mcfgClose:hover,#modelCfg #mcfgClose:focus-visible{background:rgba(255,255,255,.08)}
+#modelCfg .modal>.bd{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:12px 18px 0;overscroll-behavior:contain;touch-action:pan-y;outline:none}
+#modelCfg .modal>.bd:focus-visible{box-shadow:inset 0 0 0 2px var(--line)}
+#modelCfg .modal>.bd::-webkit-scrollbar{width:12px}
+#modelCfg .modal>.bd::-webkit-scrollbar-track{background:rgba(255,255,255,.04)}
+#modelCfg .modal>.bd::-webkit-scrollbar-thumb{background:#4b5563;border-radius:6px;border:2px solid var(--panel)}
+#modelCfg .modal>.bd::-webkit-scrollbar-thumb:hover{background:#6b7280}
+#modelCfg .row2{grid-template-columns:repeat(2,minmax(0,1fr));margin:10px 0}
+#modelCfg .actions{position:sticky;bottom:0;z-index:1;margin:12px -18px 0;padding:12px 18px;background:var(--panel);border-top:1px solid var(--line);flex-wrap:wrap}
+#modelCfg #mcfgMsg{flex:1 0 100%;margin:0}
+#modelCfg #mcfgMsg:empty{display:none}
+@media (max-width:560px){
+  #modelCfg .modal{min-width:0;width:100vw;max-height:100vh;height:100%;border-radius:0}
+  #modelCfg .row2{grid-template-columns:1fr}
+}

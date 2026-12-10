@@ -11,6 +11,49 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $("#app");
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// v0.8.25 item 32 (UI-01): headless layout probe for the self-test. Read-only: opens the
+// model config card with every section shown and writes its measurements into the page,
+// e.g. `chromium --headless --dump-dom 'http://127.0.0.1/?selftest=mcfg'`.
+if (/[?&]selftest=mcfg\b/.test(location.search)) {
+  setTimeout(() => {
+    const wrap = $("#modelCfg");
+    if (!wrap) return;
+    wrap.hidden = false;
+    ["#mcfgMoeWrap", "#mcfgSpecNWrap", "#mcfgCtxLoaded"].forEach((s) => { if ($(s)) $(s).hidden = false; });
+    requestAnimationFrame(() => {
+      const modal = $("#modelCfg .modal");
+      const bd = $("#modelCfg .bd");
+      const act = $("#modelCfg .actions");
+      const hd = $("#modelCfg .hd");
+      const r = modal.getBoundingClientRect();
+      const a = act.getBoundingClientRect();
+      // Headless Chromium draws no scrollbars at all, so also report the card's CSS width.
+      let cssSb = 0;
+      for (const sh of document.styleSheets) {
+        let rules = [];
+        try { rules = sh.cssRules || []; } catch (_) {}
+        for (const ru of rules) {
+          const sel = ru.selectorText || "";
+          if (sel.includes("#modelCfg") && /::-webkit-scrollbar$/.test(sel.trim())) cssSb = parseInt(ru.style.width, 10) || cssSb;
+        }
+      }
+      const out = {
+        scrollbar_css_px: cssSb,
+        vw: innerWidth, vh: innerHeight,
+        modal_w: Math.round(r.width), modal_h: Math.round(r.height),
+        bd_scroll: bd.scrollHeight, bd_client: bd.clientHeight,
+        scrollbar_w: bd.offsetWidth - bd.clientWidth,
+        overflow_y: getComputedStyle(bd).overflowY,
+        hd_above_bd: hd.getBoundingClientRect().bottom <= bd.getBoundingClientRect().top + 1,
+        actions_visible: a.bottom <= r.bottom + 1 && a.top >= r.top,
+      };
+      const pre = document.createElement("pre");
+      pre.id = "selftestOut";
+      pre.textContent = "MCFG_LAYOUT " + JSON.stringify(out);
+      document.body.appendChild(pre);
+    });
+  }, 1500);
+}
 // 0.6.5: never native-alert raw gateway status codes (Cursor Simple Browser
 // was popping window.alert("pair_required") on reconnect). Keep confirm/prompt.
 (function gateNativeDialogs() {
@@ -10329,10 +10372,35 @@ function mcfgCollect() {
   const think = $("#mcfgThinking")?.value;
   if (think === "0") settings.thinking = false;
   if (think === "1") settings.thinking = true;
+  const specN = mcfgNum($("#mcfgSpecN")?.value);
+  if (spec === "draft-mtp" && specN != null) settings.spec_n_max = specN;
+  if (mcfgIsMoe) {
+    const moeOn = $("#mcfgMoe")?.value === "1";
+    settings.moe_cache = moeOn;
+    if (moeOn) {
+      const mib = mcfgNum($("#mcfgMoeMib")?.value);
+      if (mib != null) settings.moe_cache_mib = mib;
+      const share = mcfgNum($("#mcfgMoeShare")?.value);
+      if (share != null) settings.moe_cache_cpu_share = share;
+    }
+  }
   return settings;
 }
 let mcfgSampleDefaults = {};
 let mcfgSampleSource = "";
+let mcfgIsMoe = false;
+let mcfgCardDefaults = null;
+let mcfgHw = {};
+// v0.8.25 item 28: "Qwen4-35B-A3B-IQ3_S-00001-of-00002.gguf" -> "Qwen4-35B-A3B-IQ3_S".
+function mcfgShortName(s) {
+  return String(s || "").split(/[/\\]/).pop()
+    .replace(/\.(gguf|ninfer|strata)$/i, "")
+    .replace(/-\d{5}-of-\d{5}$/i, "");
+}
+function mcfgPaintMoe() {
+  if ($("#mcfgMoeWrap")) $("#mcfgMoeWrap").hidden = !mcfgIsMoe;
+  if ($("#mcfgSpecNWrap")) $("#mcfgSpecNWrap").hidden = ($("#mcfgSpec")?.value !== "draft-mtp");
+}
 function mcfgPaintCtx(cs, st) {
   // ISS-279: show the context llama.cpp really loaded (--fit can lower it).
   const el = $("#mcfgCtxLoaded");
@@ -10356,17 +10424,34 @@ function mcfgPaintMeasured(st) {
   if (!el) return;
   const vram = st.last_vram_mib != null ? `${st.last_vram_mib} MiB VRAM` : null;
   const tok = st.last_tok_s != null ? `${st.last_tok_s} tok/s` : null;
-  el.textContent = (vram || tok) ? `Last measured: ${[vram, tok].filter(Boolean).join(" · ")}` : "Last measured: —";
+  const where = [st.last_gpu, st.last_backend ? String(st.last_backend).toUpperCase() : ""].filter(Boolean).join(", ");
+  el.textContent = (vram || tok)
+    ? `Last measured: ${[vram, tok].filter(Boolean).join(" · ")}${where ? ` (on ${where})` : ""}`
+    : "Last measured: —";
 }
 async function openModelConfig(id) {
   mcfgId = id;
   const m = findModel(id) || {};
-  if ($("#mcfgTitle")) $("#mcfgTitle").textContent = `Config · ${m.name || id}`;
+  const full = String(m.file || m.path || m.local_path || m.name || id).split(/[/\\]/).pop();
+  const short = mcfgShortName(m.name || full) || id;
+  if ($("#mcfgTitle")) { $("#mcfgTitle").textContent = `Config · ${short}`; $("#mcfgTitle").title = full; }
+  if ($("#mcfgFile")) $("#mcfgFile").textContent = full && full !== short ? full : "";
   if ($("#mcfgSub")) $("#mcfgSub").textContent = "Per-model settings survive reboot (vault when unlocked). Precedence: this card › override flags (Models page) › planner auto.";
   const j = await control("load_settings_get", { id });
   const st = j.settings || {};
   mcfgSampleDefaults = (j && typeof j.sample_defaults === "object" && j.sample_defaults) || {};
   mcfgSampleSource = String((j && j.sample_defaults_source) || "");
+  mcfgIsMoe = !!(j && j.is_moe);
+  mcfgCardDefaults = (j && j.card_defaults && typeof j.card_defaults === "object") ? j.card_defaults : null;
+  mcfgHw = (j && j.hw) || {};
+  if ($("#mcfgModelDefaults")) {
+    $("#mcfgModelDefaults").textContent = mcfgCardDefaults ? (mcfgCardDefaults.name || "Model defaults") : "Model defaults";
+    if (mcfgCardDefaults && mcfgCardDefaults.measured) $("#mcfgModelDefaults").title = `Measured: ${mcfgCardDefaults.measured}`;
+  }
+  if ($("#mcfgMoe")) $("#mcfgMoe").value = st.moe_cache ? "1" : "";
+  if ($("#mcfgMoeMib")) $("#mcfgMoeMib").value = st.moe_cache_mib ?? "";
+  if ($("#mcfgMoeShare")) $("#mcfgMoeShare").value = st.moe_cache_cpu_share ?? "";
+  if ($("#mcfgSpecN")) $("#mcfgSpecN").value = st.spec_n_max ?? "";
   const presets = [8192, 16384, 32768, 65536, 131072];
   const ctx = st.ctx != null ? Number(st.ctx) : null;
   if ($("#mcfgCtx")) {
@@ -10421,10 +10506,17 @@ async function openModelConfig(id) {
     else { err.hidden = true; err.textContent = ""; }
   }
   if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "";
+  mcfgPaintMoe();
   if ($("#modelCfg")) $("#modelCfg").hidden = false;
+  const bd = $("#modelCfg .bd");
+  if (bd) { bd.scrollTop = 0; bd.focus({ preventScroll: true }); }
 }
 if ($("#modelCfg")) {
   $("#mcfgClose") && ($("#mcfgClose").onclick = () => { $("#modelCfg").hidden = true; });
+  $("#modelCfg").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.stopPropagation(); $("#modelCfg").hidden = true; }
+  });
+  $("#mcfgSpec") && $("#mcfgSpec").addEventListener("change", mcfgPaintMoe);
   $("#mcfgCtx") && ($("#mcfgCtx").onchange = () => {
     if ($("#mcfgCtxCustomWrap")) $("#mcfgCtxCustomWrap").hidden = $("#mcfgCtx").value !== "custom";
   });
@@ -10433,11 +10525,33 @@ if ($("#modelCfg")) {
   });
   $("#mcfgModelDefaults") && ($("#mcfgModelDefaults").onclick = () => {
     const d = mcfgSampleDefaults || {};
+    const set = (sel, v) => { if ($(sel) && v != null) $(sel).value = String(v); };
+    const row = mcfgCardDefaults && mcfgCardDefaults.settings;
+    if (row) {
+      const presets = [8192, 16384, 32768, 65536, 131072];
+      if (row.ctx != null) {
+        set("#mcfgCtx", presets.includes(Number(row.ctx)) ? row.ctx : "custom");
+        if (!presets.includes(Number(row.ctx))) set("#mcfgCtxCustom", row.ctx);
+        if ($("#mcfgCtxCustomWrap")) $("#mcfgCtxCustomWrap").hidden = $("#mcfgCtx").value !== "custom";
+      }
+      if (row.ngl_mode) {
+        set("#mcfgNglMode", row.ngl_mode);
+        if ($("#mcfgNglWrap")) $("#mcfgNglWrap").hidden = row.ngl_mode !== "number";
+      }
+      set("#mcfgCtk", row.ctk);
+      set("#mcfgCtv", row.ctv);
+      set("#mcfgThreads", row.threads);
+      set("#mcfgSpec", row.spec);
+      set("#mcfgSpecN", row.spec_n_max);
+      if (row.moe_cache != null) set("#mcfgMoe", row.moe_cache ? "1" : "");
+      set("#mcfgMoeMib", row.moe_cache_mib);
+      set("#mcfgMoeShare", row.moe_cache_cpu_share);
+      mcfgPaintMoe();
+    }
     if (!Object.keys(d).length) {
-      toast("This model has no sampling defaults in its file — fields left as they are");
+      toast(row ? `Filled from “${mcfgCardDefaults.name}” — Save to keep` : "This model has no sampling defaults in its file — fields left as they are");
       return;
     }
-    const set = (sel, v) => { if ($(sel) && v != null) $(sel).value = String(v); };
     set("#mcfgTemp", d.temp);
     set("#mcfgTopP", d.top_p);
     set("#mcfgTopK", d.top_k);
@@ -10484,6 +10598,8 @@ if ($("#modelCfg")) {
       if (j.tok_s != null) patch.last_tok_s = j.tok_s;
       else if (plan.tok_s != null) patch.last_tok_s = plan.tok_s;
       if (patch.last_vram_mib != null || patch.last_tok_s != null) {
+        if (mcfgHw.gpu) patch.last_gpu = mcfgHw.gpu;
+        if (mcfgHw.backend) patch.last_backend = mcfgHw.backend;
         await control("load_settings_set", { id: mcfgId, settings: patch }).catch(() => {});
       }
       await openModelConfig(mcfgId);

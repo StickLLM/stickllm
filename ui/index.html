@@ -4,8 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>StickLLM</title>
+<meta name="color-scheme" content="dark" />
+<style>html,body{background:#0b0d10}</style>
 <link rel="icon" href="favicon.svg" />
-<link rel="stylesheet" href="style.css?v=v089mcard" />
+<link rel="stylesheet" href="style.css?v=v0825mcfg" />
 <link rel="stylesheet" href="desktop.css?v=v0612a0zoom" />
 </head>
 <body>
@@ -960,9 +962,12 @@
 
   <!-- ISS-269: per-model config card (Models list gear) -->
   <div class="modalWrap top2" id="modelCfg" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mcfgTitle" style="max-width:560px">
-      <div class="hd"><h2 id="mcfgTitle">Model config</h2><button class="x" id="mcfgClose" type="button" aria-label="Close">×</button></div>
-      <div class="bd">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mcfgTitle">
+      <div class="hd">
+        <div class="mcfgHeadText"><h2 id="mcfgTitle">Model config</h2><div class="muted small mono" id="mcfgFile"></div></div>
+        <button class="x" id="mcfgClose" type="button" aria-label="Close" title="Close (Esc)">×</button>
+      </div>
+      <div class="bd" tabindex="0">
         <p class="muted small" id="mcfgSub">Saved on this stick (vault when unlocked). Wins over the override flags on the Models page.</p>
         <p class="pill warn" id="mcfgErr" hidden></p>
         <div class="row2">
@@ -1016,6 +1021,7 @@
               <option value="draft-mtp">draft-MTP (when PLE present)</option>
             </select>
           </label>
+          <label class="field" id="mcfgSpecNWrap" hidden><span>Draft tokens (--spec-draft-n-max)</span><input id="mcfgSpecN" inputmode="numeric" placeholder="3"></label>
           <label class="field"><span>Threads</span><input id="mcfgThreads" inputmode="numeric" placeholder="auto"></label>
         </div>
         <div class="row2">
@@ -1026,6 +1032,14 @@
         <div class="row2">
           <label class="field"><span>Memory-map (mmap)</span><select id="mcfgMmap"><option value="">On (default)</option><option value="0">Off: load the whole file into RAM first</option></select></label>
           <label class="field"><span>Lock in RAM (mlock)</span><select id="mcfgMlock"><option value="">Off (default)</option><option value="1">On: stop the system swapping it out</option></select></label>
+        </div>
+        <div id="mcfgMoeWrap" hidden>
+          <h3 class="muted small" style="margin:0.8rem 0 0.3rem">Expert cache (MoE models)</h3>
+          <div class="row2">
+            <label class="field"><span>Expert cache</span><select id="mcfgMoe"><option value="">Off</option><option value="1">On: hot experts in VRAM, the rest on the CPU (-cmoe)</option></select></label>
+            <label class="field"><span>Cache size (MiB of VRAM)</span><input id="mcfgMoeMib" inputmode="numeric" placeholder="3500"></label>
+            <label class="field"><span>CPU share (0 to 1)</span><input id="mcfgMoeShare" inputmode="decimal" placeholder="0.9"></label>
+          </div>
         </div>
         <p class="muted small" id="mcfgCtxLoaded" hidden></p>
         <h3 class="muted small" style="margin:0.8rem 0 0.3rem">Sampling defaults</h3>
@@ -1045,13 +1059,13 @@
         </div>
         <p class="muted small" id="mcfgMeasured">Last measured: —</p>
         <div class="actions">
-          <button class="btn sm ghost" id="mcfgModelDefaults" type="button" title="Fill sampling from this model's own defaults (GGUF metadata; Qwen3.5 recommendation for Qwen3.5)">Model defaults</button>
+          <button class="btn sm ghost" id="mcfgModelDefaults" type="button" title="Fill this card from the defaults for this model on this GPU (model-defaults.toml) and the sampling from the model file">Model defaults</button>
           <span class="grow"></span>
           <button class="btn sm ghost" id="mcfgReset" type="button">Reset to auto</button>
           <button class="btn sm" id="mcfgTest" type="button">Test load</button>
           <button class="btn primary sm" id="mcfgSave" type="button">Save</button>
+          <p class="muted small" id="mcfgMsg"></p>
         </div>
-        <p class="muted small" id="mcfgMsg"></p>
       </div>
     </div>
   </div>
@@ -1067,7 +1081,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </div>
 <script src="vendor/qrcode/qrcode.min.js"></script>
-<script src="app.js?v=v0819ple"></script>
+<script src="app.js?v=v0825mcfg"></script>
 <script src="desktop-core.js?v=v081a0lan"></script>
 <script src="desktop.js?v=v0813"></script>
 </body>

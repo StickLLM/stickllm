@@ -392,6 +392,21 @@ checks:
     expect: "first line 0 (no GPU errors in chromium-kiosk.log) and second line 0 (the kiosk did not have to fall back to software rendering). A fallback still shows the UI (no white page) but means GPU rendering is broken on this box: report the reason line from kiosk.log"
     automated: "yes"
     severity: "warning"
+  - id: UI-01
+    section: "Agent Zero and kiosk UI"
+    title: "Model config card fits the screen and scrolls (headless, 1920x1080 and 1280x600)"
+    cmd: "for s in 1920,1080 1280,600; do d=$(mktemp -d); timeout 60 chromium --headless=new --disable-gpu --hide-scrollbars=false --window-size=$s --virtual-time-budget=8000 --user-data-dir=\"$d\" --dump-dom 'http://127.0.0.1/?selftest=mcfg' 2>/dev/null | grep -o 'MCFG_LAYOUT {[^<]*}' || echo \"MCFG_LAYOUT none size=$s\"; rm -rf \"$d\"; done"
+    expect: "Two MCFG_LAYOUT lines. Each: card height <= 90% of the window, width 640-720 px (or the window on small screens), header above the body, body overflow-y auto, Save/Test/Reset visible inside the card, and when the body is taller than its box (bd_scroll > bd_client) a scrollbar at least 8 px wide (12 px dark theme). v0.8.24 FAILS: header and body sat side by side (.modal is a flex row) and the body never scrolled (v0.8.25 item 28)"
+    automated: "yes"
+    severity: "warning"
+  - id: UI-02
+    section: "Agent Zero and kiosk UI"
+    title: "Model config card by eye at 1080p, 1440p and a small screen"
+    cmd: "Models > gear on a model (an MoE model such as Qwen4-35B-A3B shows Expert cache): scroll with the wheel, touch and keyboard (Tab into the card, PageDown / arrows)"
+    expect: "Short name in the header with the full file name in grey under it, X at the top right, two columns, the Save/Test/Reset row stays at the bottom while the body scrolls, visible dark scrollbar; the defaults button is named after the matched row (e.g. RX 570 8 GB defaults) or reads Model defaults; Last measured names the GPU and backend after a Test load"
+    automated: "no"
+    severity: "warning"
+    human: "Visual"
   - id: APP-01
     section: "Apps, Office, Vision, Audio"
     title: "Solitaire via App agent"

@@ -153,6 +153,29 @@ def judge(cid, rc, out, err, ctx):
         if not m: return ("FAIL", "no ui-painted mark in kiosk.log")
         up = float(m.group(1))
         return j(up < 60, "kernel -> UI painted %.1f s" % up)
+    if cid == "UI-01":
+        rows = re.findall(r"MCFG_LAYOUT (\{.*?\})(?=\s|$)", o)
+        if not rows: return ("FAIL", "no layout probe output (chromium headless did not run the page)")
+        bad = []
+        for raw in rows:
+            try: d = json.loads(raw)
+            except ValueError: bad.append("unreadable probe"); continue
+            size = "%sx%s" % (d.get("vw"), d.get("vh"))
+            if d.get("overflow_y") not in ("auto", "scroll"): bad.append(size + " body does not scroll")
+            if not d.get("hd_above_bd"): bad.append(size + " header beside the body")
+            if not d.get("actions_visible"): bad.append(size + " Save/Test/Reset hidden")
+            if d.get("modal_h", 0) > 0.9 * d.get("vh", 0) + 2 and d.get("vw", 0) > 560: bad.append(size + " card taller than 90vh")
+            if d.get("vw", 0) > 760 and not (630 <= d.get("modal_w", 0) <= 722): bad.append(size + " width %s" % d.get("modal_w"))
+            if d.get("bd_scroll", 0) > d.get("bd_client", 0) + 1:
+                sb = d.get("scrollbar_w", 0)
+                # Headless Chromium hides all scrollbars (sb 0); then the card's CSS width counts.
+                if sb < 8 and not (sb == 0 and d.get("scrollbar_css_px", 0) >= 8):
+                    bad.append(size + " no visible scrollbar")
+        if len(rows) < 2: bad.append("only %d of 2 sizes measured" % len(rows))
+        note = "%d sizes OK" % len(rows)
+        if not bad and all(json.loads(x).get("scrollbar_w", 0) == 0 for x in rows):
+            note += " (scrollbar from CSS: headless draws none; check UI-02 by eye)"
+        return j(not bad, "; ".join(bad) if bad else note)
     if cid == "KIOSK-07":
         if not L or L[0] == "NOLOG": return ("FAIL", "chromium-kiosk.log not readable")
         gpu = L[0]; sw = L[1] if len(L) > 1 else "0"

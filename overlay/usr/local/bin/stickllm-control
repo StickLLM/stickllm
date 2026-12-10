@@ -11155,6 +11155,25 @@ def clean_load_settings(raw: dict) -> dict:
     pin = _opt_int(raw.get("gpu_pin"), 0, 63, "gpu_pin")
     if pin is not None:
         out["gpu_pin"] = pin
+    # v0.8.25 item 27: MoE expert cache (-cmoe --moe-cache-mib N --moe-cache-cpu-share F).
+    moe = raw.get("moe_cache")
+    if moe is not None and str(moe).strip() != "":
+        out["moe_cache"] = str(moe).strip().lower() not in ("0", "false", "off", "no")
+    mib = _opt_int(raw.get("moe_cache_mib"), 0, 262144, "moe_cache_mib")
+    if mib is not None:
+        out["moe_cache_mib"] = mib
+    share = _opt_float(raw.get("moe_cache_cpu_share"), 0.0, 1.0, "moe_cache_cpu_share")
+    if share is not None:
+        out["moe_cache_cpu_share"] = share
+    n_max = _opt_int(raw.get("spec_n_max"), 1, 16, "spec_n_max")
+    if n_max is not None:
+        out["spec_n_max"] = n_max
+    lb = str(raw.get("last_backend") or "").strip().lower()
+    if lb in ("cuda", "vulkan", "cpu"):
+        out["last_backend"] = lb
+    lg = re.sub(r"[^A-Za-z0-9 ._+()/-]", "", str(raw.get("last_gpu") or "")).strip()[:80]
+    if lg:
+        out["last_gpu"] = lg
     sha = str(raw.get("file_sha") or raw.get("sha256") or "").strip().lower()
     if sha:
         if not re.fullmatch(r"[0-9a-f]{64}", sha):
@@ -11174,6 +11193,12 @@ def model_card_argv(settings: dict) -> list[str]:
         argv.extend(["-ngl", "99", "--fit", "off"])
     elif s.get("ngl_mode") == "number" and "ngl" in s:
         argv.extend(["-ngl", str(int(s["ngl"])), "--fit", "off"])
+    if s.get("moe_cache"):
+        argv.append("-cmoe")
+        if s.get("moe_cache_mib") is not None:
+            argv.extend(["--moe-cache-mib", str(int(s["moe_cache_mib"]))])
+        if s.get("moe_cache_cpu_share") is not None:
+            argv.extend(["--moe-cache-cpu-share", f"{float(s['moe_cache_cpu_share']):g}"])
     if s.get("threads"):
         argv.extend(["-t", str(int(s["threads"]))])
     if s.get("temp") is not None:
@@ -11195,8 +11220,52 @@ def model_card_argv(settings: dict) -> list[str]:
         argv.extend(["--spec-type", "ngram-mod"])
     elif spec == "draft-mtp":
         argv.extend(["--spec-type", "draft-mtp"])
+        if s.get("spec_n_max"):
+            argv.extend(["--spec-draft-n-max", str(int(s["spec_n_max"]))])
     # Default OFF — do not add speculative flags when off.
     return argv
+
+
+def card_hw_context() -> dict:
+    """GPU backend / name / VRAM the card's "Model defaults" and "Last measured" use."""
+    try:
+        inv = gpu_inventory()
+    except Exception:
+        inv = {}
+    try:
+        backend = detect_backend()
+    except Exception:
+        backend = str(inv.get("backend") or "cpu")
+    each_gb = float(inv.get("each_gb") or inv.get("vram_gb") or 0.0) if backend != "cpu" else 0.0
+    return {"backend": backend, "gpu": str(inv.get("name") or ("CPU" if backend == "cpu" else "")),
+            "vram_mib": int(round(each_gb * 1024))}
+
+
+def card_model_defaults(row: dict | None, path: str, hw: dict) -> tuple[dict | None, bool]:
+    """(defaults row for this model on this GPU or None, model is MoE)."""
+    is_moe = False
+    if path and Path(path).is_file():
+        try:
+            meta = read_gguf_meta(path)
+            is_moe = moe_expert_count(meta, {}) > 1
+        except Exception:
+            is_moe = False
+    name = " ".join(str((row or {}).get(k) or "") for k in ("id", "name", "path", "local_path"))
+    if not is_moe and re.search(r"\d+b-a\d+(\.\d+)?b", name.lower()):
+        is_moe = True  # 35B-A3B style name: total-active params (metadata unreadable)
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_model_defaults import pick_defaults
+        picked = pick_defaults(name, backend=hw.get("backend", ""), vram_mib=int(hw.get("vram_mib") or 0), is_moe=is_moe)
+    except Exception:
+        picked = None
+    if picked:
+        try:
+            picked["settings"] = clean_load_settings(picked.get("settings") or {})
+        except ValueError:
+            picked = None
+    return picked, is_moe
 
 
 def sanitize_download_filename(name: str) -> str:
@@ -11639,7 +11708,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         for k in (
             "ctx", "ngl", "ngl_mode", "ctk", "ctv", "vision", "spec",
             "temp", "top_k", "top_p", "min_p", "presence_penalty", "thinking",
-            "threads", "mmproj",
+            "threads", "mmproj", "moe_cache", "spec_n_max",
         )
     )
     if load.get("ctx"):
@@ -14315,6 +14384,9 @@ def _handle_action(action: str, params: dict) -> dict:
         sample_defaults: dict = {}
         sample_source = ""
         ctx_status: dict = {"active": False, "default": LLAMA_CTX_DEFAULT, "floor": LLAMA_CTX_FLOOR}
+        hw = card_hw_context()
+        card_defaults = None
+        is_moe = False
         try:
             row = next((x for x in enrich_models() if x.get("id") == mid), None)
             ctx_status = ctx_status_for(mid, active=bool((row or {}).get("active")))
@@ -14322,6 +14394,7 @@ def _handle_action(action: str, params: dict) -> dict:
             sample_defaults, sample_source = model_sample_defaults(
                 p if p and Path(p).is_file() else "", str((row or {}).get("name") or mid)
             )
+            card_defaults, is_moe = card_model_defaults(row or {"id": mid}, p, hw)
             if p and Path(p).is_file():
                 parent = Path(p).parent
                 for f in sorted(parent.glob("mmproj*.gguf")):
@@ -14346,6 +14419,9 @@ def _handle_action(action: str, params: dict) -> dict:
             "sample_defaults_source": sample_source,
             "gpu": gpu_prefs(),
             "ctx_status": ctx_status,
+            "is_moe": is_moe,
+            "card_defaults": card_defaults,
+            "hw": hw,
         }
     if action == "load_settings_set":
         return save_load_settings(str(params.get("id") or ""), params.get("settings") or {})
