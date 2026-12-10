@@ -42,11 +42,14 @@ def test_entrypoint_soft_fail_survives_git_to_a0_copy():
 
 
 def test_agent_health_wait_surfaces_a0_init_progress():
+    # ISS-261: progress detail lives in the Python readiness poller, not bash.
     src = AGENT_SH.read_text(encoding="utf-8")
     assert "first start can take a few minutes" in src
-    assert "a0-init.log" in src
-    assert "Updating framework" in src
-    assert "Local TTS" in src
+    assert "stickllm-agent-ready.service" in src
+    ready = (ROOT / "overlay/usr/local/lib/stickllm_a0_readiness.py").read_text(encoding="utf-8")
+    assert "a0-init.log" in ready or "A0_INIT_LOG" in ready
+    assert "Updating framework" in ready
+    assert "Local TTS" in ready
 
 
 def test_agent_reseeds_corrupt_graph_and_fails_step6_honestly():
@@ -60,7 +63,8 @@ def test_agent_reseeds_corrupt_graph_and_fails_step6_honestly():
     assert "Agent image on DATA is damaged" in src
     # Step 6 only after docker run succeeds (not armed before a failed run).
     assert "Step 6 only after the container exists" in src or "do NOT arm step-6" in src
-    assert "did not answer in time" in src
+    ready = (ROOT / "overlay/usr/local/lib/stickllm_a0_readiness.py").read_text(encoding="utf-8")
+    assert "did not answer in time" in ready
     lib = AGENT.read_text(encoding="utf-8")
     assert "def graph_corrupt_reason(" in lib
     assert "def reseed_corrupt_graph(" in lib

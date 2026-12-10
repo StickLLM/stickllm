@@ -5780,7 +5780,7 @@ def status_document(
         state = "stopped"
         needs_install = False
         image_present = True
-    return {
+    doc = {
         "ok": True,
         "state": state,
         "vault_unlocked": vault_open,
@@ -5808,7 +5808,32 @@ def status_document(
         "gateway_port": AGENT_TLS_PORT,
         "drive": drive_status(),
         "preinstalled": bool(image_present) or seed_ready(),
+        "poller_ts": saved.get("poller_ts"),
+        "poller_pid": saved.get("poller_pid"),
+        "start_attempt": saved.get("start_attempt"),
+        "start_attempts": saved.get("start_attempts"),
+        "start_count_this_boot": saved.get("start_count_this_boot"),
+        "start_reason": saved.get("start_reason"),
+        "gateway_alive": True,
     }
+    # ISS-261: dead step-6 poller must surface as a visible error, not freeze forever.
+    try:
+        from stickllm_a0_readiness import apply_stale_poller_to_status_doc
+
+        doc = apply_stale_poller_to_status_doc(doc, saved if isinstance(saved, dict) else None)
+    except Exception:
+        try:
+            import importlib.util
+
+            ready_path = Path(__file__).resolve().with_name("stickllm_a0_readiness.py")
+            spec = importlib.util.spec_from_file_location("stickllm_a0_readiness", ready_path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                doc = mod.apply_stale_poller_to_status_doc(doc, saved if isinstance(saved, dict) else None)
+        except Exception:
+            pass
+    return doc
 
 
 def host_from_header(host_header: str) -> str:
@@ -7551,6 +7576,22 @@ def main(argv: list[str]) -> int:
             i += 1
         write_status(state, **extra)
         return 0
+    if cmd == "a0-readiness":
+        # ISS-261: Python poller that never dies on empty a0-init.log.
+        try:
+            from stickllm_a0_readiness import cli_a0_readiness
+        except ImportError:
+            import importlib.util
+
+            ready_path = Path(__file__).resolve().with_name("stickllm_a0_readiness.py")
+            spec = importlib.util.spec_from_file_location("stickllm_a0_readiness", ready_path)
+            if not spec or not spec.loader:
+                print("a0-readiness module missing", file=sys.stderr)
+                return 1
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            cli_a0_readiness = mod.cli_a0_readiness
+        return int(cli_a0_readiness(argv[2:]))
     if cmd == "status":
         doc = status_document(
             vault_open=docker_may_start(),

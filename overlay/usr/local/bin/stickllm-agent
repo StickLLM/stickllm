@@ -510,7 +510,8 @@ start_bridge() {
     sleep 0.25
   done
   local why
-  why="$(tail -n 3 "$log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+  # Guard pipefail: empty/missing log must not abort under set -euo pipefail.
+  why="$(tail -n 3 "$log" 2>/dev/null | tr '\n' ' ' | cut -c1-300 || true)"
   echo "stickllm-agent: ${name} did not listen on 172.30.0.1:${port}: ${why:-no output}" >&2
   "$PYBIN" "$LIB" write-status --state error --image_present true \
     --message "${name} did not start on 172.30.0.1:${port}. ${why}" >/dev/null || true
@@ -1118,54 +1119,11 @@ cmd_run_container() {
 
   # Step 6 only after the container exists (ISS-088).
   start_step health 6 "waiting for Agent Zero to answer (first start can take a few minutes)"
-  # Keep unit alive; poll health; fail honestly if A0 never answers.
-  # Do not use `local` in this subshell: with set -e it exits immediately
-  # (local is only valid in functions), leaving status stuck on step 6 while
-  # :5099 already answers (seen with ISS-099 lab recovery).
-  (
-    ready=0
-    for _i in $(seq 1 180); do
-      if curl -sf --max-time 2 http://127.0.0.1:5099/api/health >/dev/null \
-        || curl -sf --max-time 2 http://127.0.0.1:5099/ >/dev/null; then
-        "$PYBIN" "$LIB" write-status --state running --image_present true --low_space false \
-          --message "Agent" >/dev/null || true
-        ready=1
-        break
-      fi
-      # Prefer a real init line over a blank "waiting…" so first-boot feels alive.
-      detail=""
-      if [[ -f /run/stickllm/a0-init.log ]]; then
-        detail="$(
-          grep -E 'Permission denied|repairing scipy|Updating framework|Local TTS|Preparing web|Initializing Agent|Starting UI|Uvicorn running|Agent Zero is running|a0-entrypoint .* starting|stat /bin/bash|create shim' \
-            /run/stickllm/a0-init.log 2>/dev/null \
-            | tail -n 1 \
-            | sed 's/\x1b\[[0-9;]*m//g' \
-            | tr -d '\r' \
-            | cut -c1-140
-        )"
-      fi
-      if [[ -z "$detail" ]]; then
-        detail="waiting for Agent Zero to answer (first start can take a few minutes)"
-      fi
-      # Stop painting step 6 if a concurrent path already wrote error/running.
-      cur="$("$PYBIN" "$LIB" status-state 2>/dev/null || true)"
-      if [[ "$cur" == "error" || "$cur" == "running" ]]; then
-        break
-      fi
-      "$PYBIN" "$LIB" write-status --state starting --phase health \
-        --progress "$("$PYBIN" "$LIB" install-progress health 0)" --step 6 --steps 6 \
-        --image_present true --low_space false \
-        --message "Starting Agent Zero… step 6 of 6: ${detail}" >/dev/null || true
-      sleep 2
-    done
-    if [[ "$ready" -ne 1 ]]; then
-      cur="$("$PYBIN" "$LIB" status-state 2>/dev/null || true)"
-      if [[ "$cur" != "running" && "$cur" != "error" ]]; then
-        "$PYBIN" "$LIB" write-status --state error --image_present true \
-          --message "Agent Zero did not answer in time (still on step 6). Check DATA space or Retry." >/dev/null || true
-      fi
-    fi
-  ) 9>&- &
+  # ISS-261: Python readiness unit — never die on empty a0-init.log (errexit +
+  # grep|sed pipe). stickllm-agent-ready.service BindsTo this unit; Restart=on-failure.
+  systemctl reset-failed stickllm-agent-ready.service >/dev/null 2>&1 || true
+  systemctl start stickllm-agent-ready.service >/dev/null 2>&1 \
+    || "$PYBIN" "$LIB" a0-readiness >/dev/null 2>&1 &
   local restarts=0
   while docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; do
     docker_cli wait "$CONTAINER" >/dev/null 2>&1 || true

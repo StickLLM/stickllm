@@ -1,0 +1,14 @@
+[Unit]
+Description=StickLLM Agent Zero readiness poller (ISS-261)
+# Started on demand by stickllm-agent after docker run succeeds (ISS-088 ordering).
+# Not enabled at boot — BindsTo tears this down when the agent unit stops.
+BindsTo=stickllm-agent.service
+After=stickllm-agent.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/stickllm_agent.py a0-readiness
+Restart=on-failure
+RestartSec=2
+# Match stickllm-agent.service: minimal unit, started on demand, no Install=.
+# Do not open new listeners; poller only talks to 127.0.0.1:5099/api/health.
