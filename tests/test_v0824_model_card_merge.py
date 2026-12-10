@@ -10,6 +10,8 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "ui/index.html").read_text(encoding="utf-8")
 JS = (ROOT / "ui/app.js").read_text(encoding="utf-8")
@@ -79,6 +81,7 @@ def test_config_card_saves_old_advanced_fields():
 
 
 def _control():
+    pytest.importorskip("fcntl")
     ld = importlib.machinery.SourceFileLoader("stickllm_control_t", str(ROOT / "overlay/usr/local/bin/stickllm-control"))
     spec = importlib.util.spec_from_loader("stickllm_control_t", ld)
     mod = importlib.util.module_from_spec(spec)

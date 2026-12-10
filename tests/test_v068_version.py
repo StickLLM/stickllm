@@ -94,11 +94,12 @@ def test_session_mode_idempotent_no_toast_loop():
     assert "frame.src" in reload_fn
 
 
-def test_ctx_size_32k_in_profile():
+def test_ctx_size_64k_in_profile():
+    # v0.8.24 item 12 (ISS-279): profile matches the UI / control default.
     prof = (ROOT / "overlay/etc/stickllm/profile.toml").read_text(encoding="utf-8")
     cfg = (ROOT / "config/profiles/amd-rtx3090.toml").read_text(encoding="utf-8")
-    assert "ctx_size = 32768" in prof
-    assert "ctx_size = 32768" in cfg
+    assert "ctx_size = 65536" in prof
+    assert "ctx_size = 65536" in cfg
 
 
 def test_gpu_skip_never_fails_unit():
