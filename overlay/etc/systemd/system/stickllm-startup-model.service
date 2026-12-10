@@ -1,0 +1,13 @@
+[Unit]
+Description=StickLLM load startup model after Agent Zero (ISS-268)
+After=stickllm-control.service stickllm-agent.service stickllm-agent-ready.service
+# Started on demand after vault unlock / ephemeral A0 start — not at boot alone.
+# Deliberately does not race dockerd/A0 init (run_startup_model_once waits for A0).
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/bin/stickllm-control --run-startup-model
+Nice=5
+TimeoutStartSec=900
+
+# No Install= — vault unlock / agent start path enables it.

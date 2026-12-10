@@ -2422,10 +2422,12 @@ start_agent_addon() {
   if [[ -x /usr/local/bin/stickllm-addon ]]; then
     /usr/local/bin/stickllm-addon start-all >/run/stickllm/addons-start.log 2>&1 &
   fi
-  # v069j: do NOT restore/warmup the model here. Unlock + mode switch used to
-  # stack llama restart + CUDA warmup + dockerd/A0 and look like (or cause) a
-  # full-machine reboot. Leave whatever model is already loaded; Activate is
-  # explicit. (ensure-addons also stays restore-free.)
+  # ISS-268: load startup model AFTER A0 reports running (unit waits; never
+  # parallel with dockerd/A0 init — avoids the earlier OOM).
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl reset-failed stickllm-startup-model.service >/dev/null 2>&1 || true
+    systemctl start --no-block stickllm-startup-model.service >/dev/null 2>&1 || true
+  fi
 }
 
 stop_vault_addons() {
