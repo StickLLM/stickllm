@@ -55,7 +55,7 @@ def test_unit_file_shape():
     assert "BindsTo=stickllm-agent.service" in text
     assert "After=stickllm-agent.service" in text
     assert "[Install]" not in text
-    assert "a0-readiness" in text
+    assert "a0-watchdog" in text or "a0-readiness" in text
 
 
 def test_agent_starts_ready_unit_not_bash_subshell():

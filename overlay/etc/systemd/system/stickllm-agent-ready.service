@@ -7,7 +7,8 @@ After=stickllm-agent.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /usr/local/lib/stickllm_agent.py a0-readiness
+# ISS-262: watchdog wraps readiness (capture + up to 2 docker restarts).
+ExecStart=/usr/bin/python3 /usr/local/lib/stickllm_agent.py a0-watchdog
 Restart=on-failure
 RestartSec=2
 # Match stickllm-agent.service: minimal unit, started on demand, no Install=.

@@ -7592,6 +7592,24 @@ def main(argv: list[str]) -> int:
             spec.loader.exec_module(mod)
             cli_a0_readiness = mod.cli_a0_readiness
         return int(cli_a0_readiness(argv[2:]))
+    if cmd in ("a0-watchdog", "a0-hang-capture"):
+        try:
+            from stickllm_a0_hang import cli_a0_hang_capture, cli_a0_watchdog
+        except ImportError:
+            import importlib.util
+
+            hang_path = Path(__file__).resolve().with_name("stickllm_a0_hang.py")
+            spec = importlib.util.spec_from_file_location("stickllm_a0_hang", hang_path)
+            if not spec or not spec.loader:
+                print("a0-hang module missing", file=sys.stderr)
+                return 1
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            cli_a0_hang_capture = mod.cli_a0_hang_capture
+            cli_a0_watchdog = mod.cli_a0_watchdog
+        if cmd == "a0-hang-capture":
+            return int(cli_a0_hang_capture(argv[2:]))
+        return int(cli_a0_watchdog(argv[2:]))
     if cmd == "status":
         doc = status_document(
             vault_open=docker_may_start(),
