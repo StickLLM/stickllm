@@ -316,6 +316,11 @@ if commit:
 if built:
     doc["build_time"] = built
 p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+# v0.8.25 item 31: BOOT-03/04 compare the running stick against the version this build
+# stamped (not against the stick's own file).
+sel = Path("config/includes.chroot/usr/local/share/stickllm/selftest")
+if sel.is_dir():
+    (sel / "EXPECTED_VERSION").write_text(str(doc.get("version", "")).lstrip("v") + "\n", encoding="utf-8")
 PY
 fi
 

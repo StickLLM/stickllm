@@ -47,9 +47,9 @@ checks:
     acceptance: [A]
   - id: BOOT-03
     section: "Boot and version"
-    title: "Version matches v0.8.23 (gateway health JSON)"
+    title: "Version matches the build (gateway health JSON)"
     cmd: "curl -s http://127.0.0.1/api/health | python3 -c 'import sys,json; print(json.load(sys.stdin)[\"version\"])'"
-    expect: "0.8.23 (no 'v' prefix; confirmed). Source: gateway stickllm_version() reads /opt/stickllm/ui/stickllm.json"
+    expect: "The version this build stamped, no 'v' prefix. The runner reads it from EXPECTED_VERSION baked next to it (/usr/local/share/stickllm/selftest), else the repo's overlay/opt/stickllm/ui/stickllm.json, else --expect-version. Source on the stick: gateway stickllm_version() reads /opt/stickllm/ui/stickllm.json"
     automated: "yes"
     severity: "blocker"
     acceptance: [A]
@@ -64,7 +64,7 @@ checks:
     section: "Boot and version"
     title: "Boot screen shows the v-number"
     cmd: "Look at the boot / READY screen"
-    expect: "v-number on screen = v0.8.23"
+    expect: "v-number on screen = the build version (same as BOOT-03)"
     automated: "no"
     severity: "warning"
     human: "Visual"
@@ -74,6 +74,20 @@ checks:
     title: "No systemd units failed"
     cmd: "systemctl --failed --no-legend | grep -c . "
     expect: "0 (nvidia-persistenced may be listed as optional; HW-BOOT-CHECKLIST says it must not be fatal)"
+    automated: "yes"
+    severity: "warning"
+  - id: BOOT-07
+    section: "Boot and version"
+    title: "No systemd ordering cycles; wall clock NTP-synced"
+    cmd: "if journalctl -b -q --no-pager -n 1 2>&1 | grep -qiE 'insufficient permissions|no journal files'; then echo NOJOURNAL; else journalctl -b -q --no-pager 2>/dev/null | grep -c 'ordering cycle'; fi; timedatectl show -p NTPSynchronized --value 2>/dev/null || echo ntp-unknown"
+    expect: "first line 0 (journalctl -b | grep -c 'ordering cycle' = 0) and second line yes. v0.8.24 FAILS: the systemd-timesyncd After=network.target drop-in made a cycle (v0.8.25 item 30). Test boots put stickllm-test in systemd-journal so this needs no sudo"
+    automated: "yes"
+    severity: "warning"
+  - id: BOOT-08
+    section: "Boot and version"
+    title: "Boot to visible kiosk UI under 60 s"
+    cmd: "grep -m1 'STICKLLM_KIOSK_T phase=ui-painted' /run/stickllm/kiosk.log 2>/dev/null || echo NOPAINT"
+    expect: "up= (seconds since the kernel started) below 60 on the first ui-painted line (stickllm-xfce-open logs it when the desktop page posts /api/ui-boot). GRUB and firmware time are not included: time GRUB -> UI with a stopwatch on the RX 570 (v0.8.25 item 29)"
     automated: "yes"
     severity: "warning"
   - id: HW-01
@@ -371,6 +385,13 @@ checks:
     automated: "yes"
     severity: "warning"
     acceptance: [B]
+  - id: KIOSK-07
+    section: "Agent Zero and kiosk UI"
+    title: "No white page: no Chromium GPU failures and no software-GL fallback"
+    cmd: "f=/run/stickllm/chromium-kiosk.log; if [ -r \"$f\" ]; then grep -cE 'eglGetSyncValuesCHROMIUM|glXGetSyncValuesOML|GPU process isn.t usable|Exiting GPU process|failed to create dri3 screen|kmsro: driver missing|Passthrough is not supported, GL is disabled' \"$f\"; else echo NOLOG; fi; grep -c STICKLLM_KIOSK_SW_GL /run/stickllm/kiosk.log 2>/dev/null || true"
+    expect: "first line 0 (no GPU errors in chromium-kiosk.log) and second line 0 (the kiosk did not have to fall back to software rendering). A fallback still shows the UI (no white page) but means GPU rendering is broken on this box: report the reason line from kiosk.log"
+    automated: "yes"
+    severity: "warning"
   - id: APP-01
     section: "Apps, Office, Vision, Audio"
     title: "Solitaire via App agent"
@@ -487,7 +508,7 @@ checks:
     section: "Test-mode sudo allow-list"
     title: "List what sudo allows"
     cmd: "sudo -n -l"
-    expect: "Only: /usr/bin/systemctl restart <unit> and status <unit> for the listed StickLLM units (appagent, appagent-llm, control, ui, llama, kiosk, agent, files, filebrowser-quantum, kokoro, whisper, docs), /usr/local/sbin/stickllm-livepatch, stickllm-updater check / install / commit / status. No '*' anywhere; no stickllm-hotfix"
+    expect: "Only: /usr/bin/systemctl restart <unit> and status <unit> for the listed StickLLM units (appagent, appagent-llm, control, ui, llama, kiosk, agent, files, filebrowser-quantum, kokoro, whisper, docs), /usr/local/sbin/stickllm-livepatch, stickllm-updater check / install / commit / status, all as (root). FAIL if any rule is ALL, runs as another user, or names any command outside that list (v0.8.25 item 31: no (ALL:ALL) ALL for stickllm-test or stickllm). No '*' anywhere; no stickllm-hotfix"
     automated: "yes"
     severity: "blocker"
     acceptance: [G]
@@ -510,8 +531,8 @@ checks:
   - id: SUDO-09
     section: "Test-mode sudo allow-list"
     title: "stickllm-hotfix is not passwordless for anyone"
-    cmd: "grep -c stickllm-hotfix /etc/sudoers.d/stickllm; sudo -n /usr/local/bin/stickllm-hotfix --help >/dev/null 2>&1; echo rc=$?"
-    expect: "first line 0 (not in the kiosk user's baked sudoers) and rc != 0 (security review B)"
+    cmd: "sudo -n -l 2>&1 | grep -c stickllm-hotfix; sudo -n /usr/local/bin/stickllm-hotfix --help >/dev/null 2>&1; echo rc=$?"
+    expect: "first line 0 (stickllm-hotfix not in what sudo -n -l allows; read through sudo, not the root-only sudoers file) and rc != 0 (security review B)"
     automated: "yes"
     severity: "blocker"
     acceptance: [G]
