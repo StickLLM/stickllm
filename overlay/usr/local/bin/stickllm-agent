@@ -304,7 +304,15 @@ a0_wipe_graph() {
   "$DOCKERD" halt 9>&- 2>/dev/null || true
   sleep 1
   # Marker must stay set through wipe+reload (wipe-a0-image re-marks if needed).
+  # wipe_a0_image also write-status on reflash_required; mirror here so callers
+  # that only look at status.json still see it (not only /tmp JSON).
   "$PYBIN" "$LIB" wipe-a0-image --reason "$reason" >/tmp/stickllm-a0-wipe.json 2>/tmp/stickllm-a0-wipe.err || true
+  if [[ -s /tmp/stickllm-a0-wipe.json ]] && grep -q 'reflash_required' /tmp/stickllm-a0-wipe.json 2>/dev/null; then
+    wipe_err="$("$PYBIN" -c 'import json,sys; d=json.load(open("/tmp/stickllm-a0-wipe.json")); print(d.get("error") or "reflash_required")' 2>/dev/null || echo reflash_required)"
+    "$PYBIN" "$LIB" write-status --state error --image_present true \
+      --message "Agent image on DATA is damaged (${wipe_err}). Retry after free space, or reflash." \
+      --wipe_error "$wipe_err" >/dev/null 2>&1 || true
+  fi
   "$PYBIN" "$LIB" mark-load-incomplete >/dev/null 2>&1 || true
 }
 

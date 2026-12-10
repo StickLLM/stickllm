@@ -1704,7 +1704,7 @@ function md(t) {
     .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
     .split(/\n\n/).map((p) => `<p>${p.replace(/\n/g, "<br>")}</p>`).join("");
 }
-function msgHtml(m, i) {
+function msgHtml(m, i, lastAiIdx) {
   const src = m.src?.length
     ? `<details class="sources"><summary>${m.src.length} web source${m.src.length > 1 ? "s" : ""}</summary>${m.src.map((item) => {
         const u = typeof item === "string" ? item : (item?.url || "");
@@ -1715,7 +1715,8 @@ function msgHtml(m, i) {
     : m.webNotice
       ? `<div class="attWarn webNotice">${esc(m.webNotice)}</div>`
       : "";
-  const cut = m.cutOff
+  // Only the latest assistant turn shows Continue (older cutOff flags stay hidden).
+  const cut = m.cutOff && typeof lastAiIdx === "number" && i === lastAiIdx
     ? `<div class="attWarn cutOffNotice" role="status">Reply cut off — <button type="button" class="link cutOffContinue" data-cutoff="${i}">Continue</button></div>`
     : "";
   const cls = m.r === "system" ? "system" : m.r;
@@ -1748,7 +1749,9 @@ function renderThread(opts) {
       <p>${esc(heroModeLine(state.mode))}</p></div>`;
     return;
   }
-  th.innerHTML = `<div class="msgs">${c.msgs.map((m, i) => msgHtml(m, i)).join("")}</div>`;
+  let lastAiIdx = -1;
+  c.msgs.forEach((m, i) => { if (m.r === "ai") lastAiIdx = i; });
+  th.innerHTML = `<div class="msgs">${c.msgs.map((m, i) => msgHtml(m, i, lastAiIdx)).join("")}</div>`;
   th.scrollTop = th.scrollHeight;
 }
 function paintStream(text) {

@@ -294,10 +294,10 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 | filebrowser-quantum CHDIR ×N at boot | `WorkingDirectory` before DATA dir | No WorkingDirectory; mkdir ExecStartPre (ISS-257/FBCH1) | Unit text + unittest — **proven** in tree |
 | A0 smoke always fails (`timeout docker_cli`) | `timeout` cannot run a bash function → exit 127 → wipe loop | `timeout 600 env DOCKER_HOST=… "$(docker_bin)" run …`; timeout retries without wipe (ISS-254 follow-up) | Behavioural harness — **proven** |
 | Smoke timeout wiped healthy graph | 120s bound vs 7–8 min `ovl_sync_fs` | 600s + 3× retry on exit 124; no wipe on timeout | Behavioural — **proven** |
-| Wipe renamed whole `stickllm-docker` | Shared with ONLYOFFICE/add-ons; `.broken` kept ~8 GB | `wipe_a0_image`: `docker rmi` A0 tags only; delete `.broken.*`; keep load marker | Behavioural — **proven** |
+| Wipe renamed whole `stickllm-docker` | Shared with ONLYOFFICE/add-ons; `.broken` kept ~8 GB | Offline `wipe_a0_image`: full engine wipe only when A0-only; else positive A0 chains + fail-safe (no volumes/plugins; `reflash_required` via status); delete `.broken.*`; keep load marker | Behavioural — **unit-proven, stick-unproven** |
 | `overlay_bash_state` false OK | Any-layer good bash hid 0-byte base layer | Fail if ANY layer has 0-byte sh/bash/libc/ld | Behavioural — **proven** |
-| Unconditional F5 broke setup wizard | `schedule_home_reload` always F5 | Reload only if title blank/about:blank; skip Setup/Vault | Behavioural — **proven** |
-| SSH OSD password in argv; dual launchers; 644 mode | zenity `--text="$MSG"`; xfce-open + unit; not in chmod list | `--filename=` msg file; service-only; hook `chmod 755` | Behavioural argv — **proven** |
+| Unconditional F5 broke setup wizard | Title always StickLLM; blank-only F5 never fired | `POST /api/ui-boot` → `ui-boot.ready`; reload once if marker missing (not title-based) | Behavioural — **unit-proven, stick-unproven** |
+| SSH OSD password in argv; dual launchers; 644 mode | zenity `--text="$MSG"`; xfce-open + unit; not in chmod list | Stdin stream to zenity/yad/`xmessage -file -` (no msg file/argv/env); service-only; hook `chmod 755` | Behavioural — **unit-proven, stick-unproven** |
 | SSH clipboard copy | control `terminal_ssh_password_clipboard` | Refuse 403; UI screen-only (no new SSH design yet) | Behavioural — **proven** |
 | Quantum unit UTF-8 BOM | EF BB BF before `[Unit]` | Strip BOM | Behavioural — **proven** |
 
@@ -338,7 +338,7 @@ Status legend for this section: **unit-proven, stick-unproven** until the stick 
 | OSD wrote password into `/run/stickllm/ssh-osd.msg` | `--filename=` message file | Stream stdin to zenity/yad/`xmessage -file -`; no MSG_FILE | unit-proven, stick-unproven |
 | Start wiped during install | unlock→`start` while install lock held | `install_running` before interrupt wipe | unit-proven, stick-unproven |
 | Smoke timeout → next start wiped | in-progress marker survived sync | `mark-smoke-pending` after load+sync; pending ⇒ smoke only (**note:** smoke-pending install still reloads the bundle before smoking) | unit-proven, stick-unproven |
-| Mid-load 0-byte layers survived `docker rmi` | config absent; flat repos scrub; full wipe deleted volumes | Full wipe of engine dirs only (not volumes/plugins); fail-safe if repos/non-A0 config unreadable; positive A0 chains + `Repositories` shape | unit-proven, stick-unproven |
+| Mid-load 0-byte layers survived `docker rmi` | config absent; flat repos scrub; full wipe deleted volumes; bad repos skipped foreign layers | Full wipe of engine dirs only (not volumes/plugins); fail-safe on missing/empty/malformed repos or bad non-A0 config (L1–L5); positive A0 chains + parent-safe; `reflash_required` via write-status; `Repositories` shape | unit-proven, stick-unproven |
 | White screen never F5 | title always StickLLM | `POST /api/ui-boot` → `ui-boot.ready`; reload once if missing | unit-proven, stick-unproven |
 | `a0_wipe_graph` aborted start | `ensure_dockerd` exits inside `\|\|` | release holders + `dockerd halt`; never ensure in `\|\|` | unit-proven, stick-unproven |
 | Chat replies cut mid-line at 1024 tokens | `CHAT_TOKENS=1024` + clamps at 4096 | Default 4096; UI/gateway clamp 8192; `finish_reason=length` → Continue notice | unit-proven, stick-unproven |

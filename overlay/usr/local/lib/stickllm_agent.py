@@ -1293,6 +1293,13 @@ def _bundle_diff_ids() -> list[str]:
     return [str(x) for x in raw if isinstance(x, str) and x.startswith("sha256:")]
 
 
+def _is_sha256_id(value: object) -> bool:
+    if not isinstance(value, str) or not value.startswith("sha256:") or len(value) != 71:
+        return False
+    hexpart = value[7:]
+    return all(c in "0123456789abcdef" for c in hexpart.lower())
+
+
 def _imagedb_config_diff_ids(
     image_driver: Path, image_id: str
 ) -> tuple[list[str] | None, str | None]:
@@ -1303,7 +1310,7 @@ def _imagedb_config_diff_ids(
     or full-wipe when a non-A0 config fails.
     """
     hex_id = image_id[7:] if image_id.startswith("sha256:") else image_id
-    if len(hex_id) != 64:
+    if len(hex_id) != 64 or not all(c in "0123456789abcdef" for c in hex_id.lower()):
         return None, "invalid"
     cfg_path = image_driver / "imagedb" / "content" / "sha256" / hex_id
     if not cfg_path.is_file():
@@ -1315,18 +1322,108 @@ def _imagedb_config_diff_ids(
         doc = json.loads(raw)
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
         return None, "unreadable"
-    rootfs = doc.get("rootfs") or doc.get("RootFS") or {}
+    if not isinstance(doc, dict):
+        return None, "invalid"
+    if "rootfs" not in doc and "RootFS" not in doc:
+        return None, "invalid"
+    rootfs = doc.get("rootfs") if "rootfs" in doc else doc.get("RootFS")
     if not isinstance(rootfs, dict):
         return None, "invalid"
-    diffs = rootfs.get("diff_ids") or rootfs.get("DiffIDs") or []
+    if "diff_ids" not in rootfs and "DiffIDs" not in rootfs:
+        return None, "invalid"
+    diffs = rootfs.get("diff_ids") if "diff_ids" in rootfs else rootfs.get("DiffIDs")
     if not isinstance(diffs, list):
         return None, "invalid"
-    out = [str(x) for x in diffs if isinstance(x, str) and x.startswith("sha256:")]
+    if not diffs:
+        return None, "invalid"
+    out: list[str] = []
+    for x in diffs:
+        if not _is_sha256_id(x):
+            return None, "invalid"
+        out.append(str(x))
     return out, None
 
 
 def _layerdb_dir(image_driver: Path) -> Path:
     return image_driver / "layerdb" / "sha256"
+
+
+def _imagedb_ids(image_driver: Path) -> set[str]:
+    cfg_dir = image_driver / "imagedb" / "content" / "sha256"
+    if not cfg_dir.is_dir():
+        return set()
+    out: set[str] = set()
+    try:
+        for ent in cfg_dir.iterdir():
+            if ent.is_file() and len(ent.name) == 64:
+                out.add("sha256:" + ent.name)
+    except OSError:
+        return set()
+    return out
+
+
+def _layerdb_chain_ids(layerdb: Path) -> set[str]:
+    if not layerdb.is_dir():
+        return set()
+    out: set[str] = set()
+    try:
+        for ent in layerdb.iterdir():
+            if ent.is_dir() and len(ent.name) == 64:
+                out.add("sha256:" + ent.name)
+    except OSError:
+        return set()
+    return out
+
+
+def _driver_has_graph_entries(image_driver: Path) -> bool:
+    return bool(_imagedb_ids(image_driver) or _layerdb_chain_ids(_layerdb_dir(image_driver)))
+
+
+def _image_dir_drivers(image_dir: Path) -> set[Path]:
+    if not image_dir.is_dir():
+        return set()
+    try:
+        return {p for p in image_dir.iterdir() if p.is_dir()}
+    except OSError:
+        return set()
+
+
+def _known_a0_image_ids(a0_ids: set[str]) -> set[str]:
+    known = set(a0_ids)
+    try:
+        cfg = config_digest()
+    except Exception:
+        cfg = ""
+    if cfg:
+        known.add(cfg)
+    return known
+
+
+def _driver_foreign_imagedb(image_driver: Path, a0_ids: set[str]) -> bool:
+    """True when imagedb has any config id outside the known A0 set."""
+    known = _known_a0_image_ids(a0_ids)
+    return bool(_imagedb_ids(image_driver) - known)
+
+
+def _driver_foreign_layerdb(image_driver: Path, a0_ids: set[str]) -> bool:
+    """True when layerdb has chains we cannot positively attribute to A0."""
+    known = _known_a0_image_ids(a0_ids)
+    a0_chains = _positive_a0_chains(image_driver, known)
+    return bool(_layerdb_chain_ids(_layerdb_dir(image_driver)) - a0_chains)
+
+
+def _driver_only_a0(image_driver: Path, a0_ids: set[str], *, require_layer_attr: bool) -> bool:
+    """True when the driver holds no foreign (non-A0) content.
+
+    ``require_layer_attr``: for empty/missing repos, unattributable layerdb
+    chains are treated as foreign. For trusted A0-named repos, mid-load orphan
+    layers (config absent) are still wiped via full engine wipe.
+    """
+    if _driver_foreign_imagedb(image_driver, a0_ids):
+        return False
+    if require_layer_attr and _driver_foreign_layerdb(image_driver, a0_ids):
+        return False
+    return True
 
 
 def _cache_id_for_chain(layerdb: Path, chain_id: str) -> str:
@@ -1336,6 +1433,42 @@ def _cache_id_for_chain(layerdb: Path, chain_id: str) -> str:
         return path.read_text(encoding="utf-8").strip()
     except OSError:
         return ""
+
+
+def _normalize_chain_id(raw: str) -> str:
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    if value.startswith("sha256:"):
+        return value if _is_sha256_id(value) else ""
+    if len(value) == 64 and all(c in "0123456789abcdef" for c in value.lower()):
+        return "sha256:" + value
+    return ""
+
+
+def _a0_chains_safe_to_delete(layerdb: Path, a0_chains: set[str]) -> set[str]:
+    """Fail-safe: keep A0 chains that are parents of any non-A0 layerdb entry."""
+    if not a0_chains or not layerdb.is_dir():
+        return set(a0_chains)
+    shared: set[str] = set()
+    try:
+        entries = list(layerdb.iterdir())
+    except OSError:
+        return set()
+    for ent in entries:
+        if not ent.is_dir() or len(ent.name) != 64:
+            continue
+        cid = "sha256:" + ent.name
+        if cid in a0_chains:
+            continue
+        try:
+            parent_raw = (ent / "parent").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        parent = _normalize_chain_id(parent_raw)
+        if parent in a0_chains:
+            shared.add(parent)
+    return a0_chains - shared
 
 
 def _all_layer_refs_for_image_ids(
@@ -1359,6 +1492,23 @@ def _all_layer_refs_for_image_ids(
             if cache:
                 caches.add(cache)
     return chains, caches, None
+
+
+def _surface_reflash_status(out: dict) -> None:
+    """Publish wipe fail-safe to status.json (not only /tmp wipe JSON)."""
+    err = out.get("error")
+    if not isinstance(err, str) or not err.startswith("reflash_required"):
+        return
+    try:
+        write_status(
+            "error",
+            image_present=True,
+            message=f"Agent image on DATA is damaged ({err}). Retry after free space, or reflash.",
+            wipe_error=err,
+            wipe_reason=str(out.get("reason") or "")[:200],
+        )
+    except Exception:
+        pass
 
 
 def _remove_overlay_cache(root: Path, cache_id: str) -> bool:
@@ -1463,13 +1613,14 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
     Mid-load power-cuts leave 0-byte files in overlay2/layerdb with the image
     config absent, so ``docker rmi <tag>`` is a no-op. Rules:
 
-    * If repositories inventory is trusted and no non-A0 images remain, wipe
-      engine dirs (not volumes/plugins).
-    * If inventory/config is unreadable: fail-safe — only remove chains positively
-      attributed to A0 (bundle ``diff_ids`` / readable A0 config), never full-wipe
-      or orphan-sweep. If nothing can be attributed, return ``ok=False`` (reflash).
-    * Otherwise remove A0 chains (excluding layers still referenced by non-A0)
-      and orphan-sweep only when non-A0 configs are fully readable.
+    * Full engine wipe (not volumes/plugins) only when inventory is trusted and
+      imagedb/layerdb hold nothing but positively attributed A0.
+    * Bad/missing repos, empty repos with foreign content, malformed non-A0 refs,
+      or unreadable/invalid non-A0 configs: fail-safe — never full-wipe or
+      orphan-sweep; only delete positively attributed A0 chains that are not
+      parents of non-A0 layerdb entries; return ``ok=False`` / ``reflash_required``.
+    * Trusted shared root: remove A0 chains (excluding non-A0 keep-set) and
+      orphan-sweep only when non-A0 configs are fully readable.
     """
     out: dict = {
         "ok": False,
@@ -1492,74 +1643,121 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
     non_a0_ids: set[str] = set()
     a0_ids: set[str] = set()
     repos_unsafe = False
+    repos_why = ""
     for repos_path in repos_paths:
         try:
             if repos_path.stat().st_size <= 0:
                 repos_unsafe = True
+                repos_why = repos_why or "repositories_unreadable"
                 continue
         except OSError:
             repos_unsafe = True
+            repos_why = repos_why or "repositories_unreadable"
             continue
         repos = _read_repositories_file(repos_path)
         if repos is None:
             repos_unsafe = True
+            repos_why = repos_why or "repositories_unreadable"
             continue
         for repo, refs in repos.items():
+            is_a0 = _is_a0_repo_name(str(repo))
             if not isinstance(refs, dict):
+                # L3: malformed non-A0 refs → fail-safe (never skip silently).
+                if not is_a0:
+                    repos_unsafe = True
+                    repos_why = repos_why or "repositories_malformed_refs"
                 continue
-            target = a0_ids if _is_a0_repo_name(str(repo)) else non_a0_ids
+            target = a0_ids if is_a0 else non_a0_ids
             for _ref, iid in refs.items():
-                if isinstance(iid, str) and iid.startswith("sha256:") and len(iid) == 71:
-                    target.add(iid)
+                if _is_sha256_id(iid):
+                    target.add(str(iid))
+                elif not is_a0:
+                    repos_unsafe = True
+                    repos_why = repos_why or "repositories_malformed_id"
 
-    # No repositories.json at all and no image dir → treat as empty A0-only.
-    if not repos_paths and not (image_dir.is_dir() and any(image_dir.iterdir())):
-        details = _full_docker_graph_wipe(root)
-        out.update(details)
-        if not load_was_interrupted():
-            mark_load_incomplete()
-        clear_smoke_pending()
-        out["ok"] = True
-        out["marker"] = str(load_incomplete_marker())
-        return out
+    drivers = {p.parent for p in repos_paths} | _image_dir_drivers(image_dir)
 
+    # L1: repositories.json missing while imagedb/layerdb still has entries.
+    if not repos_paths:
+        if any(_driver_has_graph_entries(d) for d in drivers) or (
+            image_dir.is_dir() and any(_driver_has_graph_entries(d) for d in _image_dir_drivers(image_dir))
+        ):
+            repos_unsafe = True
+            repos_why = repos_why or "repositories_missing"
+        elif not (image_dir.is_dir() and any(image_dir.iterdir())):
+            details = _full_docker_graph_wipe(root)
+            out.update(details)
+            if not load_was_interrupted():
+                mark_load_incomplete()
+            clear_smoke_pending()
+            out["ok"] = True
+            out["marker"] = str(load_incomplete_marker())
+            return out
+
+    # L2: empty repos may hide foreign imagedb/layerdb; A0-named repos still
+    # full-wipe mid-load orphans, but never when imagedb has a non-A0 config.
     if not non_a0_ids and not repos_unsafe:
-        # Trusted inventory shows A0-only (or empty repos): full engine wipe.
-        details = _full_docker_graph_wipe(root)
-        out.update(details)
-        if not load_was_interrupted():
-            mark_load_incomplete()
-        clear_smoke_pending()
-        out["ok"] = True
-        out["marker"] = str(load_incomplete_marker())
-        return out
+        repos_empty = True
+        for repos_path in repos_paths:
+            repos = _read_repositories_file(repos_path)
+            if repos:
+                repos_empty = False
+                break
+        check_drivers = drivers or _image_dir_drivers(image_dir)
+        foreign = False
+        for driver in check_drivers:
+            if not _driver_only_a0(
+                driver, a0_ids, require_layer_attr=repos_empty or not a0_ids
+            ):
+                foreign = True
+                break
+        if foreign:
+            repos_unsafe = True
+            repos_why = repos_why or (
+                "repositories_empty_foreign_graph" if repos_empty or not a0_ids else "imagedb_foreign_config"
+            )
+        else:
+            details = _full_docker_graph_wipe(root)
+            out.update(details)
+            if not load_was_interrupted():
+                mark_load_incomplete()
+            clear_smoke_pending()
+            out["ok"] = True
+            out["marker"] = str(load_incomplete_marker())
+            return out
 
     # Selective / fail-safe path. Always unmount before touching layer dirs.
     unmount_overlay_binds(root)
     layers_removed = 0
     caches_removed = 0
-    drivers = {p.parent for p in repos_paths} or (
-        {image_dir / "overlay2"} if (image_dir / "overlay2").is_dir() else set()
-    )
+    if not drivers:
+        drivers = {image_dir / "overlay2"} if (image_dir / "overlay2").is_dir() else set()
     any_positive = False
+    fail_safe_any = False
     for driver in drivers:
         keep_chains: set[str] = set()
         keep_caches: set[str] = set()
         keep_err: str | None = None
         if non_a0_ids and not repos_unsafe:
             keep_chains, keep_caches, keep_err = _all_layer_refs_for_image_ids(driver, non_a0_ids)
-        # Fail-safe: unreadable repos OR unreadable non-A0 config → no orphan sweep,
-        # no full wipe; only positively attributed A0 chains.
-        fail_safe = repos_unsafe or bool(keep_err) or (bool(non_a0_ids) and keep_err is not None)
+        # Fail-safe: unreadable/missing/malformed repos OR bad non-A0 config →
+        # no orphan sweep, no full wipe; only positively attributed A0 chains.
+        fail_safe = repos_unsafe or bool(keep_err)
+        if fail_safe:
+            fail_safe_any = True
         if keep_err:
             out["keep_error"] = keep_err
         if repos_unsafe:
-            out["repos_error"] = "repositories_unreadable"
+            out["repos_error"] = repos_why or "repositories_unreadable"
 
-        a0_chains = _positive_a0_chains(driver, a0_ids)
+        known_a0 = _known_a0_image_ids(a0_ids)
+        a0_chains = _positive_a0_chains(driver, known_a0)
+        layerdb = _layerdb_dir(driver)
+        if fail_safe:
+            # L5: do not delete an A0 chain that is parent of a non-A0 entry.
+            a0_chains = _a0_chains_safe_to_delete(layerdb, a0_chains)
         if a0_chains:
             any_positive = True
-        layerdb = _layerdb_dir(driver)
         lr, cr = _remove_chain_set(
             root, layerdb, a0_chains, keep_chains=keep_chains, keep_caches=keep_caches
         )
@@ -1579,24 +1777,13 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
             layers_removed += lr
             caches_removed += cr
 
-        for iid in list(a0_ids):
+        for iid in list(known_a0):
             hex_id = iid[7:]
             cfg = driver / "imagedb" / "content" / "sha256" / hex_id
             try:
                 cfg.unlink(missing_ok=True)
             except OSError:
                 pass
-
-    if repos_unsafe and not any_positive and layers_removed == 0:
-        out["error"] = "reflash_required:repositories_unreadable"
-        out["ok"] = False
-        out["marker"] = str(load_incomplete_marker())
-        return out
-    if out.get("keep_error") and not any_positive and layers_removed == 0 and non_a0_ids:
-        out["error"] = f"reflash_required:{out['keep_error']}"
-        out["ok"] = False
-        out["marker"] = str(load_incomplete_marker())
-        return out
 
     # Scrub A0 names from readable Repositories files only.
     removed_keys = 0
@@ -1622,8 +1809,20 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
     if not load_was_interrupted():
         mark_load_incomplete()
     clear_smoke_pending()
-    out["ok"] = True
     out["marker"] = str(load_incomplete_marker())
+
+    if fail_safe_any:
+        if repos_unsafe:
+            out["error"] = f"reflash_required:{repos_why or 'repositories_unreadable'}"
+        elif out.get("keep_error"):
+            out["error"] = f"reflash_required:{out['keep_error']}"
+        else:
+            out["error"] = "reflash_required:fail_safe"
+        out["ok"] = False
+        _surface_reflash_status(out)
+        return out
+
+    out["ok"] = True
     return out
 
 

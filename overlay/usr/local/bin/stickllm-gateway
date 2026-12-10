@@ -641,6 +641,23 @@ def _sampling_num(raw, default, lo, hi):
     return max(lo, min(hi, v))
 
 
+CHAT_DEFAULT_MAX_TOKENS = 4096
+CHAT_MAX_TOKENS_LIMIT = 8192
+
+
+def clamp_chat_max_tokens(raw) -> int:
+    """Clamp chat max_tokens to the UI Max reply tokens field (1..8192)."""
+    try:
+        max_tokens = int(raw if raw is not None else CHAT_DEFAULT_MAX_TOKENS)
+    except (TypeError, ValueError):
+        max_tokens = CHAT_DEFAULT_MAX_TOKENS
+    if max_tokens < 1:
+        max_tokens = 1
+    if max_tokens > CHAT_MAX_TOKENS_LIMIT:
+        max_tokens = CHAT_MAX_TOKENS_LIMIT
+    return max_tokens
+
+
 class _AgentClients:
     """Which LAN browser is driving Agent Zero right now. Loopback is never recorded."""
 
@@ -11363,15 +11380,8 @@ class Handler(SimpleHTTPRequestHandler):
                 )
         out_messages = _prepare_chat_messages(out_messages, web)
 
-        try:
-            max_tokens = int(req.get("max_tokens") or 4096)
-        except (TypeError, ValueError):
-            max_tokens = 4096
         # Match UI Max reply tokens field (max=8192). Not an unbounded generation.
-        if max_tokens < 1:
-            max_tokens = 1
-        if max_tokens > 8192:
-            max_tokens = 8192
+        max_tokens = clamp_chat_max_tokens(req.get("max_tokens"))
         want_stream = (req.get("stream") is True) or (req.get("stream_events") is True)
         selected_model = _direct_chat_upstream_model()
         upstream = {

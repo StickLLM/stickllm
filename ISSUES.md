@@ -67,11 +67,11 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-09 |
 | **Mode** | Boot `stickllm-agent-install` (A/B DATA bundle) |
-| **Status** | Open — In tree → bake v0.8.22 (51d6f65 review follow-up landed) |
+| **Status** | Open — In tree → bake v0.8.22 (2bf77b9 wipe fail-safe L1–L5) |
 | **Short id** | A0L1 |
 | **Found by** | Grok TEST-RESULTS: `exec /bin/sh: exec format error`; 0-byte overlay layers after mid-load power loss |
-| **Cause** | Power-cut mid-`docker load` left 0-byte layer files; next boot reused them; smoke hung ~8 min in `ovl_sync_fs`; failed smoke did not wipe graph. Review of 7bafbb8/51d6f65: `timeout docker_cli` 127; wipe cleared marker + wrong repos shape; timeout left in-progress so next start wiped; `docker rmi` no-op when config absent; `ensure_dockerd` in `\|\|` exited start. |
-| **Fix (in tree)** | in-progress → wipe; after sync → smoke-pending (smoke only, never wipe); install_running guard before wipe; any-layer 0-byte critical → corrupt; real `docker_bin` smoke + `rm -f` between retries; offline A0 layer wipe (full graph if no non-A0) + `Repositories` scrub; release/halt dockerd before wipe; do-not-unplug. |
+| **Cause** | Power-cut mid-`docker load` left 0-byte layer files; next boot reused them; smoke hung ~8 min in `ovl_sync_fs`; failed smoke did not wipe graph. Review of 7bafbb8/51d6f65/59f0301/2bf77b9: `timeout docker_cli` 127; wipe cleared marker + wrong repos shape; timeout left in-progress so next start wiped; `docker rmi` no-op when config absent; bad repos/empty repos/malformed non-A0 could still full-wipe or orphan-sweep foreign layers. |
+| **Fix (in tree)** | in-progress → wipe; after sync → smoke-pending (smoke only, never wipe); install_running guard before wipe; any-layer 0-byte critical → corrupt; real `docker_bin` smoke + `rm -f` between retries; offline A0 wipe (engine-only full wipe when A0-only; fail-safe L1–L5 otherwise; `reflash_required` via write-status) + `Repositories` scrub; release/halt dockerd before wipe; do-not-unplug. |
 
 ### ISS-253 — Stick manuals/audio/voice bake-in (MAN1 / AUD1)
 

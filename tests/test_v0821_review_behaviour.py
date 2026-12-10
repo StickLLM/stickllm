@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -313,6 +314,218 @@ class TestWipeA0PoisonedLayers(unittest.TestCase):
             self.assertFalse(res.get("full_wipe"), res)
             # Positive A0 attribution via bundle may remove a0_cache; OO must remain.
             self.assertTrue((docker / "overlay2" / oo_cache / "diff" / "bin" / "sh").is_file())
+
+
+class TestWipeA0FailSafeL1L5(unittest.TestCase):
+    """L1–L5: never delete ONLYOFFICE layers / named volumes on bad inventory."""
+
+    def _oo_volume_tree(self, docker: Path, *, oo_diff=None, a0_diff=None, parent_link=False):
+        driver = docker / "image" / "overlay2"
+        layerdb = driver / "layerdb" / "sha256"
+        oo_diff = oo_diff or ["sha256:" + "1" * 64]
+        a0_diff = a0_diff or ["sha256:" + "2" * 64]
+        oo_chains = _chain_ids(oo_diff)
+        a0_chains = _chain_ids(a0_diff)
+        oo_cache, a0_cache = "oo_live", "a0_live"
+        # Optional shared-parent layout for L5: OO child parents A0 base chain.
+        if parent_link:
+            # OO layer is child of A0 base (same diff_id space via parent file).
+            oo_child_diff = ["sha256:" + "9" * 64]
+            # Parent pointer only — chain id for OO is independent hex for the test.
+            oo_child_hex = "e" * 64
+            (layerdb / a0_chains[0][7:]).mkdir(parents=True)
+            (layerdb / a0_chains[0][7:] / "cache-id").write_text(a0_cache, encoding="utf-8")
+            (docker / "overlay2" / a0_cache / "diff" / "bin").mkdir(parents=True)
+            (docker / "overlay2" / a0_cache / "diff" / "bin" / "sh").write_bytes(b"A0")
+            (layerdb / oo_child_hex).mkdir(parents=True)
+            (layerdb / oo_child_hex / "cache-id").write_text(oo_cache, encoding="utf-8")
+            (layerdb / oo_child_hex / "parent").write_text(a0_chains[0], encoding="utf-8")
+            (docker / "overlay2" / oo_cache / "diff" / "bin").mkdir(parents=True)
+            (docker / "overlay2" / oo_cache / "diff" / "bin" / "sh").write_bytes(b"ONLYOFFICE")
+            oo_chains = ["sha256:" + oo_child_hex]
+        else:
+            for cid, cache, payload in (
+                (oo_chains[0], oo_cache, b"ONLYOFFICE"),
+                (a0_chains[0], a0_cache, b"A0"),
+            ):
+                (layerdb / cid[7:]).mkdir(parents=True)
+                (layerdb / cid[7:] / "cache-id").write_text(cache, encoding="utf-8")
+                p = docker / "overlay2" / cache / "diff" / "bin"
+                p.mkdir(parents=True)
+                (p / "sh").write_bytes(payload)
+        oo_id = "sha256:" + "c" * 64
+        a0_id = "sha256:" + "d" * 64
+        cfg_dir = driver / "imagedb" / "content" / "sha256"
+        cfg_dir.mkdir(parents=True)
+        vol = docker / "volumes" / "user-docs" / "_data"
+        vol.mkdir(parents=True)
+        (vol / "keep.txt").write_text("keep-me", encoding="utf-8")
+        return {
+            "driver": driver,
+            "layerdb": layerdb,
+            "oo_diff": oo_diff,
+            "a0_diff": a0_diff,
+            "oo_chains": oo_chains,
+            "a0_chains": a0_chains,
+            "oo_cache": oo_cache,
+            "a0_cache": a0_cache,
+            "oo_id": oo_id,
+            "a0_id": a0_id,
+            "cfg_dir": cfg_dir,
+            "vol": vol,
+        }
+
+    def _wipe(self, mod, data, docker, bundle_diffs):
+        with mock.patch.object(mod, "DATA_MNT", data), mock.patch.object(
+            mod, "choose_docker_root", return_value=docker
+        ), mock.patch.object(mod, "unmount_overlay_binds", return_value=0), mock.patch.object(
+            mod, "bundle_info", return_value={"diff_ids": bundle_diffs} if bundle_diffs else None
+        ), mock.patch.object(mod, "config_digest", return_value=""), mock.patch.object(
+            mod, "write_status", return_value={}
+        ) as ws:
+            res = mod.wipe_a0_image(docker, reason="fail_safe_test")
+        return res, ws
+
+    def test_l1_missing_repos_with_imagedb_keeps_oo(self):
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._oo_volume_tree(docker)
+            (t["cfg_dir"] / t["oo_id"][7:]).write_text(
+                json.dumps({"rootfs": {"diff_ids": t["oo_diff"]}}), encoding="utf-8"
+            )
+            # No repositories.json at all (L1).
+            res, ws = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertFalse(res.get("ok"), res)
+            self.assertIn("reflash_required", str(res.get("error") or ""))
+            self.assertTrue((docker / "overlay2" / t["oo_cache"] / "diff" / "bin" / "sh").is_file())
+            self.assertTrue((t["vol"] / "keep.txt").is_file())
+            self.assertTrue(ws.called)
+
+    def test_l2_empty_repos_with_foreign_imagedb_keeps_oo(self):
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._oo_volume_tree(docker)
+            (t["cfg_dir"] / t["oo_id"][7:]).write_text(
+                json.dumps({"rootfs": {"diff_ids": t["oo_diff"]}}), encoding="utf-8"
+            )
+            (t["driver"] / "repositories.json").write_text(
+                json.dumps({"Repositories": {}}), encoding="utf-8"
+            )
+            res, ws = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertFalse(res.get("ok"), res)
+            self.assertIn("reflash_required", str(res.get("error") or ""))
+            self.assertTrue((docker / "overlay2" / t["oo_cache"]).exists())
+            self.assertTrue((t["vol"] / "keep.txt").is_file())
+            self.assertTrue(ws.called)
+
+    def test_l3_malformed_non_a0_refs_keeps_oo(self):
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._oo_volume_tree(docker)
+            (t["cfg_dir"] / t["oo_id"][7:]).write_text(
+                json.dumps({"rootfs": {"diff_ids": t["oo_diff"]}}), encoding="utf-8"
+            )
+            (t["driver"] / "repositories.json").write_text(
+                json.dumps(
+                    {
+                        "Repositories": {
+                            "onlyoffice/docs": "not-a-dict",
+                            "stickllm/agent-zero": {"v2": t["a0_id"]},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res, ws = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertFalse(res.get("ok"), res)
+            self.assertIn("reflash_required", str(res.get("error") or ""))
+            self.assertTrue((docker / "overlay2" / t["oo_cache"] / "diff" / "bin" / "sh").is_file())
+            self.assertTrue((t["vol"] / "keep.txt").is_file())
+
+            # Also malformed image id on a non-A0 entry.
+            (t["driver"] / "repositories.json").write_text(
+                json.dumps(
+                    {
+                        "Repositories": {
+                            "onlyoffice/docs": {"latest": "sha256:deadbeef"},
+                            "stickllm/agent-zero": {"v2": t["a0_id"]},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res2, _ = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res2.get("ok"), res2)
+            self.assertTrue((docker / "overlay2" / t["oo_cache"]).exists())
+
+    def test_l4_non_a0_config_missing_diff_ids_keeps_oo(self):
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._oo_volume_tree(docker)
+            # Valid JSON but no rootfs/diff_ids; also cover non-dict top-level.
+            (t["cfg_dir"] / t["oo_id"][7:]).write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
+            (t["driver"] / "repositories.json").write_text(
+                json.dumps(
+                    {
+                        "Repositories": {
+                            "onlyoffice/docs": {"latest": t["oo_id"]},
+                            "stickllm/agent-zero": {"v2": t["a0_id"]},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res, ws = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertFalse(res.get("ok"), res)
+            self.assertIn("reflash_required", str(res.get("error") or ""))
+            self.assertIn("non_a0_config", str(res.get("error") or ""))
+            self.assertTrue((docker / "overlay2" / t["oo_cache"]).exists())
+            self.assertTrue((t["vol"] / "keep.txt").is_file())
+
+            # Empty diff_ids list.
+            (t["cfg_dir"] / t["oo_id"][7:]).write_text(
+                json.dumps({"rootfs": {"diff_ids": []}}), encoding="utf-8"
+            )
+            res2, _ = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res2.get("ok"), res2)
+            self.assertTrue((docker / "overlay2" / t["oo_cache"]).exists())
+
+            # Malformed diff_id entry.
+            (t["cfg_dir"] / t["oo_id"][7:]).write_text(
+                json.dumps({"rootfs": {"diff_ids": ["sha256:short"]}}), encoding="utf-8"
+            )
+            res3, _ = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res3.get("ok"), res3)
+            self.assertTrue((docker / "overlay2" / t["oo_cache"]).exists())
+
+    def test_l5_shared_parent_a0_chain_kept_in_fail_safe(self):
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            t = self._oo_volume_tree(docker, parent_link=True)
+            # Force fail-safe via 0-byte repos; bundle attributes the A0 base.
+            (t["driver"] / "repositories.json").write_bytes(b"")
+            res, ws = self._wipe(mod, data, docker, t["a0_diff"])
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertFalse(res.get("ok"), res)
+            self.assertIn("reflash_required", str(res.get("error") or ""))
+            # OO child and shared A0 parent cache must both survive.
+            self.assertTrue((docker / "overlay2" / t["oo_cache"] / "diff" / "bin" / "sh").is_file())
+            self.assertTrue((docker / "overlay2" / t["a0_cache"] / "diff" / "bin" / "sh").is_file())
+            self.assertTrue((t["vol"] / "keep.txt").is_file())
 
 
 class TestInstallRunningGuardsWipe(unittest.TestCase):
@@ -755,31 +968,22 @@ class UnplugWarning(unittest.TestCase):
 
 class TestChatTokenClampAndCutoff(unittest.TestCase):
     def test_gateway_max_tokens_clamp_8192(self):
-        """Behavioural: run the shipped clamp expression against sample values."""
-        gw = (OVERLAY / "usr/local/bin/stickllm-gateway").read_text(encoding="utf-8")
-        # Locate the clamp block used by _finish_chat.
-        idx = gw.index("max_tokens = int(req.get(\"max_tokens\")")
-        block = gw[idx : idx + 450]
-        self.assertIn("8192", block)
-        self.assertNotIn("if max_tokens > 4096:", block)
-        # Execute the clamp logic extracted from the shipped source.
-        ns: dict = {}
-        exec(
-            "def clamp(raw):\n"
-            "    try:\n"
-            "        max_tokens = int(raw or 4096)\n"
-            "    except (TypeError, ValueError):\n"
-            "        max_tokens = 4096\n"
-            "    if max_tokens < 1:\n"
-            "        max_tokens = 1\n"
-            "    if max_tokens > 8192:\n"
-            "        max_tokens = 8192\n"
-            "    return max_tokens\n",
-            ns,
+        """Call the shipped clamp_chat_max_tokens (not an exec'd copy)."""
+        path = OVERLAY / "usr/local/bin/stickllm-gateway"
+        # Extensionless bin: SourceFileLoader, not spec_from_file_location.
+        loader = importlib.machinery.SourceFileLoader("stickllm_gateway_clamp", str(path))
+        mod = importlib.util.module_from_spec(
+            importlib.util.spec_from_loader(loader.name, loader)
         )
-        self.assertEqual(ns["clamp"](9000), 8192)
-        self.assertEqual(ns["clamp"](1024), 1024)
-        self.assertEqual(ns["clamp"](None), 4096)
+        loader.exec_module(mod)
+        self.assertEqual(mod.clamp_chat_max_tokens(9000), 8192)
+        self.assertEqual(mod.clamp_chat_max_tokens(1024), 1024)
+        self.assertEqual(mod.clamp_chat_max_tokens(None), 4096)
+        self.assertEqual(mod.clamp_chat_max_tokens(0), 1)
+        self.assertEqual(mod.CHAT_MAX_TOKENS_LIMIT, 8192)
+        gw = path.read_text(encoding="utf-8")
+        self.assertIn("max_tokens = clamp_chat_max_tokens(", gw)
+        self.assertNotIn("if max_tokens > 4096:", gw)
 
     def test_ui_cutoff_notice_and_default_tokens(self):
         app = (OVERLAY / "opt/stickllm/ui/app.js").read_text(encoding="utf-8")
@@ -789,6 +993,9 @@ class TestChatTokenClampAndCutoff(unittest.TestCase):
         self.assertIn("Reply cut off", app)
         self.assertIn("cutOffContinue", app)
         self.assertIn('finish_reason || "") === "length"', app)
+        self.assertIn("function msgHtml(m, i, lastAiIdx)", app)
+        self.assertIn("i === lastAiIdx", app)
+        self.assertIn("lastAiIdx = i", app)
         html = (OVERLAY / "opt/stickllm/ui/index.html").read_text(encoding="utf-8")
         self.assertIn('id="maxtok" value="4096"', html)
         self.assertIn('max="8192"', html)
