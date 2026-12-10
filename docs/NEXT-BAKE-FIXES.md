@@ -25,6 +25,7 @@ Owner: whoever finds it adds a row. Clear the row when it is on `main` and noted
 | A0S5 | 2026-12-09 | Second A0 start after dockerd restart (H3) | Leftover container / unclean halt | **In tree → bake** (ISS-266) |
 | SSOSD1 | 2026-12-09 | F10 OSD not shown / not triggered | No control action; OSD behind kiosk | **In tree → bake** (ISS-267) |
 | SM1 | 2026-12-10 | Last model never auto-loads | restore_last_model never called | **In tree → bake** (ISS-268) |
+| MC1 | 2026-12-10 | Qwen3.5-9B+mmproj forced to 32K | Hybrid KV overestimate + flat buffer + mmproj always charged; no per-model card / `--no-mmproj-offload` | **In tree → bake** (ISS-269) |
 | *(Nink stick test)* | | | | *add rows below as testing proceeds* |
 
 ## How to add a row

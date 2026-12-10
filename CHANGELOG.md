@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.23)
 
+- **Per-model config cards + hybrid KV planner (ISS-269 / MC1).** Hybrid attention KV + ctx-scaled buffer; mmproj VRAM only when GPU-offloaded. Models › Config: ctx/layers/KV/vision(CPU|GPU)/spec/sampling; persists in vault/USB `load-settings.json`; card › Advanced override › planner. Allowlist `--no-mmproj-offload` / sampling / ngram-mod; queue auto-advance; mmproj-F16 pairing; download name sanitize.
 - **A0 startup hang failsafe (ISS-261–266).** Python readiness poller + ready unit (ISS-261 / closes root cause of ISS-199); watchdog retries (ISS-262); hang diagnostics + sitecustomize + local log-driver (ISS-263); offline HF env + cache mounts outside `/a0/usr` (ISS-264); F10/journal fixes (ISS-265); single clean start + prestart scan (ISS-266). Related: ISS-088, ISS-099.
 - **F10 OSD via control API (ISS-267).** Local `ssh_show_osd` (no secret in JSON); OSD above fullscreen Chromium ~30s.
 - **Startup model after A0 (ISS-268).** Advanced Startup model + Load at startup; once per boot after A0 running.

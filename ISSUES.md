@@ -15,6 +15,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-269 — Qwen3.5-9B+mmproj capped at 32K; need per-model config cards (MC1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local kiosk / Models / llama.cpp Vulkan |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | MC1 |
+| **Found by** | Nink — RX 570 8 GB race: measured 64K q8_0 + all layers + mmproj CPU ≈ 6.5 GB / 23 tok/s |
+| **Cause** | (1) `kv_bytes_per_token` counted every layer as full attention (hybrid Qwen3.5 KV ~3–4× overestimate). (2) `plan_gpu_fit` charged a flat 1.5 GiB buffer + full mmproj even when the projector runs on CPU. (3) Only global Advanced override existed; `--no-mmproj-offload` not allowlisted. |
+| **Fix (in tree)** | Hybrid KV from GGUF interval / layer_types / arch defaults + fixed recurrent state; ctx-scaled compute buffer; mmproj charged only when GPU-offloaded. Per-model Config card (ctx/ngl/KV/vision CPU|GPU/spec/sampling) in `load-settings.json`; precedence card › override › planner; honor saved ctx; one auto fallback keeps the card. Allowlist `--no-mmproj-offload` / `--mmproj` / sampling / `--spec-type ngram-mod`. Queue auto-advance; bare `mmproj-F16` pairing; download filename sanitize. |
+
+
 ### ISS-268 — Last/default model never auto-loads on boot (SM1)
 
 | | |

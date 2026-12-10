@@ -45,11 +45,17 @@ def test_activate_uses_default_ctx_when_none_given():
 
 def test_64k_request_caps_safely_on_small_cards():
     c = t._load()
-    for total, free, layers_lt in ((4096, 3800, 37), (6144, 5800, 37)):
+    # 4 GB: still lands on the 32K floor (ISS-179). 6 GB: ISS-269's smaller
+    # compute buffer may fit between floor and 64K — must shrink, never stay 64K.
+    cases = (
+        (4096, 3800, 37, c.LLAMA_CTX_FLOOR, c.LLAMA_CTX_FLOOR),
+        (6144, 5800, 37, c.LLAMA_CTX_FLOOR, 65535),
+    )
+    for total, free, layers_lt, ctx_lo, ctx_hi in cases:
         p = c.plan_gpu_fit(file_bytes=t.SPARK_BYTES, ctx=65536, meta=t.SPARK_META,
                            gpus=[t._vk(total=total, free=free)], kv_type="q8_0")
         assert p["ok"] and not p.get("ctx_unfit"), (total, p)
-        assert p["ctx"] == c.LLAMA_CTX_FLOOR, (total, p)
+        assert ctx_lo <= p["ctx"] <= ctx_hi, (total, p)
         assert p["ctx_shrunk_from"] == 65536, (total, p)
         assert p["fit"] == "partial" and 0 < p["n_gpu_layers"] < layers_lt, (total, p)
 
