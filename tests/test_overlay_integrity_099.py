@@ -128,13 +128,22 @@ def test_agent_zero_startup_contract_iss099_iss076():
 
     text = raw.decode("utf-8")
     assert "start_step health 6" in text
-    health_block = text.split("start_step health 6", 1)[1].split(") 9>&- &", 1)[0]
-    bad_local = [
-        line.strip()
-        for line in health_block.splitlines()
-        if line.lstrip().startswith("local ")
-    ]
-    assert bad_local == [], f"Forbidden `local` inside health subshell (ISS-099): {bad_local}"
+    # ISS-099 only applies to the old background health subshell ending at
+    # ") 9>&- &". ISS-261 removed that subshell; do not scan to EOF.
+    after = text.split("start_step health 6", 1)[1]
+    close = ") 9>&- &"
+    if close in after:
+        health_block = after.split(close, 1)[0]
+        bad_local = [
+            line.strip()
+            for line in health_block.splitlines()
+            if line.lstrip().startswith("local ")
+        ]
+        assert bad_local == [], f"Forbidden `local` inside health subshell (ISS-099): {bad_local}"
+    else:
+        assert "stickllm-agent-ready" in text or "a0-readiness" in text, (
+            "health 6 without background subshell must use readiness unit (ISS-261)"
+        )
 
     for helper in ("stickllm-agent-entrypoint", "stickllm-dockerd"):
         hraw = (BIN_DIR / helper).read_bytes()
@@ -156,4 +165,7 @@ def test_iso_build_and_smoke_gates_enforce_overlay_and_agent_zero_checks():
     assert "stickllm-agent.service" in smoke_text
     assert "efbbbf" in smoke_text
     assert "bash -n" in smoke_text
-    assert "stickllm-agent health subshell has no local" in smoke_text
+    assert (
+        "stickllm-agent health subshell has no local" in smoke_text
+        or "stickllm-agent health not in background subshell" in smoke_text
+    )

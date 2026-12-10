@@ -15,6 +15,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-271 — ISS-099 health-subshell gate false-positive after ISS-261
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Bake / overlay pre-bake gate |
+| **Status** | Open — In tree → bake v0.8.23 (bake-1 blocker; proven isolated) |
+| **Short id** | A0GATE1 |
+| **Found by** | Bake 1 of 2 v0.8.23 (`BAKE_EXIT=1`) |
+| **Cause** | ISS-261 removed the background health subshell that ended at `) 9>&- &`. Pre-bake / smoke / ISS-099 tests still split on that marker; when absent, they scanned to EOF and flagged valid function `local`s (`restarts`, `c_err`, `start_agent_unit`). |
+| **Fix (in tree)** | Only scan for forbidden `local` when `) 9>&- &` still follows `start_step health 6`; otherwise require readiness unit path (ISS-261). Proven: isolated gate script + `pytest tests/test_overlay_integrity_099.py` (7 passed) + smoke awk. |
+
+
 ### ISS-270 — Dec 8 app-patch gaps vs v0.8.22 (Files/Notepad/Solitaire + CI + test-mode livepatch)
 
 | | |

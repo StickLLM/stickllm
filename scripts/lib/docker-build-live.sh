@@ -242,11 +242,18 @@ a0_text = a0_bin.read_text(encoding="utf-8")
 if not a0_bin.read_bytes().startswith(b"#!/bin/bash\n"):
     errors.append("stickllm-agent: must start with exact LF #!/bin/bash at byte 0")
 marker = "start_step health 6"
+close = ") 9>&- &"
 if marker in a0_text:
-    sub = a0_text.split(marker, 1)[1].split(") 9>&- &", 1)[0]
-    for line in sub.splitlines():
-        if line.lstrip().startswith("local "):
-            errors.append(f"stickllm-agent: forbidden `local` in health subshell: {line.strip()}")
+    # ISS-099: `local` is illegal only inside the background health subshell
+    # that used to end at ") 9>&- &". ISS-261 replaced that subshell with the
+    # stickllm-agent-ready unit; when the close marker is absent after health 6,
+    # do not scan to EOF (false positives on later function `local`s).
+    after = a0_text.split(marker, 1)[1]
+    if close in after:
+        sub = after.split(close, 1)[0]
+        for line in sub.splitlines():
+            if line.lstrip().startswith("local "):
+                errors.append(f"stickllm-agent: forbidden `local` in health subshell: {line.strip()}")
 
 a0_unit = (root / "etc/systemd/system/stickllm-agent.service").read_text(encoding="utf-8")
 if "ExecCondition=/usr/local/bin/stickllm-agent image-ready" not in a0_unit:
