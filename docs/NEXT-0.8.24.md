@@ -34,5 +34,7 @@ Source: v0.8.23 stick tests (`E:\stickllm-manuals\TEST-RESULTS-v0.8.23-2026-12-1
 | Claim | Reality |
 |-------|---------|
 | v0.8.23 lab stick | Has FIX 7 sudo for the wrong user; none of the items above |
+| v0.8.24 lab bake | Bake 1 of 2 green (`bake-1-of-2-v0824.log`, tip `63038d4`, `BUILD_KIND=lab`, amd-rtx3090, ended 2026-12-10 17:29 America/Toronto). IMG `dffb6628cc7a752e43f50ee9d10d2734f85aeeaf43c8067805026ac8d07237c2`, ISO `d40dc968e13817749355b283eb53b858c006078fce32b3320f22f05a627be0c7` (`checksums/v0.8.24.sha256`) |
+| Lexar flash | Disk 1 Lexar USB Flash Drive, USB, 61,865,984,000 bytes, `VID_21C4&PID_0CD1\4832346722474718`; full readback SHA-256 = IMG (17:51 America/Toronto). Stick tests pending (Nink) |
 | Shipped in ISO | Only after the v0.8.24 bake + flash + Nink stick pass |
 | Untested | A/B slot rollback; KERN-04 on NVIDIA/Intel/RX 570; Terminal-mode network on hardware; destructive PATCH suite needs Nink's signing seed |
