@@ -31,11 +31,11 @@ Server-side apps (ONLYOFFICE slides, Node-RED) use adapters under `adapters/` th
 - **App agent bridge** → gateway injects `/apps/files-legacy/stickllm-adapter.js` (+ bridge) into Quantum HTML; adapter still uses `/api/files` hard excludes. Old static Files UI lives only under `/apps/files-legacy/`.
 - Adapter actions: list, read, write/text, upload via UI, download/read, rename, move, delete, search, mkdir.
 - Hard excludes unchanged: vault image, identity, settings, Docker, `/opt`.
-- Destructive delete: Yes/No (`window.confirm`) for adapter deletes.
+- Destructive delete: chat request is the confirmation (`confirm:true` in the action; no `window.confirm`).
 - Manual: `overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_files.md`.
 
 Example after App agent is on:
 
 - `open files` → Quantum `/apps/files/`
 - `@files list the Data models folder` → opens `/apps/files/` if needed, then `root "data"` / `list`
-- `@files delete scratch.txt` → Yes/No confirm via the injected adapter
+- `@files delete scratch.txt` → adapter delete with `confirm:true` (no Yes/No window)

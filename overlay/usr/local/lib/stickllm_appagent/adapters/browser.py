@@ -401,7 +401,7 @@ class FilesApp(ClientApp):
   mkdir "NAME"         create a folder here
   write "PATH" "TEXT"  write a text file under this root (PATH may be NAME or nested)
   read "NAME"          read a text file whose name is in STATE (or a relative path)
-  delete "NAME"        delete that entry after the Files window Yes/No confirm
+  delete "NAME"        delete that entry (chat request is the confirmation; send confirm:true — no Yes/No window)
   rename "NAME" "NEW"  rename within this folder
   move "PATH" "DEST"   move PATH to DEST under the same root
   search "QUERY"       search names under this root
@@ -474,7 +474,8 @@ class FilesApp(ClientApp):
                 return False, "ERROR: %r is protected and cannot be deleted" % name
             if (self.client_state.get("entries") or []) and not e:
                 return False, "ERROR: %r is not in this folder" % name
-            self.actions.append({"delete": name}); return True, "OK"
+            # Dec 8 Files JS adapter: no window.confirm; require confirm:true in the action.
+            self.actions.append({"delete": name, "confirm": True}); return True, "OK"
         if v == "rename" and len(tk) == 3:
             old, new = tk[1], tk[2]
             e = self._entry(old)

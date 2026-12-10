@@ -123,7 +123,7 @@ def test_files_lists_roots_and_guards_delete():
     assert a.do('root "data"')[0] and a.actions[-1] == {"root": "data"}
     assert a.do("list")[0] and a.actions[-1] == {"list": True}
     assert a.do('open "models"')[0] and a.actions[-1] == {"open": "models"}
-    assert a.do('delete "notes.txt"')[0] and a.actions[-1] == {"delete": "notes.txt"}
+    assert a.do('delete "notes.txt"')[0] and a.actions[-1] == {"delete": "notes.txt", "confirm": True}
     assert not a.do('delete "stickllm-vault.img"')[0]
     assert not a.do('delete "missing.txt"')[0]
     assert a.do('write "hello.txt" "hi\\nthere"')[0]
