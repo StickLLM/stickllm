@@ -1,52 +1,73 @@
 #!/bin/bash
-# Random per-boot SSH password for user stickllm (shown on Terminal / Test console).
+# Maintenance SSH boot prep (SSH-ACCESS-PLAN v5.2).
+# No password at boot. Test account stays locked. Listener starts only after F10 / stickllm-ssh-grant.
 set -euo pipefail
 RUN="${STICKLLM_RUN:-/run/stickllm}"
-mkdir -p "$RUN"
+mkdir -p "$RUN" /run/sshd
+chmod 755 /run/sshd
 
-# ISS-217 / PH1: BIP39-word SSH phrase (10 words ≈ 110 bits), hyphen-joined for chpasswd.
-# Display layers add wide spacing between words. Falls back to OCR alphabet (ISS-209) if BIP39 missing.
-PASS=""
-if PASS="$(python3 - <<'PY'
-import sys
-sys.path.insert(0, "/usr/local/lib")
-from stickllm_bip39 import ssh_word_phrase
-print(ssh_word_phrase(10))
-PY
-)"; then
-  :
-else
-  # OCR-friendly fallback (ISS-209 / PW1): lowercase alphabet, 16 chars grouped.
-  ALPHABET='acdefhkmnpqrtxy3479'
-  gen_group() {
-    tr -dc "$ALPHABET" </dev/urandom | head -c 4 || true
-  }
-  g1="$(gen_group)"; g2="$(gen_group)"; g3="$(gen_group)"; g4="$(gen_group)"
-  if [[ ${#g1} -lt 4 || ${#g2} -lt 4 || ${#g3} -lt 4 || ${#g4} -lt 4 ]]; then
-    raw="$(openssl rand 512 | tr -dc "$ALPHABET" | head -c 16)"
-    g1="${raw:0:4}"; g2="${raw:4:4}"; g3="${raw:8:4}"; g4="${raw:12:4}"
-  fi
-  PASS="${g1}-${g2}-${g3}-${g4}"
+# Production release images: ignore stickllm.ssh entirely.
+if [[ -f /etc/stickllm/release-no-maintenance-ssh ]] || [[ "$(tr -d '[:space:]' </etc/stickllm/build-kind 2>/dev/null || true)" == "release" ]]; then
+  echo "stickllm-ssh-bootstrap: production image — maintenance SSH disabled" >&2
+  exit 0
 fi
 
-echo "stickllm:${PASS}" | chpasswd
-umask 077
-printf '%s\n' "$PASS" >"$RUN/ssh-password.txt"
-chmod 600 "$RUN/ssh-password.txt"
-# Drop any stale world-readable copies.
+# Ensure host keys exist (listener may start later).
+ssh-keygen -A >/dev/null 2>&1 || true
+
+# Ship locked; never leave a world-readable password file from older images.
+usermod -L stickllm 2>/dev/null || true
 rm -f /etc/stickllm/ssh-password.txt 2>/dev/null || true
-# Never leave a lab empty-password sshd drop-in from older WIP trees.
+rm -f "$RUN/ssh-password.txt" 2>/dev/null || true
 rm -f /etc/ssh/sshd_config.d/99-stickllm-test-empty.conf 2>/dev/null || true
-# Terminal/Test: allow password sudo for real shell work (helpers stay NOPASSWD).
-# Not NOPASSWD:ALL — uses the per-boot password shown on READY / F10.
+
+# Sudo: password every time (timestamp_timeout=0); log commands only.
 umask 022
 cat >/etc/sudoers.d/stickllm-ssh <<'EOF'
-# Installed by stickllm-ssh-bootstrap (stickllm.ssh boots only). Password required.
+# Installed by stickllm-ssh-bootstrap. Password required every time.
+Defaults:stickllm timestamp_timeout=0
+Defaults:stickllm logfile=/var/log/stickllm-sudo.log
 stickllm ALL=(ALL:ALL) ALL
 EOF
 chmod 440 /etc/sudoers.d/stickllm-ssh
 if ! visudo -cf /etc/sudoers.d/stickllm-ssh >/dev/null 2>&1; then
   rm -f /etc/sudoers.d/stickllm-ssh
-  echo "stickllm-ssh-bootstrap: WARNING stickllm-ssh sudoers rejected" >&2
+  echo "stickllm-ssh-bootstrap: WARNING sudoers rejected" >&2
 fi
-echo "stickllm-ssh-bootstrap: password written to $RUN/ssh-password.txt" >&2
+
+# Tmpfs grant state (fail closed if missing).
+mkdir -p "$RUN/ssh-grant"
+chmod 700 "$RUN/ssh-grant"
+rm -f "$RUN/ssh-grant/grant.json" 2>/dev/null || true
+
+# Ensure PAM grant consume + logout lock are in sshd stack (idempotent).
+PAM_SSHD=/etc/pam.d/sshd
+SNIP_AUTH='auth	required	pam_exec.so /usr/local/bin/stickllm-ssh-pam-grant'
+SNIP_SESS='session	optional	pam_exec.so /usr/local/bin/stickllm-ssh-pam-logout'
+if [[ -f "$PAM_SSHD" ]]; then
+  if ! grep -qF 'stickllm-ssh-pam-grant' "$PAM_SSHD" 2>/dev/null; then
+    if grep -q '^@include common-auth' "$PAM_SSHD"; then
+      awk -v snip="$SNIP_AUTH" '
+        { print }
+        /^@include common-auth$/ && !done { print snip; done=1 }
+        END { if (!done) print snip }
+      ' "$PAM_SSHD" >"$PAM_SSHD.stickllm.tmp" && mv "$PAM_SSHD.stickllm.tmp" "$PAM_SSHD"
+    else
+      printf '%s\n' "$SNIP_AUTH" >>"$PAM_SSHD"
+    fi
+  fi
+  if ! grep -qF 'stickllm-ssh-pam-logout' "$PAM_SSHD" 2>/dev/null; then
+    printf '%s\n' "$SNIP_SESS" >>"$PAM_SSHD"
+  fi
+fi
+
+# Prefer mlkem hybrid KEX when this OpenSSH accepts it (plan §9); else keep bookworm defaults.
+KEX_DROP=/etc/ssh/sshd_config.d/stickllm-kex-mlkem.conf
+cat >"$KEX_DROP" <<'EOF'
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+EOF
+if ! sshd -t 2>/dev/null; then
+  rm -f "$KEX_DROP"
+fi
+
+echo "stickllm-ssh-bootstrap: account locked; grant via F10 / stickllm-ssh-grant" >&2

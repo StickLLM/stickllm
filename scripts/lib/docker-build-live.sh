@@ -290,6 +290,14 @@ mkdir -p config/includes.chroot/opt/stickllm/models
 mkdir -p config/includes.chroot/etc/stickllm config/includes.chroot/etc/stickllm/models
 cp /stickllm/config/profiles/amd-rtx3090.toml config/includes.chroot/etc/stickllm/profile.toml
 cp /stickllm/config/models/catalog.toml config/includes.chroot/etc/stickllm/models/catalog.toml
+# SSH-ACCESS-PLAN v5.2: release images ignore stickllm.ssh / have no maintenance sshd path.
+KIND="${STICKLLM_BUILD_KIND:-lab}"
+printf '%s\n' "$KIND" > config/includes.chroot/etc/stickllm/build-kind
+if [[ "$KIND" == "release" ]]; then
+  : > config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
+else
+  rm -f config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
+fi
 
 # ISS-135 / EN1: no StickLink credential is baked into the image. First boot enrolls with an
 # owner-supplied one-time code (stickllm-sticklink-ensure-identity). Fail now if one slipped in.

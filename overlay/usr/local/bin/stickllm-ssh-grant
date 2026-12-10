@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Local-console maintenance SSH grant (SSH-ACCESS-PLAN v5.2).
+
+Equivalent of physical F10. Refuses SSH, StickApp, remote desktop, and pipes.
+Never prints the password to stdout/journal; shows it on the local screen only.
+"""
+from __future__ import annotations
+
+import getpass
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/usr/local/lib")
+import stickllm_ssh_grant as g  # noqa: E402
+
+
+def _gui_available() -> bool:
+    display = os.environ.get("DISPLAY", "")
+    return display.startswith(":")
+
+
+def _run_zenity(args: list[str], *, password: bool = False, text_in: str | None = None) -> tuple[int, str]:
+    user_name = os.environ.get("STICKLLM_KIOSK_USER", "stickllm")
+    display = os.environ.get("DISPLAY", ":0")
+    cmd = ["runuser", "-u", user_name, "--", "env", f"DISPLAY={display}", "zenity", *args]
+    try:
+        p = subprocess.run(
+            cmd,
+            input=(text_in.encode("utf-8") if text_in is not None else None),
+            capture_output=True,
+            check=False,
+            timeout=600,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ""
+    out = (p.stdout or b"").decode("utf-8", "replace").rstrip("\n")
+    return int(p.returncode), out
+
+
+def _prompt_passcode_gui() -> str | None:
+    rc, out = _run_zenity(
+        [
+            "--password",
+            "--title=StickLLM SSH",
+            "--text=Vault passcode (does not unlock the vault)",
+        ]
+    )
+    if rc != 0:
+        return None
+    return out
+
+
+def _confirm_fresh_gui() -> bool:
+    rc, _ = _run_zenity(
+        [
+            "--question",
+            "--title=StickLLM SSH",
+            "--text=Enable maintenance access on this fresh stick?",
+            "--ok-label=Enable",
+            "--cancel-label=Cancel",
+        ]
+    )
+    return rc == 0
+
+
+def _ask_keep_open_gui() -> bool:
+    # Unticked by default (plan §7).
+    rc, out = _run_zenity(
+        [
+            "--list",
+            "--checklist",
+            "--title=StickLLM SSH",
+            "--text=Grant options",
+            "--column= ",
+            "--column=Option",
+            "FALSE",
+            "Keep SSH open (reconnects until deadline; default off)",
+            "--hide-header",
+            "--print-column=2",
+        ]
+    )
+    if rc != 0:
+        return False
+    return "Keep SSH open" in out
+
+
+def _show_local(password: str, fingerprint: str, user: str, keep_until: float | None) -> None:
+    host = ""
+    try:
+        import socket
+
+        host = socket.gethostbyname(socket.gethostname())
+    except OSError:
+        host = "(no LAN IP yet)"
+    try:
+        p = subprocess.run(["hostname", "-I"], capture_output=True, text=True, check=False)
+        if p.returncode == 0 and p.stdout.strip():
+            host = p.stdout.strip().split()[0]
+    except OSError:
+        pass
+    lines = [
+        f"SSH  {user}@{host}",
+        f"Host key: {fingerprint or '(unavailable)'}",
+        "Password (single-use within 5 minutes unless Keep SSH open):",
+        password,
+        "",
+        "Shown on this screen only. Not in the browser, clipboard, API, or logs.",
+    ]
+    if keep_until:
+        import time
+
+        left = max(0, int(keep_until - time.time()))
+        lines.append(f"Keep SSH open: {left // 60}m remaining (reboot clears).")
+    body = "\n".join(lines) + "\n"
+    if _gui_available():
+        user_name = os.environ.get("STICKLLM_KIOSK_USER", "stickllm")
+        display = os.environ.get("DISPLAY", ":0")
+        for tool in (
+            ["zenity", "--text-info", "--title=StickLLM SSH", "--width=560", "--height=280"],
+            ["yad", "--text-info", "--title=StickLLM SSH", "--width=560", "--height=280"],
+            ["xmessage", "-center", "-buttons", "OK:0", "-default", "OK", "-file", "-"],
+        ):
+            try:
+                subprocess.run(
+                    ["runuser", "-u", user_name, "--", "env", f"DISPLAY={display}", *tool],
+                    input=body.encode("utf-8"),
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=600,
+                )
+                return
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+    # TTY fallback: write to the controlling terminal only.
+    try:
+        tty = os.ttyname(1)
+        with open(tty, "w", encoding="utf-8") as fh:
+            fh.write(body)
+            fh.write("\nPress Enter to clear…\n")
+            fh.flush()
+        input()
+        with open(tty, "w", encoding="utf-8") as fh:
+            fh.write("\033[2J\033[H")
+    except OSError:
+        print("stickllm-ssh-grant: could not display on local console", file=sys.stderr)
+        sys.exit(2)
+
+
+def main(argv: list[str]) -> int:
+    if g.production_ignores_ssh():
+        print("stickllm-ssh-grant: production image — maintenance SSH disabled", file=sys.stderr)
+        return 1
+    if not g.maintenance_boot():
+        print("stickllm-ssh-grant: not a maintenance boot (need GRUB 2/3/4)", file=sys.stderr)
+        return 1
+    ok, why = g.is_local_console()
+    if not ok:
+        print(f"stickllm-ssh-grant: {why}", file=sys.stderr)
+        return 1
+
+    keep_open = "--keep-open" in argv
+    keep_seconds = g.KEEP_DEFAULT_S
+    for i, a in enumerate(argv):
+        if a == "--keep-seconds" and i + 1 < len(argv):
+            try:
+                keep_seconds = int(argv[i + 1])
+            except ValueError:
+                pass
+
+    # Prefer GUI whenever local DISPLAY is set (F10 hotkey has no TTY).
+    use_gui = _gui_available() and Path("/usr/bin/zenity").is_file()
+
+    state, _blob = g.vault_blob_status()
+    confirm_fresh = False
+    passcode: str | None = None
+    if state == "fresh":
+        if use_gui:
+            if not _confirm_fresh_gui():
+                print("stickllm-ssh-grant: cancelled", file=sys.stderr)
+                return 1
+            confirm_fresh = True
+        else:
+            print('Fresh stick: type YES to "Enable maintenance access": ', end="", file=sys.stderr)
+            sys.stderr.flush()
+            ans = input().strip()
+            if ans != "YES":
+                print("stickllm-ssh-grant: cancelled", file=sys.stderr)
+                return 1
+            confirm_fresh = True
+    elif state in ("missing", "corrupt", "ambiguous"):
+        msg = f"vault {state} — plug in / fix the vault drive"
+        if use_gui:
+            _run_zenity(["--error", "--title=StickLLM SSH", f"--text={msg}"])
+        print(f"stickllm-ssh-grant: {msg}", file=sys.stderr)
+        return 1
+    else:
+        rate = g.passcode_rate_state()
+        if rate["blocked"]:
+            msg = "passcode throttled; wait or reboot"
+            if use_gui:
+                _run_zenity(["--error", "--title=StickLLM SSH", f"--text={msg}"])
+            print(f"stickllm-ssh-grant: {msg}", file=sys.stderr)
+            return 1
+        if use_gui:
+            passcode = _prompt_passcode_gui()
+            if passcode is None:
+                print("stickllm-ssh-grant: cancelled", file=sys.stderr)
+                return 1
+            if not keep_open:
+                keep_open = _ask_keep_open_gui()
+        else:
+            try:
+                passcode = getpass.getpass("Vault passcode: ")
+            except EOFError:
+                print("stickllm-ssh-grant: passcode required", file=sys.stderr)
+                return 1
+            if not keep_open and sys.stdin.isatty():
+                print("Keep SSH open? [y/N]: ", end="", file=sys.stderr)
+                sys.stderr.flush()
+                try:
+                    keep_open = input().strip().lower() in ("y", "yes")
+                except EOFError:
+                    keep_open = False
+
+    if state == "fresh" and use_gui and not keep_open:
+        keep_open = _ask_keep_open_gui()
+
+    try:
+        result = g.issue_grant_flow(
+            passcode=passcode,
+            confirm_fresh=confirm_fresh,
+            keep_open=keep_open,
+            keep_seconds=keep_seconds,
+            local_ok=True,
+        )
+    except g.GrantError as exc:
+        if use_gui:
+            _run_zenity(["--error", "--title=StickLLM SSH", f"--text={exc.message}"])
+        print(f"stickllm-ssh-grant: {exc.message}", file=sys.stderr)
+        return 1
+
+    password = result.pop("password")
+    try:
+        _show_local(
+            password,
+            result.get("fingerprint") or "",
+            result.get("user") or g.TEST_USER,
+            result.get("keep_until"),
+        )
+    finally:
+        password = None  # noqa: F841
+        result.clear()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

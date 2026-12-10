@@ -90,11 +90,11 @@ class TestSshPasswordNotInHttp(unittest.TestCase):
         src = (OVERLAY / "usr/local/bin/stickllm-gateway").read_text(encoding="utf-8", errors="replace")
         fn = src.index("def _serve_kiosk_index_with_ssh")
         body = src[fn : src.index("\n    def ", fn + 1)]
-        self.assertIn('"ssh_password": None', body)
+        # v5.2: no password payload; strip stale inject marker on upgrade.
+        self.assertIn("__stickllmKioskSshRemoved", body)
         self.assertNotIn("passwd or None", body)
-        self.assertNotIn('passwd"', body.split("payload")[1] if "payload" in body else body)
-        # Must not read password file into HTML payload
         self.assertNotIn("ssh-password.txt", body)
+        self.assertIn("never put the password", body)
 
     def test_loopback_helper_null(self):
         src = (OVERLAY / "usr/local/bin/stickllm-gateway").read_text(encoding="utf-8", errors="replace")
@@ -106,12 +106,16 @@ class TestSshPasswordNotInHttp(unittest.TestCase):
     def test_osd_unit_and_script(self):
         unit = (OVERLAY / "etc/systemd/system/stickllm-ssh-osd.service").read_text(encoding="utf-8")
         script = (OVERLAY / "usr/local/bin/stickllm-ssh-osd").read_text(encoding="utf-8")
-        self.assertIn("WantedBy=graphical.target", unit)
+        # v5.2: legacy OSD is not enabled at boot; grant UI shows the password.
+        self.assertNotIn("WantedBy=", unit)
+        self.assertIn("ConditionPathExists=/run/stickllm/ssh-password.txt", unit)
         self.assertIn("stdout/journal", script)
         self.assertIn("osd_message_stream", script)
         self.assertNotIn("ssh-osd.msg", script)
-        self.assertIn("stickllm-ssh-osd", hook_text := (ROOT / "live-build/hooks/normal/0100-stickllm-setup.hook.chroot").read_text(encoding="utf-8"))
-        self.assertIn("systemctl enable stickllm-ssh-osd.service", hook_text)
+        hook_text = (ROOT / "live-build/hooks/normal/0100-stickllm-setup.hook.chroot").read_text(encoding="utf-8")
+        self.assertIn("stickllm-ssh-osd", hook_text)
+        self.assertIn("systemctl disable stickllm-ssh-osd.service", hook_text)
+        self.assertIn("stickllm-ssh-grant", hook_text)
         self.assertIn("/usr/local/bin/stickllm-ssh-osd", hook_text)
 
     def test_ui_never_reads_password_from_inject(self):
@@ -122,6 +126,7 @@ class TestSshPasswordNotInHttp(unittest.TestCase):
         # Must not assign from kioskSsh.ssh_password into DOM
         self.assertNotIn("kioskSsh.ssh_password", js)
         self.assertNotIn("c.ssh_password", js.split("paintSshDetails")[1][:2500])
+        self.assertIn("stickllm-ssh-grant", js)
 
 
 class TestFilebrowserNoEarlyWorkingDirectory(unittest.TestCase):

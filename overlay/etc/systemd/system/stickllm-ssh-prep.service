@@ -1,0 +1,14 @@
+[Unit]
+Description=StickLLM maintenance SSH boot prep (lock account; no password)
+ConditionKernelCommandLine=stickllm.ssh
+ConditionPathExists=!/etc/stickllm/release-no-maintenance-ssh
+After=local-fs.target
+Before=stickllm-ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/stickllm-ssh-bootstrap
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

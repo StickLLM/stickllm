@@ -3523,6 +3523,10 @@ cmd_lock() {
     cryptsetup close "$MAPPER_NAME" || die "cryptsetup close failed"
   fi
   json_state locked "locked"
+  # SSH-ACCESS-PLAN v5.2 §8: vault lock runs the same full SSH lock action.
+  if [[ -x /usr/local/bin/stickllm-ssh-lock ]]; then
+    /usr/local/bin/stickllm-ssh-lock vault_lock >/dev/null 2>&1 || true
+  fi
   echo "Vault locked."
 }
 

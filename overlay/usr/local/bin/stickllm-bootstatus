@@ -123,39 +123,24 @@ ssh_password_display() {
 }
 
 ssh_password_line() {
-  # Print SSH credentials when menu enabled SSH (Test, menu 3 only on the
-  # loading screen; Terminal mode never paints this - it uses F10 on tty1).
-  # 0.6.1: the box is centred on the banner screen (was left-aligned on wide
-  # AMD/HDMI modes) and the host is the real LAN IP, never 127.0.0.1.
+  # SSH-ACCESS-PLAN v5.2: no password on the boot screen. F10 / stickllm-ssh-grant.
   [[ "$SSH_ON" -eq 1 ]] || return 0
-  local ip="${1:-}" pass="" pass_show="" host
-  pass="$(tr -d '[:space:]' <"$RUN/ssh-password.txt" 2>/dev/null || true)"
-  pass_show="$(ssh_password_display "$pass")"
-  # 0.6.2: never a loopback address; "Not connected" until a LAN IP exists.
+  local ip="${1:-}" host
   [[ "$ip" == 127.* || "$ip" == "::1" ]] && ip=""
   host="${ip:-Not connected}"
   if [[ "${PLAIN_FALLBACK:-1}" -eq 0 ]] && [[ "$mode" == "chat" || "$mode" == "local" || "$LOCAL_YIELD" -eq 1 ]]; then
-    if [[ -n "${pass:-}" ]]; then
-      center "+----------------------------------------------------+"
-      center "SSH  (Test mode - also F10 on the desktop)"
-      if [[ -n "$ip" ]]; then center "ssh stickllm@${host}"; else center "SSH: Not connected (no LAN IP yet)"; fi
-      center "password: ${pass_show}"
-      center "+----------------------------------------------------+"
-    else
-      center "SSH: stickllm@${host}  (password being set...)"
-    fi
+    center "+----------------------------------------------------+"
+    center "SSH maintenance — no password until F10 / stickllm-ssh-grant"
+    if [[ -n "$ip" ]]; then center "host stickllm@${host}"; else center "SSH: Not connected (no LAN IP yet)"; fi
+    center "+----------------------------------------------------+"
     return 0
   fi
-  if [[ -n "${pass:-}" ]]; then
-    say "  ------------------------------------------------"
-    say "  SSH (copy now — also in Settings → System on this screen)"
-    say "  user: stickllm"
-    say "  host: ${host}"
-    say_screen "  password: ${pass_show}"
-    say "  ------------------------------------------------"
-  else
-    say "  SSH: stickllm@${host}  (password is on this screen when the file is readable)"
-  fi
+  say "  ------------------------------------------------"
+  say "  SSH maintenance (GRUB 2/3/4)"
+  say "  user: stickllm"
+  say "  host: ${host}"
+  say "  No password at boot — press F10 or run stickllm-ssh-grant"
+  say "  ------------------------------------------------"
 }
 
 # 0.6.1: "stick is on a USB 2 port" hint. Message only when the boot medium
@@ -193,11 +178,22 @@ usb_speed_check() {
 # 0.6.1: F10 / F9 on the loading screen (every desktop mode). bootstatus owns
 # tty1 here, so read the keys from it directly. F10 = ESC[21~, F9 = ESC[20~.
 show_secrets_screen() {
-  local _k
+  local _k what="${1:-all}"
   clear_tty
   say_screen ""
   say_screen ""
-  /usr/local/bin/stickllm-show-secrets "$1" >>"$TTY" 2>/dev/null || true
+  if [[ "$what" == ssh || "$what" == all ]]; then
+    # v5.2: F10 runs the real grant on this console (vault gate + on-screen password).
+    if [[ "$SSH_ON" -eq 1 ]] && [[ -x /usr/local/bin/stickllm-ssh-grant ]]; then
+      say_screen "  Opening maintenance SSH grant (local console)…"
+      /usr/local/bin/stickllm-ssh-grant </dev/tty1 >/dev/tty1 2>/dev/tty1 || true
+    else
+      /usr/local/bin/stickllm-show-secrets ssh >>"$TTY" 2>/dev/null || true
+    fi
+  fi
+  if [[ "$what" == pair || "$what" == all ]]; then
+    /usr/local/bin/stickllm-show-secrets pair >>"$TTY" 2>/dev/null || true
+  fi
   say_screen "  (hides in 20 s, or press any key)"
   IFS= read -rsn1 -t 20 _k <"$TTY" 2>/dev/null || true
   LAST_SIG=""
@@ -235,12 +231,12 @@ term_fast_path() {
   rm -f "$RUN/allow-local-chat" "$RUN/allow-local-chat-fallback" 2>/dev/null || true
   systemctl mask --runtime stickllm-kiosk.service stickllm-local.service >/dev/null 2>&1 || true
   systemctl stop --no-block stickllm-kiosk.service stickllm-local.service >/dev/null 2>&1 || true
-  systemctl start --no-block NetworkManager.service stickllm-ssh.service 2>/dev/null || true
+  # v5.2: do NOT start stickllm-ssh.service here — grant via F10 / stickllm-ssh-grant.
+  systemctl start --no-block NetworkManager.service 2>/dev/null || true
   # Web UI is optional in Terminal: start it, never wait for it.
   systemctl start --no-block stickllm-control.service stickllm-ui.service 2>/dev/null || true
-  # 0.6.0 (B1): never wait for the network or the SSH password before the login
-  # prompt. The banner is written now and kept current (real LAN IP, password
-  # once stickllm-ssh sets it) by a transient unit that redraws agetty.
+  # Never wait for the network before the login prompt. Banner updated by
+  # stickllm-term-issue (no boot password; F10 / stickllm-ssh-grant).
   /usr/local/bin/stickllm-term-issue --once 2>/dev/null || true
   systemd-run --no-block --collect --quiet --unit=stickllm-term-issue \
     -p StandardOutput=null -p StandardError=null \
@@ -916,7 +912,11 @@ draw_plain() {
     ssh_password_line "${ip:-}"
     say_screen ""
   fi
-  center "F10 / F9  show passwords" "2"
+  if [[ "$SSH_ON" -eq 1 ]]; then
+    center "F10 SSH grant · F9 pair code" "2"
+  else
+    center "F9 pair code" "2"
+  fi
   printf 'loading %s ui=%s ip=%s\n' "$elapsed" "$ui_ok" "${ip:-}" >>"$LOG" 2>/dev/null || true
 }
 
@@ -1190,8 +1190,8 @@ while (( SECONDS < deadline )); do
     draw_ready "$SECONDS" "${ip:-}" "$ui_ok" "$api_ok"
     ready_drawn=1
     # Stay put - repaint if IP, pair, reachability, or an in-flight model download changes.
-    SSH_SIG="$(cat "$RUN/ssh-password.txt" 2>/dev/null | tr -d '[:space:]' || true)"
-    ready_sig="${ip:-}|${PAIR_STATE:-none}|${PAIR_CODE:-}|${ui_ok}|${api_ok}|${SCHEME:-http}|${SSH_SIG}"
+    # v5.2: no ssh-password.txt; grant state is under ssh-grant/ (not painted here).
+    ready_sig="${ip:-}|${PAIR_STATE:-none}|${PAIR_CODE:-}|${ui_ok}|${api_ok}|${SCHEME:-http}"
     while true; do
       sleep 5
       ip="$(lan_ip)"
@@ -1217,8 +1217,7 @@ while (( SECONDS < deadline )); do
         ready_drawn=0
         break
       fi
-      SSH_SIG="$(cat "$RUN/ssh-password.txt" 2>/dev/null | tr -d '[:space:]' || true)"
-      sig="${ip:-}|${PAIR_STATE:-none}|${PAIR_CODE:-}|${ui_ok}|${api_ok}|${SCHEME:-http}|${SSH_SIG}"
+      sig="${ip:-}|${PAIR_STATE:-none}|${PAIR_CODE:-}|${ui_ok}|${api_ok}|${SCHEME:-http}"
       if [[ "$sig" != "$ready_sig" ]]; then
         ready_sig="$sig"
         draw_ready "$SECONDS" "${ip:-}" "$ui_ok" "$api_ok"

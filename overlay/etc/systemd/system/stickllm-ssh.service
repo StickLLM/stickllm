@@ -1,19 +1,16 @@
 [Unit]
-Description=StickLLM OpenSSH (Terminal menu 3, or Test menu 4 with chat)
-Documentation=file:///etc/motd
-# Terminal: stickllm.ssh alone. Test: stickllm.chat stickllm.ssh (same flag).
+Description=StickLLM maintenance OpenSSH (started only after F10 / stickllm-ssh-grant)
+Documentation=file:///usr/local/share/stickllm/docs/SSH-ACCESS-PLAN.md
 ConditionKernelCommandLine=stickllm.ssh
-After=network.target stickllm-console-setup.service
-Wants=network.target stickllm-console-setup.service
+ConditionPathExists=!/etc/stickllm/release-no-maintenance-ssh
+After=network.target stickllm-ssh-prep.service
+Wants=stickllm-ssh-prep.service
 
 [Service]
 Type=simple
 ExecStartPre=/bin/mkdir -p /run/sshd /run/stickllm
 ExecStartPre=/usr/bin/ssh-keygen -A
-ExecStartPre=/usr/local/bin/stickllm-ssh-bootstrap
+# No boot password. stickllm-ssh-grant starts this unit after the vault gate.
 ExecStart=/usr/sbin/sshd -D -e
 Restart=on-failure
 RestartSec=2
-
-[Install]
-WantedBy=multi-user.target

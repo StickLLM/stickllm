@@ -15,6 +15,13 @@ chmod 755 /usr/local/bin/stickllm-status \
           /usr/local/bin/stickllm-pair \
           /usr/local/bin/stickllm-llama-start \
           /usr/local/bin/stickllm-ssh-bootstrap \
+          /usr/local/bin/stickllm-ssh-grant \
+          /usr/local/bin/stickllm-ssh-lock \
+          /usr/local/bin/stickllm-ssh-pam-grant \
+          /usr/local/bin/stickllm-ssh-pam-logout \
+          /usr/local/bin/stickllm-ssh-sessiond \
+          /usr/local/bin/stickllm-ssh-hotkey \
+          /usr/local/bin/stickllm-show-secrets \
           /usr/local/bin/stickllm-lan-ip \
           /usr/local/bin/stickllm-wifi-apply \
           /usr/local/bin/stickllm-clock-sync \
@@ -97,7 +104,7 @@ if ! getent passwd stickllm >/dev/null 2>&1; then
 fi
 usermod -aG video,render,audio stickllm 2>/dev/null || true
 gpasswd -d stickllm sudo 2>/dev/null || true
-# Password is randomized per SSH boot by stickllm-ssh-bootstrap (not baked).
+# v5.2: account stays locked until F10 / stickllm-ssh-grant (not baked).
 passwd -l stickllm 2>/dev/null || true
 # 0.8.20: PipeWire client + ALSA fallbacks for the kiosk user home.
 if [[ -d /home/stickllm ]]; then
@@ -159,10 +166,15 @@ systemctl enable stickllm-local.service || true
 systemctl enable stickllm-pipewire.service || true
 systemctl enable stickllm-kokoro.service || true
 systemctl enable stickllm-kiosk.service || true
-systemctl enable stickllm-ssh-osd.service || true
+# SSH-ACCESS-PLAN v5.2: prep/sessiond/hotkey at boot; sshd only after F10 grant.
+systemctl disable stickllm-ssh-osd.service 2>/dev/null || true
+systemctl enable stickllm-ssh-prep.service || true
+systemctl enable stickllm-ssh-sessiond.service || true
+systemctl enable stickllm-ssh-hotkey.service || true
 systemctl enable stickllm-web-mode.service || true
 systemctl enable seatd.service 2>/dev/null || true
-systemctl enable stickllm-ssh.service || true
+# Do not enable stickllm-ssh.service at boot — stickllm-ssh-grant starts it.
+systemctl disable stickllm-ssh.service 2>/dev/null || true
 systemctl enable NetworkManager.service || true
 # NTP: wrong wall clock breaks TLS (StickLink). wait-online is masked — sync on Wi‑Fi up.
 systemctl enable systemd-timesyncd.service || true

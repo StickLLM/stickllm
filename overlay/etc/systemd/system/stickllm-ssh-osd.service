@@ -1,15 +1,11 @@
 [Unit]
-Description=StickLLM local SSH password OSD (X11 screen only; never HTTP)
-After=stickllm-kiosk.service graphical.target
-Wants=stickllm-kiosk.service
+Description=StickLLM local SSH password OSD (legacy; grant UI shows password itself)
+# v5.2: no password at boot — do not auto-start. Kept for manual use if a root-owned
+# password file is ever written for recovery tooling.
 ConditionPathExists=/run/stickllm/ssh-password.txt
 ConditionKernelCommandLine=|stickllm.ssh
 
 [Service]
 Type=oneshot
-ExecStartPre=/bin/sleep 8
 ExecStart=/usr/local/bin/stickllm-ssh-osd
 RemainAfterExit=yes
-
-[Install]
-WantedBy=graphical.target

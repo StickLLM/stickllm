@@ -1,5 +1,7 @@
 ## Unreleased (→ v0.8.22)
 
+- **Maintenance SSH v5.2 (ISS-260 / SSHv52).** No boot password; F10/console grant after vault passcode; EFF 5-word single-use grant; unified lock; release ignores stickllm.ssh. Acceptance matrix pending-on-stick.
+
 - **A0 wipe parent gate first (ISS-259 / A0P1).** Parent-file status before any wipe; readable repos included; early full-wipe blocked; delete nothing on layer_parent_unreadable. Unit tests i–iii.
 
 - **Lab bake+flash v0.8.22 (2026-12-09 America/Toronto).** Tip `79623f6` → ISO `89bcc16d…7508` / img `e907eb42…a353`; Lexar `21c4:0cd1` Disk 1 full readback OK. A/B stage hit transient Debian mirror timeout after green ISO; proved with `APT_MIRROR_OK` then finished A/B+CRED1 (no full bake 2). Stick software proof still pending.

@@ -83,6 +83,9 @@ xserver-xorg-core
 xserver-xorg-input-libinput
 x11-xserver-utils
 x11-utils
+# SSH-ACCESS-PLAN v5.2: local F10 grant dialog + X11 key grab outside Chromium.
+zenity
+python3-xlib
 wmctrl
 xdotool
 # 0.8.3: bridge desk UI Copy → X11 CLIPBOARD/PRIMARY for xfce4-terminal paste

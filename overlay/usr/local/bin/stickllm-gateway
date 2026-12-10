@@ -3046,7 +3046,7 @@ def ssh_password_for_loopback() -> dict:
         "ssh_user": "stickllm",
         # 0.6.1: never advertise 127.0.0.1; the UI re-asks until the LAN is up.
         "ssh_host": ip or "",
-        "ssh_note": "Random per boot. Shown only on this stick screen. Not in any API.",
+        "ssh_note": "Physical F10 / stickllm-ssh-grant only. Not in any API.",
         # Explicitly absent — never put the password in connect/health JSON.
         "ssh_password": None,
     }
@@ -7203,11 +7203,11 @@ class Handler(SimpleHTTPRequestHandler):
 
 
     def _serve_kiosk_index_with_ssh(self) -> bool:
-        """Serve /index.html with SSH *status* for the stick screen only.
+        """Serve /index.html without embedding SSH secrets (SSH-ACCESS-PLAN v5.2).
 
         HARD RULE: never put the password in HTML, HTTP, API, clipboard, or logs.
-        Inject only enabled/user/host. The password is shown by the local
-        X11 OSD (stickllm-ssh-osd) on the stick screen only.
+        ``window.__stickllmKioskSsh`` is removed on upgrade. Grant is F10 /
+        stickllm-ssh-grant on the local console only.
         """
         index = UI_ROOT / "index.html"
         if not index.is_file():
@@ -7216,21 +7216,8 @@ class Handler(SimpleHTTPRequestHandler):
             raw = index.read_text(encoding="utf-8")
         except OSError:
             return False
-        payload: dict = {"ssh_enabled": False}
-        if ssh_enabled():
-            payload = {
-                "ssh_enabled": True,
-                "ssh_user": "stickllm",
-                "ssh_host": discover_lan_ip() or "",
-                # Explicitly absent — never embed the password in page source.
-                "ssh_password": None,
-            }
-        blob = json.dumps(payload, separators=(",", ":"))
-        inject = "<script>window.__stickllmKioskSsh=" + blob + ";</script>"
-        if "</head>" in raw:
-            raw = raw.replace("</head>", inject + "</head>", 1)
-        else:
-            raw = inject + raw
+        # Strip any stale inject from older trees if present in the template.
+        raw = raw.replace("window.__stickllmKioskSsh", "window.__stickllmKioskSshRemoved")
         data = raw.encode("utf-8")
         self._send(200, data, "text/html; charset=utf-8")
         return True

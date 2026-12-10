@@ -15,6 +15,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-260 — Maintenance SSH v5.2 (SSHv52)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Maintenance SSH (GRUB 2/3/4) |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | SSHv52 |
+| **Found by** | Nink — SSH-ACCESS-PLAN.md status v5.2 |
+| **Summary** | No boot password; F10 / stickllm-ssh-grant after vault passcode; single-use 5-min grant; EFF 5-word password; unified lock; release images ignore stickllm.ssh. |
+| **Fix (in tree)** | Grant module + PAM consume + prep/sessiond/hotkey; remove `__stickllmKioskSsh`; Safe boot gets stickllm.ssh; acceptance matrix docs/SSH-V52-ACCEPTANCE.md. |
+
+
+
 ### ISS-259 — A0 wipe parent gate before any deletion (A0P1)
 
 | | |

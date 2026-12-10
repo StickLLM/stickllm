@@ -121,7 +121,10 @@ class TestUiDriveMissing(unittest.TestCase):
         self.assertIn("wizVaultSize", js)
         self.assertIn("never recreate stickllm-setup.json", js)
         self.assertIn("vaultUnlockErrorKind", js)
-        self.assertIn("__stickllmKioskSsh", js)
+        # v5.2: kiosk password inject removed; grant is F10 / stickllm-ssh-grant only.
+        self.assertIn("window.__stickllmKioskSsh removed", js)
+        self.assertNotIn("window.__stickllmKioskSsh=", js)
+        self.assertIn("stickllm-ssh-grant", js)
         self.assertIn("c <= 128", js)
 
 

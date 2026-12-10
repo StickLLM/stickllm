@@ -13823,7 +13823,17 @@ def _handle_action(action: str, params: dict) -> dict:
         res = vault_action("lock", params)
         if res.get("ok"):
             _sync_filebrowser_sources()
+            # stickllm-vault cmd_lock already runs stickllm-ssh-lock (v5.2 §8).
         return res
+    if action == "ssh_lock_now":
+        # Explicit "Lock now" control — same full lock as vault lock / deadlines.
+        try:
+            import subprocess as _sp
+
+            _sp.run(["/usr/local/bin/stickllm-ssh-lock", "lock_now"], check=False, timeout=60)
+            return {"ok": True, "locked": True}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:160]}
     if action == "vault_delete" or action == "vault_destroy":
         return vault_action("destroy", params)
     if action == "vault_erase_setup":

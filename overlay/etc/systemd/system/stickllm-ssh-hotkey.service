@@ -1,0 +1,17 @@
+[Unit]
+Description=StickLLM F10 local SSH grant hotkey (outside kiosk browser)
+ConditionKernelCommandLine=stickllm.ssh
+ConditionPathExists=!/etc/stickllm/release-no-maintenance-ssh
+After=graphical.target stickllm-kiosk.service stickllm-ssh-prep.service
+Wants=stickllm-ssh-prep.service
+
+[Service]
+Type=simple
+Environment=DISPLAY=:0
+ExecStartPre=/bin/sleep 5
+ExecStart=/usr/local/bin/stickllm-ssh-hotkey
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target

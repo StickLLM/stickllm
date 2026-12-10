@@ -9242,9 +9242,9 @@ function paintSshDetails(connect, opts) {
   if (!box || !line) return;
   const c = connect || {};
   // HARD RULE: password is never in /api/health, page source, or clipboard.
-  // Status only from inject/health; password is local X11 OSD (screen only).
-  const kioskSsh = (typeof window !== "undefined" && window.__stickllmKioskSsh) || {};
-  const enabled = !!(c.ssh_enabled || kioskSsh.ssh_enabled);
+  // v5.2: window.__stickllmKioskSsh removed; grant is F10 / stickllm-ssh-grant only.
+  const kioskSsh = {};
+  const enabled = !!c.ssh_enabled;
   const local = detectLocalHost();
   const passRow = $("#sshPassRow");
   const passShow = $("#sshPassShow");
@@ -9296,25 +9296,17 @@ if ($("#sshPastePass")) {
   };
 }
 async function issueSshHotkey() {
-  // F10: refresh SSH status. Password never in HTTP JSON or clipboard.
+  // v5.2: browser must not trigger grant or see the password (plan §2 console boundary).
+  // Physical F10 is handled by stickllm-ssh-hotkey outside Chromium; this JS path only informs.
   try {
     const r = await fetch("/api/health", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
     const c = j.connect || {};
-    paintSshDetails(c, { reveal: true });
-    const enabled = !!c.ssh_enabled;
-    const user = c.ssh_user || "stickllm";
-    // 0.6.1: real LAN IP only (never 127.0.0.1); say so while the network is not up.
-    const host = c.ssh_host || c.ip || "<LAN IP not up yet - press F10 again in a moment>";
-    if (enabled) {
-      if (detectLocalHost()) {
-        toast("SSH on — password on the stick OSD only (not clipboard)");
-        try { pushSystemMsg(`SSH: ${user}@${host} (password on OSD only)`); } catch (_) {}
-      } else {
-        toast("SSH password is only shown on the stick screen");
-      }
+    paintSshDetails(c, { reveal: false });
+    if (c.ssh_enabled) {
+      toast("Use physical F10 (or stickllm-ssh-grant on the console) — browser cannot show the SSH password");
     } else {
-      toast("SSH disabled on this boot (use GRUB Test / Terminal)");
+      toast("SSH disabled on this boot (use GRUB Terminal / Test / Safe)");
     }
   } catch (e) { showError(e); }
 }

@@ -642,18 +642,18 @@
       <div class="mono big" id="lanUrl2">http://…/</div>
       <div class="code"><small>Pair code (press F9 on the kiosk)</small><b class="mono" id="pairCodeShow">······</b><button class="btn sm" id="remint">New code</button></div>
       <div class="sshDetails" id="sshDetails" hidden>
-        <small>SSH (GRUB Test / Terminal boots only — stick screen)</small>
+        <small>SSH (GRUB Terminal / Test / Safe — Physical F10 or stickllm-ssh-grant)</small>
         <p class="mono" id="sshLine"></p>
         <div class="sshPassRow" id="sshPassRow" hidden>
           <div class="sshPassBlock">
-            <small>password (Test / Terminal boot only)</small>
+            <small>password (Physical F10 / stickllm-ssh-grant only)</small>
             <b class="mono sshPassShow is-masked" id="sshPassShow" aria-live="polite"></b>
           </div>
-          <button type="button" class="btn sm" id="sshViewPass" hidden aria-pressed="false" title="Show or hide the SSH password on this stick screen">View</button>
+          <button type="button" class="btn sm" id="sshViewPass" hidden aria-pressed="false" title="Password is only on the stick OSD after Physical F10">View</button>
           <button type="button" class="btn sm" id="sshCopyPass" hidden disabled title="Clipboard disabled — password is on the stick OSD only">Copy</button>
           <button type="button" class="btn sm" id="sshPastePass" hidden disabled title="Clipboard disabled — type the password from the stick OSD">Paste into Terminal</button>
         </div>
-        <p class="muted small" id="sshPasteHint" hidden>Password is shown on the stick OSD only (local screen). It is never copied to the clipboard, browser, or API.</p>
+        <p class="muted small" id="sshPasteHint" hidden>Use Physical F10 (or stickllm-ssh-grant on the console). Password is never in the browser, clipboard, or API.</p>
       </div>
     </div>
   </div>
