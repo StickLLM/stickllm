@@ -398,7 +398,7 @@
         <label class="field"><span>Top-p <b id="toppVal">0.9</b></span><input type="range" id="topp" min="0" max="1" step="0.01" value="0.9"></label>
         <label class="field"><span>Top-k</span><input type="number" id="topk" value="40" min="0" max="200"></label>
         <label class="field"><span>Repeat penalty</span><input type="number" id="rep" value="1.1" step="0.05" min="1" max="2"></label>
-        <label class="field"><span>Max reply tokens</span><input type="number" id="maxtok" value="1024" min="64" max="8192" step="64"></label>
+        <label class="field"><span>Max reply tokens</span><input type="number" id="maxtok" value="4096" min="64" max="8192" step="64"></label>
       </div>
       <p class="muted small" id="tuneApplies">Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).</p>
       <button class="link" id="resetPreset" type="button">Reset to preset</button>

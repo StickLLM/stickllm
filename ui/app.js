@@ -1715,6 +1715,9 @@ function msgHtml(m, i) {
     : m.webNotice
       ? `<div class="attWarn webNotice">${esc(m.webNotice)}</div>`
       : "";
+  const cut = m.cutOff
+    ? `<div class="attWarn cutOffNotice" role="status">Reply cut off — <button type="button" class="link cutOffContinue" data-cutoff="${i}">Continue</button></div>`
+    : "";
   const cls = m.r === "system" ? "system" : m.r;
   const av = m.r === "ai" ? "S" : m.r === "system" ? "!" : "";
   const pics = (m.imgs || []).map((u) => `<img class="msgImg" alt="" src="${esc(u)}">`).join("");
@@ -1732,7 +1735,7 @@ function msgHtml(m, i) {
   // 0.6.2 (A6): Agent Zero's steps inline, link to the full window.
   const a0 = a0Html(m);
   const a0Link = m.a0 && !m.pending ? '<div class="msgTools"><a href="#agent" class="a0Full">Open the full Agent Zero window</a></div>' : "";
-  return `<div class="msg ${cls}"><div class="av">${av}</div><div class="body">${pics}${m.pending ? a0 + wait : why + a0 + md(parts.answer)}${warn}${src}${speak}${undo}${a0Link}</div></div>`;
+  return `<div class="msg ${cls}"><div class="av">${av}</div><div class="body">${pics}${m.pending ? a0 + wait : why + a0 + md(parts.answer)}${warn}${src}${cut}${speak}${undo}${a0Link}</div></div>`;
 }
 function renderThread(opts) {
   if (!(opts && opts.keepSpeech) && typeof stopSpeak === "function") stopSpeak();
@@ -1990,8 +1993,9 @@ let sendAbort = null;
 let sendGen = 0;
 let sendFlight = null;
 let userStopGen = 0;
-const CHAT_TOKENS = 1024;
-const CHAT_TOKENS_RETRY = 4096;
+const CHAT_TOKENS = 4096;
+const CHAT_TOKENS_MAX = 8192;
+const CHAT_TOKENS_RETRY = 8192;
 // Two short spoken sentences. Voice off keeps the normal budget.
 const VOICE_CHAT_TOKENS = 80;
 const BUDGET_NOTE = "The model used its token budget and returned no answer.";
@@ -2153,7 +2157,7 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
         throw err;
       }
       if (data?.stopped || userStopGen === gen) {
-        return { shown: "", content: "", reasoning: "", stopped: true, web: null, attachments: null, usage: null };
+        return { shown: "", content: "", reasoning: "", stopped: true, web: null, attachments: null, usage: null, finish_reason: null };
       }
       const content = textOfMessage(data?.choices?.[0]?.message?.content);
       const reasoning = textOfMessage(data?.choices?.[0]?.message?.reasoning_content != null ? data.choices[0].message.reasoning_content : data?.choices?.[0]?.message?.reasoning);
@@ -2170,6 +2174,7 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
         web: data?.stickllm_web || null,
         attachments: data?.stickllm_attachments || null,
         usage: data?.usage || null,
+        finish_reason: data?.choices?.[0]?.finish_reason || data?.finish_reason || null,
       };
     }
     const reader = r.body && r.body.getReader ? r.body.getReader() : null;
@@ -2181,6 +2186,7 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
     let web = null;
     let attachments = null;
     let usage = null;
+    let finish_reason = null;
     let stopped = false;
     let errText = "";
     const applyBlock = (block) => {
@@ -2193,12 +2199,14 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
       if (ev.stickllm_web) web = ev.stickllm_web;
       if (ev.stickllm_attachments) attachments = ev.stickllm_attachments;
       if (ev.usage) usage = ev.usage;
+      if (ev.finish_reason) finish_reason = String(ev.finish_reason);
       if (ev.done) {
         // The gateway repeats the full reply on the last event. Appending it
         // doubles the text and makes the speech buffer look new, so the first
         // sentence is thrown away and only spoken after the stream ends.
         if (!content && ev.content) content = String(ev.content);
         if (!reasoning && ev.reasoning) reasoning = String(ev.reasoning);
+        if (ev.finish_reason) finish_reason = String(ev.finish_reason);
       } else {
         if (ev.content) content += String(ev.content);
         if (ev.reasoning) reasoning += String(ev.reasoning);
@@ -2241,7 +2249,7 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
     const answer = dropEmptyPlaceholder(stripThink(content)).trim();
     const think = [stripThink(reasoning).trim(), splitThink(content).think].filter(Boolean).join("\n\n");
     const shown = answer;
-    return { shown, think, content, reasoning, stopped, web, attachments, usage };
+    return { shown, think, content, reasoning, stopped, web, attachments, usage, finish_reason };
   }
   throw new Error(lastMsg);
 }
@@ -3054,7 +3062,7 @@ async function runSend(gen, abort, prev) {
       base.top_p = t.top_p;
       base.top_k = Math.round(t.top_k);
       base.repeat_penalty = t.repeat_penalty;
-      base.max_tokens = holdVoice ? VOICE_CHAT_TOKENS : Math.max(64, Math.min(4096, Math.round(t.max_tokens) || CHAT_TOKENS));
+      base.max_tokens = holdVoice ? VOICE_CHAT_TOKENS : Math.max(64, Math.min(CHAT_TOKENS_MAX, Math.round(t.max_tokens) || CHAT_TOKENS));
     }
     if (holdVoice) base.chat_template_kwargs = { enable_thinking: false };
     const onShown = (shown) => {
@@ -3134,6 +3142,7 @@ async function runSend(gen, abort, prev) {
     }
     messages.push({ role: "assistant", content: reply });
     pend.pending = false; pend.thinking = false; pend.t = reply; if (acc.think) pend.think = acc.think; if (src.length) pend.src = src; if (webNotice) pend.webNotice = webNotice;
+    if (String(acc.finish_reason || "") === "length") pend.cutOff = true;
     updatePerfStrip(perfFromChatResponse(perfData, wallMs, reply));
     if (sessionMode === "vault" && state.vaultOpen) saveCurrentChat(true).catch(() => {});
   } catch (e) {
@@ -3178,6 +3187,18 @@ async function runSend(gen, abort, prev) {
   }
 }
 $("#composer").onsubmit = (e) => { e.preventDefault(); send(); };
+// finish_reason=length: Continue asks the model to keep going from the cut-off.
+$("#thread")?.addEventListener("click", (e) => {
+  const btn = e.target && e.target.closest && e.target.closest(".cutOffContinue");
+  if (!btn) return;
+  e.preventDefault();
+  const inp = $("#input");
+  if (inp) {
+    inp.value = "Continue";
+    autosize();
+  }
+  send();
+});
 const autosize = () => { const i = $("#input"); i.style.height = "auto"; i.style.height = Math.min(i.scrollHeight, 200) + "px"; };
 $("#input").addEventListener("input", () => { composerFromMic = false; autosize(); });
 $("#input").addEventListener("keydown", (e) => {

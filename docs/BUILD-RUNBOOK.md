@@ -288,7 +288,7 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 | Bake without NVIDIA in squash (historical) | Pin/hook not wired | `nvidia-driver.pin` + 0120 + bake gate | Gate **proven** |
 | Flash Access Denied / not elevated | Raw disk needs admin | Elevated `flash-image-win.py` / RunAs | **proven** after elevation |
 | No Explorer letter after flash | Normal for this layout | Use `Get-Disk` / size / serial | **proven** (lab rule) |
-| A0 `exec /bin/sh: exec format error` after power-cut mid-load | 0-byte overlay layers reused; smoke stalled in `ovl_sync_fs` | Incomplete-load marker + wipe; `sync`/dirty_bytes; `timeout 120` smoke; bake `test -s /bin/sh` (ISS-254/A0L1) | Isolated unit tests — **proven** in tree; stick needs next bake |
+| A0 `exec /bin/sh: exec format error` after power-cut mid-load | 0-byte overlay layers reused; smoke stalled in `ovl_sync_fs` | Incomplete-load marker + wipe; `sync`/dirty_bytes; `timeout 600` smoke + smoke-pending (no wipe on timeout); bake `test -s /bin/sh` (ISS-254/A0L1) | Isolated unit tests — **unit-proven**; stick needs next bake |
 | White kiosk until F5 | Chromium before usable page; no reload/log | `wait_gateway_ready` + delayed F5 + Chromium log (ISS-255/KIOSK1) | Source + unittest — **proven** in tree |
 | SSH password in loopback HTML | Inject embedded passwd | `ssh_password: null` + `stickllm-ssh-osd` (ISS-256/SSHPW1) | Stick still shows old inject; source fixed — bake required |
 | filebrowser-quantum CHDIR ×N at boot | `WorkingDirectory` before DATA dir | No WorkingDirectory; mkdir ExecStartPre (ISS-257/FBCH1) | Unit text + unittest — **proven** in tree |
@@ -329,16 +329,27 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 
 ---
 
-## 12b. Review of 51d6f65 (A0 wipe / OSD / kiosk — source only)
+## 12b. Review of 51d6f65 / 59f0301 (A0 wipe / OSD / kiosk — source only)
 
-| Problem | Root cause | Proven fix (unit) |
-|---------|------------|-------------------|
-| OSD wrote password into `/run/stickllm/ssh-osd.msg` | `--filename=` message file | Stream stdin to zenity/yad/`xmessage -file -`; no MSG_FILE |
-| Start wiped during install | unlock→`start` while install lock held | `install_running` before interrupt wipe |
-| Smoke timeout → next start wiped | in-progress marker survived sync | `mark-smoke-pending` after load+sync; pending ⇒ smoke only |
-| Mid-load 0-byte layers survived `docker rmi` | config absent; flat repos scrub | Full wipe if no non-A0; else remove A0/orphan layerdb+overlay2; `Repositories` shape |
-| White screen never F5 | title always StickLLM | `POST /api/ui-boot` → `ui-boot.ready`; reload once if missing |
-| `a0_wipe_graph` aborted start | `ensure_dockerd` exits inside `\|\|` | release holders + `dockerd halt`; never ensure in `\|\|` |
+Status legend for this section: **unit-proven, stick-unproven** until the stick proof below is run on a flashed bake.
+
+| Problem | Root cause | Fix | Status |
+|---------|------------|-----|--------|
+| OSD wrote password into `/run/stickllm/ssh-osd.msg` | `--filename=` message file | Stream stdin to zenity/yad/`xmessage -file -`; no MSG_FILE | unit-proven, stick-unproven |
+| Start wiped during install | unlock→`start` while install lock held | `install_running` before interrupt wipe | unit-proven, stick-unproven |
+| Smoke timeout → next start wiped | in-progress marker survived sync | `mark-smoke-pending` after load+sync; pending ⇒ smoke only (**note:** smoke-pending install still reloads the bundle before smoking) | unit-proven, stick-unproven |
+| Mid-load 0-byte layers survived `docker rmi` | config absent; flat repos scrub; full wipe deleted volumes | Full wipe of engine dirs only (not volumes/plugins); fail-safe if repos/non-A0 config unreadable; positive A0 chains + `Repositories` shape | unit-proven, stick-unproven |
+| White screen never F5 | title always StickLLM | `POST /api/ui-boot` → `ui-boot.ready`; reload once if missing | unit-proven, stick-unproven |
+| `a0_wipe_graph` aborted start | `ensure_dockerd` exits inside `\|\|` | release holders + `dockerd halt`; never ensure in `\|\|` | unit-proven, stick-unproven |
+| Chat replies cut mid-line at 1024 tokens | `CHAT_TOKENS=1024` + clamps at 4096 | Default 4096; UI/gateway clamp 8192; `finish_reason=length` → Continue notice | unit-proven, stick-unproven |
+
+### Stick proof plan (item 4 / A0 wipe — before any bake ships this)
+
+1. On the test stick during A0 install (`docker load` / `stickllm-agent install`): `kill -9` dockerd (and in a second pass, a hard power pull mid-load).
+2. Reboot to Terminal / Test mode. Confirm `a0-load.inprogress` (or smoke-pending) on DATA.
+3. Run install; capture `wipe_a0_image` JSON (`layers_removed` / `full_wipe` / errors).
+4. Confirm no 0-byte files under `…/stickllm-docker/overlay2/*/diff/bin/{sh,bash}`; smoke passes.
+5. Repeat with an ONLYOFFICE image present in the same docker root; confirm Docs layers/tags survive and A0 reloads cleanly.
 
 ---
 

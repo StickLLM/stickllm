@@ -11117,6 +11117,7 @@ class Handler(SimpleHTTPRequestHandler):
         content_parts: list[str] = []
         reason_parts: list[str] = []
         usage = None
+        finish_reason = None
         headers_sent = False
         chunks_closed = False
 
@@ -11143,7 +11144,7 @@ class Handler(SimpleHTTPRequestHandler):
                 pass
 
         def _drain_stream(stream_resp, out_content: list[str], out_reason: list[str]) -> bool:
-            nonlocal usage
+            nonlocal usage, finish_reason
             tc_filter = _ToolCallStreamFilter()
             while True:
                 if LLAMA_CANCEL.superseded(chat_epoch):
@@ -11164,7 +11165,11 @@ class Handler(SimpleHTTPRequestHandler):
                 if isinstance(ev.get("usage"), dict):
                     usage = ev["usage"]
                 choices = ev.get("choices") or []
-                delta = choices[0].get("delta") if choices and isinstance(choices[0], dict) else None
+                choice0 = choices[0] if choices and isinstance(choices[0], dict) else {}
+                fr = choice0.get("finish_reason")
+                if fr:
+                    finish_reason = str(fr)
+                delta = choice0.get("delta") if isinstance(choice0, dict) else None
                 if not isinstance(delta, dict):
                     delta = {}
                 piece = delta.get("content")
@@ -11278,6 +11283,8 @@ class Handler(SimpleHTTPRequestHandler):
                 done["reason"] = LLAMA_CANCEL.cancel_reason()
             if usage:
                 done["usage"] = usage
+            if finish_reason:
+                done["finish_reason"] = finish_reason
             send_obj(done)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
@@ -11357,14 +11364,14 @@ class Handler(SimpleHTTPRequestHandler):
         out_messages = _prepare_chat_messages(out_messages, web)
 
         try:
-            max_tokens = int(req.get("max_tokens") or 1024)
+            max_tokens = int(req.get("max_tokens") or 4096)
         except (TypeError, ValueError):
-            max_tokens = 1024
-        # Room for a Qwen think block plus an answer. Not an unbounded generation.
+            max_tokens = 4096
+        # Match UI Max reply tokens field (max=8192). Not an unbounded generation.
         if max_tokens < 1:
             max_tokens = 1
-        if max_tokens > 4096:
-            max_tokens = 4096
+        if max_tokens > 8192:
+            max_tokens = 8192
         want_stream = (req.get("stream") is True) or (req.get("stream_events") is True)
         selected_model = _direct_chat_upstream_model()
         upstream = {

@@ -218,6 +218,17 @@ def pack(pin: dict, cache: Path, out: Path) -> dict:
         add("manifest.json", data=json.dumps(archive_manifest).encode())
         add("repositories", data=json.dumps({LOCAL_TAG: {pin["version"]: cfg_hex}}).encode())
     sink.close()
+    # RootFS.diff_ids from the image config — used by wipe_a0_image to attribute
+    # A0 layer chain-IDs without relying on a live imagedb after a mid-load cut.
+    diff_ids: list[str] = []
+    try:
+        cfg_doc = json.loads((cache / cfg_hex).read_text(encoding="utf-8"))
+        rootfs = cfg_doc.get("rootfs") or cfg_doc.get("RootFS") or {}
+        raw = rootfs.get("diff_ids") or rootfs.get("DiffIDs") or []
+        if isinstance(raw, list):
+            diff_ids = [str(x) for x in raw if isinstance(x, str) and x.startswith("sha256:")]
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        diff_ids = []
     doc = {
         "format": BUNDLE_FORMAT,
         "image": pin["image"],
@@ -227,6 +238,7 @@ def pack(pin: dict, cache: Path, out: Path) -> dict:
         "tag": local_tag(pin),
         "tar_size": sink.total,
         "parts": sink.parts,
+        "diff_ids": diff_ids,
     }
     (out / "bundle.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     print(f"a0_bundle: {len(sink.parts)} parts, {sink.total / 1e9:.2f} GB -> {out}", flush=True)

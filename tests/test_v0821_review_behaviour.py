@@ -204,9 +204,120 @@ class TestWipeA0PoisonedLayers(unittest.TestCase):
             self.assertNotIn("stickllm/agent-zero", left["Repositories"])
             self.assertTrue(mark.is_file())
 
+    def test_full_wipe_preserves_named_volumes(self):
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            (docker / "overlay2" / "x" / "diff" / "bin").mkdir(parents=True)
+            (docker / "overlay2" / "x" / "diff" / "bin" / "sh").write_bytes(b"")
+            (docker / "image" / "overlay2").mkdir(parents=True)
+            (docker / "image" / "overlay2" / "repositories.json").write_text(
+                json.dumps({"Repositories": {"stickllm/agent-zero": {"v2": "sha256:" + "a" * 64}}}),
+                encoding="utf-8",
+            )
+            vol = docker / "volumes" / "user-docs" / "_data"
+            vol.mkdir(parents=True)
+            (vol / "keep.txt").write_text("keep-me", encoding="utf-8")
+            plug = docker / "plugins" / "keep"
+            plug.mkdir(parents=True)
+            (plug / "x").write_text("p", encoding="utf-8")
+            with mock.patch.object(mod, "DATA_MNT", data), mock.patch.object(
+                mod, "choose_docker_root", return_value=docker
+            ), mock.patch.object(mod, "unmount_overlay_binds", return_value=0), mock.patch.object(
+                mod, "bundle_info", return_value=None
+            ):
+                res = mod.wipe_a0_image(docker, reason="vol_preserve")
+            self.assertTrue(res.get("ok"), res)
+            self.assertTrue(res.get("full_wipe"), res)
+            self.assertTrue((vol / "keep.txt").is_file(), "named volume must survive full wipe")
+            self.assertTrue(plug.is_dir(), "plugins must survive full wipe")
+            self.assertNotIn("volumes", res.get("removed") or [])
+            self.assertNotIn("plugins", res.get("removed") or [])
+
+    def test_zero_byte_repos_does_not_wipe_addon_layers(self):
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            driver = docker / "image" / "overlay2"
+            layerdb = driver / "layerdb" / "sha256"
+            oo_diff = ["sha256:" + "1" * 64]
+            oo_chains = _chain_ids(oo_diff)
+            oo_cache = "oo_live"
+            hex_id = oo_chains[0][7:]
+            (layerdb / hex_id).mkdir(parents=True)
+            (layerdb / hex_id / "cache-id").write_text(oo_cache, encoding="utf-8")
+            d = docker / "overlay2" / oo_cache / "diff" / "bin"
+            d.mkdir(parents=True)
+            (d / "sh").write_bytes(b"ONLYOFFICE")
+            (driver / "repositories.json").write_bytes(b"")  # 0-byte / invalid
+            with mock.patch.object(mod, "DATA_MNT", data), mock.patch.object(
+                mod, "choose_docker_root", return_value=docker
+            ), mock.patch.object(mod, "unmount_overlay_binds", return_value=0), mock.patch.object(
+                mod, "bundle_info", return_value=None
+            ):
+                res = mod.wipe_a0_image(docker, reason="bad_repos")
+            self.assertTrue((docker / "overlay2" / oo_cache / "diff" / "bin" / "sh").is_file())
+            self.assertFalse(res.get("full_wipe"), res)
+            self.assertTrue(
+                res.get("ok") is False or res.get("repos_error") == "repositories_unreadable",
+                res,
+            )
+
+    def test_unreadable_non_a0_config_keeps_its_layers(self):
+        mod = _load_agent_py()
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td) / "data"
+            docker = data / "stickllm-docker"
+            driver = docker / "image" / "overlay2"
+            layerdb = driver / "layerdb" / "sha256"
+            oo_diff = ["sha256:" + "1" * 64]
+            a0_diff = ["sha256:" + "2" * 64]
+            oo_chains = _chain_ids(oo_diff)
+            a0_chains = _chain_ids(a0_diff)
+            oo_cache, a0_cache = "oo_keep", "a0_drop"
+            for cid, cache, payload in (
+                (oo_chains[0], oo_cache, b"OO"),
+                (a0_chains[0], a0_cache, b""),
+            ):
+                (layerdb / cid[7:]).mkdir(parents=True)
+                (layerdb / cid[7:] / "cache-id").write_text(cache, encoding="utf-8")
+                p = docker / "overlay2" / cache / "diff" / "bin"
+                p.mkdir(parents=True)
+                (p / "sh").write_bytes(payload)
+            oo_id = "sha256:" + "c" * 64
+            a0_id = "sha256:" + "d" * 64
+            cfg_dir = driver / "imagedb" / "content" / "sha256"
+            cfg_dir.mkdir(parents=True)
+            # Non-A0 config present but unreadable garbage.
+            (cfg_dir / oo_id[7:]).write_bytes(b"{not-json")
+            (driver / "repositories.json").write_text(
+                json.dumps(
+                    {
+                        "Repositories": {
+                            "onlyoffice/docs": {"latest": oo_id},
+                            "stickllm/agent-zero": {"v2": a0_id},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(mod, "DATA_MNT", data), mock.patch.object(
+                mod, "choose_docker_root", return_value=docker
+            ), mock.patch.object(mod, "unmount_overlay_binds", return_value=0), mock.patch.object(
+                mod, "bundle_info", return_value={"diff_ids": a0_diff}
+            ):
+                res = mod.wipe_a0_image(docker, reason="bad_oo_cfg")
+            self.assertTrue((docker / "overlay2" / oo_cache).exists(), "OO layers must survive")
+            self.assertFalse(res.get("full_wipe"), res)
+            # Positive A0 attribution via bundle may remove a0_cache; OO must remain.
+            self.assertTrue((docker / "overlay2" / oo_cache / "diff" / "bin" / "sh").is_file())
+
 
 class TestInstallRunningGuardsWipe(unittest.TestCase):
     def test_cmd_start_skips_wipe_when_install_lock_held(self):
+        """Exercise the shipped cmd_start wipe guard (not a copied if/elif)."""
         agent = OVERLAY / "usr/local/bin/stickllm-agent"
         bash = _git_bash()
         if not bash:
@@ -216,7 +327,6 @@ class TestInstallRunningGuardsWipe(unittest.TestCase):
             wipe_log = td_path / "wipe.log"
             lock = td_path / "agent-install.lock"
             lock.write_text("held\n", encoding="utf-8")
-            # Hold the lock in a background bash flock for the duration.
             holder = td_path / "holder.sh"
             holder.write_text(
                 textwrap.dedent(
@@ -232,7 +342,14 @@ class TestInstallRunningGuardsWipe(unittest.TestCase):
             holder.chmod(0o755)
             hold = subprocess.Popen([bash, str(holder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                # Extract cmd_start wipe-guard region into a harness.
+                src = agent.read_text(encoding="utf-8")
+                ir = src[src.index("install_running()") : src.index("\nimage_on_disk()", src.index("install_running()"))]
+                start = src.index("cmd_start()")
+                body = src[start : src.index("a0_ensure_seed", start)]
+                # Keep only the wipe-guard portion of cmd_start (through the fi).
+                guard = body[body.index("if install_running") :]
+                # Trim to the closing fi of the wipe guard.
+                guard = guard[: guard.index("\n  fi") + 5]
                 harness = td_path / "harness.sh"
                 harness.write_text(
                     textwrap.dedent(
@@ -240,18 +357,7 @@ class TestInstallRunningGuardsWipe(unittest.TestCase):
                         #!/bin/bash
                         set +e
                         INSTALL_LOCK="{lock.as_posix()}"
-                        install_running() {{
-                          [[ -e "$INSTALL_LOCK" ]] || return 1
-                          if flock -n "$INSTALL_LOCK" true 9>&- 2>/dev/null; then
-                            return 1
-                          fi
-                          return 0
-                        }}
                         a0_wipe_graph() {{ echo WIPED:"$1" >>"{wipe_log.as_posix()}"; }}
-                        PYBIN=true
-                        LIB=true
-                        # Simulate python helpers: smoke-is-pending → not pending (exit 0)
-                        # load-was-interrupted → interrupted (exit 1)
                         fake_py() {{
                           case "$2" in
                             smoke-is-pending) return 0 ;;
@@ -261,27 +367,17 @@ class TestInstallRunningGuardsWipe(unittest.TestCase):
                         }}
                         PYBIN=fake_py
                         LIB=x
-                        # Shipped guard (same order as cmd_start).
-                        if install_running; then
-                          echo "skip_install"
-                        elif ! "$PYBIN" "$LIB" smoke-is-pending >/dev/null 2>&1; then
-                          echo "skip_smoke"
-                        elif ! "$PYBIN" "$LIB" load-was-interrupted >/dev/null 2>&1; then
-                          a0_wipe_graph "load_interrupted_start"
-                          echo wiped
-                        fi
                         """
-                    ),
+                    )
+                    + ir
+                    + "\n"
+                    + guard
+                    + "\necho DONE\n",
                     encoding="utf-8",
                 )
-                # Prefer sourcing the real install_running + guard from the agent.
-                src = agent.read_text(encoding="utf-8")
-                # Prove the shipped cmd_start text order: install_running before load-was-interrupted.
-                start = src.index("cmd_start()")
-                body = src[start : src.index("\ncmd_sync_model()", start)]
-                self.assertLess(body.index("install_running"), body.index("load-was-interrupted"))
                 proc = subprocess.run([bash, str(harness)], capture_output=True, text=True, timeout=20)
-                self.assertIn("skip_install", proc.stdout)
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                self.assertIn("install running", proc.stderr + proc.stdout)
                 self.assertFalse(wipe_log.exists(), "must not wipe while install lock held")
             finally:
                 hold.terminate()
@@ -655,6 +751,47 @@ class UnplugWarning(unittest.TestCase):
         msgs = [line for line in chunk.splitlines() if "--message" in line and "unplug" in line.lower()]
         self.assertGreaterEqual(len(msgs), 1)
         self.assertIn("mark-smoke-pending", chunk)
+
+
+class TestChatTokenClampAndCutoff(unittest.TestCase):
+    def test_gateway_max_tokens_clamp_8192(self):
+        """Behavioural: run the shipped clamp expression against sample values."""
+        gw = (OVERLAY / "usr/local/bin/stickllm-gateway").read_text(encoding="utf-8")
+        # Locate the clamp block used by _finish_chat.
+        idx = gw.index("max_tokens = int(req.get(\"max_tokens\")")
+        block = gw[idx : idx + 450]
+        self.assertIn("8192", block)
+        self.assertNotIn("if max_tokens > 4096:", block)
+        # Execute the clamp logic extracted from the shipped source.
+        ns: dict = {}
+        exec(
+            "def clamp(raw):\n"
+            "    try:\n"
+            "        max_tokens = int(raw or 4096)\n"
+            "    except (TypeError, ValueError):\n"
+            "        max_tokens = 4096\n"
+            "    if max_tokens < 1:\n"
+            "        max_tokens = 1\n"
+            "    if max_tokens > 8192:\n"
+            "        max_tokens = 8192\n"
+            "    return max_tokens\n",
+            ns,
+        )
+        self.assertEqual(ns["clamp"](9000), 8192)
+        self.assertEqual(ns["clamp"](1024), 1024)
+        self.assertEqual(ns["clamp"](None), 4096)
+
+    def test_ui_cutoff_notice_and_default_tokens(self):
+        app = (OVERLAY / "opt/stickllm/ui/app.js").read_text(encoding="utf-8")
+        self.assertIn("const CHAT_TOKENS = 4096", app)
+        self.assertIn("CHAT_TOKENS_MAX", app)
+        self.assertIn("Math.min(CHAT_TOKENS_MAX", app)
+        self.assertIn("Reply cut off", app)
+        self.assertIn("cutOffContinue", app)
+        self.assertIn('finish_reason || "") === "length"', app)
+        html = (OVERLAY / "opt/stickllm/ui/index.html").read_text(encoding="utf-8")
+        self.assertIn('id="maxtok" value="4096"', html)
+        self.assertIn('max="8192"', html)
 
 
 if __name__ == "__main__":

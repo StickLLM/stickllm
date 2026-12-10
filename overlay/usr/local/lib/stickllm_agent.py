@@ -1293,23 +1293,36 @@ def _bundle_diff_ids() -> list[str]:
     return [str(x) for x in raw if isinstance(x, str) and x.startswith("sha256:")]
 
 
-def _imagedb_config_diff_ids(image_driver: Path, image_id: str) -> list[str]:
-    """Read RootFS.diff_ids from ``imagedb/content/sha256/<id>`` when present."""
+def _imagedb_config_diff_ids(
+    image_driver: Path, image_id: str
+) -> tuple[list[str] | None, str | None]:
+    """Read RootFS.diff_ids from ``imagedb/content/sha256/<id>``.
+
+    Returns ``(diff_ids, error)``. ``error`` is ``missing`` / ``unreadable`` /
+    ``invalid`` when the config cannot be trusted; callers must not orphan-sweep
+    or full-wipe when a non-A0 config fails.
+    """
     hex_id = image_id[7:] if image_id.startswith("sha256:") else image_id
     if len(hex_id) != 64:
-        return []
+        return None, "invalid"
     cfg_path = image_driver / "imagedb" / "content" / "sha256" / hex_id
+    if not cfg_path.is_file():
+        return None, "missing"
     try:
-        doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+        raw = cfg_path.read_text(encoding="utf-8")
+        if not raw.strip():
+            return None, "unreadable"
+        doc = json.loads(raw)
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
-        return []
+        return None, "unreadable"
     rootfs = doc.get("rootfs") or doc.get("RootFS") or {}
     if not isinstance(rootfs, dict):
-        return []
+        return None, "invalid"
     diffs = rootfs.get("diff_ids") or rootfs.get("DiffIDs") or []
     if not isinstance(diffs, list):
-        return []
-    return [str(x) for x in diffs if isinstance(x, str) and x.startswith("sha256:")]
+        return None, "invalid"
+    out = [str(x) for x in diffs if isinstance(x, str) and x.startswith("sha256:")]
+    return out, None
 
 
 def _layerdb_dir(image_driver: Path) -> Path:
@@ -1325,18 +1338,27 @@ def _cache_id_for_chain(layerdb: Path, chain_id: str) -> str:
         return ""
 
 
-def _all_layer_refs_for_image_ids(image_driver: Path, image_ids: set[str]) -> tuple[set[str], set[str]]:
-    """Return (chain_ids, cache_ids) referenced by the given image config digests."""
+def _all_layer_refs_for_image_ids(
+    image_driver: Path, image_ids: set[str]
+) -> tuple[set[str], set[str], str | None]:
+    """Return (chain_ids, cache_ids, error) for the given image config digests.
+
+    ``error`` is set when any image config cannot be read — caller must not
+    orphan-sweep using a partial keep-set.
+    """
     chains: set[str] = set()
     caches: set[str] = set()
     layerdb = _layerdb_dir(image_driver)
     for iid in image_ids:
-        for cid in _chain_ids_from_diff_ids(_imagedb_config_diff_ids(image_driver, iid)):
+        diffs, err = _imagedb_config_diff_ids(image_driver, iid)
+        if err or diffs is None:
+            return set(), set(), f"non_a0_config_{err or 'unreadable'}"
+        for cid in _chain_ids_from_diff_ids(diffs):
             chains.add(cid)
             cache = _cache_id_for_chain(layerdb, cid)
             if cache:
                 caches.add(cache)
-    return chains, caches
+    return chains, caches, None
 
 
 def _remove_overlay_cache(root: Path, cache_id: str) -> bool:
@@ -1368,22 +1390,19 @@ def _remove_layerdb_chain(layerdb: Path, chain_id: str) -> bool:
 
 
 def _full_docker_graph_wipe(root: Path) -> dict:
-    """Wipe the entire shared docker data-root contents (A0-only graphs)."""
+    """Wipe docker engine state for an A0-only graph — never user volumes/plugins."""
     unmount_overlay_binds(root)
     removed: list[str] = []
+    # Match the historical wipe surface. Do NOT touch volumes / plugins / swarm /
+    # trust / buildkit — those can hold user or add-on data.
     for name in (
         "overlay2",
         "image",
         "containers",
-        "containerd",
-        "runtimes",
         "tmp",
         "network",
-        "buildkit",
-        "plugins",
-        "swarm",
-        "trust",
-        "volumes",
+        "containerd",
+        "runtimes",
     ):
         path = root / name
         if not path.exists():
@@ -1400,18 +1419,57 @@ def _full_docker_graph_wipe(root: Path) -> dict:
     return {"full_wipe": True, "removed": removed}
 
 
+def _positive_a0_chains(driver: Path, a0_ids: set[str]) -> set[str]:
+    """Chain-IDs we can positively attribute to A0 (bundle + readable A0 configs)."""
+    a0_diff_ids = list(_bundle_diff_ids())
+    for iid in a0_ids:
+        diffs, err = _imagedb_config_diff_ids(driver, iid)
+        if err or diffs is None:
+            continue
+        a0_diff_ids.extend(diffs)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for d in a0_diff_ids:
+        if d not in seen:
+            seen.add(d)
+            ordered.append(d)
+    return set(_chain_ids_from_diff_ids(ordered))
+
+
+def _remove_chain_set(
+    root: Path,
+    layerdb: Path,
+    chains: set[str],
+    *,
+    keep_chains: set[str],
+    keep_caches: set[str],
+) -> tuple[int, int]:
+    layers_removed = 0
+    caches_removed = 0
+    for cid in list(chains):
+        if cid in keep_chains:
+            continue
+        cache = _cache_id_for_chain(layerdb, cid)
+        if _remove_layerdb_chain(layerdb, cid):
+            layers_removed += 1
+        if cache and cache not in keep_caches and _remove_overlay_cache(root, cache):
+            caches_removed += 1
+    return layers_removed, caches_removed
+
+
 def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
     """Remove Agent Zero image/layers from the shared docker root (dockerd stopped).
 
     Mid-load power-cuts leave 0-byte files in overlay2/layerdb with the image
     config absent, so ``docker rmi <tag>`` is a no-op. Rules:
 
-    * If no non-A0 images remain in ``repositories.json``, wipe the whole graph.
-    * Otherwise remove A0 chain-IDs / cache-ids (from bundle ``diff_ids`` and/or
-      A0 image configs), excluding any layer still referenced by another image.
-      Also drop orphan layerdb entries not referenced by remaining non-A0 images
-      (poisoned half-loads). Scrub A0 keys under the real
-      ``{\"Repositories\": …}`` shape.
+    * If repositories inventory is trusted and no non-A0 images remain, wipe
+      engine dirs (not volumes/plugins).
+    * If inventory/config is unreadable: fail-safe — only remove chains positively
+      attributed to A0 (bundle ``diff_ids`` / readable A0 config), never full-wipe
+      or orphan-sweep. If nothing can be attributed, return ``ok=False`` (reflash).
+    * Otherwise remove A0 chains (excluding layers still referenced by non-A0)
+      and orphan-sweep only when non-A0 configs are fully readable.
     """
     out: dict = {
         "ok": False,
@@ -1433,8 +1491,19 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
     repos_paths = sorted(image_dir.glob("*/repositories.json")) if image_dir.is_dir() else []
     non_a0_ids: set[str] = set()
     a0_ids: set[str] = set()
+    repos_unsafe = False
     for repos_path in repos_paths:
-        repos = _read_repositories_file(repos_path) or {}
+        try:
+            if repos_path.stat().st_size <= 0:
+                repos_unsafe = True
+                continue
+        except OSError:
+            repos_unsafe = True
+            continue
+        repos = _read_repositories_file(repos_path)
+        if repos is None:
+            repos_unsafe = True
+            continue
         for repo, refs in repos.items():
             if not isinstance(refs, dict):
                 continue
@@ -1443,8 +1512,8 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
                 if isinstance(iid, str) and iid.startswith("sha256:") and len(iid) == 71:
                     target.add(iid)
 
-    if not non_a0_ids:
-        # A0-only (or empty/poisoned) graph: full wipe so 0-byte layers cannot linger.
+    # No repositories.json at all and no image dir → treat as empty A0-only.
+    if not repos_paths and not (image_dir.is_dir() and any(image_dir.iterdir())):
         details = _full_docker_graph_wipe(root)
         out.update(details)
         if not load_was_interrupted():
@@ -1454,52 +1523,62 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
         out["marker"] = str(load_incomplete_marker())
         return out
 
-    # Selective wipe: keep non-A0 layers; remove A0 + orphan poisoned layers.
+    if not non_a0_ids and not repos_unsafe:
+        # Trusted inventory shows A0-only (or empty repos): full engine wipe.
+        details = _full_docker_graph_wipe(root)
+        out.update(details)
+        if not load_was_interrupted():
+            mark_load_incomplete()
+        clear_smoke_pending()
+        out["ok"] = True
+        out["marker"] = str(load_incomplete_marker())
+        return out
+
+    # Selective / fail-safe path. Always unmount before touching layer dirs.
+    unmount_overlay_binds(root)
     layers_removed = 0
     caches_removed = 0
-    for repos_path in repos_paths:
-        driver = repos_path.parent  # image/overlay2
-        keep_chains, keep_caches = _all_layer_refs_for_image_ids(driver, non_a0_ids)
+    drivers = {p.parent for p in repos_paths} or (
+        {image_dir / "overlay2"} if (image_dir / "overlay2").is_dir() else set()
+    )
+    any_positive = False
+    for driver in drivers:
+        keep_chains: set[str] = set()
+        keep_caches: set[str] = set()
+        keep_err: str | None = None
+        if non_a0_ids and not repos_unsafe:
+            keep_chains, keep_caches, keep_err = _all_layer_refs_for_image_ids(driver, non_a0_ids)
+        # Fail-safe: unreadable repos OR unreadable non-A0 config → no orphan sweep,
+        # no full wipe; only positively attributed A0 chains.
+        fail_safe = repos_unsafe or bool(keep_err) or (bool(non_a0_ids) and keep_err is not None)
+        if keep_err:
+            out["keep_error"] = keep_err
+        if repos_unsafe:
+            out["repos_error"] = "repositories_unreadable"
 
-        # Explicit A0 chain-IDs from bundle manifest and any remaining A0 configs.
-        a0_diff_ids = _bundle_diff_ids()
-        for iid in a0_ids:
-            a0_diff_ids.extend(_imagedb_config_diff_ids(driver, iid))
-        # Dedupe while preserving order.
-        seen: set[str] = set()
-        ordered: list[str] = []
-        for d in a0_diff_ids:
-            if d not in seen:
-                seen.add(d)
-                ordered.append(d)
-        a0_chains = set(_chain_ids_from_diff_ids(ordered))
+        a0_chains = _positive_a0_chains(driver, a0_ids)
+        if a0_chains:
+            any_positive = True
         layerdb = _layerdb_dir(driver)
+        lr, cr = _remove_chain_set(
+            root, layerdb, a0_chains, keep_chains=keep_chains, keep_caches=keep_caches
+        )
+        layers_removed += lr
+        caches_removed += cr
 
-        # Remove A0 chains not shared with non-A0 images.
-        for cid in list(a0_chains):
-            if cid in keep_chains:
-                continue
-            cache = _cache_id_for_chain(layerdb, cid)
-            if _remove_layerdb_chain(layerdb, cid):
-                layers_removed += 1
-            if cache and cache not in keep_caches and _remove_overlay_cache(root, cache):
-                caches_removed += 1
+        if not fail_safe and layerdb.is_dir():
+            # Orphan sweep only when we fully trust the non-A0 keep-set.
+            orphans = {
+                "sha256:" + ent.name
+                for ent in layerdb.iterdir()
+                if ent.is_dir() and ("sha256:" + ent.name) not in keep_chains
+            }
+            lr, cr = _remove_chain_set(
+                root, layerdb, orphans, keep_chains=keep_chains, keep_caches=keep_caches
+            )
+            layers_removed += lr
+            caches_removed += cr
 
-        # Orphan layerdb entries (mid-load: config absent, layers half-written).
-        if layerdb.is_dir():
-            for ent in list(layerdb.iterdir()):
-                if not ent.is_dir():
-                    continue
-                cid = "sha256:" + ent.name
-                if cid in keep_chains:
-                    continue
-                cache = _cache_id_for_chain(layerdb, cid)
-                if _remove_layerdb_chain(layerdb, cid):
-                    layers_removed += 1
-                if cache and cache not in keep_caches and _remove_overlay_cache(root, cache):
-                    caches_removed += 1
-
-        # Drop A0 imagedb configs when present.
         for iid in list(a0_ids):
             hex_id = iid[7:]
             cfg = driver / "imagedb" / "content" / "sha256" / hex_id
@@ -1508,7 +1587,18 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
             except OSError:
                 pass
 
-    # Scrub A0 names from the real Repositories shape.
+    if repos_unsafe and not any_positive and layers_removed == 0:
+        out["error"] = "reflash_required:repositories_unreadable"
+        out["ok"] = False
+        out["marker"] = str(load_incomplete_marker())
+        return out
+    if out.get("keep_error") and not any_positive and layers_removed == 0 and non_a0_ids:
+        out["error"] = f"reflash_required:{out['keep_error']}"
+        out["ok"] = False
+        out["marker"] = str(load_incomplete_marker())
+        return out
+
+    # Scrub A0 names from readable Repositories files only.
     removed_keys = 0
     for repos_path in repos_paths:
         repos = _read_repositories_file(repos_path)
@@ -1529,7 +1619,6 @@ def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
     out["repos_keys_removed"] = removed_keys
     out["layers_removed"] = layers_removed
     out["caches_removed"] = caches_removed
-    # Marker must survive wipe+reload until smoke passes.
     if not load_was_interrupted():
         mark_load_incomplete()
     clear_smoke_pending()
