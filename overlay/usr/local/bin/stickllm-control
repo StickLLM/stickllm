@@ -2147,10 +2147,38 @@ def split_first_part(path: str) -> str:
 
 
 SWA_FULL_LAYER_DIVISOR = {"spark2_5": 3}
+# Hybrid (Gated DeltaNet / Mamba-style) models: only every Nth layer keeps a
+# growing KV cache. Used when the GGUF omits full_attention_interval.
+# Measured: Qwen3.5-9B ≈ 1 full-attn layer in 4 (ISS-269 / MODEL-RACE-RX570).
+HYBRID_FULL_ATTENTION_INTERVAL = {
+    "qwen3next": 4,
+    "qwen35": 4,
+    "qwen3_5": 4,
+}
+
+
+def _gguf_array_ints(meta: dict, *keys: str) -> list[int]:
+    """Return a list of ints from a GGUF array key (when read_gguf_meta stored it)."""
+    for k in keys:
+        v = meta.get(k)
+        if isinstance(v, (list, tuple)) and v:
+            out: list[int] = []
+            for x in v:
+                try:
+                    out.append(int(x))
+                except (TypeError, ValueError):
+                    continue
+            if out:
+                return out
+    return []
 
 
 def gguf_arch_dims(meta: dict) -> dict:
-    """Pull architecture dims used for KV-cache sizing from GGUF metadata."""
+    """Pull architecture dims used for KV-cache sizing from GGUF metadata.
+
+    ISS-269: hybrid models only grow KV on full-attention layers; linear /
+    SSM layers hold a fixed recurrent state (charged once, not per token).
+    """
     arch = str(meta.get("general.architecture") or "").strip()
     if not arch:
         return {}
@@ -2175,19 +2203,70 @@ def gguf_arch_dims(meta: dict) -> dict:
     if not n_kv and n_head:
         n_kv = n_head
     n_expert = num(f"{arch}.expert_count")
-    # Hybrid models (Qwen3.5 / Qwen3.8) run full attention every Nth layer.
-    # The other layers are recurrent and do not grow a KV cache with context.
-    interval = num(f"{arch}.full_attention_interval")
+    # Hybrid models (Qwen3.5 / Qwen3next): prefer explicit layer-type arrays,
+    # then full_attention_interval, then known-arch defaults.
+    layer_types = _gguf_array_ints(
+        meta,
+        f"{arch}.attention.layer_types",
+        f"{arch}.block_types",
+        f"{arch}.layer_types",
+    )
     n_kv_layer = n_layer
-    if interval > 1 and n_layer > 0:
-        n_kv_layer = max(1, n_layer // interval)
-    elif n_layer > 0 and num(f"{arch}.attention.sliding_window") > 0:
-        # Sliding-window archs only keep ~window tokens of KV on most layers.
-        # Measured per arch (never guessed): spark2_5 uses ~20.7 KB/token at
-        # q8_0 on 36 layers, about 1 full-KV layer in 3.6; 1 in 3 stays safe.
-        swa_div = SWA_FULL_LAYER_DIVISOR.get(arch, 0)
-        if swa_div > 1:
-            n_kv_layer = max(1, -(-n_layer // swa_div))
+    interval = num(
+        f"{arch}.full_attention_interval",
+        f"{arch}.attention.full_attention_interval",
+        "full_attention_interval",
+    )
+    if layer_types and n_layer > 0:
+        # Convention: 0 / "linear" / non-1 → no growing KV; 1 → full attention.
+        # Some dumps use string labels stored as parallel keys; int arrays use 1=attn.
+        attn = sum(1 for t in layer_types if int(t) == 1)
+        if attn <= 0:
+            attn = sum(1 for t in layer_types if int(t) != 0)
+        if 0 < attn < n_layer:
+            n_kv_layer = attn
+    elif interval > 1 and n_layer > 0:
+        n_kv_layer = max(1, (n_layer + interval - 1) // interval)
+    else:
+        # Known hybrid arch with missing metadata (Unsloth Qwen3.5 often omits interval).
+        arch_l = arch.lower().replace("-", "").replace(".", "")
+        default_iv = HYBRID_FULL_ATTENTION_INTERVAL.get(arch)
+        if default_iv is None:
+            for key, iv in HYBRID_FULL_ATTENTION_INTERVAL.items():
+                if key.replace("_", "") in arch_l or arch_l.startswith(key.replace("_", "")):
+                    default_iv = iv
+                    break
+        # Also detect SSM / gated-delta keys without interval.
+        has_ssm = any(
+            str(k).startswith(f"{arch}.ssm") or ".ssm." in str(k) or "delta_net" in str(k).lower()
+            for k in meta
+        )
+        if default_iv is None and has_ssm and n_layer > 0:
+            default_iv = 4
+        if default_iv and default_iv > 1 and n_layer > 0:
+            interval = default_iv
+            n_kv_layer = max(1, (n_layer + interval - 1) // interval)
+        elif n_layer > 0 and num(f"{arch}.attention.sliding_window") > 0:
+            # Sliding-window archs only keep ~window tokens of KV on most layers.
+            # Measured per arch (never guessed): spark2_5 uses ~20.7 KB/token at
+            # q8_0 on 36 layers, about 1 full-KV layer in 3.6; 1 in 3 stays safe.
+            swa_div = SWA_FULL_LAYER_DIVISOR.get(arch, 0)
+            if swa_div > 1:
+                n_kv_layer = max(1, -(-n_layer // swa_div))
+    # Fixed recurrent / SSM state (once, not per token). Conservative upper bound.
+    n_linear = max(0, n_layer - int(n_kv_layer or 0))
+    d_state = num(f"{arch}.ssm.d_state", f"{arch}.ssm_state_size", f"{arch}.ssm.conv_kernel")
+    d_inner = num(f"{arch}.ssm.d_inner", f"{arch}.ssm.expand", f"{arch}.embedding_length")
+    if n_linear > 0 and d_state > 0:
+        # f16 state ≈ 2 bytes × d_state × d_inner × linear layers (order-of-magnitude).
+        recurrent = int(n_linear * d_state * max(d_inner, n_embd or 0) * 2)
+        # Cap so a missing/huge key cannot dominate the plan.
+        recurrent = min(recurrent, 512 * 1024 * 1024)
+    elif n_linear > 0 and n_embd > 0:
+        # Tiny placeholder when SSM dims are absent (~4 MiB × linear layers, capped).
+        recurrent = min(n_linear * 4 * 1024 * 1024, 256 * 1024 * 1024)
+    else:
+        recurrent = 0
     return {
         "architecture": arch,
         "n_layer": n_layer,
@@ -2198,14 +2277,28 @@ def gguf_arch_dims(meta: dict) -> dict:
         "n_kv_head": n_kv,
         "head_dim": head_dim,
         "n_expert": n_expert,
+        "full_attention_interval": int(interval or 0),
+        "recurrent_state_bytes": int(recurrent),
     }
 
 
 # GPUs smaller than this are display/auxiliary (the 8GB card next to a pair of
 # 3090s). Both 24GB 3090s are included.
 GPU_SUITABLE_MIB = 16000
-# CUDA context + compute buffers held back before layer weights.
-GPU_BUFFER_BYTES = int(1.5 * (1024**3))
+# Base CUDA/Vulkan compute buffer held back before layer weights.
+# ISS-269: was a flat 1.5 GiB (too high; measured ~155 MiB on Spark). Scale with ctx.
+GPU_BUFFER_BASE_BYTES = int(256 * (1024**2))
+GPU_BUFFER_BYTES = GPU_BUFFER_BASE_BYTES  # back-compat alias for callers/tests
+
+
+def compute_buffer_bytes(ctx: int, *, batch: int = 512) -> int:
+    """ISS-269: size the compute buffer from ctx/batch instead of a flat 1.5 GiB."""
+    ctx = max(256, int(ctx or 0))
+    batch = max(64, int(batch or 512))
+    # ~256 MiB base + ~0.5 KiB × ctx (caps at +384 MiB) + small batch term.
+    scaled = min(384 * 1024 * 1024, int(ctx * 512))
+    batch_term = min(64 * 1024 * 1024, int(batch * 64 * 1024))
+    return int(GPU_BUFFER_BASE_BYTES + scaled + batch_term)
 # Product floor for Agent Zero / tools. Never Load below this.
 LLAMA_CTX_FLOOR = 32768
 # Default context when the caller does not choose one (0.8.16, DM1/ISS-177). The planner
@@ -2570,16 +2663,23 @@ def plan_gpu_fit(
     ngl_override: int | None = None,
     extra_gpu_bytes: int = 0,
     kv_type: str = "f16",
+    mmproj_on_gpu: bool = True,
+    honor_saved_ctx: bool = False,
 ) -> dict:
     """Choose -ngl / tensor-split for the GPUs we will actually use.
 
     Preference:
       1. Every suitable GPU (total >= 16 GiB). CUDA_VISIBLE_DEVICES lists them all.
       2. --tensor-split proportional to free VRAM so every card is used.
-      3. Dense -ngl = floor( (free VRAM - KV(ctx) - 1.5 GiB buffers) / per-layer weight ).
+      3. Dense -ngl = floor( (free VRAM - KV(ctx) - compute buffer) / per-layer weight ).
          Cap at n_layer+1 when that is a full offload. Never the sentinel 99.
       4. MoE: always -ngl 99; spill experts with --n-cpu-moe when needed.
          Never shrink context below LLAMA_CTX_FLOOR — Activate refuses instead.
+
+    ISS-269: ``extra_gpu_bytes`` (mmproj) is charged only when ``mmproj_on_gpu``;
+    compute buffer scales with ctx; hybrid KV uses n_kv_layer + fixed recurrent state.
+    When ``honor_saved_ctx`` is set (model config card), do not silently shrink ctx —
+    warn via ``ctx_warn`` / ``fit_warn`` and still try the saved size.
     """
     meta = meta or {}
     dims = gguf_arch_dims(meta)
@@ -2591,8 +2691,10 @@ def plan_gpu_fit(
     kv_bpt = kv_bytes_per_token(dims, n_layer, file_bytes, kv_type=kv_type)
     kv = kv_bpt * ctx
     weights = max(1, int(file_bytes))
-    extra = max(0, int(extra_gpu_bytes or 0))
-    buffer = GPU_BUFFER_BYTES + extra
+    # Charge mmproj only when the projector is offloaded to GPU (ISS-269).
+    extra = max(0, int(extra_gpu_bytes or 0)) if mmproj_on_gpu else 0
+    recurrent = max(0, int(dims.get("recurrent_state_bytes") or 0))
+    buffer = compute_buffer_bytes(ctx) + extra + recurrent
     all_rows = gpus if gpus is not None else nvidia_gpu_rows()
     n_exp = moe_expert_count(meta, dims)
     is_moe = n_exp > 1
@@ -2602,22 +2704,36 @@ def plan_gpu_fit(
     cards = place_cards(cards, place_need, all_rows=all_rows)
     ctx_shrunk_from = 0
     ctx_unfit = False
+    ctx_warn = ""
+    fit_warn = ""
 
     def _free_bytes(cs: list[dict]) -> int:
         return sum(int(g.get("free_mib") or 0) or int(g.get("total_mib") or 0) for g in cs) * 1024 * 1024
 
+    def _buffer_at(c: int) -> int:
+        return compute_buffer_bytes(c) + extra + recurrent
+
     # Dense only: may shrink toward a larger-than-floor ctx, never below floor.
+    # Model config cards (honor_saved_ctx) skip silent shrink — warn and try.
     if (not is_moe and ngl_override is None and cards and kv_bpt > 0
             and weights + kv + buffer > _free_bytes(cards)):
         floor_ctx = LLAMA_CTX_FLOOR
-        small = suitable_gpus(gpus, need_bytes=weights + kv_bpt * floor_ctx + buffer)
-        small = place_cards(small, weights + kv_bpt * floor_ctx + buffer, all_rows=all_rows)
-        room = _free_bytes(small) - weights - buffer if small else 0
+        buf_floor = _buffer_at(floor_ctx)
+        small = suitable_gpus(gpus, need_bytes=weights + kv_bpt * floor_ctx + buf_floor)
+        small = place_cards(small, weights + kv_bpt * floor_ctx + buf_floor, all_rows=all_rows)
+        room = _free_bytes(small) - weights - buf_floor if small else 0
         fit_ctx = (int(room // kv_bpt) // 1024) * 1024 if room > 0 else 0
-        if fit_ctx >= floor_ctx and fit_ctx < ctx:
+        if honor_saved_ctx:
+            fit_warn = (
+                f"Planner predicts this GPU may not fit ctx={ctx} "
+                f"(~{max(0, weights + kv + buffer) / (1024**3):.1f} GiB need); trying saved config anyway."
+            )
+            ctx_warn = fit_warn
+        elif fit_ctx >= floor_ctx and fit_ctx < ctx:
             ctx_shrunk_from = ctx
             ctx = fit_ctx
             kv = kv_bpt * ctx
+            buffer = _buffer_at(ctx)
             cards = small
         elif fit_ctx < floor_ctx:
             # Dense weights exceed VRAM even at the floor context: partial
@@ -2626,6 +2742,7 @@ def plan_gpu_fit(
                 ctx_shrunk_from = ctx
                 ctx = floor_ctx
                 kv = kv_bpt * ctx
+                buffer = _buffer_at(ctx)
 
     gpu_count = len(cards)
     devices = ",".join(str(g.get("device") or g["index"]) for g in cards)
@@ -2639,7 +2756,7 @@ def plan_gpu_fit(
     tensor_split = ",".join(str(s) for s in shares) if gpu_count > 1 else ""
     budget = free_sum * 1024 * 1024
     need = weights + kv + buffer
-    weight_per_layer = weights / n_layer
+    weight_per_layer = weights / n_layer if n_layer else weights
 
     def layers_that_fit(budget_bytes: int) -> int:
         usable = budget_bytes - kv - buffer
@@ -2756,10 +2873,13 @@ def plan_gpu_fit(
             gpu_bytes = int(weights * offload_frac) + kv
         else:
             gpu_bytes = int(weight_per_layer * min(ngl, n_layer)) + kv
+    if fit_warn and not ctx_unfit and "may not fit" not in caption:
+        caption = caption + ("; " if caption else "") + "planner warns saved ctx may be tight"
     return {
         "ok": not ctx_unfit,
         "n_gpu_layers": int(ngl),
         "n_layer": n_layer,
+        "n_kv_layer": int(dims.get("n_kv_layer") or n_layer),
         "layer_source": layer_src,
         "n_cpu_moe": int(n_cpu_moe),
         "fit": fit,
@@ -2770,6 +2890,8 @@ def plan_gpu_fit(
         "caption": caption,
         "ctx_shrunk_from": int(ctx_shrunk_from),
         "ctx_unfit": bool(ctx_unfit),
+        "ctx_warn": ctx_warn,
+        "fit_warn": fit_warn,
         "tok_s": tok_s,
         "ctx": ctx,
         "ctx_max": ctx if ctx_shrunk_from else ctx_max,
@@ -2778,6 +2900,9 @@ def plan_gpu_fit(
         "budget_mib": int(budget / (1024 * 1024)),
         "expected_gpu_mib": int(gpu_bytes / (1024 * 1024)),
         "kv_bytes_per_token": kv_bpt,
+        "recurrent_state_bytes": int(recurrent),
+        "mmproj_on_gpu": bool(mmproj_on_gpu and extra > 0),
+        "compute_buffer_bytes": int(compute_buffer_bytes(ctx)),
     }
 
 
