@@ -1,3 +1,7 @@
+## Unreleased (→ v0.8.26)
+
+- **One update-signing process (ISS-297 / SIGN1).** Update Admin on `main` signs from the bake folder: ISO/IMG checked against `checksums/`, update slot taken from the ISO and required to equal OS-A of the IMG, seed required to be the key baked in the image, stable only for release builds, min-from always 0.8.16, signed bundle verified the way a stick does before any publish. The launcher runs its own checkout and refuses anything but a clean, current `main`. Docs: `docs/UPDATE-SHIP.md`, `docs/UPDATE-SIGNING-KEY.md`, `tools/update-admin/README.md`.
+
 ## Unreleased (→ v0.8.25)
 
 Lab test bake on Nink's go (branch `cursor/v0825-vaults-boot-982b`; not main). Fix list items 24–32.

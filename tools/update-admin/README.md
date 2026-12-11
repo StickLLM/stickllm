@@ -1,24 +1,32 @@
 # StickLLM Update Admin (local)
 
-Localhost-only helper for Nink’s offline sign + publish flow (`docs/UPDATE-SHIP.md`, `scripts/ship-update.py`).
+The one signing + publish process for StickLLM OS updates. Full steps, checks and rules: [docs/UPDATE-SHIP.md](../../docs/UPDATE-SHIP.md).
 
-## Desktop launch (Nink’s PC)
+## Canonical copy and launch
 
-Windows “Desktop” is OneDrive-redirected on this machine. Use:
+- Source of truth: this folder on `main`, in a local-disk worktree on `main` used only for signing (proposed `C:\Users\peter\stickllm-main-wt`). Not OneDrive.
+- The Desktop shortcut **StickLLM Update Admin** points straight at this folder's `Update-Admin.bat`. The Desktop holds no copy, so there is nothing to drift.
+- `Update-Admin.bat` runs the checkout it lives in (no hard-coded path) and refuses to start unless that checkout is on `main`, has no local changes under `scripts/ tools/ overlay/ checksums/`, and is not behind GitHub `main`. Lab testing from a branch: set `STICKLLM_ADMIN_ANY_BRANCH=1` first (never for a real release).
+- Server: Python stdlib on **127.0.0.1:8765**; it opens the browser.
 
-`C:\Users\peter\OneDrive\Desktop\StickLLM-Update-Admin\Update-Admin.bat`
+## What one "Sign and publish" does
 
-Or the Desktop shortcut **StickLLM Update Admin**.
-
-It starts a Python stdlib server on **127.0.0.1:8765** and opens the browser. The Desktop folder is a thin launcher only; source of truth is this repo folder on local disk (`C:\Users\peter\stickllm-v0812-int-wt\tools\update-admin\`). Nothing secret is stored on the Desktop / OneDrive copy.
+1. ISO + IMG in the bake folder match `checksums/vX.Y.Z.sha256`.
+2. Slot guard: `live/*` from the ISO equals `SLOT-MANIFEST` on the IMG's OS-A partition.
+3. VER2: version label equals the squashfs `stickllm.json`.
+4. Stable only: the image's build kind is `release`.
+5. Key guard: the USB seed is the key baked in the image (`update-pubkey.json`).
+6. Sign with min-from **0.8.16** (never the published version).
+7. Verify after signing (signature with the image key, payload, tar hash, stick read-back, equals OS-A, tamper and other-key rejection).
+8. Publish dry-run. Upload happens only after **Yes, publish**.
 
 ## Safety
 
 - Binds **127.0.0.1 only** (no LAN listen).
-- Seed file is read from the USB for signing only; never logged, never returned to the browser, never copied off the USB by this tool.
-- Tokens are read from the local R2 token file at publish time only; never shown.
-- Stable publish requires typing `PUBLISH-STABLE` (same guard as `scripts/publish-update.py`).
+- The seed is read from the USB for signing only, cleared after use, never logged, never returned to the browser, never copied off the USB. Only the seed's *path* is remembered (`%LOCALAPPDATA%\StickLLM\update-admin.json`).
+- The R2 token is read from the local token file at publish time only; never shown.
+- Stable publish needs the explicit confirm (same `PUBLISH-STABLE` guard as `scripts/publish-update.py`), and never overwrites a published file.
 
 ## Offline sign
 
-Steps 1–2 (USB detect + sign/verify) work with no network. Publish needs the R2 token file and network.
+Steps 1–7 need no network. Publish needs the R2 token file and network.

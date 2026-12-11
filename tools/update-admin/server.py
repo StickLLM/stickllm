@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 HOST = "127.0.0.1"
 PORT = 8765
 # Bump when routes/UI contract changes so a stale process is obvious.
-UI_BUILD = "2026-12-05-ua3"
+UI_BUILD = "2026-12-10-sign1"
 ROOT = Path(__file__).resolve().parents[2]  # repo root (…/stickllm-v0812-int-wt)
 STATIC = Path(__file__).resolve().parent / "static"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "StickLLM"
@@ -36,6 +36,17 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
 import stickllm_ed25519 as ed  # noqa: E402
 import stickllm_updater as updater  # noqa: E402
+
+
+def _bundle_module():
+    """scripts/make-update-bundle.py: build, signing guards, post-sign verify."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("make_update_bundle", ROOT / "scripts" / "make-update-bundle.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def fingerprint(pub: bytes) -> str:
@@ -316,6 +327,8 @@ def ready_payload() -> dict:
         "file": file,
         "published": {"lab": lab, "stable": stable},
         "suggested_version": suggested,
+        "bake_dir": str(load_config().get("bake_dir") or ""),
+        "repo": str(ROOT),
         "default_channel": "stable",
         "token_ok": DEFAULT_TOKEN.is_file(),
     }
@@ -558,7 +571,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             json_response(self, 400, {"ok": False, "error": "version must look like X.Y.Z"})
             return
-        min_from = str(body.get("min_from") or "0.8.16").strip()
+        min_from = str(body.get("min_from") or _bundle_module().MIN_FROM_DEFAULT).strip()
         notes = str(body.get("notes") or "")
         slot_dir = Path(str(body.get("slot_dir") or ""))
         existing_tar = Path(str(body.get("existing_tar") or ""))
@@ -813,8 +826,23 @@ class Handler(BaseHTTPRequestHandler):
                 return
             seed_path = Path(key["path"])
 
+        bake_dir = str(body.get("bake_dir") or "").strip().strip('"')
         existing = Path(str(body.get("existing_tar") or ""))
-        if not existing.is_file():
+        if bake_dir:
+            cfg["bake_dir"] = bake_dir
+            save_config(cfg)
+        elif channel == "stable":
+            json_response(
+                self,
+                400,
+                {
+                    "ok": False,
+                    "error": "Stable updates are signed from the bake folder, not from an old .tar.",
+                    "hint": "Set Bake folder to the folder with StickLLM-v<ver>.img and StickLLM-v<ver>-ab-source.iso.",
+                },
+            )
+            return
+        elif not existing.is_file():
             found = find_newest_os_tar()
             if not found.get("ok"):
                 json_response(
@@ -829,55 +857,53 @@ class Handler(BaseHTTPRequestHandler):
                 return
             existing = Path(found["path"])
 
-        min_from = str(body.get("min_from") or "").strip()
-        if not min_from:
-            if published.get("ok") and published.get("version"):
-                min_from = str(published["version"])
-            else:
-                min_from = "0.8.16"
+        bundle_mod = _bundle_module()
+        # Never default to the published version: the host offers only the newest manifest,
+        # so sticks older than it would be stranded.
+        min_from = str(body.get("min_from") or "").strip() or bundle_mod.MIN_FROM_DEFAULT
         notes = str(body.get("notes") or "").strip()
         if not notes:
             notes = f"StickLLM {version} ({channel})"
         out_dir = Path(str(body.get("out_dir") or (ROOT / "out" / f"update-{version}-{channel}")))
         url = f"{PUBLIC_BASE}/v1/{channel}/StickLLM-os-{version}.tar"
 
-        # Sign via shared retarget path (SLOT-MANIFEST rewrite).
-        sign_body = {
-            "seed_path": str(seed_path),
-            "version": version,
-            "channel": channel,
-            "min_from": min_from,
-            "notes": notes,
-            "existing_tar": str(existing),
-            "out_dir": str(out_dir),
-        }
-        # Call _sign logic inline to capture response — use a tiny buffer handler pattern.
+        handover = Path(str(body["handover_pubkey"])) if body.get("handover_pubkey") else None
+        checks: list[str] = []
+        source_info: dict = {}
+        osa = None
+        seed = bytearray()
         try:
-            seed = seed_path.read_bytes()
+            if bake_dir:
+                # Guard: slot = live/* of the baked ISO, equal to OS-A of the flashed IMG.
+                osa, lines = bundle_mod.prepare_slot_from_bake(Path(bake_dir), version)
+                checks += lines
+                slot = Path(bake_dir) / "update-slot"
+                squash = slot / "live" / "filesystem.squashfs"
+                kind = bundle_mod.read_build_kind(squash)
+                if channel == "stable" and kind != "release":
+                    raise ValueError(f"this is a '{kind}' build; only release builds go to stable")
+                image_key = bundle_mod.read_squash_pubkey(squash)
+                checks.append(f"PASS  image trusts update key {image_key.get('key_id')} ({kind} build)")
+            else:
+                source_info = inspect_os_tar(existing)
+            seed = bytearray(seed_path.read_bytes())
             if len(seed) != 32:
                 raise ValueError("seed must be 32 bytes")
             info = seed_info(seed_path)
-            pub = ed.public_key(seed)
-            spec = importlib.util.spec_from_file_location(
-                "make_update_bundle", ROOT / "scripts" / "make-update-bundle.py"
-            )
-            mod = importlib.util.module_from_spec(spec)
-            assert spec.loader
-            spec.loader.exec_module(mod)
+            pub = ed.public_key(bytes(seed))
             out_dir.mkdir(parents=True, exist_ok=True)
-            source_info = inspect_os_tar(existing)
-            # ISS-231 / VER2: refuse label≠squash unless lab channel + allow_relabel.
-            allow_relabel = channel == "lab" and bool(body.get("allow_relabel"))
-            doc = mod.build_from_existing_tar(
-                existing,
-                version,
-                url,
-                seed,
-                out_dir,
-                min_from,
-                notes,
-                allow_relabel=allow_relabel,
-            )
+            # Guard (inside build): the seed must be the key the image trusts.
+            if bake_dir:
+                doc = bundle_mod.build(
+                    slot, version, url, bytes(seed), out_dir, min_from, notes, handover_pubkey=handover
+                )
+            else:
+                # ISS-231 / VER2: refuse label≠squash unless lab channel + allow_relabel.
+                allow_relabel = channel == "lab" and bool(body.get("allow_relabel"))
+                doc = bundle_mod.build_from_existing_tar(
+                    existing, version, url, bytes(seed), out_dir, min_from, notes,
+                    allow_relabel=allow_relabel, handover_pubkey=handover,
+                )
             got = updater.verify_manifest(doc, pub)
             pub_doc = {
                 "alg": "ed25519",
@@ -887,7 +913,12 @@ class Handler(BaseHTTPRequestHandler):
             }
             pub_path = out_dir / "signing-pubkey.json"
             pub_path.write_text(json.dumps(pub_doc, indent=2) + "\n", encoding="utf-8")
-            del seed
+            if bake_dir:
+                signer = json.loads(handover.read_text(encoding="utf-8")) if handover else image_key
+                ok, lines = bundle_mod.verify_bundle(out_dir, version, url, signer, min_from, osa)
+                checks += lines
+                if not ok:
+                    raise ValueError("signed bundle FAILED verification; do not publish it")
         except Exception as exc:
             json_response(
                 self,
@@ -895,10 +926,14 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "ok": False,
                     "error": f"Could not sign: {exc}"[:300],
-                    "hint": "Check the USB key is inserted and the update file is a real StickLLM OS tar.",
+                    "checks": checks,
+                    "hint": "Check the USB key is inserted and the bake folder holds this version's IMG and ISO.",
                 },
             )
             return
+        finally:
+            for i in range(len(seed)):
+                seed[i] = 0
 
         # Dry-run publish plan (never uploads).
         pub_spec = importlib.util.spec_from_file_location("publish_update", ROOT / "scripts" / "publish-update.py")
@@ -934,8 +969,10 @@ class Handler(BaseHTTPRequestHandler):
                 "bundle_dir": str(out_dir),
                 "pubkey_file": str(pub_path),
                 "tar_name": f"StickLLM-os-{version}.tar",
-                "source_path": str(existing.resolve()),
-                "source_name": existing.name,
+                "checks": checks,
+                "min_from": min_from,
+                "source_path": str(Path(bake_dir).resolve()) if bake_dir else str(existing.resolve()),
+                "source_name": f"bake folder (StickLLM-v{version}.img + ISO)" if bake_dir else existing.name,
                 "source_slot_version": str((source_info or {}).get("slot_version") or ""),
                 "source_ok": bool((source_info or {}).get("ok")),
                 "payload": {

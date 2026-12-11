@@ -15,6 +15,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-297 — One update-signing process (Update Admin on main) with guards
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 (maintainer tool + docs; not in the image) |
+| **Short id** | SIGN1 |
+| **Problem** | Updates were signed several ways: lab 0.8.17 via `ship-update.py` / `make-update-bundle.py`, stable 0.8.17 via Update Admin launched from the OneDrive Desktop bat, which runs a stale worktree (`stickllm-v0812-int-wt`, old branch at v0.8.18, uncommitted edits, old tars in `out/`). Nothing checked that the seed is the key baked in the image or that the update equals the flashed IMG, and simple mode defaulted min-from to the published version (strands older sticks). |
+| **Fix (in tree)** | Update Admin on `main` is the one process ([docs/UPDATE-SHIP.md](docs/UPDATE-SHIP.md)). Signs from the bake folder: ISO/IMG vs `checksums/`, slot from the ISO must equal OS-A `SLOT-MANIFEST` of the IMG, stable needs build kind `release`, the seed must equal the image's `update-pubkey.json` (hand-over only with `handover_pubkey`), min-from fixed at 0.8.16, post-sign `verify_bundle` before the publish dry-run. `Update-Admin.bat` runs its own checkout and refuses non-`main`, dirty or behind. Core in `scripts/make-update-bundle.py`; tests `tests/test_update_signing_guards.py`. |
+| **Open** | Nink to confirm: create the `main` worktree and repoint the Desktop shortcut at its `Update-Admin.bat` (Desktop folder unchanged until then). v0.8.25 is a **lab** build (prod key): lab channel only. |
+
 ### ISS-296 — Self-test gaps (item 32)
 
 | | |

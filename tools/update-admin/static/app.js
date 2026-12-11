@@ -108,8 +108,8 @@ function applyReady(data) {
       "Currently published (" + channel() + "): unknown — " + (pub.error || "could not read host");
   }
 
-  if (pub.ok && pub.version && !el("min-from").value) {
-    el("min-from").placeholder = pub.version;
+  if (data.bake_dir && !el("bake-dir").value) {
+    el("bake-dir").value = data.bake_dir;
   }
   if (data.suggested_version && !el("version").value) {
     el("version").value = data.suggested_version;
@@ -179,7 +179,7 @@ async function refreshReady() {
 }
 
 async function shipPrepare() {
-  setBox("ship-result", "Checking, rewriting SLOT-MANIFEST if needed, signing, and dry-running…");
+  setBox("ship-result", "Checking the bake (hashes ISO + IMG, several minutes), signing, verifying, dry-running…");
   el("btn-ship").disabled = true;
   try {
     if (!validateVersionLocal()) {
@@ -191,6 +191,7 @@ async function shipPrepare() {
       version: el("version").value.trim(),
       channel: channel(),
       notes: el("notes").value.trim(),
+      bake_dir: el("bake-dir").value.trim() || null,
       existing_tar: el("existing-tar").value.trim() || null,
       min_from: el("min-from").value.trim() || null,
       out_dir: el("out-dir").value.trim() || null,
@@ -215,8 +216,10 @@ async function shipPrepare() {
       warn +
       "Publishing version " + data.plan.version + " to " + ch + ", " + gb + ".\n" +
       "Key: " + data.key_id + "\n" +
-      "Source file: " + src + "\n" +
+      "Source: " + src + "\n" +
+      "Min version to update from: " + data.min_from + "\n" +
       "Published as: " + data.tar_name + "\n\n" +
+      ((data.checks && data.checks.length) ? "Checks after signing:\n" + data.checks.join("\n") + "\n\n" : "") +
       "Continue?";
     el("confirm-dialog").showModal();
   } finally {
@@ -226,8 +229,9 @@ async function shipPrepare() {
 
 function plainError(data) {
   const e = (data && (data.error || data.message)) || "Something went wrong.";
+  const checks = data && data.checks && data.checks.length ? "\n\n" + data.checks.join("\n") : "";
   const tip = data && data.hint ? "\n\nWhat to do: " + data.hint : "";
-  return e + tip;
+  return e + checks + tip;
 }
 
 async function shipCommit() {
