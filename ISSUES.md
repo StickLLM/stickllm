@@ -15,6 +15,16 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-303 — No single documented end-to-end release process
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | Docs in tree (`docs/RELEASE-PROCESS.md`); followed for v0.8.26 with a filled checklist |
+| **Short id** | PROC1 |
+| **Problem** | The release steps were spread over RELEASE.md, BUILD-RUNBOOK.md, UPDATE-SHIP.md, DEV-WORKFLOW.md and the README, and they disagreed: build recipes set the kind through `STICKLLM_BUILD_KIND` (never forwarded, so every image was lab; 0.8.25 could not go to stable), RELEASE.md still said "next = v0.8.19" and put the tag before the lab test, and nothing defined the R2 upload limits. `publish-downloads.py` uploads every file its `SHA256SUMS` names (a bake folder includes the 26 GB IMG), defaults `--previous` to the stale `0.8.15`, and prunes every other `downloads/v*` folder after upload without asking. |
+| **Fix** | `docs/RELEASE-PROCESS.md`: a numbered checklist (owner, command, pass criteria, forbidden) from scope freeze to rollback, Nink go points GO-1 bake / GO-2 stable / GO-3 tag / GO-4 R2, release vs lab table, lab twin + release from one commit with a diff gate, R2 before/after listing (no lab or unapproved build, nothing deleted without Nink, ISO-only publish folder, explicit `--previous`, empty prune set, `latest.json` and N-1 checked after). RELEASE.md, BUILD-RUNBOOK.md, UPDATE-SHIP.md, README, BUILD.md, DEV-WORKFLOW.md and UPDATE-SIGNING-KEY.md point to it and use `--kind`. The script itself now enforces the R2 rules: ISS-304 / DL2 (v0.8.26 fixes PR). |
+
 ### ISS-301 — Version tag created before the update test, on a merge commit instead of the baked commit
 
 | | |

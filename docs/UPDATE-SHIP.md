@@ -1,12 +1,14 @@
 # Ship an OS update to a stick
 
+This is the detail for [RELEASE-PROCESS.md](RELEASE-PROCESS.md) steps 11–12 (lab update test, GO-2 sign and publish to stable). The order of the whole release, and its go points, are there.
+
 There is **one** signing process, the same for every release and both channels: **Update Admin**, run from the canonical `main` worktree. Host: `https://updates.stickllm.com` (Cloudflare R2 bucket `stickllm-updates`).
 
 **Hard rules**
 
 - Never put the Ed25519 seed or R2 secrets in the repo, chat, logs or the ISO. The seed stays on Nink's USB; Update Admin reads it only to sign and never shows, logs or copies it.
 - Lab-signed manifests go only to `v1/lab/`. Stable refuses lab keys.
-- Only **release** builds (`STICKLLM_BUILD_KIND=release`) go to `v1/stable/`; a lab build is refused for stable.
+- Only **release** builds (`./scripts/build.sh --kind release`; `etc/stickllm/build-kind` = `release` in the squashfs) go to `v1/stable/`; a lab build is refused for stable. The page shows the bake's build kind next to the bake folder.
 - Do not publish to `v1/stable/` without Nink's explicit go. Publishing is a separate click after signing and verification pass.
 - StickApp is read-only for this flow.
 

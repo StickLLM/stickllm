@@ -74,8 +74,8 @@ A new key needs a transition, because a stick only trusts the one key baked into
 
 | Build | Command | Lab key baked | Production key baked |
 |---|---|---|---|
-| **Customer-bound release** | `STICKLLM_BUILD_KIND=release ./scripts/build.sh` | **Build fails** | Allowed only if it equals the staged `docs/update-pubkey.prod-*.json` |
-| Lab / test image (default kind) | `STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 ./scripts/build.sh` | Allowed with a loud "LAB-KEY IMAGE, NOT FOR CUSTOMERS" banner; without `STICKLLM_ALLOW_LAB_KEY=1` the build fails | Allowed |
+| **Customer-bound release** | `./scripts/build.sh --kind release` | **Build fails** | Allowed only if it equals the staged `docs/update-pubkey.prod-*.json` |
+| Lab-key test image | `STICKLLM_ALLOW_LAB_KEY=1 ./scripts/build.sh --kind lab` | Allowed with a loud "LAB-KEY IMAGE, NOT FOR CUSTOMERS" banner; without `STICKLLM_ALLOW_LAB_KEY=1` the build fails | Allowed |
 
 Every customer-bound image must be baked with the production key `prod-2026-12`. v0.8.16 for Drive F and the update test is a deliberate lab-key bake (Nink, 2026-12-04) and is not for customers. **Keep the lab signing seed** until every lab stick has been moved to the production key through a lab-signed update (section 5, rotation); only then retire it.
 

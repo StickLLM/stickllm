@@ -1,5 +1,7 @@
 # StickLLM build runbook (lab bake → flash)
 
+> **The release process (scope → GO-1 bake → twin + release bakes → diff → flash → lab test → GO-2 stable → GO-3 tag → GO-4 R2 → docs) is [RELEASE-PROCESS.md](RELEASE-PROCESS.md).** This runbook is the detail for its steps 5–8 and 10 (preflight, bakes, verify, flash). Where they disagree, RELEASE-PROCESS wins.
+
 **Purpose:** one step-by-step path for a release bake on the Windows lab host.  
 **Audience:** maintainers following this for the next cut (Nink will treat that bake as the runbook test).  
 **Do not** invent steps mid-bake. If something fails, stop, write `BAKE-REPORT.md`, apply the 2-bake rule.
@@ -138,9 +140,12 @@ ERROR: overlay pre-bake gate failed:
 # bash -n on agent (BOM/CRLF shebang is covered by the pytest above)
 bash -n overlay/usr/local/bin/stickllm-agent && echo BASH_N_OK
 
-# Release/lab key gate (matches build.sh start)
-STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 /c/Python314/python.exe scripts/check-release-key.py
-# or for customer images: STICKLLM_BUILD_KIND=release /c/Python314/python.exe scripts/check-release-key.py
+# Release/lab key gate (matches build.sh start; build.sh sets the kind from --kind). Run both for a twin release.
+STICKLLM_BUILD_KIND=lab /c/Python314/python.exe scripts/check-release-key.py
+STICKLLM_BUILD_KIND=release /c/Python314/python.exe scripts/check-release-key.py
+# --kind is mandatory and checked before any work (ISS-302 / KIND1): expect REFUSE + exit 2, then the forwarded kind
+./scripts/build.sh; echo "rc=$?"
+./scripts/build.sh --kind release --print-docker-run | grep -x 'STICKLLM_BUILD_KIND=release'
 ```
 
 Optional isolated CRED1 (when a prior ISO exists for this version):
@@ -227,13 +232,13 @@ Example (adapt version/out; keep structure):
 
 **Run §2b preflight first.** Then (adapt version/out; keep structure):
 
+The image kind is **only** the `--kind lab|release` flag (ISS-302 / KIND1). `build.sh` refuses without it, ignores `STICKLLM_BUILD_KIND` / `BUILD_KIND` from the environment, prints the kind at start and end, and fails the bake unless `etc/stickllm/build-kind` in the built squashfs matches (`scripts/check-build-kind.py`). A release cut is two bakes from one commit, lab twin first and release last, with pinned stamps: [RELEASE-PROCESS.md step 6](RELEASE-PROCESS.md#6-bakes-lab-twin-then-release-from-the-same-commit--agent).
+
 ```bash
-export STICKLLM_VERSION=0.8.23            # new name only; must match stickllm.json + build.sh default
-# Lab test stick (maintenance SSH / test-mode) — Nink stick acceptance:
-export STICKLLM_BUILD_KIND=lab
-export STICKLLM_ALLOW_LAB_KEY=1
-# Customer-bound image only (no lab key; no test-mode SSH expectations):
-# export STICKLLM_BUILD_KIND=release
+KIND=release                              # or lab; passed as --kind below, never via the environment
+export STICKLLM_VERSION=0.8.26            # new name only; must match stickllm.json + build.sh default
+# export STICKLLM_ALLOW_LAB_KEY=1         # only for a lab-KEY image (not needed for --kind lab with the prod key)
+export STICKLLM_BUILD_COMMIT=$(git rev-parse --short HEAD) STICKLLM_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)   # same for twin + release
 export STICKLLM_OUT_DIR=/e/stickllm-v0820-out   # reuse warm cache/ across versions
 export STICKLLM_LAYOUT=ab                 # default: source ISO + StickLLM-vX.Y.Z.img
 export MSYS_NO_PATHCONV=1
@@ -242,13 +247,12 @@ cd /c/Users/peter/stickllm-v056-wt         # local worktree (never OneDrive)
 # Voice host cache must already exist (Kokoro + Whisper + spaCy under $STICKLLM_OUT_DIR/cache;
 # Kitten/Whisper speech blobs under models/speech). Bake verifies sha256.
 mkdir -p "$STICKLLM_OUT_DIR"
-LOG="$STICKLLM_OUT_DIR/bake-1-of-2-v0823.log"
+LOG="$STICKLLM_OUT_DIR/bake-1-of-2-v0826-$KIND.log"
 # If an earlier attempt was aborted and marked ABORTED_DOES_NOT_COUNT=1, use a distinct
 # log name (e.g. bake-budget-1.log) and BAKE=BUDGET_1_of_2 so the counting bake is obvious.
 {
   echo "BAKE=1_of_2 START $(date '+%Y-%m-%dT%H:%M:%S%z') tip=$(git rev-parse --short HEAD) America/Toronto"
-  echo "BUILD_KIND=$STICKLLM_BUILD_KIND VERSION=$STICKLLM_VERSION"
-  ./scripts/build.sh
+  ./scripts/build.sh --kind "$KIND"
   echo "BAKE=1_of_2 END rc=$? $(date '+%Y-%m-%dT%H:%M:%S%z')"
 } 2>&1 | tee -a "$LOG"
 ```
@@ -462,7 +466,7 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 
 - [ ] Tip includes CRED1 `cygpath` (PR #20) — else Windows bake fails at CRED1  
 - [ ] **Version bump** synced (`build.sh` default, `stickllm.json`, CHANGELOG/NEXT/ISSUES); name not on refuse list  
-- [ ] **Build kind** chosen: `lab`+`ALLOW_LAB_KEY=1` (test stick) **or** `release` (customer)  
+- [ ] **Build kind** passed as `./scripts/build.sh --kind lab|release` (no default, env ignored); log shows the kind at start and end and `BUILD_KIND_CHECK PASS`; a release cut = lab twin + release from one commit ([RELEASE-PROCESS.md](RELEASE-PROCESS.md))  
 - [ ] **§2b preflight ALL green** (host, trixie+bookworm `APT_MIRROR_OK*`, pytest ISS-099, `check_manual_refs`, `bash -n` agent, `check-release-key`)  
 - [ ] `verify-host.sh` + 7z + Python314 + cygpath; **≥ 50 GB free on C:**; E: holds OUT only  
 - [ ] NVIDIA `.run` and Quantum caches present or network OK  
@@ -472,7 +476,7 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 - [ ] `SHA256SUMS` match ISO + img; commit `checksums/vX.Y.Z.sha256`  
 - [ ] Flash only with explicit go; Lexar `VID_21C4&PID_0CD1`; full readback  
 - [ ] Update [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) with stick findings  
-- [ ] Tag / R2 / StickApp **only** when separately requested  
+- [ ] Sign / publish / tag / R2 **only** at their go points in [RELEASE-PROCESS.md](RELEASE-PROCESS.md) (GO-2, GO-3, GO-4); StickApp never  
 - [ ] **No tag after a bake or a merge.** Tag only per the release tag rule ([RELEASE.md](RELEASE.md#release-tag-rule-iss-301--tag1)): lab update test passed + Nink approved; on the image's stamped `commit` (`stickllm.json` / `BUILD_COMMIT`); `git ls-remote --tags origin vX.Y.Z` empty first; never move or delete a pushed tag  
 
 ---

@@ -22,9 +22,9 @@ Fixes found while testing a flashed stick before the next cut: [NEXT-BAKE-FIXES.
 STICKLLM_VERSION=0.8.18 ./scripts/build.sh   # Debian live-build → StickLLM-v0.8.18.*
 ```
 
-Or: `./scripts/build.sh` (calls the above as needed; set `STICKLLM_VERSION` for the cut you want). Dev loop: [DEV-WORKFLOW.md](DEV-WORKFLOW.md). Exact ISO-matching source for the published ship: `git checkout v0.8.18`.
+Or: `./scripts/build.sh --kind lab|release` (v0.8.26+ trees: `--kind` is mandatory, no default; calls the above as needed; set `STICKLLM_VERSION` for the cut you want). Dev loop: [DEV-WORKFLOW.md](DEV-WORKFLOW.md). Exact ISO-matching source for the published ship: `git checkout v0.8.18`.
 
-Override version: `STICKLLM_VERSION=0.8.19 ./scripts/build.sh` → `out/v0.8.19/…` (never overwrite an existing shipping name).
+Override version: `STICKLLM_VERSION=0.8.26 ./scripts/build.sh --kind lab` → `out/v0.8.19/…` (never overwrite an existing shipping name).
 
 Builds run `scripts/lib/iso-integrity-check.sh` inside Docker so truncated hybrids fail before publish. On Windows hosts, `xorriso` is usually absent — re-check with Docker if you need a second pass:
 
@@ -93,7 +93,7 @@ WSL2 Ubuntu is optional. On Windows the preferred path is **Git Bash + Docker De
 
 If Ubuntu WSL is broken, do not repair it just for StickLLM — use Git Bash:
 
-`"C:\Program Files\Git\bin\bash.exe" -lc "./scripts/build.sh"`
+`"C:\Program Files\Git\bin\bash.exe" -lc "./scripts/build.sh --kind lab"`
 
 `live-build` **must** run on a Docker named volume (`stickllm-lb-work`), not on a
 OneDrive/NTFS bind mount. `scripts/build.sh` already does this. Building on the
