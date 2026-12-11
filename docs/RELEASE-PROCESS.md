@@ -155,13 +155,16 @@
   - If something does not belong, **report it to Nink and stop**. Delete only with Nink's explicit say-so, never on your own.
   - Also confirm the target folder `downloads/vX.Y.Z/` does not exist yet.
 - **14b. Upload:** only after the release is published to stable (step 12) **and** GO-4.
-  - Make a publish folder with the release ISO and an ISO-only `SHA256SUMS`. The bake folder's `SHA256SUMS` also names the 26 GB IMG, and `publish-downloads.py` uploads everything it names.
-  - Dry-run first, then run:
+  - Make a publish folder with the release ISO and an ISO-only `SHA256SUMS`.
+  - Dry-run first, then run without `--dry-run`:
     ```text
     C:\Python314\python.exe scripts\publish-downloads.py --version X.Y.Z --previous <N> --source-dir <publish folder> --token-file C:\Users\peter\.stickllm-secrets\cloudflare-r2-token.txt --dry-run
     ```
-  - Always pass `--previous` with the current N (the script's default `0.8.15` is stale).
-  - The script deletes every `downloads/v*` folder that is not the new N or `--previous` after a verified upload. The 14a list must show that this set is **empty**. If it is not, stop: those deletions need Nink's explicit say-so first.
+  - `publish-downloads.py` enforces three rules itself (ISS-304 / DL2; tests in `tests/test_publish_downloads_guards.py`):
+    - **`--previous` is required** and has no default. A missing or empty value, or a value equal to the new version, is refused before any network use. Pass the current N (`--previous 0.8.18` for 0.8.26).
+    - **ISO and checksum files only.** If the folder's `SHA256SUMS` names an IMG (`*.img`, `*.img.xz`, …) or any other non-ISO file, the run fails non-zero before any upload.
+    - **Nothing is deleted without `--prune`.** Without it, the script only logs any objects outside N and N-1 and keeps them. With `--prune`, it lists the exact keys and deletes them only after the operator types `DELETE` at an interactive prompt. With no terminal, or any other answer, nothing is deleted. N, N-1 and `latest.json` are never candidates.
+  - Use `--prune` only with Nink's explicit say-so for the exact keys shown in 14a.
 - **14c. After upload:** list `downloads/` again.
   - The new object sizes and sha256 match the signed release `SHA256SUMS` / `checksums/vX.Y.Z.sha256`.
   - `latest.json` `current` = X.Y.Z with the right sizes and hashes, and `previous` = the old N with its files listed.
