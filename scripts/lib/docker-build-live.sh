@@ -331,7 +331,13 @@ mkdir -p config/includes.chroot/etc/stickllm config/includes.chroot/etc/stickllm
 cp /stickllm/config/profiles/amd-rtx3090.toml config/includes.chroot/etc/stickllm/profile.toml
 cp /stickllm/config/models/catalog.toml config/includes.chroot/etc/stickllm/models/catalog.toml
 # SSH-ACCESS-PLAN v5.2: release images ignore stickllm.ssh / have no maintenance sshd path.
-KIND="${STICKLLM_BUILD_KIND:-lab}"
+# ISS-302 / KIND1: no default. build.sh --kind passes it in; a missing or odd value stops the bake.
+KIND="${STICKLLM_BUILD_KIND:-}"
+case "$KIND" in
+  lab|release) ;;
+  *) echo "ERROR: STICKLLM_BUILD_KIND='${KIND}' reached the build container; run scripts/build.sh --kind lab|release" >&2; exit 1 ;;
+esac
+echo "[stickllm] build kind: ${KIND}"
 printf '%s\n' "$KIND" > config/includes.chroot/etc/stickllm/build-kind
 if [[ "$KIND" == "release" ]]; then
   : > config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
