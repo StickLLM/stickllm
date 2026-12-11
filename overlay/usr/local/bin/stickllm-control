@@ -3380,6 +3380,9 @@ def model_unload() -> dict:
                 except Exception:
                     pass
                 r = sh(["systemctl", "stop", "stickllm-exp-engine.service"], timeout=60)
+            elif engine == "qwengine":
+                # qwengine stays the default; Set default → qwengine starts it again.
+                r = sh(["systemctl", "stop", "stickllm-exp-engine.service"], timeout=60)
             else:
                 r = sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
         else:
@@ -5841,7 +5844,17 @@ def experimental_engine_running() -> bool:
             continue
         if "/usr/local/bin/stickllm-experimental-engine" in cmd and "--plan-only" not in cmd:
             return True
-    return False
+    try:
+        proc = subprocess.run(
+            ["pgrep", "-f", "/usr/local/bin/stickllm-qwengine model-download"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except OSError:
+        return False
+    return proc.returncode == 0 and bool((proc.stdout or "").strip())
 
 
 def experimental_download_progress() -> dict:
@@ -5910,6 +5923,187 @@ def experimental_download_progress() -> dict:
     return out
 
 
+def _qwengine_lib(mod=None):
+    mod = mod if mod is not None else _experimental_mod()
+    if mod is None or not hasattr(mod, "qwengine_mod"):
+        return None
+    try:
+        return mod.qwengine_mod()
+    except Exception:
+        return None
+
+
+def _qwengine_gate(mod=None) -> dict | None:
+    """qwengine offer gate (GPU arch, VRAM, driver, RAM, published build)."""
+    import platform as _platform
+
+    mod = mod if mod is not None else _experimental_mod()
+    qw = _qwengine_lib(mod)
+    if qw is None:
+        return None
+    try:
+        pin = qw.load_pin()
+    except Exception as exc:
+        return {"engine": "qwengine", "offered": False, "reason": f"qwengine pin unreadable: {exc}", "cards": [], "env": {}}
+    try:
+        bus = str((mod.read_active_engine() or {}).get("card_bus") or "")
+    except Exception:
+        bus = ""
+    return qw.gate(
+        qw.query_gpus(),
+        pin=pin,
+        host_ram=qw.host_ram_mib(),
+        machine=_platform.machine(),
+        preferred_bus=bus,
+    )
+
+
+def _qwengine_models_root() -> Path | None:
+    pref = vault_download_models_dir() or get_preferred_models_dir()
+    return Path(pref) if pref is not None else None
+
+
+def _qwengine_status(mod, qgate: dict) -> dict:
+    qw = _qwengine_lib(mod)
+    out: dict = {
+        "offered": bool(qgate.get("offered")),
+        "reason": qgate.get("reason") or "",
+        "card": qgate.get("card"),
+        "env": qgate.get("env") or {},
+        "fallback": {},
+        "models": {},
+    }
+    if qw is None:
+        return out
+    out["fallback"] = qw.read_fallback()
+    try:
+        pin = qw.load_pin()
+    except Exception:
+        return out
+    out["commit"] = str((pin.get("engine") or {}).get("commit") or "")
+    root = _qwengine_models_root()
+    for variant, m in (pin.get("models") or {}).items():
+        row = {"label": m.get("label") or variant, "bytes": qw.model_bytes(pin, variant), "installed": False, "dir": ""}
+        if root is not None:
+            d = qw.model_dir(root, pin, variant)
+            row["dir"] = str(d)
+            row["installed"] = bool(qw.verify_model_dir(pin, variant, d)["ok"])
+        out["models"][variant] = row
+    return out
+
+
+def experimental_qwengine_model_download(params: dict | None = None) -> dict:
+    """Download pinned qwengine weights (~47 GB) into the StickLLM models folder after Continue."""
+    params = params or {}
+    if not params.get("confirmed"):
+        return {"ok": False, "error": "confirmation required", "need_confirm": True}
+    variant = str(params.get("variant") or "").strip().lower()
+    if variant not in ("base", "abliterated"):
+        return {"ok": False, "error": "variant must be base or abliterated"}
+    root = _qwengine_models_root()
+    if root is None:
+        return {"ok": False, "error": "no StickLLM models folder (unlock the vault or plug in DATA)"}
+    if experimental_engine_running():
+        return {"ok": False, "error": "another engine download is running", "download": experimental_download_progress()}
+    bin_path = Path("/usr/local/bin/stickllm-qwengine")
+    if not bin_path.is_file():
+        return {"ok": False, "error": "qwengine helper missing"}
+    cmd = [str(bin_path), "model-download", "--variant", variant, "--models-root", str(root), "--i-understand"]
+    RUN.mkdir(parents=True, exist_ok=True)
+    log = open(RUN / "qwengine-model-download.log", "ab")
+    try:
+        subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"could not start model download: {exc}"}
+    finally:
+        log.close()
+    return {
+        "ok": True,
+        "started": True,
+        "engine": "qwengine",
+        "variant": variant,
+        "note": f"qwengine model ({variant}) download started into {root}. About 47 GB; sha256 is checked per file.",
+        "download": experimental_download_progress(),
+    }
+
+
+def _experimental_set_default_qwengine(mod) -> dict:
+    qw = _qwengine_lib(mod)
+    if qw is None:
+        return {"ok": False, "error": "qwengine helper missing", "engine": "qwengine"}
+    qgate = _qwengine_gate(mod) or {}
+    if not qgate.get("offered"):
+        return {
+            "ok": False,
+            "error": qgate.get("reason") or "qwengine is not supported on this PC",
+            "engine": "qwengine",
+            "hint": "llama.cpp stays the default engine.",
+        }
+    try:
+        info = (mod.scan_installed_engines() or {}).get("qwengine")
+    except Exception:
+        info = None
+    if not info:
+        return {"ok": False, "error": "engine not installed", "engine": "qwengine",
+                "hint": "Download the qwengine add-on first (Experimental → Download…), then Set default."}
+    dest = Path(str(info.get("dest") or ""))
+    ready = mod.ensure_engine_ready("qwengine", dest)
+    if not ready.get("ok"):
+        return {"ok": False, "error": ready.get("error") or "qwengine add-on not ready", "engine": "qwengine", "detail": ready}
+    pin = qw.load_pin()
+    root = _qwengine_models_root()
+    prev = mod.read_active_engine() or {}
+    model = qw.find_installed_model(pin, root, prefer=str(prev.get("model_key") or "")) if root is not None else None
+    if model is None:
+        return {"ok": False, "error": "qwengine model not downloaded", "engine": "qwengine",
+                "hint": "Experimental → qwengine → Model (base or abliterated), then Set default."}
+    card = qgate.get("card") or {}
+    note = (
+        f"qwengine is now the StickLLM engine on :8080 ({card.get('name')} at {card.get('bus')}, "
+        f"{model['variant']} weights). If it fails to start, StickLLM switches back to llama.cpp."
+    )
+    doc = mod.write_active_engine(
+        {
+            "engine": "qwengine",
+            "tag": info.get("tag") or "",
+            "dest": str(dest),
+            "root": ready.get("root") or "",
+            "model_dir": model["dir"],
+            "model_key": model["variant"],
+            "card_bus": card.get("bus") or "",
+            "note": note,
+        }
+    )
+    qw.clear_fallback()
+    env_path = RUN / "model.env"
+    env_gguf_bak = RUN / "model.env.gguf-prev"
+    if env_path.is_file():
+        try:
+            env_path.replace(env_gguf_bak)
+        except OSError:
+            pass
+    sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
+    sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
+    sh(["systemctl", "daemon-reload"], timeout=60)
+    sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
+    r = sh(["systemctl", "restart", "stickllm-exp-engine.service"], timeout=120)
+    started = bool(isinstance(r, dict) and r.get("ok"))
+    return {
+        "ok": True,
+        "engine": "qwengine",
+        "active_engine": "qwengine",
+        "wired": True,
+        "installed": True,
+        "started": started,
+        "card": card,
+        "env": qgate.get("env") or {},
+        "model_variant": model["variant"],
+        "service": "stickllm-exp-engine.service",
+        "note": note,
+        "detail": doc,
+    }
+
+
 def experimental_status() -> dict:
     """Detect GPUs + engine offers. Does not download, patch, or unlock."""
     mod = _experimental_mod()
@@ -5922,6 +6116,7 @@ def experimental_status() -> dict:
     except Exception:
         pass
     meta = _experimental_driver_meta()
+    qgate = _qwengine_gate(mod)
     snap = mod.experimental_snapshot(
         _experimental_gpu_rows(),
         os_release=os_release,
@@ -5931,8 +6126,11 @@ def experimental_status() -> dict:
         secure_boot=meta.get("secure_boot"),
         nvidia_open=meta.get("nvidia_open"),
         applied_unlocks=_experimental_applied_unlocks(),
+        qwengine_gate=qgate,
     )
     snap["prefs"] = prefs
+    if qgate is not None:
+        snap["qwengine"] = _qwengine_status(mod, qgate)
     # Generic engine-download progress for Strata / NInfer / future engines.
     snap["download"] = experimental_download_progress()
     return snap
@@ -5973,12 +6171,20 @@ def experimental_engine_download(params: dict | None = None) -> dict:
     # Allow future engine ids through to the helper; known ones are validated there.
     if not engine:
         return {"ok": False, "error": "engine required"}
-    if engine not in ("strata", "ninfer-all", "llama.cpp"):
+    if engine not in ("strata", "ninfer-all", "llama.cpp", "qwengine"):
         return {
             "ok": False,
             "error": f"unknown engine {engine!r}",
-            "hint": "Supported now: strata, ninfer-all, llama.cpp. Progress UI is shared for future engines.",
+            "hint": "Supported now: strata, ninfer-all, llama.cpp, qwengine. Progress UI is shared for future engines.",
         }
+    if engine == "qwengine":
+        qgate = _qwengine_gate() or {}
+        if not qgate.get("offered"):
+            return {
+                "ok": False,
+                "error": qgate.get("reason") or "qwengine is not supported on this PC",
+                "engine": engine,
+            }
     bin_path = Path("/usr/local/bin/stickllm-experimental-engine")
     if not bin_path.is_file():
         return {"ok": False, "error": "experimental engine helper missing"}
@@ -6207,12 +6413,14 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
     if mod is None:
         return {"ok": False, "error": "experimental lib missing"}
     engine = mod.normalize_engine_id(str(params.get("engine") or ""))
-    if engine not in ("llama.cpp", "ninfer-all", "strata"):
+    if engine not in ("llama.cpp", "ninfer-all", "strata", "qwengine"):
         return {
             "ok": False,
             "error": f"unknown engine {engine!r}",
-            "hint": "Supported: ninfer-all, strata, llama.cpp",
+            "hint": "Supported: ninfer-all, strata, qwengine, llama.cpp",
         }
+    if engine == "qwengine":
+        return _experimental_set_default_qwengine(mod)
 
     # --- restore llama.cpp ---
     if engine == "llama.cpp":
@@ -6572,6 +6780,21 @@ def experimental_engine_update(params: dict | None = None) -> dict:
     engine = _experimental_engine_id(mod, str(params.get("engine") or ""))
     if not engine:
         return {"ok": False, "error": "engine required"}
+    if engine == "qwengine":
+        qw = mod.qwengine_mod() if hasattr(mod, "qwengine_mod") else None
+        commit = ""
+        if qw is not None:
+            try:
+                commit = str((qw.load_pin().get("engine") or {}).get("commit") or "")[:7]
+            except Exception:
+                commit = ""
+        return {
+            "ok": True,
+            "up_to_date": True,
+            "engine": engine,
+            "tag": commit,
+            "note": f"qwengine is pinned to commit {commit or '?'}; a newer pin ships with a StickLLM update.",
+        }
     try:
         api = mod.engine_api_for(engine)
     except ValueError as exc:
@@ -11699,6 +11922,15 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
                     ),
                     "active_engine": _ae,
                 }
+            if _ae == "qwengine":
+                return {
+                    "ok": False,
+                    "error": (
+                        "active engine is qwengine (Experimental); GGUF Activate applies to llama.cpp only. "
+                        "Settings → Experimental → llama.cpp → Set default, then Activate."
+                    ),
+                    "active_engine": _ae,
+                }
             if _ae == "strata":
                 # ISS-081 / ST1: Models › Load under Strata → Strata load path + :8080 bridge.
                 return experimental_strata_model_activate(
@@ -14542,6 +14774,13 @@ def _handle_action(action: str, params: dict) -> dict:
         return experimental_action_stub("engine_set_default", params)
     if action == "experimental_engine_delete":
         return experimental_engine_delete(params)
+    if action == "qwengine_model_download":
+        return experimental_qwengine_model_download(params)
+    if action == "qwengine_fallback_clear":
+        qw = _qwengine_lib()
+        if qw is not None:
+            qw.clear_fallback()
+        return {"ok": True}
     if action == "experimental_engine_update":
         return experimental_engine_update(params)
     if action == "experimental_llama_cpp_check":
