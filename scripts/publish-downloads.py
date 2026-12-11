@@ -3,7 +3,7 @@
 
 Uploads the verified ISO + SHA256SUMS to downloads/vX.Y.Z/, then writes
 downloads/latest.json with current (N) and previous (N-1). Release process step 14
-(docs/RELEASE-PROCESS.md, ISS-304 / DL1):
+(docs/RELEASE-PROCESS.md, ISS-304 / DL2):
 
   --previous is required (the N being replaced, kept as N-1); there is no default.
   Only *.iso and checksum files are uploaded; an IMG (or anything else) in SHA256SUMS

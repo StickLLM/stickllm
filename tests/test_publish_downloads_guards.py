@@ -1,4 +1,4 @@
-"""ISS-304 / DL1: publish-downloads.py needs --previous, uploads only ISO + checksum files,
+"""ISS-304 / DL2: publish-downloads.py needs --previous, uploads only ISO + checksum files,
 and deletes nothing unless --prune is given and the operator confirms the listed keys."""
 from __future__ import annotations
 
