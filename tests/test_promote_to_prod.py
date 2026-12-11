@@ -908,3 +908,14 @@ def test_runbook_documents_one_process():
                    "checksums/vX.Y.Z.sha256", "tag rule", "IMG", "--dry-run"):
         assert needle in key, needle
     assert "promote-to-prod.py" in rel and "promote-to-prod.py" in ship
+
+
+def test_runbook_marks_the_iso_path_unproven_and_records_iss_315():
+    key = (ROOT / "docs" / "UPDATE-SIGNING-KEY.md").read_text(encoding="utf-8")
+    sec8 = key[key.index("## 8. Promote a tested lab image"):]
+    for needle in ("known-degraded and UNPROVEN", "Do not use promote for a stable release", "boot test",
+                   ".disk/mkisofs", "SOURCE_DATE_EPOCH", "hard links", "lab-key image", "already trusts `prod-2026-12`",
+                   "v0.8.25 lab-key bake no longer exists", "ISO structure gate"):
+        assert needle in sec8, needle
+    for rel in ("ISSUES.md", "docs/NEXT-0.8.27.md", "CHANGELOG.md"):
+        assert "ISS-315" in (ROOT / rel).read_text(encoding="utf-8"), rel
