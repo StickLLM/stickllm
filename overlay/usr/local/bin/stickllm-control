@@ -15322,6 +15322,13 @@ def vaults_action(action: str, params: dict) -> dict:
             return extra_vaults_cli(args, [passcode], timeout=1800)
         if action == "vault_verify_keys":
             return extra_vaults_cli(["verify-keys"], [passcode, phrase], timeout=600)
+        # VKEY2: opt-in, dry run first; the engine refuses a real run without a recent check.
+        if action == "vault_secure_keys":
+            if len(passcode) < 8:
+                return {"ok": False, "error": "enter the vault passcode"}
+            args = ["secure-keys", *dry] if dry else [
+                "secure-keys", "--confirm", str(params.get("confirm") or "")]
+            return extra_vaults_cli(args, [passcode], timeout=1800)
         if not vid:
             return {"ok": False, "error": "vault id required"}
         if action == "vault_extra_grow":
@@ -15446,6 +15453,7 @@ VAULTS_ACTIONS = (
     "vault_recovery_enroll",
     "vault_reset_phrase",
     "vault_verify_keys",
+    "vault_secure_keys",
 )
 
 
@@ -15964,11 +15972,17 @@ def vault_action(cmd: str, params: dict) -> dict:
             return {"ok": False, "error": "add_gb required"}
         if confirm != "GROW-VAULT":
             return {"ok": False, "error": "typed confirm must be GROW-VAULT"}
+        # VKEY2: cryptsetup resize takes the passcode (stdin), never vault.key.
+        passcode = str(params.get("passcode") or "")
+        if len(passcode) < 8:
+            return {"ok": False, "error": "enter the vault passcode to grow the vault"}
         env = os.environ.copy()
         env["STICKLLM_VAULT_CONFIRM"] = "GROW-VAULT"
+        env["STICKLLM_VAULT_PASS_STDIN"] = "1"
         try:
             p = subprocess.run(
                 [script, "grow", add_gb],
+                input=passcode + "\n",
                 capture_output=True,
                 text=True,
                 timeout=1800,  # ISS-098: match gateway vault_grow budget

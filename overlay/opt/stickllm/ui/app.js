@@ -7297,13 +7297,19 @@ $("#createVault").onclick = async () => {
     },
   });
 };
+// VKEY2: growing needs the passcode (cryptsetup resize); never the stick key file.
+function growSync() { $("#growBtn").disabled = ($("#growPass")?.value || "").length < 8; }
+if ($("#growPass")) $("#growPass").oninput = growSync;
 $("#growBtn").onclick = () => {
   const gb = String($("#growGb").value || "8");
+  const passcode = $("#growPass")?.value || "";
+  if ($("#growPass")) $("#growPass").value = "";
+  growSync();
   confirmBox({
     title: "Grow vault?", text: `Expand blob by ${gb} GiB.`, word: "GROW-VAULT", ok: "Grow",
     cb: async () => {
       try {
-        const res = await control("vault_grow", { add_gb: gb, confirm: "GROW-VAULT" });
+        const res = await control("vault_grow", { add_gb: gb, confirm: "GROW-VAULT", passcode });
         if (!res.ok) throw new Error(res.error || "grow failed");
         toast("Vault grown"); await refreshStorage();
       } catch (e) { showError(e); }
@@ -7730,6 +7736,7 @@ async function refreshVaults() {
   try { res = await control("vaults_list"); } catch (e) { if (box) box.innerHTML = `<div class="row"><small>${esc(e.message)}</small></div>`; return; }
   state.vaults = (res && res.vaults) || [];
   rcShowEnrollHint(!!(res && res.recovery_needs_phrase));
+  skShowOffer(!!(res && res.secure_keys_offer));
   syncDlVaultPick();
   if (!box) return;
   if (!state.vaults.length) { box.innerHTML = '<div class="row"><small>No vault yet. Create one below.</small></div>'; return; }
@@ -7937,6 +7944,73 @@ if ($("#rcReset")) $("#rcReset").onclick = () => {
   });
 };
 try { hardenVaultPassFields($("#rcPhrase"), $("#rcNew1"), $("#rcNew2"), $("#rcPass")); } catch (_) {}
+
+// VKEY2: Secure my vaults. Offered only while the vaults are unlocked and the old
+// plain-text key files exist (vaults_list.secure_keys_offer). Check first, then run.
+let skChecked = false;
+function skMsg(t) { const m = $("#skMsg"); if (m) { m.hidden = !t; m.textContent = t || ""; } }
+function skSync() {
+  const ok = ($("#skPass")?.value || "").length >= 8;
+  if ($("#skCheck")) $("#skCheck").disabled = !ok;
+  if ($("#skGo")) $("#skGo").disabled = !(ok && skChecked);
+}
+function skShowOffer(on) {
+  const p = $("#securePanel");
+  if (!p) return;
+  if (!on) { skChecked = false; if ($("#skPass")) $("#skPass").value = ""; }
+  p.hidden = !on;
+  skSync();
+}
+function skPlanText(res) {
+  if (res.already_secured) return "Already secured: no plain-text key opens any vault.";
+  const vols = (res.volumes || []).filter((v) => (v.remove_slots || []).length || v.add_phrase);
+  const parts = vols.map((v) => `${v.name}: remove ${(v.remove_slots || []).length} key slot(s)` +
+    (v.add_phrase ? ", add the recovery phrase" : ""));
+  const files = (res.remove_files || []).length;
+  return `Check passed. Passcode and recovery phrase open every vault. Will change: ${parts.join("; ") || "no key slots"}; delete ${files} file(s).`;
+}
+if ($("#skPass")) $("#skPass").oninput = () => { skChecked = false; skSync(); };
+if ($("#skCheck")) $("#skCheck").onclick = async () => {
+  const passcode = $("#skPass").value || "";
+  skChecked = false;
+  skSync();
+  skMsg("Checking every vault (changes nothing)…");
+  try {
+    const res = await control("vault_secure_keys", { passcode, dry_run: true });
+    if (!res || res.ok === false) throw new Error((res && res.error) || "check failed");
+    skMsg(skPlanText(res));
+    skChecked = !res.already_secured;
+    if (res.already_secured) await refreshVaults();
+  } catch (e) { skMsg(String(e.message || e)); }
+  skSync();
+};
+if ($("#skGo")) $("#skGo").onclick = () => {
+  confirmBox({
+    title: "Secure my vaults",
+    text: "The plain-text key files stop opening your vaults and are deleted. Your passcode and your recovery phrase keep working. Nothing inside your vaults changes.",
+    typeWord: "SECURE-KEYS",
+    ok: "Secure my vaults",
+    danger: false,
+    cb: async () => {
+      const passcode = $("#skPass").value || "";
+      $("#skPass").value = "";
+      skChecked = false;
+      skSync();
+      skMsg("Securing every vault…");
+      try {
+        const res = await control("vault_secure_keys", { passcode, confirm: "SECURE-KEYS" });
+        if (!res || res.ok === false) throw new Error((res && res.error) || "could not secure the vaults");
+        const warn = (res.warnings || []).length ? " " + res.warnings.join("; ") : "";
+        const done = res.already_secured ? "Already secured." :
+          `Vaults secured: removed ${(res.removed_slots || []).length} key slot(s) and ${(res.removed_files || []).length} file(s).${warn}`;
+        skMsg(done);
+        toast(done);
+        await refreshVaults();
+      } catch (e) { skMsg(String(e.message || e)); }
+    },
+  });
+};
+try { hardenVaultPassFields($("#skPass"), $("#growPass")); } catch (_) {}
 
 async function importScan(folder) {
   const box = $("#importHits");
