@@ -90,8 +90,8 @@ STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 STICKLLM_OUT_DIR=/e/stickllm-v0
 size, serial suffix; refuses on any mismatch; writes the whole image; **required** full SHA-256 read-back of the
 written range — ISS-193; `--no-verify` is refused) or `dd` + `cmp -n` on Linux. Partition-layout checks alone
 are not enough. The `.img` is about 24.75 GiB with 6 GiB OS slots (was ~32.75 GiB at 10 GiB slots; sparse in the build output; the flash writes all of it). UEFI only; no
-Secure Boot (unsigned GRUB). Signed update bundles: `scripts/make-update-bundle.py` (signing seed stays
-outside the repo). Plan: [../plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md).
+Secure Boot (unsigned GRUB). Signed update bundles: Update Admin from the `main` worktree, the one
+process in [UPDATE-SHIP.md](UPDATE-SHIP.md) (signing seed stays on Nink's USB). Plan: [../plans/v0.8.16-ab-layout-and-updates.md](../plans/v0.8.16-ab-layout-and-updates.md).
 
 ## After flash
 

@@ -15,7 +15,7 @@ Nink generated the production key offline with `scripts/make-update-key.py`. Onl
 
 The agent re-derived the fingerprint from the public key and it matches Nink's. The private seed was never seen, requested or stored by an agent.
 
-**Status: staged, not baked.** The v0.8.16 image being flashed bakes the **lab** key (`lab-2026-12`). Baking the production key needs Nink's explicit approval and a new build (see the section below on what that changes).
+**Status: baked.** The image carries `prod-2026-12` (verified in the v0.8.25 squashfs, 2026-12-10). The v0.8.16 lab image baked the **lab** key (`lab-2026-12`). The key a given image trusts is read from its squashfs at signing time; Update Admin refuses a seed that does not match it ([UPDATE-SHIP.md](UPDATE-SHIP.md), key guard).
 
 ### What a prod-key bake changes
 
@@ -57,14 +57,14 @@ Tell the agent the public key and the fingerprint (or the `update-pubkey.json` f
 
 1. Replace `overlay/usr/local/share/stickllm/update-pubkey.json` with the generated `update-pubkey.json` (commit it).
 2. Rebake the image (new version, new SHA-256). Before shipping, test with a lab stick that has the production key: a production-signed manifest is accepted, a lab-signed one is rejected, and with no server the screen says "No update server is available yet."
-3. Sign with `scripts/make-update-bundle.py --seed-file <path to update-signing-seed.bin> ...` (signing runs on the offline PC with the USB attached), then publish the bundle with `scripts/publish-update.py --bundle-dir <folder> --channel stable --confirm-stable PUBLISH-STABLE`. The publish script refuses a manifest signed by the lab key, and never overwrites an existing update file.
+3. Sign and publish with **Update Admin** from the `main` worktree, exactly as in [UPDATE-SHIP.md](UPDATE-SHIP.md) (the only signing process). With the USB attached it checks the bake (ISO/IMG hashes; slot from the ISO equals OS-A of the IMG), refuses a seed that is not the key baked in the image, signs with min-from 0.8.16, verifies the signed bundle the way a stick does, and uploads only after Nink confirms. Publishing refuses a manifest signed by the lab key on stable, and never overwrites an existing update file.
 
 ## 5. Rotating the key
 
 A new key needs a transition, because a stick only trusts the one key baked into it:
 
 1. Make a new key (step 1, a new key id).
-2. Build a new OS image that contains the **new** `update-pubkey.json`, and sign that update with the **old** key. Sticks accept it (old key still trusted), reboot into it, and from then on trust only the new key.
+2. Build a new OS image that contains the **new** `update-pubkey.json`, and sign that update with the **old** key. Sticks accept it (old key still trusted), reboot into it, and from then on trust only the new key. The key guard refuses this unless the old key's public file is named as the hand-over signer (`handover_pubkey`; see UPDATE-SHIP.md, key hand-over).
 3. Sign later updates with the new key. Keep the old key until no stick still runs the old public key.
 4. If the old key is lost or leaked, existing sticks cannot be moved by an update. Reflash them. Treat a leaked private key as urgent: stop publishing updates signed by it.
 

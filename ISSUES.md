@@ -15,6 +15,28 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-298 — Update Admin: seed copies not wiped consistently
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | Agreed → implement (bake v0.8.26; Nink: log now, do not fix in PR #28) |
+| **Short id** | SEEDWIPE1 |
+| **Problem** | The advanced `/api/sign` path keeps the seed as plain `bytes` (only `del`), and every path hands `bytes(seed)` to `make-update-bundle.build()` / `build_from_existing_tar()` / `ed.public_key()`; immutable `bytes` cannot be zeroed, so seed copies stay in process memory until garbage collection. `/api/ship` and `seed_info` zero their own `bytearray` only. |
+| **Fix (plan)** | One seed holder: `read_seed()` returns a `bytearray` that is passed (not copied) through signing (`sign_manifest` / Ed25519 accept a buffer) and zeroed in one `finally`; `/api/sign` uses the same path; a test asserts the buffer is zero after sign and after a failed guard. |
+
+### ISS-297 — One update-signing process (Update Admin on main) with guards
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 (maintainer tool + docs; not in the image) |
+| **Short id** | SIGN1 |
+| **Problem** | Updates were signed several ways: lab 0.8.17 via `ship-update.py` / `make-update-bundle.py`, stable 0.8.17 via Update Admin launched from the OneDrive Desktop bat, which runs a stale worktree (`stickllm-v0812-int-wt`, old branch at v0.8.18, uncommitted edits, old tars in `out/`). Nothing checked that the seed is the key baked in the image or that the update equals the flashed IMG, and simple mode defaulted min-from to the published version (strands older sticks). |
+| **Fix (in tree)** | Update Admin on `main` is the one process ([docs/UPDATE-SHIP.md](docs/UPDATE-SHIP.md)). Signs from the bake folder: ISO/IMG vs `checksums/`, slot from the ISO must equal OS-A `SLOT-MANIFEST` of the IMG, stable needs build kind `release`, the seed must equal the image's `update-pubkey.json` (hand-over only with `handover_pubkey`), min-from fixed at 0.8.16, post-sign `verify_bundle` before the publish dry-run. `Update-Admin.bat` runs its own checkout and refuses non-`main`, dirty or behind. Core in `scripts/make-update-bundle.py`; tests `tests/test_update_signing_guards.py`. |
+| **Also** | Seed path confirmation: a path the page found itself (remembered or drive scan) is shown and not read until the operator clicks *Use this key file*; a new or changed path asks again (`read_seed` gate; `tests/test_update_admin_seed_confirm.py`). Launcher's `git fetch` (read-only) documented in the README. |
+| **Desktop** | Done with Nink's OK (2026-12-10): shortcut and both Desktop bats call `C:\Users\peter\stickllm-main-wt\tools\update-admin\Update-Admin.bat`. v0.8.25 is a **lab** build (prod key): lab channel only. |
+
 ### ISS-296 — Self-test gaps (item 32)
 
 | | |

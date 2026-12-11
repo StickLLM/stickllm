@@ -15,12 +15,18 @@
   <section class="panel" id="key-panel">
     <h2>1. Key</h2>
     <div id="key-banner" class="banner muted">Looking for your USB key…</div>
+    <div id="key-path" class="hint"></div>
+    <button type="button" id="btn-confirm-key" class="primary" hidden>Use this key file</button>
     <button type="button" id="btn-retry-key">Retry</button>
   </section>
 
   <section class="panel" id="file-panel">
-    <h2>2. Update file</h2>
-    <div id="file-banner" class="banner muted">Looking for an OS update file…</div>
+    <h2>2. Bake folder</h2>
+    <label class="block">Folder with StickLLM-v&lt;ver&gt;.img and StickLLM-v&lt;ver&gt;-ab-source.iso
+      <input type="text" id="bake-dir" spellcheck="false" placeholder="E:\stickllm-v0820-out\v0.8.25" />
+    </label>
+    <p class="hint">The update is taken from this bake's ISO and must equal OS-A of its IMG. Stable always signs from here.</p>
+    <div id="file-banner" class="banner muted">Lab only: old update .tar (Advanced)</div>
   </section>
 
   <section class="panel" id="ver-panel">
@@ -60,11 +66,11 @@
     <label class="block">Notes (optional)
       <input type="text" id="notes" value="" />
     </label>
-    <label class="block">Override update file path
+    <label class="block">Lab only: old update .tar instead of a bake folder
       <input type="text" id="existing-tar" spellcheck="false" placeholder="(auto)" />
     </label>
     <label class="block">Min version sticks may update from
-      <input type="text" id="min-from" value="" placeholder="(auto = currently published)" />
+      <input type="text" id="min-from" value="" placeholder="0.8.16 (first A/B image; keep unless told otherwise)" />
     </label>
     <label class="block">Output folder
       <input type="text" id="out-dir" spellcheck="false" placeholder="(auto)" />
