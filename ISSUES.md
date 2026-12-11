@@ -15,6 +15,16 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-308 — Extra vaults have no recovery phrase; the phrase opens only the main vault (item 33)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.26 (branch `cursor/fix-item-33-vault-single-passcode`, not merged). Header logic proven on real LUKS2 image files; nothing proven on a stick |
+| **Short id** | VKEY1 |
+| **Problem** | v0.8.25 (item 24) gives extra vaults only a passcode slot. The recovery phrase is a slot on the main vault (key `sha256(phrase)`) and nowhere else, so it cannot open the others or reset their passcode. The system cannot add it later either: `vault-meta/recovery.sha256` is `sha256(phrase + newline)`, a different value, and the real slot key is never stored. |
+| **Fix** | `stickllm-vaults`: every vault carries a passcode slot and a phrase slot. `stickllm-vault setup` keeps the phrase slot key inside the main vault (`.stickllm-keys/recovery.json`, root 0600); new vaults get that slot at creation (no new phrase). Migration: after each explicit unlock, a vault that opens with the passcode and lacks the phrase slot gets it added (add only; never removes, changes or formats; interrupted add resumes without a second slot). v0.8.25 main vaults never stored the key, so the user types the phrase once (Settings → Recovery phrase → Add phrase to all vaults, `enroll-recovery`). `recover` (phrase + new passcode), `rekey` and `reset-phrase` change every vault together or none (added slots killed on failure); an unplugged vault is flagged and finished on next attach (re-keyed through the stored phrase key; a flagged vault never counts a wrong passcode or wipes). `--dry-run` on all of them; `verify-keys` for self-test VAULT-04/05. Tests: `tests/test_vault_one_recovery_phrase.py`, `tests/test_vault_recovery_real_luks.py` (real cryptsetup on throwaway image files), `tests/test_vault_recovery_ui_selftest.py`. |
+
 ### ISS-307 — Bake container downloads fail on Docker Desktop's network (v0.8.26 bake 1 + retry)
 
 | | |
