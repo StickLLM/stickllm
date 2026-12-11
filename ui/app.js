@@ -10059,6 +10059,22 @@ function expAckClose(ok) {
 }
 if ($("#expAckCancel")) $("#expAckCancel").onclick = () => expAckClose(false);
 if ($("#expAckOk")) $("#expAckOk").onclick = () => expAckClose(true);
+/** qwengine (Experimental add-on): one Model button per pinned weight variant. */
+function qwengineModelButtons(qw, dlBusy) {
+  if (!qw || !qw.offered || !qw.models) return "";
+  return Object.keys(qw.models).map((v) => {
+    const m = qw.models[v] || {};
+    const gb = m.bytes ? " (" + Math.round(m.bytes / 1e9) + " GB)" : "";
+    if (m.installed) return `<button class="btn sm" type="button" disabled title="${esc(m.label || v)}">Model: ${esc(v)} ready</button>`;
+    return `<button class="btn sm" type="button" data-exp-qwmodel="${esc(v)}" title="${esc((m.label || v) + gb)}"${dlBusy ? " disabled" : ""}>Model: ${esc(v)}</button>`;
+  }).join("");
+}
+/** Banner text after qwengine failed and StickLLM switched back to llama.cpp. */
+function qwengineFallbackText(qw, activeEngine) {
+  const fb = qw && qw.fallback;
+  if (!fb || !fb.reason || (activeEngine && activeEngine !== "llama.cpp")) return "";
+  return "qwengine failed to start (" + fb.reason + "). StickLLM switched back to llama.cpp. Set default → qwengine to try again.";
+}
 function paintExperimental(j) {
   expState = j || expState;
   if ($("#expNov3") && j && j.nov3_context) $("#expNov3").textContent = j.nov3_context;
@@ -10172,15 +10188,45 @@ function paintExperimental(j) {
             : `<button class="btn sm primary" type="button" data-exp-set-default="${engId}" title="${esc(setTitle)}"${setDefaultWired ? "" : " disabled"}>Set default</button>`);
         const updBtn = `<button class="btn sm" type="button" data-exp-update="${engId}" title="Check GitHub for a newer release and download it"${installed && !dlBusy ? "" : " disabled"}>Update</button>`;
         const delBtn = `<button class="btn sm danger" type="button" data-exp-delete="${engId}" title="Delete this engine from disk"${installed ? "" : " disabled"}>Delete</button>`;
-        const actions = `<div class="expEngActions">${dlBtn}${setBtn}${updBtn}${delBtn}</div>`;
-        return `<div class="row"><div>${title}<small>${esc(o.card_label || "")}${where} — ${blocked}</small></div><div class="rowActions">${actions}</div></div>`;
+        const qwBtns = o.engine === "qwengine" && installed ? qwengineModelButtons(j && j.qwengine, dlBusy) : "";
+        const actions = `<div class="expEngActions">${dlBtn}${qwBtns}${setBtn}${updBtn}${delBtn}</div>`;
+        const tag = o.experimental ? ' <span class="pill">Experimental</span>' : "";
+        return `<div class="row"><div>${title}${tag}<small>${esc(o.card_label || "")}${where} — ${blocked}</small></div><div class="rowActions">${actions}</div></div>`;
       }).join("");
+      const qwFall = qwengineFallbackText(j && j.qwengine, j && j.active_engine);
+      if (qwFall) {
+        eng.insertAdjacentHTML("afterbegin", `<div class="row" id="expQwFallback"><div><b>qwengine</b> <span class="pill warn">Fell back</span><small>${esc(qwFall)}</small></div><div class="rowActions"><button class="btn sm" type="button" data-exp-qwfallback-clear="1">Dismiss</button></div></div>`);
+        const dismiss = eng.querySelector("[data-exp-qwfallback-clear]");
+        if (dismiss) dismiss.onclick = async () => {
+          try { await control("qwengine_fallback_clear", {}); } catch (_) { /* banner reappears on next refresh */ }
+          await refreshExperimental();
+        };
+      }
+      eng.querySelectorAll("[data-exp-qwmodel]").forEach((b) => {
+        b.onclick = async () => {
+          const v = b.dataset.expQwmodel || "base";
+          const ok = await expConfirm(
+            "Download qwengine model — " + v,
+            "Continue downloads the pinned Qwen4-35B-A3B NVFP4 " + v + " weights (about 47 GB) plus the DFlash2 drafter into the StickLLM models folder. Every file is checked against its pinned sha256. Nothing changes the active engine. Cancel leaves the stick unchanged."
+          );
+          if (!ok) return;
+          try {
+            const r = await control("qwengine_model_download", { variant: v, confirmed: true });
+            if (r && r.ok === false) throw new Error(r.error || r.hint || "Model download failed");
+            renderExpDownload((r && r.download) || { state: "starting", name: "qwengine model", percent: 0 });
+            startExpDlPoll();
+            toast((r && r.note) || "qwengine model download started", { ms: 14000 });
+          } catch (e) { toast(plainError(e.message || String(e)) || (e.message || String(e))); }
+        };
+      });
       eng.querySelectorAll("[data-exp-engine]").forEach((b) => {
         b.onclick = async () => {
           const re = b.dataset.expRedownload === "1";
           const ok = await expConfirm(
             (re ? "Re-download " : "Download ") + (b.dataset.expEngine || "engine"),
-            "Continue downloads the matching third-party build from GitHub (Strata AppImage+CUDA engine, or NInfer-all Linux / Windows archive). SHA-256 is verified. The engine is not set as StickLLM default — chat keeps using llama.cpp. Cancel leaves the stick unchanged."
+            b.dataset.expEngine === "qwengine"
+              ? "Continue downloads the StickLLM qwengine add-on (CUDA 13 build pinned to one upstream commit, sha256 checked) into the Experimental engines folder. It is not part of the base image and does not change the active engine — chat keeps using llama.cpp. The model (about 47 GB) is a separate download. Cancel leaves the stick unchanged."
+              : "Continue downloads the matching third-party build from GitHub (Strata AppImage+CUDA engine, or NInfer-all Linux / Windows archive). SHA-256 is verified. The engine is not set as StickLLM default — chat keeps using llama.cpp. Cancel leaves the stick unchanged."
           );
           if (!ok) return;
           try {
@@ -10207,6 +10253,8 @@ function paintExperimental(j) {
               ? "Continue switches StickLLM chat, health, and Agent Zero onto NInfer on :8080. Then open Models, download a compatible NInfer model into the StickLLM models folder, and Load it — nothing auto-downloads a single default weight. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
               : engId === "strata"
                 ? "Continue switches StickLLM chat, health, and Agent Zero onto Strata on :8080. Open Models to download and Load a Strata model (Inkling-2-Mini, Ornith, Qwen3.6, …). You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
+                : engId === "qwengine"
+                ? "Continue switches StickLLM chat, health, and Agent Zero onto qwengine (Experimental) on :8080, on the card shown in this row (picked in PCI bus order). Loading the 47 GB model can take minutes from USB. If qwengine fails to start or its health check fails, StickLLM switches back to llama.cpp by itself. Cancel leaves the stick unchanged."
                 : "Continue switches StickLLM chat, health, and Agent Zero off llama.cpp onto this Experimental engine on :8080. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
           );
           if (!ok) return;
@@ -10557,6 +10605,7 @@ async function refreshSystemInfo() {
     const eng = String(sy.active_engine || state.activeEngine || "llama.cpp");
     const label = eng === "ninfer-all" ? "NInfer"
       : eng === "strata" ? "Strata"
+      : eng === "qwengine" ? "qwengine"
       : eng === "llama.cpp" ? "llama.cpp"
       : eng;
     if ($("#aboutEngine")) {
