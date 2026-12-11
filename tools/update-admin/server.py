@@ -269,6 +269,26 @@ def inspect_os_tar(path: Path | str) -> dict:
         }
 
 
+def check_bake_folder(bake_dir: str, version: str) -> dict:
+    """Step 2 banner: do this version's IMG and ISO exist in the folder? File existence only."""
+    raw = str(bake_dir or "").strip().strip('"')
+    if not raw:
+        return {"ok": False, "found": [], "missing": [], "message": "Enter the bake folder."}
+    v = str(version or "").strip()
+    try:
+        updater.version_tuple(v)
+    except Exception:
+        return {"ok": False, "found": [], "missing": [], "message": "Enter the version (for example 0.8.25) to check the bake folder."}
+    folder = Path(raw)
+    if not folder.is_dir():
+        return {"ok": False, "found": [], "missing": [raw], "message": f"Folder not found: {raw}"}
+    names = [f"StickLLM-v{v}.img", f"StickLLM-v{v}-ab-source.iso"]
+    found = [n for n in names if (folder / n).is_file()]
+    missing = [n for n in names if n not in found]
+    message = f"Missing in {raw}: {', '.join(missing)}" if missing else "Found: " + ", ".join(found)
+    return {"ok": not missing, "found": found, "missing": missing, "message": message}
+
+
 def find_newest_os_tar() -> dict:
     """Pick newest StickLLM-os-*.tar under out/ that has a SLOT-MANIFEST (no path typing)."""
     out_root = ROOT / "out"
@@ -535,6 +555,10 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             raw_path = (qs.get("path") or [""])[0]
             json_response(self, 200, inspect_os_tar(raw_path))
+            return
+        if path == "/api/check-bake":
+            qs = parse_qs(urlparse(self.path).query)
+            json_response(self, 200, check_bake_folder((qs.get("dir") or [""])[0], (qs.get("version") or [""])[0]))
             return
         self.send_error(404)
 

@@ -7,7 +7,7 @@
 | ID | Item | Status |
 |----|------|--------|
 | SIGN1 | One update-signing process: Update Admin on `main` with slot guard (ISO = IMG OS-A), key guard (seed = image key), release-only stable, min-from 0.8.16, post-sign verify, seed-path confirmation before any read; launcher pinned to a clean current `main` (ISS-297) | In tree → bake v0.8.26 (maintainer tool + docs; no image change) |
-| UA4 | Update Admin step 2: stale red "No StickLLM-os-*.tar found under out/" no longer shown when a bake folder is set (UI message only; ISS-297) | In tree → bake v0.8.26 (maintainer tool; no image change) |
+| UA4 | Update Admin step 2: live read-only bake-folder check (`/api/check-bake`, file existence only): "Found: <IMG>, <ISO>" or exactly what is missing; stale out/-tar error dropped (ISS-297; `tests/test_update_admin_bake_check.py`) | In tree → bake v0.8.26 (maintainer tool; no image change) |
 | SEEDWIPE1 | Seed copies wiped consistently: one `bytearray` from `read_seed()` passed through signing and zeroed once; `/api/sign` no longer keeps plain `bytes` (ISS-298) | Agreed → implement |
 
 ## Truth table
