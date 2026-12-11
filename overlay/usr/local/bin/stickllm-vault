@@ -46,7 +46,9 @@ DEFAULT_WIPE_AFTER=0
 # Leave this many MiB free on the host FS after blob create/grow.
 RESERVE_MIB="${STICKLLM_VAULT_RESERVE_MIB:-1024}"
 MIN_SIZE_GB=1
-MAX_SIZE_GB=2000
+# Sanity bound only (1 PiB). The real cap for create and grow is the host
+# filesystem's free space minus RESERVE_MIB, checked at the time.
+MAX_SIZE_GB=1048576
 # ISS-112 / VT2: non-sparse filesystems (exFAT/vfat) physically zero-fill the
 # entire blob during mkfs.ext4. Default to 4 GiB (allow 4-8 GiB) so creation
 # finishes quickly without pre-allocating 32 GiB.
@@ -82,6 +84,27 @@ die() {
 
 need_root() {
   [[ "$(id -u)" -eq 0 ]] || die "run as root (sudo)"
+}
+
+# Passcodes arrive one per line on stdin (STICKLLM_VAULT_PASS_STDIN=1, set by
+# stickllm-control) or from a terminal prompt. Never env or argv: both show in
+# /proc to other processes.
+read_pass_line() {
+  local __var="$1" __prompt="${2:-Vault passcode: }" __val=""
+  if [[ "${STICKLLM_VAULT_PASS_STDIN:-0}" == "1" ]]; then
+    IFS= read -r __val || true
+  elif [[ -t 0 ]]; then
+    read -r -s -p "$__prompt" __val || true
+    echo >&2
+  fi
+  printf -v "$__var" '%s' "$__val"
+}
+
+# Hand a passcode to stickllm-usb-settings on its stdin.
+settings_with_pass() {
+  local pass="$1"
+  shift
+  printf '%s\n' "$pass" | STICKLLM_VAULT_PASS_STDIN=1 "$@"
 }
 
 is_mounted() {
@@ -2788,9 +2811,9 @@ sync_usb_settings() {
   local pass="${1:-}" init="${2:-0}" helper=""
   helper="$(settings_helper)" || return 0
   if [[ "$init" == "1" ]]; then
-    STICKLLM_SETTINGS_INIT=1 STICKLLM_VAULT_PASS="$pass" settings_timeout "$helper" ensure-partition >/dev/null 2>&1 \
+    STICKLLM_SETTINGS_INIT=1 settings_with_pass "$pass" settings_timeout "$helper" ensure-partition >/dev/null 2>&1 \
       || echo "stickllm-vault: warning: usb settings ensure-partition failed (rc=$?)" >&2
-    STICKLLM_SETTINGS_INIT=1 STICKLLM_VAULT_PASS="$pass" settings_timeout "$helper" open-or-init >/dev/null 2>&1 \
+    STICKLLM_SETTINGS_INIT=1 settings_with_pass "$pass" settings_timeout "$helper" open-or-init >/dev/null 2>&1 \
       || echo "stickllm-vault: warning: usb settings open-or-init failed (rc=$?)" >&2
   elif [[ -n "$pass" ]]; then
     # Pre-unlock open: only needed to read a saved per-computer location.
@@ -2798,7 +2821,7 @@ sync_usb_settings() {
     # Any other failure is retried with open-or-init once the vault accepts the
     # passcode, which warns if it still fails, so this is a note, not a warning.
     local rc=0
-    STICKLLM_VAULT_PASS="$pass" "$helper" open >/dev/null 2>&1 || rc=$?
+    settings_with_pass "$pass" "$helper" open >/dev/null 2>&1 || rc=$?
     if [[ "$rc" -ne 0 && "$rc" -ne 3 ]]; then
       echo "stickllm-vault: note: usb settings not opened before vault unlock (rc=$rc); retried after unlock" >&2
     fi
@@ -3203,17 +3226,9 @@ cmd_setup() {
   fi
   WIPE_AFTER="$wipe_after"
 
-  local PASS="${STICKLLM_VAULT_PASS:-}" PASS2="${STICKLLM_VAULT_PASS2:-}"
-  if [[ -z "$PASS" ]]; then
-    read -r -s -p "Vault passcode: " PASS; echo
-  fi
-  if [[ -z "$PASS2" ]]; then
-    if [[ -n "${STICKLLM_VAULT_PASS:-}" ]]; then
-      PASS2="$PASS"
-    else
-      read -r -s -p "Confirm passcode: " PASS2; echo
-    fi
-  fi
+  local PASS="" PASS2=""
+  read_pass_line PASS "Vault passcode: "
+  read_pass_line PASS2 "Confirm passcode: "
   [[ "$PASS" == "$PASS2" ]] || die "passcodes do not match"
   [[ ${#PASS} -ge 8 ]] || die "passcode must be at least 8 characters"
 
@@ -3319,7 +3334,7 @@ cmd_grow() {
   need_root
   is_mounted || die "unlock vault first"
   local add_gb="${1:-}"
-  [[ "$add_gb" =~ ^[0-9]+$ ]] && (( add_gb >= 1 && add_gb <= 500 )) || die "usage: grow <add_gb>"
+  [[ "$add_gb" =~ ^[0-9]+$ ]] && (( add_gb >= 1 && add_gb <= MAX_SIZE_GB )) || die "usage: grow <add_gb>"
   local blob
   blob="$(tr -d '\n' <"$META_DIR/container" 2>/dev/null || true)"
   [[ -f "$blob" ]] || die "no blob in meta"
@@ -3345,10 +3360,8 @@ cmd_grow() {
   esac
   truncate -s "$new" "$blob"
   # LUKS2 resize may re-ask for passphrase even when mapper is open.
-  local pass="${STICKLLM_VAULT_PASS:-}"
-  if [[ -z "$pass" && -t 0 ]]; then
-    read -r -s -p "Vault passcode (for resize): " pass; echo
-  fi
+  local pass=""
+  read_pass_line pass "Vault passcode (for resize): "
   if [[ -n "$pass" ]]; then
     luks_pass "$pass" resize "$MAPPER_NAME" || die "cryptsetup resize failed"
   else
@@ -3357,13 +3370,50 @@ cmd_grow() {
     if [[ -f "$keyfile" ]]; then
       cryptsetup resize --key-file "$keyfile" "$MAPPER_NAME" || die "cryptsetup resize failed"
     else
-      die "resize needs STICKLLM_VAULT_PASS or stick keyfile (non-interactive)"
+      die "resize needs the passcode on stdin or the stick keyfile (non-interactive)"
     fi
   fi
   unset pass
   resize2fs "$MAPPER"
   json_state unlocked "grew blob by ${add_gb} GiB"
   echo "Grew to $new bytes"
+}
+
+# For stickllm-vaults (extra vaults): the same folder safety rules as setup.
+# Prints one JSON line. --create makes the folder (never formats anything).
+cmd_check_root() {
+  need_root
+  local create=0
+  if [[ "${1:-}" == "--create" ]]; then
+    create=1
+    shift
+  fi
+  local raw_dir="${1:-}" root parent fs_type sparse=1 free
+  [[ -n "$raw_dir" ]] || die "usage: check-root [--create] <dir>"
+  root="$(assert_safe_vault_root "$raw_dir")"
+  if [[ ! -d "$root" ]]; then
+    (( create == 1 )) || die "folder does not exist: $root"
+    mkdir -p "$root" || die "could not create directory $root"
+    root="$(assert_safe_vault_root "$root")"
+  fi
+  parent="$root"
+  fs_type="$(fstype_for_path "$parent")"
+  dir_supports_sparse "$root" "$fs_type" || sparse=0
+  free="$(free_bytes_for_path "$parent")"
+  [[ "$free" =~ ^[0-9]+$ ]] || free=0
+  python3 -c 'import json,sys; print(json.dumps({"ok": True, "root": sys.argv[1], "fstype": sys.argv[2], "sparse": sys.argv[3] == "1", "free": int(sys.argv[4]), "reserve_mib": int(sys.argv[5])}))' \
+    "$root" "${fs_type:-unknown}" "$sparse" "$free" "$RESERVE_MIB"
+}
+
+# Mount the host partition that holds an extra vault's blob (same as unlock
+# does for the main vault). Clear filesystems only; never unlocks host crypto.
+cmd_host_mount() {
+  need_root
+  local blob="${1:-}"
+  [[ -n "$blob" ]] || die "usage: host-mount <blob>"
+  is_block_device_path "$blob" && die "refusing: blob path is a block device"
+  [[ -f "$blob" ]] && return 0
+  ensure_host_mount_for_blob "$blob" >/dev/null || die "host drive for $blob is not connected"
 }
 
 vault_target() {
@@ -3396,7 +3446,8 @@ bump_fail() {
 cmd_unlock() {
   need_root
   migrate_reconcile_if_pending
-  local pass="${STICKLLM_VAULT_PASS:-}"
+  local pass=""
+  read_pass_line pass "Vault passcode: "
   if is_mounted; then
     if [[ -n "$pass" ]]; then
       sync_usb_settings "$pass" 1
@@ -3408,9 +3459,7 @@ cmd_unlock() {
     echo "Vault unlocked at $MNT_POINT"
     return 0
   fi
-  if [[ -z "$pass" ]]; then
-    read -r -s -p "Vault passcode: " pass; echo
-  fi
+  [[ -n "$pass" ]] || die "passcode required (stdin)"
   # Open an already-encrypted settings partition before binding a per-computer
   # location. Do not format it until the SSD vault accepts this passcode.
   sync_usb_settings "$pass" 0
@@ -3771,14 +3820,9 @@ cmd_destroy() {
   # ISS-096: corrupt/truncated headers fail isLuks — still allow DELETE_VAULT wipe
   # (no passcode test possible). Healthy LUKS still requires the vault passcode.
   if cryptsetup isLuks "$tgt" >/dev/null 2>&1; then
-    local pass="${STICKLLM_VAULT_PASS:-}"
-    if [[ -z "$pass" ]]; then
-      if [[ -t 0 ]]; then
-        read -r -s -p "Vault passcode: " pass; echo
-      else
-        die "passcode required (STICKLLM_VAULT_PASS)"
-      fi
-    fi
+    local pass=""
+    read_pass_line pass "Vault passcode: "
+    [[ -n "$pass" ]] || die "passcode required (stdin)"
     if ! luks_pass "$pass" open --test-passphrase --type luks2 "$tgt" 2>/dev/null; then
       unset pass
       die "wrong passcode — vault not deleted"
@@ -3877,15 +3921,8 @@ cmd_move_model() {
   [[ "$sum1" == "$sum2" ]] || { rm -f "$tmp"; die "SHA256 mismatch after copy"; }
   mv -f "$tmp" "$dest"
   printf '%s  %s\n' "$sum1" "$base" >"$MNT_POINT/models/${base}.sha256"
-  # Also copy into host models folder if configured
-  if [[ -f "$META_DIR/root" ]]; then
-    local host_models
-    host_models="$(tr -d '\n' <"$META_DIR/root")/$MODELS_SUBDIR"
-    if [[ -d "$host_models" && "$dest" != "$host_models/$base" ]]; then
-      cp -f "$dest" "$host_models/$base"
-      printf '%s  %s\n' "$sum1" "$base" >"$host_models/${base}.sha256"
-    fi
-  fi
+  # v0.8.25: no copy back out to the clear host models folder. A model moved
+  # into the vault exists only inside the vault.
   echo "Moved to $dest (sha256 verified)"
   rm -f "$src"
   echo "Removed source $src"
@@ -4009,6 +4046,8 @@ StickLLM encrypted vault (LUKS2 Argon2id file blob — never formats disks)
   stickllm-vault attach <dir|blob>   # alias for use (reflash recovery)
   stickllm-vault find-vault          # DATA pointer + scan for stickllm-vault.img
   stickllm-vault grow <add_gb>       # expand blob (free-space checked)
+  stickllm-vault check-root [--create] <dir>  # folder safety check for extra vaults (JSON)
+  stickllm-vault host-mount <blob>   # mount the clear host FS holding an extra vault blob
   stickllm-vault migrate-preflight --kind ssd|usb [--dst <dir>] [--size <gib>]
   stickllm-vault migrate-start --kind ssd|usb [--dst <dir>] [--size <gib>] [--replace]
                                      # passcode on stdin; moves the vault, JSON out
@@ -4065,6 +4104,8 @@ main() {
       cmd_create_partition "$@"
       ;;
     grow) cmd_grow "$@" ;;
+    check-root) cmd_check_root "$@" ;;
+    host-mount) cmd_host_mount "$@" ;;
     migrate-preflight) cmd_migrate preflight "$@" ;;
     migrate-start) cmd_migrate start "$@" ;;
     migrate-status) cmd_migrate status "$@" ;;

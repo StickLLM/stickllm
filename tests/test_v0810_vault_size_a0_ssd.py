@@ -47,7 +47,7 @@ def test_vault_setup_control_timeout_iss098():
     )[0]
     setup = ctl.split('if cmd == "setup":', 1)[1].split('if cmd == "grow":', 1)[0]
     # ISS-120: control kills the process group at 1740 s, just before the gateway's 1800 s.
-    assert "_run_vault_setup_bounded([script,\"setup\",path,size_gb],env,1740)" in setup.replace(" ", "")
+    assert "_run_vault_setup_bounded([script,\"setup\",path,size_gb],env,1740,input_text=pass_lines)" in setup.replace(" ", "")
 
 
 def test_ui_suggests_shrink_and_omits_space_ok():

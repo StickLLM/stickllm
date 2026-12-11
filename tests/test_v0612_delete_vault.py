@@ -59,11 +59,12 @@ def test_control_vault_delete_wires_destroy():
     assert "ISS-096" in destroy or "passcode required" not in destroy
     assert "refusing block device" in destroy.lower() or "Refusing block device" in destroy
     assert 'env["STICKLLM_VAULT_CONFIRM"] = "DELETE_VAULT"' in destroy
-    assert 'env["STICKLLM_VAULT_PASS"] = passcode' in destroy
+    assert 'env["STICKLLM_VAULT_PASS_STDIN"] = "1"' in destroy
+    assert 'input=(passcode + "\\n")' in destroy
+    assert 'env["STICKLLM_VAULT_PASS"]' not in destroy
     # Lock teardown before destroy when open.
     assert "stickllm-agent" in destroy and "lock" in destroy
-    # Clear pass from env after the subprocess (never log/print it).
-    assert 'env.pop("STICKLLM_VAULT_PASS"' in destroy
+    # Passcode goes on stdin; never env, never logged/printed.
     assert "print(passcode" not in destroy
     assert "print(pass" not in destroy
 

@@ -1597,6 +1597,10 @@ def model_dirs() -> list[Path]:
         for d in vault_clear_models_dirs():
             if d not in dirs:
                 dirs.append(d)
+    # Extra vaults the user unlocked (role models/both), in any session mode.
+    for d in extra_vault_models_dirs():
+        if d not in dirs:
+            dirs.append(d)
     # USB DATA models: ephemeral listing/download; also visible as fallback.
     # 0.6.2 hotfix: flaky USB can raise EIO on is_dir — never crash status.
     if session_mode() != "vault":
@@ -9081,6 +9085,12 @@ def _start_download_job(job: dict) -> None:
         need = 0
     sm = _stage_mod()
     _sync_ram_stage_prefs_from_vault()
+    if job.get("vault"):
+        # Into a vault: straight to <vault>/models/<file>.partial, renamed there.
+        # No RAM stage and no mirror, so no clear-text copy outside the vault.
+        job["land"] = "vault"
+        job.pop("usb_dest", None)
+        usb_dest = ""
     if sm is not None and hasattr(sm, "can_land_download") and usb_dest:
         ok_land, ram_dir, why = sm.can_land_download(need if need > 0 else 4 * (1024**3))
         if ok_land and ram_dir is not None:
@@ -9227,18 +9237,83 @@ def pump_download_queue() -> dict:
         return _pump_download_queue()
 
 
+def _vaults_obj():
+    if "/usr/local/lib" not in sys.path:
+        sys.path.insert(0, "/usr/local/lib")
+    from stickllm_vaults import Vaults
+
+    return Vaults()
+
+
+DOWNLOAD_VAULT_MARGIN = 512 * 1024 * 1024
+
+
+def download_vault_target(vid: str, nbytes: int) -> tuple[Path | None, dict | None]:
+    """models/ inside an unlocked vault, or a refusal the UI can show.
+
+    The file lands as <name>.partial inside the vault and is renamed there, so
+    no clear-text copy ever touches the host drive.
+    """
+    try:
+        vs = _vaults_obj()
+        vs.migrate()
+        doc = vs.load()
+        v = next((x for x in doc["vaults"] if x.get("id") == vid), None)
+    except Exception as e:
+        return None, {"ok": False, "error": "vault_unavailable", "message": str(e)[:200]}
+    if v is None:
+        return None, {"ok": False, "error": "vault_unknown", "message": "That vault no longer exists."}
+    label = str(v.get("label") or vid)
+    if str(v.get("role") or "models") not in ("models", "both"):
+        return None, {"ok": False, "error": "vault_role",
+                      "message": f"Vault '{label}' is set to hold data only, not models."}
+    if vs.state(v) != "unlocked":
+        return None, {"ok": False, "error": "vault_locked",
+                      "message": f"Vault '{label}' is locked. Unlock it, then download again."}
+    dest = vs.models_dir(v)
+    try:
+        dest.mkdir(exist_ok=True)
+    except OSError as e:
+        return None, {"ok": False, "error": "vault_unwritable", "message": str(e)[:200]}
+    free = _free_bytes(dest)
+    need = max(int(nbytes or 0), 0) + DOWNLOAD_VAULT_MARGIN
+    if free < need:
+        need_gb = max(1, -(-(need - free) // (1024**3)))
+        return None, {
+            "ok": False,
+            "error": "vault_full",
+            "message": (
+                f"Vault '{label}' has {round(free / 1024**3, 1)} GiB free; this model needs "
+                f"{round(need / 1024**3, 1)} GiB. Grow the vault by at least {need_gb} GiB, then retry."
+            ),
+            "grow_offer": {"id": vid, "need_gb": need_gb},
+        }
+    return dest, None
+
+
 def _build_download_job(params: dict) -> dict:
     mid = str(params.get("id") or "").strip()
     repo = str(params.get("repo") or "").strip()
     hf_file = str(params.get("file") or "").strip()
+    vault_id = _vault_id_param({"id": params.get("vault")}) if params.get("vault") else ""
+    if params.get("vault") and not vault_id:
+        return {"ok": False, "error": "invalid vault id"}
     dest_param = str(params.get("dest") or params.get("path") or "").strip()
-    if dest_param:
+    if dest_param and not vault_id:
         set_r = set_preferred_models_dir(dest_param)
         if not set_r.get("ok"):
             return {"ok": False, "error": set_r.get("error") or "invalid data location"}
     dest = get_preferred_models_dir() or vault_download_models_dir()
+    if vault_id:
+        try:
+            want = int(params.get("bytes") or 0)
+        except (TypeError, ValueError):
+            want = 0
+        dest, refusal = download_vault_target(vault_id, want)
+        if refusal:
+            return refusal
     beside = str(params.get("beside") or "").strip()
-    if beside and Path(beside).is_dir():
+    if beside and Path(beside).is_dir() and not vault_id:
         dest = Path(beside)
     if dest is None:
         return {"ok": False, "error": "choose a data location (Models › Change…) before downloading"}
@@ -9308,6 +9383,7 @@ def _build_download_job(params: dict) -> dict:
             "sha256": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
             "bytes": nbytes,
             "dest": str(dest),
+            "vault": vault_id,
             "state": "pending",
             "starts": 0,
             "source": "user",
@@ -9323,6 +9399,10 @@ def _build_download_job(params: dict) -> dict:
     nbytes = int(float(match.get("approx_size_gb") or 0) * (1024 ** 3))
     if nbytes <= 0:
         return {"ok": False, "error": "model size is unknown, so it cannot be queued safely"}
+    if vault_id:
+        dest, refusal = download_vault_target(vault_id, nbytes)
+        if refusal:
+            return refusal
     return {
         "ok": True,
         "id": mid,
@@ -9333,6 +9413,7 @@ def _build_download_job(params: dict) -> dict:
         "sha256": "",
         "bytes": nbytes,
         "dest": str(dest),
+        "vault": vault_id,
         "state": "pending",
         "starts": 0,
         "source": "user",
@@ -13860,11 +13941,11 @@ def usb_settings_rekey_vault_pass(params: dict) -> dict:
     script = Path("/usr/local/bin/stickllm-usb-settings")
     if not script.is_file():
         return {"ok": False, "error": "usb_settings_missing"}
-    passcode = str(params.get("passcode") or os.environ.get("STICKLLM_VAULT_PASS") or "")
+    passcode = str(params.get("passcode") or "")
     if len(passcode) < 8:
         return {"ok": False, "error": "passcode must be at least 8 characters"}
     env = os.environ.copy()
-    env["STICKLLM_VAULT_PASS"] = passcode
+    env["STICKLLM_VAULT_PASS_STDIN"] = "1"
     try:
         p = subprocess.run(
             [str(script), "rekey-vault-pass"],
@@ -13873,6 +13954,7 @@ def usb_settings_rekey_vault_pass(params: dict) -> dict:
             timeout=120,
             check=False,
             env=env,
+            input=passcode + "\n",
         )
     except Exception as e:
         return {"ok": False, "error": str(e)}
@@ -14654,6 +14736,15 @@ def _handle_action(action: str, params: dict) -> dict:
         return vault_action("set-wipe-after", params)
     if action == "vault_grow":
         return vault_action("grow", params)
+    if action == "model_import":
+        return model_import(params)
+    if action == "model_import_scan":
+        return model_import_scan(params)
+    if action in VAULTS_ACTIONS:
+        res = vaults_action(action, params)
+        if action != "vaults_list" and res.get("ok"):
+            _sync_filebrowser_sources()
+        return res
     if action == "vault_migrate_preflight":
         return vault_action("migrate-preflight", params)
     if action == "vault_migrate_start":
@@ -14720,14 +14811,18 @@ def _cleanup_partial_vault_blob() -> None:
         pass
 
 
-def _run_vault_setup_bounded(cmd: list, env: dict, timeout: int) -> "subprocess.CompletedProcess":
+def _run_vault_setup_bounded(
+    cmd: list, env: dict, timeout: int, input_text: str = ""
+) -> "subprocess.CompletedProcess":
     """Run `stickllm-vault setup` in its own process group with a hard deadline.
 
     A wedged mkfs/cryptsetup on a slow SSD used to survive subprocess.run's
     timeout (only the bash parent was killed) and leave the UI waiting.
+    Passcodes go in on stdin (input_text), never env or argv.
     """
     proc = subprocess.Popen(
         cmd,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -14735,7 +14830,7 @@ def _run_vault_setup_bounded(cmd: list, env: dict, timeout: int) -> "subprocess.
         start_new_session=True,
     )
     try:
-        out, err = proc.communicate(timeout=timeout)
+        out, err = proc.communicate(input=input_text, timeout=timeout)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -14834,6 +14929,204 @@ def vault_migrate_action(cmd: str, params: dict) -> dict:
             }
         return data
     return {"ok": False, "error": f"unknown migrate command: {cmd}"}
+
+
+VAULTS_CLI = "/usr/local/bin/stickllm-vaults"
+
+
+def extra_vaults_cli(args: list[str], stdin_lines: list[str] | None, timeout: int = 600) -> dict:
+    """Run stickllm-vaults (several vaults, one passcode). Passcodes on stdin only."""
+    if not Path(VAULTS_CLI).exists():
+        return {"ok": False, "error": "stickllm-vaults missing", "vaults": []}
+    text = "".join(f"{s}\n" for s in (stdin_lines or []))
+    try:
+        p = subprocess.run(
+            [VAULTS_CLI, *args], input=text, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:300], "vaults": []}
+    text = ""
+    lines = [ln for ln in (p.stdout or "").strip().splitlines() if ln.strip()]
+    try:
+        data = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict) or "ok" not in data:
+        err = (p.stderr or "").strip().splitlines()
+        data = {"ok": False, "error": (err[-1] if err else "stickllm-vaults failed")[:300]}
+    return data
+
+
+def extra_vault_models_dirs() -> list[Path]:
+    """models/ inside every unlocked extra vault with a models role."""
+    try:
+        if "/usr/local/lib" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib")
+        from stickllm_vaults import Vaults
+
+        vs = Vaults()
+        if not vs.reg_path.is_file():
+            return []
+        return [Path(d) for d in vs.models_dirs()]
+    except Exception:
+        return []
+
+
+def _vault_id_param(params: dict) -> str:
+    vid = str(params.get("id") or "").strip()
+    if vid != "primary" and not re.fullmatch(r"[a-z0-9]{6,16}", vid):
+        return ""
+    return vid
+
+
+def vaults_action(action: str, params: dict) -> dict:
+    """Several vaults, one passcode (v0.8.25). Never returns a passcode."""
+    passcode = str(params.get("passcode") or "")
+    folder = str(params.get("dir") or params.get("path") or "").strip()
+    if folder and _looks_like_block_device(folder):
+        return {"ok": False, "error": "Refusing block device path. Pick a folder on a mounted drive."}
+    try:
+        if action == "vaults_list":
+            return extra_vaults_cli(["list"], None, timeout=60)
+        if action == "vault_add":
+            if not folder:
+                return {"ok": False, "error": "folder required"}
+            if len(passcode) < 8:
+                return {"ok": False, "error": "enter the vault passcode"}
+            args = [
+                "add", "--dir", folder,
+                "--size-gb", str(int(params.get("size_gb") or 32)),
+                "--label", str(params.get("label") or "")[:40],
+                "--role", str(params.get("role") or "models"),
+                "--confirm", str(params.get("confirm") or ""),
+            ]
+            return extra_vaults_cli(args, [passcode], timeout=3600)
+        vid = _vault_id_param(params)
+        if action == "vault_rekey":
+            new = str(params.get("new_passcode") or "")
+            if new != str(params.get("new_passcode2") or new):
+                return {"ok": False, "error": "new passcodes do not match"}
+            return extra_vaults_cli(["rekey"], [passcode, new], timeout=1800)
+        if not vid:
+            return {"ok": False, "error": "vault id required"}
+        if action == "vault_extra_grow":
+            args = ["grow", "--id", vid, "--add-gb", str(int(params.get("add_gb") or 0)),
+                    "--confirm", str(params.get("confirm") or "")]
+            return extra_vaults_cli(args, [passcode], timeout=1800)
+        if action == "vault_extra_delete":
+            args = ["delete", "--id", vid, "--confirm", str(params.get("confirm") or "")]
+            return extra_vaults_cli(args, [passcode], timeout=600)
+        if action == "vault_extra_move":
+            if not folder:
+                return {"ok": False, "error": "folder required"}
+            args = ["move", "--id", vid, "--dir", folder, "--confirm", str(params.get("confirm") or "")]
+            return extra_vaults_cli(args, [passcode], timeout=86400)
+        if action == "vault_extra_set":
+            args = ["set", "--id", vid]
+            if params.get("label") is not None:
+                args += ["--label", str(params.get("label"))[:40]]
+            if params.get("role") is not None:
+                args += ["--role", str(params.get("role"))]
+            return extra_vaults_cli(args, None, timeout=60)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "invalid number"}
+    finally:
+        passcode = ""
+    return {"ok": False, "error": f"unknown action: {action}"}
+
+
+def host_movable_models(skip: set[str]) -> list[dict]:
+    """GGUFs in clear model folders (SSD / host / USB) that could move into a vault."""
+    out: list[dict] = []
+    for d in model_dirs():
+        ds = str(d)
+        if ds.startswith("/var/lib/stickllm/vault"):
+            continue
+        try:
+            files = sorted(Path(d).glob("*.gguf"))
+        except OSError:
+            continue
+        for p in files:
+            sp = str(p)
+            if sp in skip:
+                continue
+            try:
+                if not p.is_file() or p.stat().st_size < 1_000_000:
+                    continue
+                size = p.stat().st_size
+            except OSError:
+                continue
+            skip.add(sp)
+            src = "usb" if ds.startswith(str(MNT)) else "ssd"
+            out.append({"name": p.name, "path": sp, "size": size, "in_vault": False, "source": src})
+    return out
+
+
+def model_import_scan(params: dict) -> dict:
+    """List .gguf files directly inside a folder the user picked (read-only)."""
+    folder = str(params.get("path") or "").strip()
+    if not folder or _looks_like_block_device(folder) or not _path_is_dir(folder):
+        return {"ok": False, "error": "pick a folder"}
+    files = []
+    try:
+        for p in sorted(Path(folder).glob("*.gguf"))[:500]:
+            try:
+                if p.is_file() and p.stat().st_size >= 1_000_000:
+                    files.append({"name": p.name, "path": str(p), "size": p.stat().st_size})
+            except OSError:
+                continue
+    except OSError as e:
+        return {"ok": False, "error": str(e)[:200]}
+    return {"ok": True, "path": folder, "files": files}
+
+
+def model_import(params: dict) -> dict:
+    """Copy a GGUF from a USB drive or folder into models (clear) or a vault."""
+    src = str(params.get("path") or "").strip()
+    if not src or _looks_like_block_device(src):
+        return {"ok": False, "error": "pick a .gguf file"}
+    sp = Path(src)
+    if not sp.name.lower().endswith(".gguf") or not _path_is_file(sp):
+        return {"ok": False, "error": "only an existing .gguf file can be imported"}
+    target = _vault_id_param({"id": params.get("vault")}) if params.get("vault") else ""
+    if params.get("vault") and not target:
+        return {"ok": False, "error": "invalid vault id"}
+    if target:
+        return extra_vaults_cli(["place-model", "--src", src, "--id", target, "--mode", "import"], None, timeout=7200)
+    dest_dir = get_preferred_models_dir() or vault_download_models_dir()
+    if dest_dir is None:
+        return {"ok": False, "error": "choose a data location (Models › Change…) first"}
+    dest = Path(dest_dir) / sp.name
+    if _path_exists(dest):
+        return {"ok": False, "error": f"{sp.name} is already in {dest_dir}"}
+    size = sp.stat().st_size
+    if _free_bytes(Path(dest_dir)) < size + 256 * 1024 * 1024:
+        return {"ok": False, "error": "not enough free space in the models folder"}
+    part = dest.with_name(dest.name + ".partial")
+    try:
+        Path(dest_dir).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(sp, part)
+        if part.stat().st_size != size:
+            raise OSError("size mismatch after copy")
+        os.replace(part, dest)
+    except OSError as e:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+        return {"ok": False, "error": f"import failed: {e}"[:300]}
+    return {"ok": True, "path": str(dest), "mode": "import"}
+
+
+VAULTS_ACTIONS = (
+    "vaults_list",
+    "vault_add",
+    "vault_rekey",
+    "vault_extra_grow",
+    "vault_extra_delete",
+    "vault_extra_move",
+    "vault_extra_set",
+)
 
 
 def vault_action(cmd: str, params: dict) -> dict:
@@ -14978,11 +15271,14 @@ def vault_action(cmd: str, params: dict) -> dict:
             pass
         # 0.5.6: Office alone can take ~60-150s to flush and stop (TimeoutStopSec=150),
         # then Agent Zero, add-ons and dockerd stop; 120s killed the lock midway.
+        extras = extra_vaults_cli(["lock-extras"], None, timeout=300)
         lock_cmd = [script, "lock"]
         if params.get("keep_dockerd"):
             lock_cmd.append("--keep-dockerd")
         r = sh(lock_cmd, timeout=360)
-        return merge_vault_run(r)
+        r = merge_vault_run(r)
+        r["vaults"] = extras.get("vaults") or []
+        return r
     if cmd in ("destroy", "erase-setup"):
         # destroy: Settings → Delete vault (DELETE_VAULT + passcode).
         # erase-setup: ISS-037 setup recovery (ERASE_VAULT, no passcode).
@@ -15051,7 +15347,7 @@ def vault_action(cmd: str, params: dict) -> dict:
             cmd_args = [script, "erase-setup"]
         else:
             env["STICKLLM_VAULT_CONFIRM"] = "DELETE_VAULT"
-            env["STICKLLM_VAULT_PASS"] = passcode
+            env["STICKLLM_VAULT_PASS_STDIN"] = "1"
             cmd_args = [script, "destroy"]
         if path:
             cmd_args.append(path)
@@ -15063,6 +15359,7 @@ def vault_action(cmd: str, params: dict) -> dict:
                 timeout=420,
                 check=False,
                 env=env,
+                input=(passcode + "\n") if not erase_setup else "",
             )
             r = {
                 "ok": p.returncode == 0,
@@ -15087,7 +15384,6 @@ def vault_action(cmd: str, params: dict) -> dict:
                 r["error"] = (err[-1] if err else "vault delete failed")[:500]
         except Exception as e:
             r = {"ok": False, "error": str(e)}
-        env.pop("STICKLLM_VAULT_PASS", None)
         passcode = ""
         return merge_vault_run(r)
     if cmd == "find-vault":
@@ -15143,8 +15439,6 @@ def vault_action(cmd: str, params: dict) -> dict:
         # Optional path: bind existing blob first only when meta is missing (reflash).
         bind_path = str(params.get("path") or params.get("dir") or "").strip()
         env = os.environ.copy()
-        if passcode:
-            env["STICKLLM_VAULT_PASS"] = passcode
 
         def _vault_meta_blob() -> str:
             for meta in (Path("/var/lib/stickllm/vault-meta"), MNT / "vault-meta"):
@@ -15193,6 +15487,7 @@ def vault_action(cmd: str, params: dict) -> dict:
                     )
             except Exception as e:
                 return {"ok": False, "error": str(e)}
+        env["STICKLLM_VAULT_PASS_STDIN"] = "1"
         try:
             p = subprocess.run(
                 [script, "unlock"],
@@ -15201,6 +15496,7 @@ def vault_action(cmd: str, params: dict) -> dict:
                 timeout=180,
                 check=False,
                 env=env,
+                input=passcode + "\n",
             )
             r = {
                 "ok": p.returncode == 0,
@@ -15210,7 +15506,13 @@ def vault_action(cmd: str, params: dict) -> dict:
             }
         except Exception as e:
             r = {"ok": False, "error": str(e)}
-        return merge_vault_run(r)
+        # Item 24: the same passcode opens every extra vault. A missing or
+        # failed extra is reported per vault and never blocks the main one.
+        if passcode:
+            r["vaults"] = extra_vaults_cli(["unlock-extras"], [passcode], timeout=600).get("vaults") or []
+        passcode = ""
+        r = merge_vault_run(r)
+        return r
     if cmd == "setup":
         path = str(params.get("path") or params.get("dir") or "").strip()
         # Wizard / Settings default is 32 GiB (ISS-097). stickllm-vault shrinks
@@ -15260,8 +15562,7 @@ def vault_action(cmd: str, params: dict) -> dict:
             env["STICKLLM_VAULT_ALLOW_STICK_DATA"] = "STICK-DATA"
         else:
             env.pop("STICKLLM_VAULT_ALLOW_STICK_DATA", None)
-        env["STICKLLM_VAULT_PASS"] = passcode
-        env["STICKLLM_VAULT_PASS2"] = passcode2
+        env["STICKLLM_VAULT_PASS_STDIN"] = "1"
         # ISS-097: never auto-inject SPACE-OK. Vault setup shrinks or refuses;
         # only pass through an explicit SPACE-OK if a caller still sends one
         # (legacy / unused after shrink path).
@@ -15279,7 +15580,9 @@ def vault_action(cmd: str, params: dict) -> dict:
             # ISS-098: gateway vault_setup budget is 1800s. ISS-120: timeout kills the
             # whole process group and reports an error instead of leaving the
             # progress file active forever.
-            p = _run_vault_setup_bounded([script, "setup", path, size_gb], env, 1740)
+            pass_lines = passcode + "\n" + passcode2 + "\n"
+            p = _run_vault_setup_bounded([script, "setup", path, size_gb], env, 1740, input_text=pass_lines)
+            pass_lines = ""
             out = (p.stdout or "")
             recovery = ""
             size_actual = size_gb
@@ -15365,6 +15668,9 @@ def vault_action(cmd: str, params: dict) -> dict:
         if data.get("ok") is False and data.get("error") == "list-movable parse failed":
             return data
         data["ok"] = True
+        data["models"] = list(data.get("models") or []) + host_movable_models(
+            {str(m.get("path") or "") for m in (data.get("models") or [])}
+        )
         return data
     if cmd == "set-wipe-after":
         n = str(params.get("n") or params.get("wipe_after") or "0").strip()
@@ -15404,6 +15710,15 @@ def vault_action(cmd: str, params: dict) -> dict:
             return {"ok": False, "error": "refusing block device path"}
         if confirm != "MOVE-MODEL":
             return {"ok": False, "error": "confirm must be MOVE-MODEL"}
+        target = _vault_id_param({"id": params.get("vault")}) if params.get("vault") else ""
+        if params.get("vault") and not target:
+            return {"ok": False, "error": "invalid vault id"}
+        if target:
+            return extra_vaults_cli(
+                ["place-model", "--src", src, "--id", target, "--mode", "move", "--confirm", "MOVE-MODEL"],
+                None,
+                timeout=7200,
+            )
         if session_mode() != "vault":
             return {"ok": False, "error": "switch Mode to Vault before moving models"}
         env = os.environ.copy()

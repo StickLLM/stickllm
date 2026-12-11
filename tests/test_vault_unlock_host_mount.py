@@ -107,8 +107,9 @@ refresh_gateway_vault_view() {{ :; }}
             func(text, "tag_meta_machine"),
             func(text, "vault_machine_match"),
             func(text, "ensure_host_mount_for_blob"),
+            func(text, "read_pass_line"),
             func(text, "cmd_unlock"),
-            "STICKLLM_VAULT_PASS=test-passcode cmd_unlock",
+            "printf 'test-passcode\\n' | STICKLLM_VAULT_PASS_STDIN=1 cmd_unlock",
         ])
         sh = tmp / "t.sh"
         sh.write_text(script, encoding="utf-8", newline="\n")

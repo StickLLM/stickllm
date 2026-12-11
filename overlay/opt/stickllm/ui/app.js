@@ -6113,9 +6113,15 @@ async function doModelDownload(m, extra) {
       if (m.bytes) params.bytes = m.bytes;
       if (m.name) params.name = m.name;
     }
-    if (dest && dest !== "…" && dest.startsWith("/")) params.dest = dest;
+    const intoVault = $("#dlVaultPick")?.value || "";
+    if (intoVault) params.vault = intoVault;
+    else if (dest && dest !== "…" && dest.startsWith("/")) params.dest = dest;
     Object.assign(params, extra || {});
     const res = await control("model_download", params);
+    if (res.ok === false && (res.error === "vault_full" || res.error === "vault_locked")) {
+      const where = res.error === "vault_full" ? " Use Storage › Vaults › Grow, then download again." : "";
+      throw new Error(`${res.message || res.error}${where}`);
+    }
     if (res.ok === false) {
       if (isDownloadPolicyGate(res) && !extra?.accept_unverified) {
         downloadPolicyConfirm({
@@ -6858,6 +6864,19 @@ $("#fpOk").onclick = async () => {
   const kind = $("#fpOk").dataset.kind || "folder";
   const purpose = pickerPurpose;
   $("#picker").hidden = true;
+  if (purpose === "vault_add" || purpose === "model_import" || String(purpose).startsWith("vault_xmove:")) {
+    pickerPurpose = "vault";
+    const folder = String(path || "").replace(/\/[^/]*\.img$/i, "");
+    if (purpose === "vault_add") {
+      if ($("#avPath")) $("#avPath").value = folder;
+      avSync();
+    } else if (purpose === "model_import") {
+      importScan(folder).catch((e) => showError(e));
+    } else {
+      vaultExtraMove(String(purpose).split(":")[1], folder);
+    }
+    return;
+  }
   if (purpose === "vault_move") {
     pickerPurpose = "vault";
     const folder = String(path || "").replace(/\/stickllm-vault\.img$/i, "");
@@ -7559,20 +7578,27 @@ async function refreshMovableLive() {
   try {
     const res = await control("vault_list_movable");
     const models = res.models || [];
-    if (!models.length) { box.innerHTML = '<div class="row"><small>No USB models to move.</small></div>'; return; }
-    box.innerHTML = models.map((m, i) =>
-      `<div class="row"><div><b>${esc(m.name)}</b><small>${fmtBytes(m.size)}${m.in_vault ? " · already in vault" : ""}</small></div>
+    if (!models.length) { box.innerHTML = '<div class="row"><small>No models outside the vault to move.</small></div>'; return; }
+    const targets = vaultModelTargets();
+    const pick = targets.length > 1
+      ? `<div class="row"><small>Move into</small><select id="mvTarget">${targets.map((v) => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join("")}</select></div>`
+      : "";
+    const SRC = { usb: "on the StickLLM USB", ssd: "on the computer's drive" };
+    box.innerHTML = pick + models.map((m, i) =>
+      `<div class="row"><div><b>${esc(m.name)}</b><small>${fmtBytes(m.size)}${m.source ? " · " + esc(SRC[m.source] || m.source) : ""}${m.in_vault ? " · already in vault" : ""}</small></div>
       ${m.in_vault ? "" : `<button class="btn sm" data-mv="${i}" type="button">Move to vault</button>`}</div>`
     ).join("");
     $$("[data-mv]").forEach((b) => (b.onclick = async () => {
       const m = models[+b.dataset.mv];
+      const target = $("#mvTarget")?.value || (targets.length === 1 ? targets[0].id : "");
       confirmBox({
         title: "Move model into vault?",
-        text: `${m.name} — source removed after SHA-256 verify.`,
-        word: "MOVE-MODEL", ok: "Move",
+        text: `${m.name} — source removed after SHA-256 verify. No copy stays outside the vault.`,
+        word: "MOVE-MODEL", typeWord: "MOVE-MODEL", ok: "Move",
         cb: async () => {
           try {
-            await control("vault_move_model", { path: m.path, confirm: "MOVE-MODEL" });
+            const r = await control("vault_move_model", { path: m.path, confirm: "MOVE-MODEL", ...(target && target !== "primary" ? { vault: target } : {}) });
+            if (r && r.ok === false) throw new Error(r.message || r.error || "move failed");
             toast("Moved"); await refreshMovableLive();
           } catch (e) { showError(e); }
         },
@@ -7581,6 +7607,218 @@ async function refreshMovableLive() {
   } catch (e) { box.innerHTML = `<div class="row"><small>${esc(e.message)}</small></div>`; }
 }
 $("#refreshMovable").onclick = () => refreshMovableLive();
+
+/* v0.8.25: several vaults, one passcode. Passcodes go to control only in the
+ * request body and are cleared from the inputs right after; never stored. */
+state.vaults = [];
+const VAULT_ROLE_LABEL = { models: "Models", data: "Data", both: "Models and data" };
+function vaultStatePill(st) {
+  const cls = st === "unlocked" ? "ok" : (st === "missing" || st === "wiped" ? "warn" : "");
+  const txt = { unlocked: "Unlocked", locked: "Locked", missing: "Not connected", wiped: "Wiped" }[st] || st;
+  return `<span class="pill ${cls}">${esc(txt)}</span>`;
+}
+function vaultModelTargets() {
+  return (state.vaults || []).filter((v) => v.state === "unlocked" && (v.role === "models" || v.role === "both"));
+}
+function syncDlVaultPick() {
+  const sel = $("#dlVaultPick");
+  if (!sel) return;
+  const prev = sel.value;
+  const opts = ['<option value="">Models folder (not encrypted)</option>'].concat(
+    vaultModelTargets().map((v) => `<option value="${esc(v.id)}">Vault: ${esc(v.label)}</option>`)
+  );
+  sel.innerHTML = opts.join("");
+  if (prev && vaultModelTargets().some((v) => v.id === prev)) sel.value = prev;
+}
+async function refreshVaults() {
+  const box = $("#vaultsList");
+  let res;
+  try { res = await control("vaults_list"); } catch (e) { if (box) box.innerHTML = `<div class="row"><small>${esc(e.message)}</small></div>`; return; }
+  state.vaults = (res && res.vaults) || [];
+  syncDlVaultPick();
+  if (!box) return;
+  if (!state.vaults.length) { box.innerHTML = '<div class="row"><small>No vault yet. Create one below.</small></div>'; return; }
+  box.innerHTML = state.vaults.map((v, i) => {
+    const size = v.size_bytes ? `${fmtBytes(v.size_bytes)} vault` : "";
+    const inside = v.inside_free_bytes != null ? ` · ${fmtBytes(v.inside_free_bytes)} free inside` : "";
+    const role = VAULT_ROLE_LABEL[v.role] || v.role;
+    const who = v.primary ? "Main vault (chats, settings)" : role;
+    return `<div class="row"><div><b>${esc(v.label)}</b> ${vaultStatePill(v.state)}
+      <small>${esc(who)}${size ? " · " + esc(size) : ""}${esc(inside)}</small>
+      <small class="mono">${esc(v.location || "")}</small></div>
+      <div class="inline">
+        <button class="btn sm" data-vx="grow" data-i="${i}" type="button">Grow…</button>
+        <button class="btn sm" data-vx="move" data-i="${i}" type="button">Move…</button>
+        <button class="btn sm danger" data-vx="delete" data-i="${i}" type="button">Delete…</button>
+      </div></div>`;
+  }).join("");
+  $$("[data-vx]").forEach((b) => (b.onclick = () => vaultRowAction(state.vaults[+b.dataset.i], b.dataset.vx)));
+}
+let vxPending = null;
+function vxMsg(t) { const m = $("#vxMsg"); if (m) { m.hidden = !t; m.textContent = t || ""; } }
+function vxSync() {
+  const need = vxPending ? vxPending.word : "";
+  const pass = ($("#vxPass")?.value || "").length >= 8 || (vxPending && vxPending.noPass);
+  if ($("#vxGo")) $("#vxGo").disabled = !vxPending || ($("#vxType")?.value || "").trim() !== need || !pass;
+}
+function vaultRowAction(v, what) {
+  if (!v) return;
+  if (v.primary) {
+    // The main vault keeps its existing flows (meta, recovery, migrate engine).
+    const panel = what === "delete" ? "#deleteVaultPanel" : (what === "move" ? "#moveVaultPanel" : null);
+    if (panel && $(panel)) { $(panel).open = true; $(panel).scrollIntoView({ block: "nearest" }); return; }
+    const g = $("#growGb");
+    if (g) { g.closest("details").open = true; g.focus(); }
+    return;
+  }
+  if (what === "move") {
+    openFolderPicker("vault_xmove:" + v.id, `Choose a new folder for vault ${v.label}`);
+    return;
+  }
+  const word = what === "grow" ? "GROW-VAULT" : "DELETE_VAULT";
+  vxPending = { id: v.id, what, word, label: v.label };
+  $("#vxTitle").textContent = what === "grow" ? `Grow vault ${v.label}` : `Delete vault ${v.label}`;
+  $("#vxHint").textContent = what === "grow"
+    ? " Adds space to this vault file. Limited only by free space on its drive."
+    : " Erases only this vault file. Your other vaults are not touched. There is no backup.";
+  $("#vxGbRow").hidden = what !== "grow";
+  $("#vxWord").textContent = word;
+  $("#vxType").value = ""; $("#vxPass").value = "";
+  vxMsg("");
+  $("#vxForm").hidden = false;
+  vxSync();
+}
+async function vaultExtraMove(id, folder) {
+  const v = (state.vaults || []).find((x) => x.id === id);
+  if (!v || !folder) return;
+  vxPending = { id, what: "move", word: "MOVE-VAULT", label: v.label, folder, noPass: v.state !== "unlocked" };
+  $("#vxTitle").textContent = `Move vault ${v.label}`;
+  $("#vxHint").textContent = ` To ${folder}. Copied, checked, then the old file is removed.` +
+    (v.state === "unlocked" ? " Enter the passcode to reopen it after the move." : "");
+  $("#vxGbRow").hidden = true;
+  $("#vxWord").textContent = "MOVE-VAULT";
+  $("#vxType").value = ""; $("#vxPass").value = "";
+  vxMsg("");
+  $("#vxForm").hidden = false;
+  vxSync();
+}
+async function vxGo() {
+  if (!vxPending) return;
+  const p = vxPending;
+  const passcode = $("#vxPass").value || "";
+  const confirm = ($("#vxType").value || "").trim();
+  $("#vxPass").value = "";
+  $("#vxGo").disabled = true;
+  vxMsg(p.what === "move" ? "Moving… large vaults take a while." : "Working…");
+  try {
+    let res;
+    if (p.what === "grow") res = await control("vault_extra_grow", { id: p.id, add_gb: Number($("#vxGb").value || 0), confirm, passcode });
+    else if (p.what === "delete") res = await control("vault_extra_delete", { id: p.id, confirm, passcode });
+    else res = await control("vault_extra_move", { id: p.id, dir: p.folder, confirm, passcode });
+    if (!res || res.ok === false) throw new Error((res && (res.message || res.error)) || "failed");
+    toast(p.what === "grow" ? "Vault grown" : (p.what === "delete" ? "Vault deleted" : "Vault moved"));
+    vxPending = null;
+    $("#vxForm").hidden = true;
+    await refreshVaults();
+    refreshModels({ fresh: true }).catch(() => {});
+  } catch (e) {
+    vxMsg(String(e.message || e));
+    vxSync();
+  }
+}
+if ($("#vxType")) $("#vxType").oninput = vxSync;
+if ($("#vxPass")) $("#vxPass").oninput = vxSync;
+if ($("#vxGo")) $("#vxGo").onclick = () => vxGo();
+if ($("#vxCancel")) $("#vxCancel").onclick = () => { vxPending = null; $("#vxPass").value = ""; $("#vxForm").hidden = true; };
+if ($("#vaultsRefresh")) $("#vaultsRefresh").onclick = () => refreshVaults();
+
+function avSync() {
+  const ok = ($("#avPath")?.value || "").startsWith("/") && ($("#avPass")?.value || "").length >= 8
+    && ($("#avType")?.value || "").trim() === "ADD-VAULT" && Number($("#avSize")?.value || 0) >= 1;
+  if ($("#avGo")) $("#avGo").disabled = !ok;
+}
+["#avPass", "#avType", "#avSize", "#avLabel"].forEach((s) => { if ($(s)) $(s).oninput = avSync; });
+if ($("#avPick")) $("#avPick").onclick = () => openFolderPicker("vault_add", "Choose a folder for the new vault");
+if ($("#avGo")) $("#avGo").onclick = async () => {
+  const msg = $("#avMsg");
+  const passcode = $("#avPass").value || "";
+  $("#avPass").value = "";
+  $("#avGo").disabled = true;
+  if (msg) { msg.hidden = false; msg.textContent = "Creating vault…"; }
+  try {
+    const res = await control("vault_add", {
+      dir: $("#avPath").value, size_gb: Number($("#avSize").value || 0), label: $("#avLabel").value || "",
+      role: $("#avRole").value || "models", confirm: ($("#avType").value || "").trim(), passcode,
+    });
+    if (!res || res.ok === false) throw new Error((res && res.error) || "add vault failed");
+    const shrunk = res.size_gb_requested ? ` (${res.size_gb} GiB to start; grow it later)` : "";
+    if (msg) msg.textContent = `Vault added${shrunk}.`;
+    $("#avType").value = "";
+    await refreshVaults();
+    refreshModels({ fresh: true }).catch(() => {});
+  } catch (e) {
+    if (msg) msg.textContent = String(e.message || e);
+  } finally { avSync(); }
+};
+
+function rkSync() {
+  const a = $("#rkOld")?.value || "", b = $("#rkNew1")?.value || "", c = $("#rkNew2")?.value || "";
+  if ($("#rkGo")) $("#rkGo").disabled = !(a.length >= 8 && b.length >= 8 && b === c && a !== b);
+}
+["#rkOld", "#rkNew1", "#rkNew2"].forEach((s) => { if ($(s)) $(s).oninput = rkSync; });
+if ($("#rkGo")) $("#rkGo").onclick = async () => {
+  const msg = $("#rkMsg");
+  const params = { passcode: $("#rkOld").value, new_passcode: $("#rkNew1").value, new_passcode2: $("#rkNew2").value };
+  ["#rkOld", "#rkNew1", "#rkNew2"].forEach((s) => { $(s).value = ""; });
+  $("#rkGo").disabled = true;
+  if (msg) { msg.hidden = false; msg.textContent = "Changing passcode on every vault…"; }
+  try {
+    const res = await control("vault_rekey", params);
+    if (!res || res.ok === false) throw new Error((res && res.error) || "passcode change failed");
+    const warn = (res.warnings || []).length ? " " + res.warnings.join("; ") : "";
+    if (msg) msg.textContent = `Passcode changed on ${(res.rekeyed || []).length} volume(s).${warn}`;
+  } catch (e) {
+    if (msg) msg.textContent = String(e.message || e);
+  }
+};
+try { hardenVaultPassFields($("#vxPass"), $("#avPass"), $("#rkOld"), $("#rkNew1"), $("#rkNew2")); } catch (_) {}
+
+async function importScan(folder) {
+  const box = $("#importHits");
+  if (!box) return;
+  const res = await control("model_import_scan", { path: folder });
+  if (!res || res.ok === false) throw new Error((res && res.error) || "could not read that folder");
+  const files = res.files || [];
+  box.hidden = false;
+  if (!files.length) { box.innerHTML = `<div class="row"><small>No .gguf files in ${esc(folder)}</small></div>`; return; }
+  const targets = ['<option value="">Models folder (not encrypted)</option>'].concat(
+    vaultModelTargets().map((v) => `<option value="${esc(v.id)}">Vault: ${esc(v.label)}</option>`)).join("");
+  box.innerHTML = `<div class="row"><div><b>Import from ${esc(folder)}</b><small>Copies the file; the original stays where it is.</small></div>
+      <label class="small">Into <select id="importTarget">${targets}</select></label></div>` +
+    files.map((f, i) => `<div class="row"><div><b>${esc(f.name)}</b><small>${fmtBytes(f.size)}</small></div>
+      <button class="btn sm" data-imp="${i}" type="button">Import</button></div>`).join("");
+  const pick = $("#dlVaultPick")?.value || "";
+  if (pick && $("#importTarget")) $("#importTarget").value = pick;
+  $$("[data-imp]").forEach((b) => (b.onclick = async () => {
+    const f = files[+b.dataset.imp];
+    const vault = $("#importTarget")?.value || "";
+    b.disabled = true; b.textContent = "Copying…";
+    try {
+      const r = await control("model_import", { path: f.path, ...(vault ? { vault } : {}) });
+      if (!r || r.ok === false) {
+        if (r && r.error === "vault_full" && r.grow_offer) {
+          throw new Error(`${r.message} (Storage › Vaults › Grow)`);
+        }
+        throw new Error((r && (r.message || r.error)) || "import failed");
+      }
+      b.textContent = "Imported";
+      toast(`Imported ${f.name}`);
+      refreshModels({ fresh: true }).catch(() => {});
+    } catch (e) { b.disabled = false; b.textContent = "Import"; showError(e); }
+  }));
+}
+if ($("#importModelBtn")) $("#importModelBtn").onclick = () => openFolderPicker("model_import", "Choose a USB drive or folder with .gguf models");
+refreshVaults().catch(() => {});
 
 async function loadVaultChats() {
   const r = await fetch("/api/chats", { headers: authHeaders() });

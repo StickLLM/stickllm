@@ -10876,7 +10876,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(403, {"ok": False, "error": "loopback_only"})
                 return
             try:
-                if action == "model_download":
+                if action in ("model_download", "vault_extra_move", "model_import", "vault_move_model"):
                     timeout = 7200
                 elif action in (
                     "experimental_ninfer_model_activate",
@@ -10894,6 +10894,9 @@ class Handler(SimpleHTTPRequestHandler):
                     "vault_unlock",
                     "vault_attach",
                     "vault_use",
+                    "vault_add",
+                    "vault_rekey",
+                    "vault_extra_grow",
                 ):
                     # ISS-098: LUKS+ext4 vault create on slow host SSD often exceeds
                     # the default 180s (lab: 16 GiB ~337s). Keep UI waiting so the

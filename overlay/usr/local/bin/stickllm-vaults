@@ -1,0 +1,3 @@
+#!/bin/sh
+# Several vaults, one passcode. Passcodes on stdin only (see stickllm_vaults.py).
+exec /usr/bin/python3 /usr/local/lib/stickllm_vaults.py "$@"
