@@ -3,10 +3,18 @@
 // First-paint readiness for stickllm-xfce-open: loopback POST touches
 // /run/stickllm/ui-boot.ready so a blank Chromium can get one F5 — never
 // during setup (app.js has already booted when the wizard shows).
-try {
-  fetch("/api/ui-boot", { method: "POST", keepalive: true, cache: "no-store",
-    headers: { "X-StickLLM-Client": "ui" } }).catch(() => {});
-} catch (_) {}
+// Item 34: post only after a frame has really been painted (two animation frames;
+// none run while the GPU process is stuck), because Agent Zero's first-boot load
+// and the kiosk's software-GL fallback both wait on this marker.
+const postUiBoot = () => {
+  try {
+    fetch("/api/ui-boot", { method: "POST", keepalive: true, cache: "no-store",
+      headers: { "X-StickLLM-Client": "ui" } }).catch(() => {});
+  } catch (_) {}
+};
+const afterFirstPaint = () => requestAnimationFrame(() => requestAnimationFrame(postUiBoot));
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", afterFirstPaint, { once: true });
+else afterFirstPaint();
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $("#app");
