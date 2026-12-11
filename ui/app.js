@@ -5596,6 +5596,33 @@ function continueActivateViaPoll(label) {
     setChipLoad(true, Math.max(1, shownLoadPct()), label, "Loading weights…", false);
   }
 }
+/** ITEM 38 (ISS-308): loaded = llama /health 200 + model in /v1/models; warmup never gates it. */
+function modelServeState(j) {
+  const listed = j?.model_listed;
+  const loaded = typeof j?.model_loaded === "boolean"
+    ? j.model_loaded
+    : !!j?.llama_ok && listed !== false;
+  const w = (j && j.llama_warmup) || {};
+  const st = String(w.status || "").toLowerCase();
+  const warmupError = st === "error" || st === "timeout";
+  const why = String(w.error || "").trim();
+  return {
+    loaded,
+    warming: /^(queued|waiting|running)$/.test(st),
+    warmupError,
+    warmupText: warmupError ? "Warmup failed" + (why ? ": " + why : "") + " — model is loaded; first reply may be slow" : "",
+  };
+}
+let warmupErrorToasted = "";
+function noteWarmupError(ms) {
+  if (!ms.warmupError) {
+    warmupErrorToasted = "";
+    return;
+  }
+  if (warmupErrorToasted === ms.warmupText) return;
+  warmupErrorToasted = ms.warmupText;
+  toast(ms.warmupText);
+}
 function finishLoadSuccess(name) {
   if (!loadingModelId && !loadMismatchText) return;
   const ready = name && name !== "none" ? name : (requestedLoadName() || "ready");
@@ -12947,14 +12974,15 @@ async function refreshStatus() {
     } else if (j.llama_ok) {
       stopLoadPoll();
       const readyName = named || "ready";
-      const warm = (j.llama_warmup && j.llama_warmup.status) || "";
-      const warming = /^(queued|waiting|running)$/i.test(String(warm));
-      $("#chipModel").textContent = warming ? "Warming up…" : readyName;
-      if (warming) {
-        setChipLoad(true, 95, readyName, "Loading model… first reply takes a long time", false);
-      } else {
+      const ms = modelServeState(j);
+      $("#chipModel").textContent = ms.loaded ? readyName : "Loading model…";
+      if (ms.loaded) {
         setChipLoad(false, 100, readyName);
+      } else {
+        setChipLoad(true, 95, readyName, "Loading model… first reply takes a long time", false);
       }
+      if ($("#chipModel")) $("#chipModel").title = ms.warmupError ? ms.warmupText : "";
+      noteWarmupError(ms);
     } else if (strataSt === "loading") {
       const sLabel = String(j.llama?.model || named || "Strata model");
       const sCap = String(j.llama?.caption || `Loading ${sLabel}…`);
@@ -13045,7 +13073,13 @@ async function refreshStatus() {
     if (j.llama_ok && offloadMode) meta = backend + " · " + offloadMode;
     else if (modelVision && j.llama_ok) meta = backend + " · vision";
     if (modelVision && j.llama_ok && offloadMode) meta = backend + " · " + offloadMode + " · vision";
+    const msMeta = j.llama_ok && !loadingModelId ? modelServeState(j) : null;
+    if (msMeta && msMeta.warmupError) meta += " · warmup failed";
     $("#chipMeta").textContent = meta;
+    if ($("#chipMeta")) {
+      $("#chipMeta").style.color = msMeta && msMeta.warmupError ? "var(--warn)" : "";
+      $("#chipMeta").title = msMeta && msMeta.warmupError ? msMeta.warmupText : "";
+    }
     $("#statusChip .dot")?.classList.toggle("ok", !loadingModelId && !loadMismatchText && !!j.llama_ok);
     $("#statusChip .dot")?.classList.toggle("busy", !!loadingModelId);
     if ($("#popModel")) {
@@ -13057,9 +13091,11 @@ async function refreshStatus() {
         pop.textContent = loadMismatchText;
         pop.title = "";
       } else if (j.llama_ok) {
-        const warm = (j.llama_warmup && j.llama_warmup.status) || "";
-        const warming = /^(queued|waiting|running)$/i.test(String(warm));
-        pop.textContent = warming ? `Warming up… — ${named || "model"}` : (named || "ready");
+        const ms = modelServeState(j);
+        const nm = named || "model";
+        if (ms.warmupError) pop.textContent = `${nm} — ${ms.warmupText}`;
+        else if (ms.loaded && ms.warming) pop.textContent = `${nm} — Warming up… first reply may be slower`;
+        else pop.textContent = ms.loaded ? (named || "ready") : `loading — ${nm}`;
         pop.title = modelPath || named || "";
       } else if (strataSt === "loading") {
         pop.textContent = String(j.llama?.caption || "Loading Strata model…");
