@@ -30,6 +30,7 @@ STICKLLM_VERSION=X.Y.Z ./scripts/build.sh
 
 - [ ] Flash a lab stick (Rufus DD or maintainer safe-flash + **full readback**) — [FLASH.md](FLASH.md).
 - [ ] Smoke: boot menu, kiosk, baked model or NInfer path, vault unlock, Agent Zero if in scope.
+- [ ] NVIDIA driver (item 39): `bake-report.json` shows the driver + CUDA next to the IMG hash, `freshness` current (or a recorded `--allow-old-driver` reason); self-test HW-10 PASS on the RTX 3090 and HW-11 PASS on every box (HW-10 SKIP on the RX 570 is expected).
 - [ ] Only after confirm: publish.
 
 ## Publish (immutable once done)

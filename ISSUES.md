@@ -15,6 +15,26 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-310 — Nothing stops a bake shipping an old NVIDIA driver (item 39)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-items-37-39-nvidia-driver`). Not proven in a bake or on a stick |
+| **Short id** | DRVGATE1 |
+| **Problem** | The NVIDIA pin was set by hand once (575.57.08, v0.8.19) and nothing compared it with NVIDIA's releases, so images kept shipping an old driver. The image did not record which driver/CUDA it carried in a form Update Admin or the self-test could check. |
+| **Fix** | `scripts/lib/nvidia_driver_freshness.py` reads NVIDIA's latest Linux x86_64 Production Branch from NVIDIA's driver lookup (the JSON behind nvidia.com/drivers/unix; IsRecommended, not beta, not New Feature Branch). `scripts/build.sh` runs it before any work and exits 1 when the pin is behind, or when the lookup cannot be done, unless `--allow-old-driver "<reason>"`; pin consistency (R-branch = driver major, CUDA 13.x, image tag) is always enforced; `--check-driver-only` for preflight. Offline: `STICKLLM_NVIDIA_PB_FIXTURE` / `STICKLLM_NVIDIA_PB_URL`. The record (driver, CUDA, latest PB, source, reason) ships as `etc/stickllm/build-manifest.json`. Chroot gate `--expect` checks the exact driver (pin.env, `libcuda.so.<ver>`, modinfo). After the bake `scripts/check-nvidia-stamp.py` reads driver/CUDA from the squashfs and writes `out/vX.Y.Z/bake-report.json` with the IMG/ISO SHA-256. Update Admin shows the driver and refuses stable (prepare, `/api/sign`, `/api/publish`) when behind without a reason, or when the image has no record (`nvidia-driver.json` bound to the tar sha). Self-test HW-10 (nvidia-smi driver + CUDA = manifest; SKIP without NVIDIA GPU) and HW-11 (shipped libcudart = manifest CUDA). Tests: `tests/test_nvidia_driver_freshness.py`, `tests/test_nvidia_stamp_check.py`, `tests/test_update_admin_driver_gate.py`, `tests/test_selftest_nvidia_judges.py`, `tests/test_nvidia_driver_pin.py`. |
+
+### ISS-309 — NVIDIA driver 575.57.08 / CUDA 12.4 llama build is far behind NVIDIA's production branch (item 37)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-items-37-39-nvidia-driver`). Not proven in a bake or on a stick |
+| **Short id** | DRV1 |
+| **Problem** | Images ship the 575.57.08 `.run` (pinned v0.8.19) while NVIDIA's Linux production branch is R620 (620.85.02, 2026-12-01). llama.cpp's CUDA build and its shipped `libcudart`/`libcublas` came from `nvidia/cuda:12.4.1`, and `build-llama-server.sh` reused existing binaries, so a new toolkit would never have been picked up. |
+| **Fix** | `live-build/nvidia-driver.pin`: 620.85.02 proprietary (SHA256 from NVIDIA's `.run.sha256sum`), `DRIVER_BRANCH=R620`, `CUDA_DRIVER_API=13.5`, `CUDA_RUNTIME=13.5.1`, `CUDA_DEVEL_IMAGE=nvidia/cuda:13.5.1-devel-ubuntu22.04` + digest (CUDA 13.5 ↔ R620 per the CUDA 13.5 release notes). `build-llama-server.sh` builds in that image by digest; `docker-build-llama.sh` refuses a container whose `CUDA_VERSION` is not the pin, drops older `libcudart`/`libcublas`/`libnccl`, checks `libggml-cuda` NEEDs `libcudart.so.13`, and writes `opt/stickllm/lib/cuda-runtime.env`; a missing or different stamp forces a full rebuild. 0120 hook records branch + CUDA in `nvidia-driver.pin.env`. RX 570 / Vulkan and CPU builds unchanged. **Hardware cost:** R620 drops Maxwell / Pascal / Volta (GTX 9xx/10xx, TITAN V; NVIDIA legacy 580.xx branch): those boxes lose the NVIDIA driver (Vulkan via Mesa/CPU at best). Blackwell still needs the open modules (pin stays proprietary). |
+
 ### ISS-307 — Bake container downloads fail on Docker Desktop's network (v0.8.26 bake 1 + retry)
 
 | | |
