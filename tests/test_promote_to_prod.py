@@ -464,6 +464,81 @@ def test_iso_checksum_list_rewrites_only_the_squashfs_line():
         P.rewrite_checksum_list(old + "x  live/filesystem.squashfs\n", P.ISO_SQUASH_REL, "d")
 
 
+# Real v0.8.26 lab vs promoted bytes (xorriso replay moved the boot files).
+CAT_LAB = [bytes.fromhex("01000000000000000000000000000000000000000000000000000000aa5555aa"),
+           bytes.fromhex("88000000000004000d0800000000000000000000000000000000000000000000"),
+           bytes.fromhex("91ef010000000000000000000000000000000000000000000000000000000000"),
+           bytes.fromhex("880000000000001dcd0000000000000000000000000000000000000000000000")]
+CAT_NEW = [CAT_LAB[0], bytes.fromhex("8800000000000400fc0700000000000000000000000000000000000000000000"),
+           CAT_LAB[2], bytes.fromhex("880000000000001dbc0000000000000000000000000000000000000000000000")]
+
+
+def boot_cat(records: list[bytes]) -> bytes:
+    return b"".join(records).ljust(2048, b"\0")
+
+
+def isolinux_bin(info_hex: str) -> bytes:
+    body = bytearray(bytes(range(256)) * 152)
+    body[8:24] = bytes.fromhex(info_hex)
+    return bytes(body)
+
+
+ISOLINUX_LAB = isolinux_bin("100000000d08000000980000cf2cf1af")
+ISOLINUX_NEW = isolinux_bin("40000000fc07000000980000cf2cf1af")
+
+
+def test_boot_files_may_change_only_in_their_lba_fields():
+    assert P.boot_file_problems("isolinux/isolinux.bin", ISOLINUX_LAB, ISOLINUX_NEW) == []
+    assert P.boot_file_problems("isolinux/boot.cat", boot_cat(CAT_LAB), boot_cat(CAT_NEW)) == []
+    for i in (7, 16, 20, 100):
+        evil = bytearray(ISOLINUX_NEW)
+        evil[i] ^= 1
+        assert P.boot_file_problems("isolinux/isolinux.bin", ISOLINUX_LAB, bytes(evil)), i
+    for i in (0, 1, 7, 12, 30, 32 + 2, 64 + 8, 3 * 32 + 12, 4 * 32 + 8, 2047):
+        evil = bytearray(boot_cat(CAT_NEW))
+        evil[i] ^= 1
+        assert P.boot_file_problems("isolinux/boot.cat", boot_cat(CAT_LAB), bytes(evil)), i
+    assert "size changed" in P.boot_file_problems("isolinux/boot.cat", boot_cat(CAT_LAB), boot_cat(CAT_LAB) + b"\0")[0]
+    assert P.boot_file_problems("boot/grub/efi.img", b"a", b"b")
+
+
+def _with_boot_change(proof: Path, cat_new: bytes = boot_cat(CAT_NEW), bin_new: bytes = ISOLINUX_NEW,
+                      copies: bool = True) -> None:
+    for name, old, new in (("boot.cat", boot_cat(CAT_LAB), cat_new), ("isolinux.bin", ISOLINUX_LAB, bin_new)):
+        rel = f"isolinux/{name}"
+        for man, data in (("iso-lab.manifest.json", old), ("iso-promoted.manifest.json", new)):
+            edit_json(proof / man, lambda d, data=data, rel=rel: d.update(
+                {rel: {"type": "file", "mode": "0444", "size": len(data), "sha256": sha(data)}}))
+        if copies:
+            (proof / "iso-boot").mkdir(exist_ok=True)
+            (proof / "iso-boot" / f"lab.{name}").write_bytes(old)
+            (proof / "iso-boot" / f"promoted.{name}").write_bytes(new)
+
+
+def test_proof_gates_allow_boot_file_lba_rewrites(tmp_path):
+    proof = fake_proof(tmp_path)
+    _with_boot_change(proof)
+    problems, diffs, lines = T.proof_gates(proof, "release", PROD_BYTES)
+    assert problems == [], problems
+    assert {"isolinux/boot.cat", "isolinux/isolinux.bin"} <= {d["path"] for d in diffs["iso"]}
+    assert any("differ only in LBA fields" in x for x in lines)
+
+
+def test_proof_gates_refuse_other_boot_file_changes(tmp_path):
+    evil = bytearray(ISOLINUX_NEW)
+    evil[200] ^= 1
+    proof = fake_proof(tmp_path)
+    _with_boot_change(proof, bin_new=bytes(evil))
+    assert any("isolinux.bin changed outside the LBA fields" in p for p in T.proof_gates(proof, "release", PROD_BYTES)[0])
+    proof = fake_proof(tmp_path / "b")
+    _with_boot_change(proof, copies=False)
+    assert any("no copies to check" in p for p in T.proof_gates(proof, "release", PROD_BYTES)[0])
+    proof = fake_proof(tmp_path / "c")
+    edit_json(proof / "iso-promoted.manifest.json",
+              lambda d: d.update({"isolinux/boot.cat": {"type": "file", "mode": "0444", "size": 1, "sha256": "x"}}))
+    assert any("isolinux/boot.cat added" in p for p in T.proof_gates(proof, "release", PROD_BYTES)[0])
+
+
 def test_initrd_key_scan(tmp_path):
     (tmp_path / "main" / "etc").mkdir(parents=True)
     (tmp_path / "main" / "etc" / "conf").write_bytes(b"nothing")

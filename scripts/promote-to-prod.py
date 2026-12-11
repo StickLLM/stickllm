@@ -227,7 +227,18 @@ def proof_gates(proof: Path, target_kind: str, key_bytes: bytes) -> tuple[list[s
     iso_lab, iso_new = _json(proof / "iso-lab.manifest.json"), _json(proof / "iso-promoted.manifest.json")
     d = P.diff_manifests(iso_lab, iso_new)
     diffs["iso"] = d
-    bad = P.gate(d, P.allowed_iso(lists), "ISO")
+    bad, boot_changed = [], []
+    for x in (x for x in d if x["path"] in P.ISO_BOOT_FILES):
+        boot_changed.append(x["path"])
+        if x["kind"] != "changed" or set(x["fields"]) - {"sha256"}:
+            bad.append(f"ISO: {x['path']} {x['kind']} {x['fields']}; only its LBA bytes may change")
+            continue
+        old, new = (proof / "iso-boot" / f"{t}.{Path(x['path']).name}" for t in ("lab", "promoted"))
+        if not (old.is_file() and new.is_file()):
+            bad.append(f"ISO: {x['path']} changed but proof/iso-boot has no copies to check")
+            continue
+        bad += P.boot_file_problems(x["path"], old.read_bytes(), new.read_bytes())
+    bad += P.gate([x for x in d if x["path"] not in P.ISO_BOOT_FILES], P.allowed_iso(lists), "ISO")
     for name in lists:
         bad += P.checksum_list_problems((proof / "iso-lists" / f"lab.{name}").read_text(encoding="utf-8"),
                                         (proof / "iso-lists" / f"promoted.{name}").read_text(encoding="utf-8"),
@@ -235,7 +246,7 @@ def proof_gates(proof: Path, target_kind: str, key_bytes: bytes) -> tuple[list[s
     problems += bad
     if not bad:
         lines.append("PASS  ISO files: only live/filesystem.squashfs" + (f" and {', '.join(lists)}" if lists else "")
-                     + " differ")
+                     + " differ" + (f"; {', '.join(boot_changed)} differ only in LBA fields" if boot_changed else ""))
 
     osa_lab, osa_new = _json(proof / "osa-lab.manifest.json"), _json(proof / "osa-promoted.manifest.json")
     d = P.diff_manifests(osa_lab, osa_new)

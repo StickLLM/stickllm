@@ -481,6 +481,35 @@ def checksum_list_problems(old: str, new: str, rel: str, name: str) -> list[str]
     return [f"{name}: line changed that is not {rel}: {bad[0][:120]}"] if bad else []
 
 
+# --------------------------------------------------------------------------- El Torito boot files
+
+# xorriso rewrites these when the ISO layout moves: isolinux.bin's boot-info table (bytes 8-15:
+# PVD LBA and file LBA) and the boot catalog's load RBA of each boot entry. Nothing else may change.
+ISO_BOOT_FILES = ("isolinux/isolinux.bin", "isolinux/boot.cat")
+
+
+def _changed_offsets(old: bytes, new: bytes) -> list[int]:
+    return [i for i in range(len(old)) if old[i] != new[i]]
+
+
+def boot_file_problems(rel: str, old: bytes, new: bytes) -> list[str]:
+    if len(old) != len(new):
+        return [f"ISO: {rel} size changed ({len(old)} -> {len(new)})"]
+    changed = _changed_offsets(old, new)
+    if rel == "isolinux/isolinux.bin":
+        allowed = set(range(8, 16))
+    elif rel == "isolinux/boot.cat":
+        allowed = set()
+        for i in range(1, len(old) // 32):
+            rec = old[i * 32 : (i + 1) * 32]
+            if rec[0] in (0x88, 0x00) and any(rec):
+                allowed.update(range(i * 32 + 8, i * 32 + 12))
+    else:
+        return [f"ISO: {rel} is not a known boot file"]
+    bad = [i for i in changed if i not in allowed]
+    return [f"ISO: {rel} changed outside the LBA fields at byte {bad[0]}"] if bad else []
+
+
 # --------------------------------------------------------------------------- debugfs (OS-A)
 
 def parse_debugfs_ls_p(text: str) -> list[dict]:
@@ -615,6 +644,21 @@ def _save(path: Path, obj) -> None:
     path.write_text(json.dumps(obj, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _save_boot_files(tree: Path, proof: Path, tag: str) -> None:
+    for rel in ISO_BOOT_FILES:
+        src = tree / rel
+        if src.is_file():
+            dst = proof / "iso-boot" / f"{tag}.{Path(rel).name}"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+
+
+def _save_iso_structure(iso: Path, dest: Path) -> None:
+    r = _run(["xorriso", "-indev", str(iso), "-report_el_torito", "as_mkisofs", "-report_system_area", "plain",
+              "-toc"])
+    dest.write_text((r.stdout or "") + (r.stderr or ""), encoding="utf-8")
+
+
 def _osa_dump(img: Path, offset: int, dest: Path) -> dict:
     dev = f"{img}?offset={offset}"
     root_ls = parse_debugfs_ls_p(_run(["debugfs", "-R", "ls -p /", dev]).stdout)
@@ -649,6 +693,8 @@ def container_run(a: argparse.Namespace) -> int:
     iso_lab = work / "iso-lab"
     _run(["xorriso", "-osirrox", "on", "-indev", str(lab_iso), "-extract", "/", str(iso_lab)])
     _save(proof / "iso-lab.manifest.json", tree_manifest(iso_lab, mtime=False, owner=False, xattrs=False))
+    _save_boot_files(iso_lab, proof, "lab")
+    _save_iso_structure(lab_iso, proof / "iso-lab.structure.txt")
     lab_sq = iso_lab / ISO_SQUASH_REL
     sb_lab = read_squashfs_superblock(lab_sq)
     args = mksquashfs_args(sb_lab)
@@ -716,6 +762,8 @@ def container_run(a: argparse.Namespace) -> int:
     iso_new = work / "iso-new"
     _run(["xorriso", "-osirrox", "on", "-indev", str(out_iso), "-extract", "/", str(iso_new)])
     _save(proof / "iso-promoted.manifest.json", tree_manifest(iso_new, mtime=False, owner=False, xattrs=False))
+    _save_boot_files(iso_new, proof, "promoted")
+    _save_iso_structure(out_iso, proof / "iso-promoted.structure.txt")
     shutil.rmtree(iso_new)
 
     osa = find_osa(lab_img)
