@@ -11054,6 +11054,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "vault_recover",
                     "vault_recovery_enroll",
                     "vault_reset_phrase",
+                    "vault_secure_keys",
                 ):
                     # ISS-098: LUKS+ext4 vault create on slow host SSD often exceeds
                     # the default 180s (lab: 16 GiB ~337s). Keep UI waiting so the

@@ -488,10 +488,12 @@ def test_reset_phrase_rekeys_every_vault_and_shows_phrase_once(env):
     assert res["ok"] and res["recovery_phrase"] == PHRASE2 and res["warnings"] == []
     for dev in (str(pblob), a["blob"], b["blob"]):
         assert runner.opens(dev, R2) and not runner.opens(dev, R) and runner.opens(dev, OLD), dev
+    # VKEY2: the settings partition takes the vault phrase key; no new digest on DATA.
     s2 = hashlib.sha256((PHRASE2 + "\n").encode()).hexdigest()
-    assert runner.opens("/dev/sdz3", s2) and not runner.opens("/dev/sdz3", RS)
+    assert runner.opens("/dev/sdz3", R2) and not runner.opens("/dev/sdz3", RS)
+    assert not runner.opens("/dev/sdz3", s2)
     assert vs.read_escrow() == {"key": R2, "previous": []}
-    assert (tmp / "meta/recovery.sha256").read_text().strip() == s2
+    assert (tmp / "meta/recovery.sha256").read_text().strip() == RS, "legacy file left as it was"
     assert any(v.startswith("file:") for v in runner.slots(pblob).values())
     secrets_never_leak(runner)
 

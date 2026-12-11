@@ -15,6 +15,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-314 — vault.key and recovery.sha256 on STICKLLM-DATA open vaults without the passcode
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-vault-secure-vkey2` off `cursor/release-0.8.27` 92693d2). Header logic proven on real LUKS2 image files in WSL; nothing proven on a stick |
+| **Short id** | VKEY2 |
+| **Mode** | all |
+| **Problem** | `stickllm-vault setup` wrote `vault.key` (64 random bytes) and `vault-meta/recovery.sha256` (`sha256(phrase + newline)`) in plain text on STICKLLM-DATA. `vault.key` is a full key slot on the main vault and the USB settings partition; `recovery.sha256` is the settings partition's phrase slot. Copying DATA opened them without the passcode or phrase. Main-vault Grow (control `vault_grow`, UI) sent no passcode and relied on `vault.key` for `cryptsetup resize`; the migrate fresh-format fallback added a `vault.key` slot; setup briefly wrote the phrase slot key to `vault-meta/.rec.key.$$` on DATA. No unlock or boot flow used `vault.key`. |
+| **Fix** | New vaults never create key material on DATA: setup makes no `vault.key` / `recovery.sha256` and adds the phrase slot through a pipe; a new USB settings volume takes the vault phrase key from inside the unlocked main vault (legacy digest only when a pre-0.8.27 main vault never stored it; never `vault.key`); Grow takes the passcode (control passes it on stdin, UI field); migrate fresh-format adds no key-file slot; New recovery phrase writes no digest. Existing sticks change only on request: `stickllm-vaults secure-keys` (`--dry-run` first; real run needs `SECURE-KEYS` and a matching check from the last hour), control `vault_secure_keys`, Settings → Vault → **Secure my vaults** (shown only while unlocked with the old files present). It confirms the passcode and the phrase open every vault and the settings partition, kills only the slots the plain files open, re-checks, then shreds the two files; any failure before that puts every killed slot back. Self-test VAULT-07/08/09. Tests: `tests/test_vault_secure_keys.py`, `tests/test_vault_secure_keys_real_luks.py`, `tests/test_vault_secure_keys_wiring.py`. Doc: `docs/VAULT.md` (Secure my vaults). |
+
 ### ISS-313 — qwengine as an optional experimental engine (item 40)
 
 | | |

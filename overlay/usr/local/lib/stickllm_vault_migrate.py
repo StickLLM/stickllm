@@ -1065,8 +1065,9 @@ class Mover:
         self.paths["header_cloned"] = carried
 
     def _fresh_format(self, tmp: Path) -> None:
-        """New LUKS with the passcode and the stick key file. No recovery slot."""
-        cfg, host = self.cfg, self.host
+        """New LUKS with the passcode only. No recovery slot, and never a slot
+        for the plain-text vault.key on DATA (VKEY2)."""
+        host = self.host
         pw = self._pass
         r = host.run(
             ["cryptsetup", "luksFormat", "--type", "luks2", "--pbkdf", "argon2id",
@@ -1076,13 +1077,6 @@ class Mover:
         )
         if not r.ok:
             raise MigrateError("Could not set up encryption on the new vault.")
-        kf = cfg.keyfile(host)
-        if kf.is_file():
-            host.run(
-                ["cryptsetup", "luksAddKey", "--batch-mode", "--key-file=-", str(tmp), str(kf)],
-                input_text=pw,
-                timeout=600,
-            )
         self.job.doc["recovery_phrase_carried"] = False  # type: ignore[union-attr]
         self.job.doc["warning"] = (  # type: ignore[union-attr]
             "The recovery phrase could not be carried over. Your passcode still works; "

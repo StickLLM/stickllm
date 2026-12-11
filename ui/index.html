@@ -555,6 +555,20 @@
     </div>
   </details>
 
+  <details class="adv" id="securePanel" hidden>
+    <summary>Secure my vaults</summary>
+    <div class="advBody">
+      <p class="muted small">This stick was set up before v0.8.27. It keeps two small key files in plain text on the USB data partition (<span class="mono">vault.key</span> and <span class="mono">vault-meta/recovery.sha256</span>). Anyone who copies them can open your main vault or the USB settings without the passcode.</p>
+      <p class="muted small">Secure my vaults checks that your passcode and your recovery phrase both open every vault, then removes those two keys from every vault and deletes the two files. Nothing is formatted and nothing inside your vaults changes. If any step fails, everything is put back. Connect every vault drive first. Run the check first.</p>
+      <label class="field"><span>Vault passcode</span><input type="text" id="skPass" aria-label="Vault passcode"></label>
+      <div class="row" style="gap:8px;margin-top:8px">
+        <button class="btn" id="skCheck" type="button" disabled>Check (changes nothing)</button>
+        <button class="btn primary" id="skGo" type="button" disabled>Secure my vaults…</button>
+      </div>
+      <small class="muted" id="skMsg" role="alert" hidden></small>
+    </div>
+  </details>
+
 <details class="adv">
     <summary>Create a new vault file</summary>
     <div class="advBody">
@@ -584,7 +598,7 @@
   <details class="adv">
     <summary>Vault options</summary>
     <div class="advBody">
-      <div class="row"><div><b>Grow vault</b><small>Add space to the vault file.</small></div><div class="inline"><input type="number" id="growGb" value="8" min="1" aria-label="Grow by GiB"> GiB <button class="btn sm" id="growBtn">Grow</button></div></div>
+      <div class="row"><div><b>Grow vault</b><small>Add space to the vault file.</small></div><div class="inline"><input type="number" id="growGb" value="8" min="1" aria-label="Grow by GiB"> GiB <input type="text" id="growPass" placeholder="Passcode" aria-label="Vault passcode"> <button class="btn sm" id="growBtn" disabled>Grow</button></div></div>
       <div class="row"><div><b>Wipe after wrong passcodes</b><small>Destroys only this vault's key header. 0 = off.</small></div><div class="inline"><input type="number" id="wipeN" value="0" min="0" max="10" aria-label="Tries"> tries <button class="btn sm" id="wipeBtn">Apply</button></div></div>
     </div>
   </details>

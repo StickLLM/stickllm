@@ -28,7 +28,7 @@ Before destroy, StickLLM reuses the same clean lock teardown as **Lock vault** (
 | Deleted | Survives |
 |---|---|
 | That location’s `stickllm-vault.img` (LUKS header + file) — chats, vault-side settings, Agent Zero memory inside the blob | Sibling `<root>/models/` beside the blob (product keeps models outside LUKS) |
-| `vault-meta` for that blob; `stickllm-vault-location.json` / `stickllm-setup.json` when they pointed here (wizard/create can run again) | STICKLLM-DATA models; USB settings LUKS (`/mnt/stickllm-settings` — pairing hints, portable secrets, per-computer path hints); `vault.key` on DATA |
+| `vault-meta` for that blob; `stickllm-vault-location.json` / `stickllm-setup.json` when they pointed here (wizard/create can run again) | STICKLLM-DATA models; USB settings LUKS (`/mnt/stickllm-settings` — pairing hints, portable secrets, per-computer path hints); a `vault.key` left on DATA by a stick set up before v0.8.27 ([Secure my vaults](#secure-my-vaults-vkey2-iss-314)) |
 | — | Host disks / partitions — **never** formatted; refuse `/dev/sd*` and other block devices |
 
 Wrong passcode (healthy LUKS) or missing `DELETE_VAULT` → no disk changes. Never prints the passcode.
@@ -118,7 +118,7 @@ sudo stickllm-vault unlock
 sudo stickllm-vault lock
 # Destroy ONE blob file (never formats disks). Passcode on stdin (v0.8.25+), never env/argv:
 # STICKLLM_VAULT_CONFIRM=DELETE_VAULT sudo -E stickllm-vault destroy [/path/to/dir|stickllm-vault.img]
-sudo stickllm-vault grow 16
+sudo stickllm-vault grow 16          # asks for the passcode (v0.8.27: never vault.key)
 sudo stickllm-vault move-model /path/model.gguf
 ```
 
@@ -192,8 +192,57 @@ sudo stickllm-vaults rekey [--dry-run]             # old, then new passcode line
 sudo stickllm-vaults verify-keys --no-secrets      # self-test VAULT-04 (stored key only)
 ```
 
-The USB settings partition's phrase slot stays `sha256(phrase + newline)` (the value
-in `vault-meta/recovery.sha256`); recovery and new phrase handle both forms.
+The USB settings partition's phrase slot is the same `sha256(phrase)` as every vault
+(v0.8.27). Sticks set up earlier have `sha256(phrase + newline)` there, the value in
+`vault-meta/recovery.sha256`; recovery, new phrase and `verify-keys` handle both forms,
+and **New recovery phrase** moves the settings partition to the vault form without
+writing a new `recovery.sha256`.
+
+## Secure my vaults (VKEY2, ISS-314)
+
+Sticks set up before v0.8.27 keep two small key files in plain text on STICKLLM-DATA:
+
+| File | What it opens |
+|---|---|
+| `vault.key` (64 random bytes) | A full key slot on the main vault and on the USB settings partition |
+| `vault-meta/recovery.sha256` | The USB settings partition's phrase slot (`sha256(phrase + newline)`) |
+
+Anyone who copies the DATA partition can use them without the passcode. **New vaults
+never create either file**, and nothing key-equivalent is written to DATA: setup adds the
+phrase slot through a pipe (no temp file), a newly formatted USB settings partition takes
+the phrase key from inside the unlocked main vault (never `vault.key`), **Grow vault**
+asks for the passcode, and a migrated vault never gets a `vault.key` slot. No unlock or
+boot flow uses `vault.key`; unlock is the passcode, recovery is the phrase.
+
+**Existing sticks change only when you ask.** Settings → Vault → **Secure my vaults**
+appears only while the vaults are unlocked and the old files exist:
+
+1. **Check (changes nothing)** — the passcode must open every vault and the USB settings;
+   the stored phrase key must open every vault. Lists the key slots it will remove and
+   the two files. Every vault drive must be connected.
+2. **Secure my vaults…** — type `SECURE-KEYS`. Refused unless a check ran in the last
+   hour and nothing changed since. Order: add the phrase slot to the USB settings if it
+   only had the old digest; confirm the passcode and the phrase open every volume; kill
+   only the slots `vault.key` or `recovery.sha256` open (never a passcode or phrase
+   slot; unknown slots are kept); check again that the passcode and phrase open
+   everything and the old files open nothing; only then overwrite and delete the two
+   files.
+
+All or nothing: if any step before the files are deleted fails, every removed slot is
+put back from the still-present files and the added phrase slot is removed (the same
+keys open the same volumes; slot numbers may differ). Never formats, never touches
+vault contents. Interrupted (power cut): the passcode and phrase were already verified
+on every volume, so nothing is locked out; run the check again and it finishes the rest.
+Already secured: the check says so and nothing is written. Wrong passcode: refused,
+nothing written, no wrong-passcode count.
+
+```bash
+sudo stickllm-vaults secure-keys --dry-run                 # passcode line on stdin
+sudo stickllm-vaults secure-keys --confirm SECURE-KEYS     # passcode line on stdin
+```
+
+Self-test: VAULT-07 (no plain-text key on DATA), VAULT-08 (Secure my vaults on an old
+stick), VAULT-09 (a new vault makes none).
 
 ## Big boot drive (v0.8.25)
 
@@ -228,8 +277,10 @@ Claim does **not** shrink a `STICKLLM-DATA` that already goes to the end of the 
 
 The partition stays raw until the SSD vault passcode is accepted. Then
 `stickllm-usb-settings` formats it LUKS2 Argon2id with **that same passcode**.
-There is no second password. If `vault.key` and `vault-meta/recovery.sha256`
-already exist, those same slots are added, matching `stickllm-vault` setup.
+There is no second password. The recovery phrase's slot is added from the key
+stored inside the unlocked main vault. Only when a pre-v0.8.27 main vault never
+stored that key is the old `vault-meta/recovery.sha256` used instead. `vault.key`
+never becomes a slot here (VKEY2).
 Boot does not prompt and does not unlock it (`stickllm-vault-boot` is unchanged).
 
 Mounted at `/mnt/stickllm-settings` while the vault is unlocked:

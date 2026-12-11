@@ -243,6 +243,13 @@ def judge(cid, rc, out, err, ctx):
         if cid == "VAULT-05":
             ok = ok and bool(doc.get("checked_passcode")) and not doc.get("missing")
         return j(ok, "does not open: " + " ".join(map(str, bad)) if bad else "")
+    if cid == "VAULT-07":
+        if "UNREADABLE" in L:
+            return ("FAIL", "vault-meta is not readable by the test user; run as root")
+        weak = [l.split(" ", 1)[1] for l in L if l.startswith("WEAK ")]
+        if weak:
+            return ("FAIL", "plain-text vault key on DATA (run Settings > Vault > Secure my vaults): " + " ".join(weak))
+        return j(last == "VKEY2_DONE", "check did not finish")
     if cid == "DATA-01":
         m = re.search(r"data=(\S+) boot=(\S+) tail_free_sectors=(-?\d+)", o)
         if not m: return ("FAIL", "could not locate STICKLLM-DATA or the boot disk")
