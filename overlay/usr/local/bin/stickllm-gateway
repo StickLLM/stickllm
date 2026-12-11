@@ -2713,11 +2713,18 @@ def _active_experimental_engine() -> str:
     try:
         ae = read_json_safe(Path("/var/lib/stickllm/experimental/active-engine.json")) or {}
         eng = str(ae.get("engine") or "").strip().lower()
-        if eng in ("ninfer-all", "strata"):
+        if eng in ("ninfer-all", "strata", "qwengine"):
             return eng
     except Exception:
         pass
     return "llama.cpp"
+
+
+QWENGINE_MODEL_ID = "qwen4-35b-a3b"
+QWENGINE_MODEL_NAMES = {
+    "base": "Qwen4-35B-A3B NVFP4 (qwengine)",
+    "abliterated": "Qwen4-35B-A3B NVFP4 Abliterated (qwengine)",
+}
 
 
 def resolve_model() -> tuple[str, str, str, str]:
@@ -2739,6 +2746,10 @@ def resolve_model() -> tuple[str, str, str, str]:
         model_id = kv.get("STICKLLM_MODEL_ID") or ""
         env_engine = (kv.get("STICKLLM_ENGINE") or "").strip().lower()
     active_eng = _active_experimental_engine()
+    if active_eng == "qwengine":
+        ae = read_json_safe(Path("/var/lib/stickllm/experimental/active-engine.json")) or {}
+        variant = str(ae.get("model_key") or "")
+        return QWENGINE_MODEL_NAMES.get(variant, QWENGINE_MODEL_NAMES["base"]), "", QWENGINE_MODEL_ID, ""
     if active_eng in ("ninfer-all", "strata"):
         # Do not leak stale llama.cpp runtime.env or a parked GGUF when an
         # experimental engine owns :8080.
@@ -2858,7 +2869,7 @@ def llama_load_info(llama_ok: bool = False) -> dict:
     ``llama_ok`` (llama /health is ok) means the current model is serving, so any
     leftover failure from an earlier model is not reported.
     """
-    if _active_experimental_engine() in ("ninfer-all", "strata"):
+    if _active_experimental_engine() in ("ninfer-all", "strata", "qwengine"):
         return {
             "caption": "",
             "fit": "",
@@ -3049,7 +3060,7 @@ def llama_unit_state(llama: dict | None = None) -> dict:
                 engine = env_eng
         except Exception:
             pass
-    if engine in ("ninfer-all", "strata"):
+    if engine in ("ninfer-all", "strata", "qwengine"):
         unit = "stickllm-exp-engine.service"
     snap = {
         "active_state": "",

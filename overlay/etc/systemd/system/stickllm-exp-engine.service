@@ -1,9 +1,9 @@
 [Unit]
-Description=StickLLM Experimental inference engine (NInfer / Strata on :8080)
+Description=StickLLM Experimental inference engine (NInfer / Strata / qwengine on :8080)
 Documentation=file:///usr/local/share/stickllm/docs/DEBIAN13-EXPERIMENTAL.md
 After=network.target stickllm-nvidia-prep.service
 Wants=network.target
-# Only when Experimental Set default selected NInfer/Strata (not llama.cpp).
+# Only when Experimental Set default selected NInfer/Strata/qwengine (not llama.cpp).
 ConditionPathExists=/var/lib/stickllm/experimental/exp-engine.enabled
 Conflicts=stickllm-llama.service
 # Strata desktop serves OpenAI on a private port; bridge publishes :8080 for A0.
@@ -27,8 +27,8 @@ ExecStartPre=+/bin/bash -c 'mkdir -p /run/stickllm /mnt/stickllm-data/models /mn
 ExecStart=/usr/local/bin/stickllm-experimental-serve
 Restart=on-failure
 RestartSec=5
-# 78 = no NInfer model selected / downloaded yet: stop cleanly, do not respawn
-# (Models → Load starts the unit once a model exists).
+# 78 = no NInfer model selected / downloaded yet, or qwengine fell back to
+# llama.cpp: stop cleanly, do not respawn (Models → Load / Set default restarts it).
 SuccessExitStatus=78
 RestartPreventExitStatus=78
 # First NInfer model download can take a long time.

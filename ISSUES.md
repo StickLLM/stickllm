@@ -15,6 +15,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-313 — qwengine as an optional experimental engine (item 40)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-item-40-qwengine-optional`). Add-on tarball not built or published (pin sha256 empty, Download blocked); on-stick self-test not run |
+| **Short id** | QW1 |
+| **Mode** | all (NVIDIA sm_86 / sm_89 / sm_120a, ≥ 24 GB VRAM, driver ≥ 580) |
+| **Problem** | qwengine (CUDA 13, Qwen4-35B-A3B NVFP4, OpenAI server; ~21.3 GB VRAM at 128K k8v4 on a 3090) should be selectable in the existing Experimental engine picker without growing the base image, and without leaving the user with no engine when it fails. |
+| **Fix** | Pins in `overlay/usr/local/lib/stickllm-qwengine.pin` (commit `c1a62a3`, source sha256, per-arch add-on URL + sha256, base and abliterated weights + DFlash2 drafter at exact HF revisions with per-file sha256). `stickllm_qwengine.py`: gate (x86_64, driver ≥ 580, RAM ≥ 30 GiB, sm_86/89/120a with ≥ 24000 MiB), cards in PCI bus order with `CUDA_DEVICE_ORDER=PCI_BUS_ID` + `CUDA_VISIBLE_DEVICES`, add-on install, resumable verified model download, serve plan on loopback :8080, supervisor, fallback to llama.cpp (record, restore `model.env`, start llama, exit 78), self-test. CLI `stickllm-qwengine`. Wired into `stickllm_experimental.py`, `stickllm-experimental-engine`, `stickllm-experimental-serve`, `stickllm-control` (set default / download / model download / fallback clear / unload), gateway, UI Experimental tab (Model buttons, fallback banner). Tests: `tests/test_qwengine_engine.py`, `tests/qwengine_ui.test.js`. Doc: `docs/QWENGINE.md`. |
+
 ### ISS-310 — Nothing stops a bake shipping an old NVIDIA driver (item 39)
 
 | | |
