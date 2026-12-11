@@ -15,6 +15,16 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-308 — A hardware-tested lab image needs a full rebake to ship with the production key (item 36)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.26 (maintainer tool + docs; no image change). Container stage and a real promotion not yet run |
+| **Short id** | PROMO1 |
+| **Problem** | v0.8.25 was baked and hardware-tested with the lab key `lab-2026-12`, then had to be fully rebaked with `prod-2026-12` to ship, so the shipped bytes were not the tested bytes (FIX-LIST item 36, Nink 2026-12-10). |
+| **Fix** | `scripts/promote-to-prod.py` (+ `scripts/lib/promote_image_tool.py`, `scripts/lib/promote-tools.Dockerfile`): input = the tested lab ISO + IMG and their recorded sha256, and the public prod `update-pubkey.json` (public fields only, fingerprint = recorded, = staged docs file). An offline container (`--network none`) replaces only `update-pubkey.json` (for `--target-kind release` also `build-kind` → `release` + the release marker, exactly what `build.sh --kind release` writes), repacks the squashfs with the lab squashfs's superblock options, maps it into a copy of the ISO and rewrites OS-A of a copy of the IMG (same offset/size/label/UUID). Gates refuse on any other difference: squashfs file manifests (content, mode, owner, mtime, xattrs) + `unsquashfs -lln`, ISO file list, OS-A file list, superblock options, IMG bytes outside OS-A, slot guard, host re-read with `check-release-key.py` / `check-build-kind.py`, version stamp unchanged, trust self-test with public material only. Writes a bake folder for Update Admin + `SHA256SUMS` + `PROMOTE-PROOF.json`. Never signs, uploads or tags; refuses an existing output folder or an existing `checksums/vX.Y.Z.sha256`. Runbook: `docs/UPDATE-SIGNING-KEY.md` section 8; `docs/RELEASE.md`, `docs/UPDATE-SHIP.md` point at it. Tests: `tests/test_promote_to_prod.py` (60). |
+
 ### ISS-307 — Bake container downloads fail on Docker Desktop's network (v0.8.26 bake 1 + retry)
 
 | | |
