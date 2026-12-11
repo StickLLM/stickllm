@@ -13,7 +13,28 @@
 
 | Item | Proven | Needs Nink |
 |------|--------|------------|
-| SIGN1 | Unit tests (`tests/test_update_signing_guards.py`); slot guard run on the real v0.8.25 bake without a seed (ISO + IMG match checksums; slot = OS-A; image key `prod-2026-12`; build kind `lab`); launcher refuses a non-`main` branch and a dirty `main` | Confirm the path; create the `main` worktree and repoint the Desktop shortcut; first real signing with the USB |
+| SIGN1 | Unit tests (`tests/test_update_signing_guards.py`); slot guard run on the real v0.8.25 bake without a seed (ISO + IMG match checksums; slot = OS-A; image key `prod-2026-12`; build kind `lab`); launcher refuses a non-`main` branch and a dirty `main` | Done 2026-12-10: path confirmed, PR #28 merged (`3773484`), `C:\Users\peter\stickllm-main-wt` + Desktop shortcut. Open: first real signing (v0.8.25 → lab, by Nink) |
+
+## Ideas (not agreed; Nink said not now, 2026-12-10)
+
+| ID | Item | Status |
+|----|------|--------|
+| BAKECHK1 | Update Admin: read-only **Check bake folder** button (no seed): shows version, image key id, build kind, IMG/ISO sha256 vs `checksums/`, slot = OS-A; drops the stale "No StickLLM-os-*.tar found under out/" line when a bake folder is set. Today key id and IMG hash are checked only inside Sign and publish. | Idea — not scheduled |
+
+## Known pre-existing test failures (not caused by SIGN1)
+
+Fail identically on `main` `c8c421b` (before PR #28) and `3773484` (after), Windows Python 3.14. Fix or re-baseline in this release.
+
+| Test | Note |
+|------|------|
+| `tests/test_ab_build_pieces.py::test_build_scripts_pass_layout_through` | In the v0.8.25 baseline |
+| `tests/test_publish_update.py::test_lab_publish_uploads_tar_before_manifest` | VER2 cannot read the fake squash |
+| `tests/test_publish_update.py::test_lab_signed_manifest_can_never_go_to_stable` | same |
+| `tests/test_publish_update.py::test_stable_needs_production_key_and_explicit_confirm` | same |
+| `tests/test_publish_update.py::test_wrong_key_wrong_url_or_tampered_tar_is_refused` | same |
+| `tests/test_publish_update.py::test_existing_tar_is_never_overwritten_and_manifest_not_touched` | same |
+| `tests/test_v060_bundle.py::test_installer_loads_the_bundle_before_any_pull` | In the v0.8.25 baseline |
+| `tests/test_v060_bundle.py::test_a5_ui_status_line` | `UnicodeDecodeError` reading a file with the Windows default encoding |
 
 ## Deferred from v0.8.25 hardware run
 
