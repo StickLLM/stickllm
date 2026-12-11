@@ -69,6 +69,33 @@ async function inspectOverridePath() {
   paintFileBanner(data);
 }
 
+// Step 2 banner: live, read-only check of the bake folder (file names only). Each check replaces
+// the previous message; an older response that arrives late is dropped.
+async function checkBakeFolder() {
+  const seq = (state.bakeSeq = (state.bakeSeq || 0) + 1);
+  const dir = el("bake-dir").value.trim();
+  if (!dir && el("existing-tar").value.trim()) {
+    return inspectOverridePath(); // lab only: old .tar from Advanced
+  }
+  if (!dir) {
+    setBanner("file-banner", "Enter the bake folder (with StickLLM-v<ver>.img and StickLLM-v<ver>-ab-source.iso).", "bad");
+    return;
+  }
+  setBanner("file-banner", "Checking the bake folder…", "muted");
+  const data = await api(
+    "/api/check-bake?dir=" + encodeURIComponent(dir) + "&version=" + encodeURIComponent(el("version").value.trim())
+  );
+  if (seq !== state.bakeSeq) return;
+  setBanner("file-banner", data.message || data.error || "Could not check the bake folder.", data.ok ? "ok" : "bad");
+}
+
+function scheduleBakeCheck() {
+  if (state.bakeTimer) clearTimeout(state.bakeTimer);
+  state.bakeTimer = setTimeout(() => {
+    checkBakeFolder().catch(() => setBanner("file-banner", "Could not check the bake folder.", "bad"));
+  }, 250);
+}
+
 function scheduleInspectOverride() {
   if (state.inspectTimer) clearTimeout(state.inspectTimer);
   state.inspectTimer = setTimeout(() => {
@@ -92,17 +119,14 @@ function applyReady(data) {
     setBanner("key-banner", key.message || "Insert your USB key", "bad");
   }
 
+  if (data.bake_dir && !el("bake-dir").value) {
+    el("bake-dir").value = data.bake_dir;
+  }
   const file = data.file || {};
   // Only auto-fill Advanced override when empty — never clobber a path Nink typed.
   if (!el("existing-tar").value && file.ok && file.path) {
     el("existing-tar").value = file.path;
   }
-  if (el("existing-tar").value.trim()) {
-    inspectOverridePath();
-  } else {
-    paintFileBanner(file);
-  }
-
   const pub = (data.published && data.published[channel()]) || {};
   if (pub.ok && pub.version) {
     el("published-line").textContent = "Currently published (" + channel() + "): " + pub.version;
@@ -113,13 +137,11 @@ function applyReady(data) {
       "Currently published (" + channel() + "): unknown — " + (pub.error || "could not read host");
   }
 
-  if (data.bake_dir && !el("bake-dir").value) {
-    el("bake-dir").value = data.bake_dir;
-  }
   if (data.suggested_version && !el("version").value) {
     el("version").value = data.suggested_version;
   }
   validateVersionLocal();
+  scheduleBakeCheck();
 }
 
 function validateVersionLocal() {
@@ -294,8 +316,11 @@ el("channel").addEventListener("change", () => {
   if (state.ready) applyReady(state.ready);
   else refreshReady();
 });
-el("existing-tar").addEventListener("input", scheduleInspectOverride);
-el("existing-tar").addEventListener("change", scheduleInspectOverride);
+el("existing-tar").addEventListener("input", scheduleBakeCheck);
+el("existing-tar").addEventListener("change", scheduleBakeCheck);
+el("bake-dir").addEventListener("input", scheduleBakeCheck);
+el("bake-dir").addEventListener("change", scheduleBakeCheck);
+el("version").addEventListener("input", scheduleBakeCheck);
 
 el("confirm-form").addEventListener("submit", (ev) => {
   const val = ev.submitter && ev.submitter.value;
