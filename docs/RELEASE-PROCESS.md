@@ -61,7 +61,8 @@
 
 ### 5. Preflight — Agent
 - **Do:** run [BUILD-RUNBOOK.md §2b](BUILD-RUNBOOK.md#2b-pre-bake-preflight-mandatory--before-the-45-minute-bake): host, disk (≥ 50 GB free on C:), mirrors, overlay gates and the key gate for **both** kinds.
-- **Pass:** every line is green.
+- **Do:** prove the bake container can download in bulk (ISS-307 / NET1). Run the bake's own `docker run` arguments (`./scripts/build.sh --kind lab --print-docker-run`, minus the `stickllm-lb-work` volume) with `debian:trixie` and an `apt-get install --download-only` of the desktop package set. Use `STICKLLM_DOCKER_NETWORK` = `host` (default) or `bridge`, whichever passes; use the same value for both bakes and record it. `apt-get update` alone is not enough: the v0.8.26 failures only appeared after hundreds of downloads.
+- **Pass:** every line is green, and the bulk download exits 0 with no `Failed to fetch`.
 - **Forbidden:** starting a bake with a red line.
 
 ### 6. Bakes: lab twin, then release, from the same commit — Agent
@@ -70,6 +71,7 @@
   ```bash
   export STICKLLM_VERSION=X.Y.Z STICKLLM_OUT_DIR=/e/stickllm-v0820-out
   export STICKLLM_BUILD_COMMIT=$(git rev-parse --short HEAD) STICKLLM_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # export STICKLLM_DOCKER_NETWORK=bridge   # only if step 5's bulk download needs it; same for both bakes
   ./scripts/build.sh --kind lab     2>&1 | tee "$STICKLLM_OUT_DIR/bake-1-of-2-vX.Y.Z-lab.log"
   # then move the twin aside, so the release does not overwrite it:
   mv "$STICKLLM_OUT_DIR/vX.Y.Z" "$STICKLLM_OUT_DIR/vX.Y.Z-lab-twin"
