@@ -1,0 +1,366 @@
+{
+ "_comment": "NVIDIA DriverManualLookup response (osID 12 = Linux 64-bit), captured 2026-12-11 for the item 39 driver gate; downloadInfo trimmed to the fields the gate reads",
+ "Success": "20",
+ "IDS": [
+  {
+   "downloadInfo": {
+    "ID": "289118",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "620.85",
+    "DisplayVersion": "620.85.02",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Tue Dec 01, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/620.85.02/NVIDIA-Linux-x86_64-620.85.02.run",
+    "DownloadURLFileSize": "549.85 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "287564",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "595.1120",
+    "DisplayVersion": "595.112.13",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Mon Nov 23, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/595.112.13/NVIDIA-Linux-x86_64-595.112.13.run",
+    "DownloadURLFileSize": "423.38 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "285683",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "580.1960",
+    "DisplayVersion": "580.196.11",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Mon Nov 23, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/580.196.11/NVIDIA-Linux-x86_64-580.196.11.run",
+    "DownloadURLFileSize": "398.36 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "285520",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "620.73",
+    "DisplayVersion": "620.73.04",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Wed Nov 18, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/620.73.04/NVIDIA-Linux-x86_64-620.73.04.run",
+    "DownloadURLFileSize": "549.73 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "283867",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "620.70",
+    "DisplayVersion": "620.70.06",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Wed Nov 04, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/620.70.06/NVIDIA-Linux-x86_64-620.70.06.run",
+    "DownloadURLFileSize": "549.76 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "283699",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "595.1120",
+    "DisplayVersion": "595.112.07",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Thu Oct 22, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/595.112.07/NVIDIA-Linux-x86_64-595.112.07.run",
+    "DownloadURLFileSize": "423.35 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "281487",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "580.1960",
+    "DisplayVersion": "580.196.07",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Wed Oct 21, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/580.196.07/NVIDIA-Linux-x86_64-580.196.07.run",
+    "DownloadURLFileSize": "397.21 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "280299",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "615.78",
+    "DisplayVersion": "615.78.08",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "0",
+    "IsFeaturePreview": "1",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Wed Oct 07, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/615.78.08/NVIDIA-Linux-x86_64-615.78.08.run",
+    "DownloadURLFileSize": "529.83 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "279807",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "595.1040",
+    "DisplayVersion": "595.104.02",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Tue Sep 22, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/595.104.02/NVIDIA-Linux-x86_64-595.104.02.run",
+    "DownloadURLFileSize": "423.38 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "278450",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "615.71",
+    "DisplayVersion": "615.71.09",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "0",
+    "IsFeaturePreview": "1",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Wed Sep 09, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/615.71.09/NVIDIA-Linux-x86_64-615.71.09.run",
+    "DownloadURLFileSize": "529.62 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "278285",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "595.99",
+    "DisplayVersion": "595.99.02",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Thu Aug 27, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/595.99.02/NVIDIA-Linux-x86_64-595.99.02.run",
+    "DownloadURLFileSize": "423.33 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "274513",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "610.57",
+    "DisplayVersion": "610.57.04",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "0",
+    "IsFeaturePreview": "1",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Mon Aug 03, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/610.57.04/NVIDIA-Linux-x86_64-610.57.04.run",
+    "DownloadURLFileSize": "463.03 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "277699",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "595.91",
+    "DisplayVersion": "595.91.07",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Mon Aug 03, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/595.91.07/NVIDIA-Linux-x86_64-595.91.07.run",
+    "DownloadURLFileSize": "423.65 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "274517",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "580.1780",
+    "DisplayVersion": "580.178.04",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Mon Aug 03, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/580.178.04/NVIDIA-Linux-x86_64-580.178.04.run",
+    "DownloadURLFileSize": "397.21 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "274183",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "610.43",
+    "DisplayVersion": "610.43.03",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "0",
+    "IsFeaturePreview": "1",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Tue Jul 07, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/610.43.03/NVIDIA-Linux-x86_64-610.43.03.run",
+    "DownloadURLFileSize": "461.54 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "273160",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "580.1730",
+    "DisplayVersion": "580.173.02",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Thu Jun 25, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/580.173.02/NVIDIA-Linux-x86_64-580.173.02.run",
+    "DownloadURLFileSize": "398.31 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "272964",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "595.84",
+    "DisplayVersion": "",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Wed Jun 17, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/595.84/NVIDIA-Linux-x86_64-595.84.run",
+    "DownloadURLFileSize": "423.52 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "271745",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "595.80",
+    "DisplayVersion": "",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Wed May 27, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/595.80/NVIDIA-Linux-x86_64-595.80.run",
+    "DownloadURLFileSize": "423.05 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "271414",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "610.43",
+    "DisplayVersion": "610.43.02",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "0",
+    "IsFeaturePreview": "1",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Tue May 26, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/610.43.02/NVIDIA-Linux-x86_64-610.43.02.run",
+    "DownloadURLFileSize": "461.62 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  },
+  {
+   "downloadInfo": {
+    "ID": "271252",
+    "Name": "Linux%20x64%20(AMD64/EM64T)%20Display%20Driver",
+    "Version": "580.1590",
+    "DisplayVersion": "580.159.04",
+    "IsBeta": "0",
+    "IsWHQL": "0",
+    "IsRecommended": "1",
+    "IsFeaturePreview": "0",
+    "IsNewest": "0",
+    "ReleaseDateTime": "Tue May 19, 2026",
+    "DownloadURL": "https://us.download.nvidia.com/XFree86/Linux-x86_64/580.159.04/NVIDIA-Linux-x86_64-580.159.04.run",
+    "DownloadURLFileSize": "397.16 MB",
+    "OSName": "Linux%2064-bit",
+    "OsCode": "linux64"
+   }
+  }
+ ]
+}

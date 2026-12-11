@@ -339,6 +339,56 @@ case "$KIND" in
 esac
 echo "[stickllm] build kind: ${KIND}"
 printf '%s\n' "$KIND" > config/includes.chroot/etc/stickllm/build-kind
+
+# Item 39 / DRVGATE1: build.sh ran the NVIDIA driver gate before any work and left its record
+# (driver, CUDA, latest production branch, any --allow-old-driver reason) in the out dir.
+# It ships as etc/stickllm/build-manifest.json; Update Admin and the self-test read it.
+NV_GATE="${STICKLLM_NVIDIA_GATE:-}"
+if [[ -z "$NV_GATE" || ! -f "$NV_GATE" ]]; then
+  echo "ERROR: NVIDIA driver gate record missing (${NV_GATE:-STICKLLM_NVIDIA_GATE unset}); run scripts/build.sh" >&2
+  exit 1
+fi
+# llama.cpp CUDA libs must be the runtime pinned next to the driver (DRV1).
+NV_CUDA_RT="$(sed -n 's/^CUDA_RUNTIME=//p' /stickllm/live-build/nvidia-driver.pin | head -n1 | tr -d '\r')"
+LLAMA_CUDA_RT="$(sed -n 's/^cuda_runtime_version=//p' config/includes.chroot/opt/stickllm/lib/cuda-runtime.env 2>/dev/null | head -n1 | tr -d '\r')"
+if [[ -z "$NV_CUDA_RT" || "$LLAMA_CUDA_RT" != "$NV_CUDA_RT" ]]; then
+  echo "ERROR: opt/stickllm/lib CUDA runtime '${LLAMA_CUDA_RT:-unstamped}' != pin CUDA_RUNTIME '${NV_CUDA_RT}'; run scripts/build-llama-server.sh" >&2
+  exit 1
+fi
+NV_GATE="$NV_GATE" python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+gate = json.loads(Path(os.environ["NV_GATE"]).read_text(encoding="utf-8"))
+pin = {}
+for line in Path("/stickllm/live-build/nvidia-driver.pin").read_text(encoding="utf-8").splitlines():
+    line = line.strip()
+    if line and not line.startswith("#") and "=" in line:
+        k, _, v = line.partition("=")
+        pin[k.strip()] = v.strip()
+if gate.get("gate") not in ("pass", "pass-with-reason"):
+    raise SystemExit(f"ERROR: NVIDIA driver gate record says gate={gate.get('gate')!r}")
+if gate.get("driver_version") != pin.get("VERSION") or gate.get("cuda_runtime") != pin.get("CUDA_RUNTIME"):
+    raise SystemExit("ERROR: NVIDIA driver gate record is for a different pin; rerun scripts/build.sh")
+nvidia = {k: gate.get(k, "") for k in (
+    "driver_version", "driver_branch", "module_type", "driver_sha256", "cuda_runtime", "cuda_driver_api",
+    "cuda_devel_image", "latest_production_branch", "latest_released", "latest_source", "checked_at",
+    "status", "allow_old_driver_reason", "lookup_error", "gate")}
+doc = {
+    "schema": 1,
+    "version": (os.environ.get("STICKLLM_VERSION") or "").strip(),
+    "kind": (os.environ.get("STICKLLM_BUILD_KIND") or "").strip(),
+    "commit": (os.environ.get("STICKLLM_BUILD_COMMIT") or "").strip(),
+    "build_time": (os.environ.get("STICKLLM_BUILD_TIME") or "").strip(),
+    "nvidia": nvidia,
+}
+out = Path("config/includes.chroot/etc/stickllm/build-manifest.json")
+out.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+print(f"[stickllm] build manifest: NVIDIA {nvidia['driver_version']} CUDA {nvidia['cuda_runtime']} "
+      f"status={nvidia['status']} gate={nvidia['gate']}"
+      + (f" reason={nvidia['allow_old_driver_reason']!r}" if nvidia["allow_old_driver_reason"] else ""))
+PY
 if [[ "$KIND" == "release" ]]; then
   : > config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
 else
@@ -658,8 +708,8 @@ if [[ -d chroot ]]; then
     echo "[stickllm] ERROR: chroot missing nvidia.ko after lb build" >&2
     exit 1
   fi
-  if ! python3 /stickllm/scripts/lib/nvidia_bake_gate.py --root chroot --min 575.51; then
-    echo "[stickllm] ERROR: NVIDIA bake gate failed in chroot (need nvidia.ko for shipped kernel + driver >= 575.51)" >&2
+  if ! python3 /stickllm/scripts/lib/nvidia_bake_gate.py --root chroot --min 575.51 --expect "$NV_VER"; then
+    echo "[stickllm] ERROR: NVIDIA bake gate failed in chroot (need nvidia.ko for shipped kernel + driver ${NV_VER} >= 575.51)" >&2
     exit 1
   fi
   echo "[stickllm] NVIDIA pin present in chroot (bake gate OK: nvidia-smi + nvidia.ko + driver >= 575.51)"
