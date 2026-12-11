@@ -15,6 +15,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-308 — Model-load bar stuck at 92% after autoload; warmup frozen at "waiting" (item 38)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-item38-model-warmup`). On-stick self-test not yet run (needs an image) |
+| **Short id** | WARM1 |
+| **Mode** | all (kiosk seen on v0.8.25, 3090) |
+| **Problem** | Autoload of the startup model at boot: llama "model loaded" 00:03:38, `/health` 200, chat works, but `/run/stickllm/llama-warmup.json` stayed `{"status":"waiting"}`, `warmup.log` empty, no warmup process; footer stuck at "Loading model… first reply takes a long time" (~92–95%) for 12+ min. Cause: autoload runs in `stickllm-startup-model.service` (`Type=oneshot`, default `KillMode=control-group`); `spawn_llama_warmup()` Popen'd the warmup as a child of that unit, so systemd killed it with the cgroup the moment `run_startup_model_once()` returned, while it was still polling a refusing `/health`. The UI then keyed "loaded" off the warmup state. Manual Models load runs in `stickllm-control.service` (`KillMode=process`), so it was not hit. |
+| **Fix** | Warmup runs as its own transient unit (`systemd-run --collect`, Popen fallback) and the startup unit gets `KillMode=process`. `llama_warmup()` polls `/health` until 200 with `STICKLLM_WARMUP_HEALTH_TIMEOUT` (default 180 s), records pid + deadline, writes `ready` or `error` + reason (`health_timeout`; old `timeout` status gone). Gateway `/api/health` adds `model_listed` / `model_loaded` (= `/health` 200 + a model in loopback `/v1/models`; 401/403/404 → health only) and turns a dead / overdue / never-started warmup into `status:error`. UI: loaded = `model_loaded`, warmup never draws the bar; warmup error shows in the chip meta ("warmup failed", warn colour, tooltip), the model popover, and one toast. Tests: `tests/test_item38_model_warmup.py`. On-stick check: `scripts/selftest-model-warmup.py boot|manual` (RELEASE.md hardware gate). |
+
 ### ISS-307 — Bake container downloads fail on Docker Desktop's network (v0.8.26 bake 1 + retry)
 
 | | |

@@ -30,6 +30,9 @@ STICKLLM_VERSION=X.Y.Z ./scripts/build.sh
 
 - [ ] Flash a lab stick (Rufus DD or maintainer safe-flash + **full readback**) — [FLASH.md](FLASH.md).
 - [ ] Smoke: boot menu, kiosk, baked model or NInfer path, vault unlock, Agent Zero if in scope.
+- [ ] Model ready after load (ISS-308 / WARM1, item 38), on the stick (copy `scripts/selftest-model-warmup.py` over; read-only):
+  1. Settings → Startup model: Load at startup = Yes. Reboot, unlock the vault, then run `python3 selftest-model-warmup.py boot` → **PASS** (or WARN with a visible warmup error): footer shows the model name with no load bar within 60 s of llama `model loaded`; `llama-warmup.json` is `ready` (never stuck at `waiting`).
+  2. Models → Load another model, run `python3 selftest-model-warmup.py manual` right before clicking → same result.
 - [ ] Only after confirm: publish.
 
 ## Publish (immutable once done)

@@ -1,3 +1,7 @@
+## Unreleased (→ v0.8.27)
+
+- **Model-load bar no longer sticks after autoload (ISS-308 / WARM1, item 38).** The boot autoload killed its own warmup (oneshot unit cgroup), leaving `llama-warmup.json` at `waiting` and the footer at "Loading model…" forever. Warmup now runs as its own unit, polls llama `/health` up to 180 s (`STICKLLM_WARMUP_HEALTH_TIMEOUT`), then writes `ready`, or `error` with the reason. The model counts as loaded when `/health` is 200 and `/v1/models` lists it, whatever the warmup says; a warmup error is shown ("warmup failed" + toast), not a frozen bar.
+
 ## Unreleased (→ v0.8.26)
 
 - **One update-signing process (ISS-297 / SIGN1).** Update Admin on `main` signs from the bake folder: ISO/IMG checked against `checksums/`, update slot taken from the ISO and required to equal OS-A of the IMG, seed required to be the key baked in the image, stable only for release builds, min-from always 0.8.16, signed bundle verified the way a stick does before any publish. The launcher runs its own checkout and refuses anything but a clean, current `main`. Docs: `docs/UPDATE-SHIP.md`, `docs/UPDATE-SIGNING-KEY.md`, `tools/update-admin/README.md`. A key file the page finds itself is shown and not read until the operator confirms that exact path.
