@@ -1,3 +1,7 @@
+## Unreleased (→ v0.8.27)
+
+- **qwengine, optional experimental engine (ISS-309 / QW1, item 40).** Settings → Experimental lists qwengine (CUDA 13, Qwen4-35B-A3B NVFP4) on NVIDIA sm_86 / sm_89 / sm_120a cards with ≥ 24 GB VRAM, driver ≥ 580 and ≥ 30 GiB RAM; otherwise greyed out with the reason. Add-on and weights are pinned by commit / revision and sha256 (`stickllm-qwengine.pin`), downloaded only on request, never in the base image; the user picks base or abliterated weights (~47 GB). The card is chosen in PCI bus order (`CUDA_DEVICE_ORDER=PCI_BUS_ID`). Any start or runtime failure switches back to llama.cpp and says so. `stickllm-qwengine selftest`. llama.cpp stays the default. Add-on tarball not published yet, so Download stays blocked. See `docs/QWENGINE.md`.
+
 ## Unreleased (→ v0.8.26)
 
 - **One update-signing process (ISS-297 / SIGN1).** Update Admin on `main` signs from the bake folder: ISO/IMG checked against `checksums/`, update slot taken from the ISO and required to equal OS-A of the IMG, seed required to be the key baked in the image, stable only for release builds, min-from always 0.8.16, signed bundle verified the way a stick does before any publish. The launcher runs its own checkout and refuses anything but a clean, current `main`. Docs: `docs/UPDATE-SHIP.md`, `docs/UPDATE-SIGNING-KEY.md`, `tools/update-admin/README.md`. A key file the page finds itself is shown and not read until the operator confirms that exact path.
