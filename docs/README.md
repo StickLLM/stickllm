@@ -24,6 +24,7 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 |-----|-----|
 | [BUILD.md](BUILD.md) | Host tools → `STICKLLM_VERSION=… ./scripts/build.sh` |
 | [RELEASE.md](RELEASE.md) | Cut checklist: bake → checksum → R2 downloads → docs |
+| [RELEASE-NOTES-0.8.27.md](RELEASE-NOTES-0.8.27.md) | v0.8.27 release notes draft (GitHub Release text, known limits) |
 | [DEV-WORKFLOW.md](DEV-WORKFLOW.md) | Hotfix loop, product vs A0 fork |
 | [MAINTAINER.md](MAINTAINER.md) | Lab flash / integrity / not for end users |
 | [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md) | Stock 0.8.17 Errno 30 / ESP remount; 0.8.18 forward; morning checklist |

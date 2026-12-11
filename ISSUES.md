@@ -15,6 +15,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-316 — Driver 620.85.02 drops Maxwell / Pascal / Volta NVIDIA GPUs; no legacy 580 path (item 41)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | Open — not in v0.8.27; later release (fix-list item 41). Agreed scope only, no code |
+| **Short id** | LEG580 |
+| **Mode** | all (NVIDIA Maxwell / Pascal / Volta) |
+| **Problem** | v0.8.27 pins NVIDIA 620.85.02 (R620, ISS-309 / DRV1). R620 has no support for Maxwell, Pascal or Volta GPUs (GTX 9xx, GTX 10xx, TITAN X/Xp, TITAN V, Tesla V100); NVIDIA keeps them on the legacy 580.xx branch. On those boxes v0.8.27 loads no NVIDIA driver (the installer also disables nouveau): llama.cpp uses Vulkan on another GPU if there is one, otherwise the CPU, and the screen runs on the basic framebuffer. Not tested on such a card. Earlier images (575.57.08) worked on them. |
+| **Fix** | Proposed for item 41: ship a second, legacy 580.xx kernel module set (or a separate legacy image) and pick it at boot from the PCI device id, with the CUDA runtime that 580 supports; driver-freshness gate (ISS-310) learns a "legacy branch" pin so it does not demand R620 for it. Until then, release notes for v0.8.27 say plainly that these GPUs are dropped. |
+
 ### ISS-315 — Promote's ISO repack silently degrades the ISO structure; first real run needed gate fixes (item 36 follow-up)
 
 | | |
