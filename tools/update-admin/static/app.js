@@ -81,8 +81,13 @@ function scheduleInspectOverride() {
 function applyReady(data) {
   state.ready = data;
   const key = data.key || {};
+  state.keyPath = key.needs_confirm ? key.path : null;
+  el("btn-confirm-key").hidden = !key.needs_confirm;
+  el("key-path").textContent = key.path ? "Key file: " + key.path : "";
   if (key.ok) {
-    setBanner("key-banner", "Key found: " + key.key_id, "ok");
+    setBanner("key-banner", "Key confirmed: " + key.key_id + "  ·  " + key.fingerprint, "ok");
+  } else if (key.needs_confirm) {
+    setBanner("key-banner", "Key file found. Nothing has been read yet. Check the path below, then click Use this key file.", "bad");
   } else {
     setBanner("key-banner", key.message || "Insert your USB key", "bad");
   }
@@ -271,7 +276,18 @@ async function shipCommit() {
   }
 }
 
+async function confirmKey() {
+  if (!state.keyPath) return;
+  const data = await api("/api/confirm-seed-path", { method: "POST", body: JSON.stringify({ path: state.keyPath }) });
+  if (!data.ok) {
+    setBanner("key-banner", plainError(data), "bad");
+    return;
+  }
+  refreshReady();
+}
+
 el("btn-retry-key").onclick = refreshReady;
+el("btn-confirm-key").onclick = confirmKey;
 el("btn-ship").onclick = shipPrepare;
 el("version").addEventListener("input", validateVersionLocal);
 el("channel").addEventListener("change", () => {

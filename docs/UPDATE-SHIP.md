@@ -24,14 +24,14 @@ Public keys in tree: `docs/update-pubkey.lab-2026-12.json`, `docs/update-pubkey.
 - Code: `tools/update-admin/` on `main`. The signing core it calls is `scripts/make-update-bundle.py` (build, guards, verify) and `scripts/publish-update.py` (upload).
 - Checkout: a local-disk worktree on `main`, used only for signing (proposed: `C:\Users\peter\stickllm-main-wt`). Never OneDrive.
 - Launch: the Desktop shortcut **StickLLM Update Admin** points at `<main worktree>\tools\update-admin\Update-Admin.bat`. The Desktop holds no copy of the tool.
-- `Update-Admin.bat` runs the checkout it lives in and refuses to start if that checkout is not on `main`, has local changes under `scripts/ tools/ overlay/ checksums/`, or is behind GitHub `main` (it prints the `git pull --ff-only` to run). So the page always runs the reviewed code, with these guards.
+- `Update-Admin.bat` runs the checkout it lives in and refuses to start if that checkout is not on `main`, has local changes under `scripts/ tools/ overlay/ checksums/`, or is behind GitHub `main` (it prints the `git pull --ff-only` to run). So the page always runs the reviewed code, with these guards. The "behind" check runs `git fetch -q origin main` (read-only network; never pulls); offline it warns and starts.
 
 ## Release: sign, verify, publish
 
 Inputs: the bake folder for version X.Y.Z (holds `StickLLM-vX.Y.Z.img` and `StickLLM-vX.Y.Z-ab-source.iso`, e.g. `E:\stickllm-v0820-out\v0.8.25`), `checksums/vX.Y.Z.sha256` committed on `main`, and Nink's USB with `update-signing-seed.bin`.
 
 1. Double-click **StickLLM Update Admin**. It opens `http://127.0.0.1:8765/`.
-2. **1 Key:** insert the USB. The page shows the key id it found (never the seed).
+2. **1 Key:** insert the USB. The page shows the exact key file path it found and reads nothing until you click **Use this key file**; a new or changed path asks again. Then it shows the key id and fingerprint (never the seed).
 3. **2 Bake folder:** the folder above. Stable always signs from a bake folder; an old `.tar` is accepted only for lab tests (Advanced).
 4. **3 Version:** X.Y.Z. Channel (Advanced) is `stable` for customers, `lab` for lab sticks. Leave **Min version** empty: it is always `0.8.16` (see min-from rule).
 5. **Sign and publish.** The page runs these checks, in order, and stops at the first failure without writing a signed manifest:

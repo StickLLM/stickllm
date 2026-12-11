@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 HOST = "127.0.0.1"
 PORT = 8765
 # Bump when routes/UI contract changes so a stale process is obvious.
-UI_BUILD = "2026-12-10-sign1"
+UI_BUILD = "2026-12-10-sign2"
 ROOT = Path(__file__).resolve().parents[2]  # repo root (…/stickllm-v0812-int-wt)
 STATIC = Path(__file__).resolve().parent / "static"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "StickLLM"
@@ -98,12 +98,41 @@ def find_seeds_on_drive(root: Path) -> list[Path]:
     return hits
 
 
+class SeedNotConfirmed(PermissionError):
+    """The operator has not confirmed this exact seed path on the page yet."""
+
+
+def _same_path(a: Path | str, b: Path | str) -> bool:
+    return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+
+
+def seed_path_confirmed(seed_path: Path) -> bool:
+    confirmed = load_config().get("confirmed_seed_path") or ""
+    return bool(confirmed) and _same_path(seed_path, confirmed)
+
+
+def confirm_seed_path(seed_path: Path) -> None:
+    """Record the operator's OK for this exact path (path only; the file is not read here)."""
+    cfg = load_config()
+    cfg["seed_path"] = cfg["confirmed_seed_path"] = str(Path(seed_path).resolve())
+    save_config(cfg)
+
+
+def read_seed(seed_path: Path) -> bytearray:
+    """The only place the seed file is read. Refuses until the page confirmed this exact path."""
+    if not seed_path_confirmed(seed_path):
+        raise SeedNotConfirmed(f"Confirm the key file path on the page first: {seed_path}")
+    return bytearray(Path(seed_path).read_bytes())
+
+
 def seed_info(seed_path: Path) -> dict:
     """Read seed from disk, return public metadata only. Seed never leaves this function as output."""
-    raw = seed_path.read_bytes()
+    raw = read_seed(seed_path)
     if len(raw) != 32:
         raise ValueError("seed file must be exactly 32 bytes")
-    pub = ed.public_key(raw)
+    pub = ed.public_key(bytes(raw))
+    for i in range(len(raw)):
+        raw[i] = 0
     # wipe local reference promptly (best-effort)
     key_id_guess = "unknown"
     # sibling pubkey json if present
@@ -269,20 +298,37 @@ def find_newest_os_tar() -> dict:
     }
 
 
+def _key_status(p: Path, source: str) -> dict:
+    """Key banner data. Reads the seed only when this exact path is already confirmed."""
+    if not seed_path_confirmed(p):
+        return {
+            "ok": False,
+            "needs_confirm": True,
+            "path": str(p.resolve()),
+            "source": source,
+            "message": "Key file found. Check the path, then click Use this key file.",
+        }
+    info = seed_info(p)
+    return {
+        "ok": True,
+        "key_id": info["key_id"],
+        "fingerprint": info["fingerprint"],
+        "path": info["path"],
+        "source": source,
+    }
+
+
 def auto_detect_key() -> dict:
-    """Scan removable drives for a 32-byte seed; remember the first good one."""
+    """Find a 32-byte seed file (remembered path, else removable-drive scan) without reading it.
+
+    The file is read only after the operator confirmed this exact path on the page
+    (/api/confirm-seed-path); a new or changed path asks again.
+    """
     cfg = load_config()
     remembered = Path(cfg.get("seed_path") or "")
-    if remembered.is_file() and remembered.stat().st_size == 32:
+    if str(remembered) not in ("", ".") and remembered.is_file() and remembered.stat().st_size == 32:
         try:
-            info = seed_info(remembered)
-            return {
-                "ok": True,
-                "key_id": info["key_id"],
-                "fingerprint": info["fingerprint"],
-                "path": info["path"],
-                "source": "remembered",
-            }
+            return _key_status(remembered, "remembered")
         except Exception:
             pass
     hits: list[Path] = []
@@ -292,16 +338,9 @@ def auto_detect_key() -> dict:
     hits.sort(key=lambda p: (0 if "prod" in str(p).lower() else 1, str(p)))
     for p in hits:
         try:
-            info = seed_info(p)
             cfg["seed_path"] = str(p.resolve())
             save_config(cfg)
-            return {
-                "ok": True,
-                "key_id": info["key_id"],
-                "fingerprint": info["fingerprint"],
-                "path": info["path"],
-                "source": "scanned",
-            }
+            return _key_status(p, "scanned")
         except Exception:
             continue
     return {
@@ -456,6 +495,9 @@ class Handler(BaseHTTPRequestHandler):
             if not sp.is_file():
                 json_response(self, 200, {"ok": True, "present": False, "message": "No seed path remembered, or the USB is not inserted."})
                 return
+            if not seed_path_confirmed(sp):
+                json_response(self, 200, _key_status(sp, "remembered") | {"present": True})
+                return
             try:
                 info = seed_info(sp)
                 json_response(
@@ -502,7 +544,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlparse(self.path).path
         body = read_json(self)
-        if path == "/api/remember-seed-path":
+        if path in ("/api/remember-seed-path", "/api/confirm-seed-path"):
             p = Path(str(body.get("path") or "")).expanduser()
             if not p.is_file():
                 json_response(self, 400, {"ok": False, "error": "That file does not exist. Insert the USB and pick the seed file."})
@@ -510,9 +552,14 @@ class Handler(BaseHTTPRequestHandler):
             if p.stat().st_size != 32:
                 json_response(self, 400, {"ok": False, "error": "Seed file must be exactly 32 bytes."})
                 return
-            cfg = load_config()
-            cfg["seed_path"] = str(p.resolve())
-            save_config(cfg)
+            if path == "/api/remember-seed-path":
+                cfg = load_config()
+                cfg["seed_path"] = str(p.resolve())
+                save_config(cfg)
+                json_response(self, 200, _key_status(p, "remembered"))
+                return
+            # The operator clicked "Use this key file" for exactly this path.
+            confirm_seed_path(p)
             try:
                 info = seed_info(p)
             except Exception as exc:
@@ -527,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
                     "key_id": info["key_id"],
                     "fingerprint": info["fingerprint"],
                     "public_key_b64": info["public_key_b64"],
-                    "message": "Remembered seed path (path only — seed stays on the USB).",
+                    "message": "Key file confirmed (path only is remembered; the seed stays on the USB).",
                 },
             )
             return
@@ -578,8 +625,14 @@ class Handler(BaseHTTPRequestHandler):
         out_dir = Path(str(body.get("out_dir") or (ROOT / "out" / f"update-{version}-{channel}")))
         url = f"{PUBLIC_BASE}/v1/{channel}/StickLLM-os-{version}.tar"
 
+        if not seed_path_confirmed(seed_path):
+            json_response(self, 400, _key_status(seed_path, "sign") | {"error": "Confirm the key file path first."})
+            return
         try:
-            seed = seed_path.read_bytes()
+            raw = read_seed(seed_path)
+            seed = bytes(raw)
+            for i in range(len(raw)):
+                raw[i] = 0
             if len(seed) != 32:
                 raise ValueError("seed must be 32 bytes")
             pub = ed.public_key(seed)
@@ -825,6 +878,14 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             seed_path = Path(key["path"])
+        if not seed_path_confirmed(seed_path):
+            json_response(
+                self,
+                400,
+                _key_status(seed_path, "ship")
+                | {"error": f"Confirm the key file first: {seed_path}", "hint": "Click Use this key file in step 1."},
+            )
+            return
 
         bake_dir = str(body.get("bake_dir") or "").strip().strip('"')
         existing = Path(str(body.get("existing_tar") or ""))
@@ -886,7 +947,7 @@ class Handler(BaseHTTPRequestHandler):
                 checks.append(f"PASS  image trusts update key {image_key.get('key_id')} ({kind} build)")
             else:
                 source_info = inspect_os_tar(existing)
-            seed = bytearray(seed_path.read_bytes())
+            seed = read_seed(seed_path)
             if len(seed) != 32:
                 raise ValueError("seed must be 32 bytes")
             info = seed_info(seed_path)

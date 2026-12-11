@@ -7,6 +7,11 @@ The one signing + publish process for StickLLM OS updates. Full steps, checks an
 - Source of truth: this folder on `main`, in a local-disk worktree on `main` used only for signing (proposed `C:\Users\peter\stickllm-main-wt`). Not OneDrive.
 - The Desktop shortcut **StickLLM Update Admin** points straight at this folder's `Update-Admin.bat`. The Desktop holds no copy, so there is nothing to drift.
 - `Update-Admin.bat` runs the checkout it lives in (no hard-coded path) and refuses to start unless that checkout is on `main`, has no local changes under `scripts/ tools/ overlay/ checksums/`, and is not behind GitHub `main`. Lab testing from a branch: set `STICKLLM_ADMIN_ANY_BRANCH=1` first (never for a real release).
+- **Network at launch:** to check "not behind", the bat runs `git fetch -q origin main` (read-only: it updates `origin/main` and never pulls, merges or changes files). Offline, it prints a warning and starts anyway against the last fetched `origin/main`. Update it with `git -C <main worktree> pull --ff-only`, by hand, when the bat says so.
+
+## Key file confirmation
+
+When the page finds the seed file itself (the remembered path, or a scan of removable drives for `update-signing-seed.bin`), it shows the exact path and reads **nothing** until you click **Use this key file**. Only that exact path is confirmed; a new or changed path (other USB, other drive letter) asks again. Every read of the seed goes through one gated function (`read_seed` in `server.py`; test `tests/test_update_admin_seed_confirm.py`).
 - Server: Python stdlib on **127.0.0.1:8765**; it opens the browser.
 
 ## What one "Sign and publish" does
