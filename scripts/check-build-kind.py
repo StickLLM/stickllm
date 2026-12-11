@@ -75,10 +75,10 @@ def read_squashfs(squash: Path) -> tuple[str | None, bool]:
         return text, marker is not None
 
 
-def read_iso(iso: Path) -> tuple[str | None, bool]:
+def read_iso(iso: Path, tmp_dir: Path | None = None) -> tuple[str | None, bool]:
     if not iso.is_file():
         raise KindError(f"ISO not found: {iso}")
-    with tempfile.TemporaryDirectory(prefix="kind-iso-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="kind-iso-", dir=str(tmp_dir) if tmp_dir else None) as tmp:
         squash = _extract(iso, "live/filesystem.squashfs", Path(tmp))
         if squash is None:
             raise KindError(f"{iso.name}: could not extract live/filesystem.squashfs")
