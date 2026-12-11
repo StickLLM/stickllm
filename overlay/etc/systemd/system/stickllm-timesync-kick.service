@@ -1,0 +1,15 @@
+[Unit]
+Description=StickLLM: re-sync NTP once the network stack is up
+# systemd-timesyncd itself is ordered before sysinit.target; ordering it After=network.target
+# (the old drop-in) made an ordering cycle. This oneshot is ordered after the network instead
+# and only restarts timesyncd; Wi-Fi joins later are handled by the NM dispatcher
+# (99-stickllm-clock -> stickllm-clock-sync).
+After=network.target systemd-timesyncd.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl --no-block try-restart systemd-timesyncd.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1270,11 +1270,29 @@ cmd_run_container() {
   done
 }
 
+# Item 29: on the stick screen (stickllm.chat), Agent Zero's unpack/start competed with the
+# desktop for USB I/O right after boot. Wait (bounded) for the desktop's first paint, and
+# run at idle I/O priority so the kiosk and the model load go first.
+wait_for_desktop_first() {
+  local i up
+  grep -qw stickllm.chat /proc/cmdline 2>/dev/null || return 0
+  up="$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 999)"
+  [[ "${up:-999}" -lt 300 ]] || return 0
+  for ((i = 0; i < ${STICKLLM_AGENT_WAIT_DESKTOP_SECS:-120}; i++)); do
+    [[ -f /run/stickllm/ui-boot.ready ]] && return 0
+    sleep 1
+  done
+  echo "stickllm-agent: desktop not painted after ${STICKLLM_AGENT_WAIT_DESKTOP_SECS:-120}s; starting anyway" >&2
+}
+
 cmd_run() {
   if ! "$PYBIN" "$LIB" docker-may-start; then
     refuse_no_drive
     exit 0
   fi
+  ionice -c3 -p $$ >/dev/null 2>&1 || true
+  renice -n 10 -p $$ >/dev/null 2>&1 || true
+  wait_for_desktop_first
   # Unlock starts a container that is already installed. It does not pull.
   cmd_run_container
 }

@@ -4,8 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>StickLLM</title>
+<meta name="color-scheme" content="dark" />
+<style>html,body{background:#0b0d10}</style>
 <link rel="icon" href="favicon.svg" />
-<link rel="stylesheet" href="style.css?v=v089mcard" />
+<link rel="stylesheet" href="style.css?v=v0825mcfg" />
 <link rel="stylesheet" href="desktop.css?v=v0612a0zoom" />
 </head>
 <body>
@@ -317,9 +319,12 @@
   <div class="summary">
     <div><small>Running</small><b id="runName">none</b><span class="pill" id="runPill">not loaded</span></div>
     <div><small id="recGpuLabel">Recommended for this GPU</small><b id="recName">—</b><button class="link" id="probeBtn">Re-check GPU</button></div>
-    <div><small>Data location (downloads)</small><b class="mono" id="modelDir">…</b><button class="link" id="pickModelDir" type="button">Change…</button><small class="muted" id="dataFree"> </small></div>
+    <div><small>Data location (downloads)</small><b class="mono" id="modelDir">…</b><button class="link" id="pickModelDir" type="button">Change…</button><small class="muted" id="dataFree"> </small>
+      <label class="small"><span class="muted">Download into</span> <select id="dlVaultPick" aria-label="Download destination"><option value="">Models folder (not encrypted)</option></select></label>
+      <button class="link" id="importModelBtn" type="button">Import model from USB/folder…</button></div>
     <div><small>Model sources</small><span class="muted small" id="modelSources">Search for models on a USB — loads in place, never moves downloads</span><button class="link" id="addModelSource" type="button">Add…</button></div>
   </div>
+  <div class="group" id="importHits" hidden></div>
   <div class="dl" id="dlBox" hidden>
     <div class="dlTop"><span id="dlName">Downloading</span><span id="dlPct">0%</span></div>
     <div class="bar"><i id="dlFill"></i></div>
@@ -481,13 +486,62 @@
         <button class="btn sm" id="switchVaultBtn" type="button">Choose vault…</button></div>
       <div id="vaultChoices" class="drive-list" hidden></div>
     </div>
+
+  <div class="secTools"><h3>Vaults</h3><span class="grow"></span><button class="btn sm" id="vaultsRefresh" type="button">Refresh</button></div>
+  <p class="muted small">One passcode opens every vault. The main vault holds chats and settings; extra vaults hold models (or data). A vault on a drive that is not connected shows as missing and does not stop the others from opening.</p>
+  <div class="group" id="vaultsList"><div class="row"><small>…</small></div></div>
+  <div class="card" id="vxForm" hidden>
+    <div><b id="vxTitle">Vault</b><small class="muted" id="vxHint"></small></div>
+    <div class="row2">
+      <label class="field" id="vxGbRow"><span>Add GiB</span><input type="number" id="vxGb" value="32" min="1" aria-label="Grow by GiB"></label>
+      <label class="field"><span>Vault passcode</span><input type="text" id="vxPass" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly aria-label="Vault passcode"></label>
+      <label class="field"><span>Type <span class="mono" id="vxWord">CONFIRM</span></span><input type="text" id="vxType" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Type the confirm word"></label>
+    </div>
+    <div class="row" style="gap:8px;margin-top:8px">
+      <button class="btn primary" id="vxGo" type="button" disabled>Go</button>
+      <button class="btn" id="vxCancel" type="button">Cancel</button>
+    </div>
+    <small class="muted" id="vxMsg" role="alert" hidden></small>
+  </div>
+
+  <details class="adv" id="addVaultPanel">
+    <summary>Add vault</summary>
+    <div class="advBody">
+      <p class="muted small">Creates another encrypted vault file in a folder you choose, with the same passcode. Nothing else on the drive is touched and nothing is formatted. Size is limited only by the drive's free space.</p>
+      <div class="row2">
+        <div class="field"><span>Folder</span><div class="pathPick"><input class="mono" id="avPath" value="" autocomplete="off" placeholder="/mnt/…" readonly aria-label="Folder for the new vault"><button class="btn sm" id="avPick" type="button">Choose…</button></div></div>
+        <label class="field"><span>Name</span><input type="text" id="avLabel" maxlength="40" placeholder="Models SSD" autocomplete="off"></label>
+        <label class="field"><span>Size (GiB)</span><input type="number" id="avSize" value="256" min="1"></label>
+        <label class="field"><span>Holds</span><select id="avRole"><option value="models">Models</option><option value="data">Data</option><option value="both">Models and data</option></select></label>
+        <label class="field"><span>Vault passcode</span><input type="text" id="avPass" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly aria-label="Vault passcode for new vault"></label>
+        <label class="field"><span>Type <span class="mono">ADD-VAULT</span></span><input type="text" id="avType" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ADD-VAULT" aria-label="Type ADD-VAULT to confirm"></label>
+      </div>
+      <div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" id="avGo" type="button" disabled>Add vault</button></div>
+      <small class="muted" id="avMsg" role="alert" hidden></small>
+    </div>
+  </details>
+
+  <details class="adv" id="rekeyPanel">
+    <summary>Change passcode</summary>
+    <div class="advBody">
+      <p class="muted small">Changes the passcode on every vault and the stick's settings together. If any of them cannot change, none do and the old passcode keeps working. Connect every vault's drive first. Your recovery phrase is not changed.</p>
+      <div class="row2">
+        <label class="field"><span>Current passcode</span><input type="text" id="rkOld" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly aria-label="Current passcode"></label>
+        <label class="field"><span>New passcode (min 8)</span><input type="text" id="rkNew1" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly aria-label="New passcode"></label>
+        <label class="field"><span>Confirm new passcode</span><input type="text" id="rkNew2" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly aria-label="Confirm new passcode"></label>
+      </div>
+      <div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" id="rkGo" type="button" disabled>Change passcode</button></div>
+      <small class="muted" id="rkMsg" role="alert" hidden></small>
+    </div>
+  </details>
+
 <details class="adv">
     <summary>Create a new vault file</summary>
     <div class="advBody">
       <p class="muted small" id="ctHint" style="margin-top:12px">Creates <span class="mono">stickllm-vault.img</span> in the selected folder. Nothing else on the drive is touched.</p>
       <div class="row2">
         <div class="field"><span>Folder</span><div class="pathPick"><input class="mono" id="vaultPath" value="" autocomplete="off" placeholder="/mnt/…/stickllm" readonly aria-label="Vault folder"><button class="btn sm" id="pickCreate">Choose…</button></div></div>
-        <label class="field" id="sizeField"><span>Size (GiB)</span><input type="number" id="vaultSize" value="32" min="1" max="2000"></label>
+        <label class="field" id="sizeField"><span>Size (GiB)</span><input type="number" id="vaultSize" value="32" min="1"></label>
         <label class="field"><span>Passcode (min 8)</span><input type="text" id="np1" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly></label>
         <label class="field"><span>Confirm passcode</span><input type="text" id="np2" class="secret" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" readonly></label>
       </div>
@@ -510,7 +564,7 @@
   <details class="adv">
     <summary>Vault options</summary>
     <div class="advBody">
-      <div class="row"><div><b>Grow vault</b><small>Add space to the vault file.</small></div><div class="inline"><input type="number" id="growGb" value="8" min="1" max="500" aria-label="Grow by GiB"> GiB <button class="btn sm" id="growBtn">Grow</button></div></div>
+      <div class="row"><div><b>Grow vault</b><small>Add space to the vault file.</small></div><div class="inline"><input type="number" id="growGb" value="8" min="1" aria-label="Grow by GiB"> GiB <button class="btn sm" id="growBtn">Grow</button></div></div>
       <div class="row"><div><b>Wipe after wrong passcodes</b><small>Destroys only this vault's key header. 0 = off.</small></div><div class="inline"><input type="number" id="wipeN" value="0" min="0" max="10" aria-label="Tries"> tries <button class="btn sm" id="wipeBtn">Apply</button></div></div>
     </div>
   </details>
@@ -960,9 +1014,12 @@
 
   <!-- ISS-269: per-model config card (Models list gear) -->
   <div class="modalWrap top2" id="modelCfg" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mcfgTitle" style="max-width:560px">
-      <div class="hd"><h2 id="mcfgTitle">Model config</h2><button class="x" id="mcfgClose" type="button" aria-label="Close">×</button></div>
-      <div class="bd">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mcfgTitle">
+      <div class="hd">
+        <div class="mcfgHeadText"><h2 id="mcfgTitle">Model config</h2><div class="muted small mono" id="mcfgFile"></div></div>
+        <button class="x" id="mcfgClose" type="button" aria-label="Close" title="Close (Esc)">×</button>
+      </div>
+      <div class="bd" tabindex="0">
         <p class="muted small" id="mcfgSub">Saved on this stick (vault when unlocked). Wins over the override flags on the Models page.</p>
         <p class="pill warn" id="mcfgErr" hidden></p>
         <div class="row2">
@@ -1016,6 +1073,7 @@
               <option value="draft-mtp">draft-MTP (when PLE present)</option>
             </select>
           </label>
+          <label class="field" id="mcfgSpecNWrap" hidden><span>Draft tokens (--spec-draft-n-max)</span><input id="mcfgSpecN" inputmode="numeric" placeholder="3"></label>
           <label class="field"><span>Threads</span><input id="mcfgThreads" inputmode="numeric" placeholder="auto"></label>
         </div>
         <div class="row2">
@@ -1026,6 +1084,14 @@
         <div class="row2">
           <label class="field"><span>Memory-map (mmap)</span><select id="mcfgMmap"><option value="">On (default)</option><option value="0">Off: load the whole file into RAM first</option></select></label>
           <label class="field"><span>Lock in RAM (mlock)</span><select id="mcfgMlock"><option value="">Off (default)</option><option value="1">On: stop the system swapping it out</option></select></label>
+        </div>
+        <div id="mcfgMoeWrap" hidden>
+          <h3 class="muted small" style="margin:0.8rem 0 0.3rem">Expert cache (MoE models)</h3>
+          <div class="row2">
+            <label class="field"><span>Expert cache</span><select id="mcfgMoe"><option value="">Off</option><option value="1">On: hot experts in VRAM, the rest on the CPU (-cmoe)</option></select></label>
+            <label class="field"><span>Cache size (MiB of VRAM)</span><input id="mcfgMoeMib" inputmode="numeric" placeholder="3500"></label>
+            <label class="field"><span>CPU share (0 to 1)</span><input id="mcfgMoeShare" inputmode="decimal" placeholder="0.9"></label>
+          </div>
         </div>
         <p class="muted small" id="mcfgCtxLoaded" hidden></p>
         <h3 class="muted small" style="margin:0.8rem 0 0.3rem">Sampling defaults</h3>
@@ -1045,13 +1111,13 @@
         </div>
         <p class="muted small" id="mcfgMeasured">Last measured: —</p>
         <div class="actions">
-          <button class="btn sm ghost" id="mcfgModelDefaults" type="button" title="Fill sampling from this model's own defaults (GGUF metadata; Qwen3.5 recommendation for Qwen3.5)">Model defaults</button>
+          <button class="btn sm ghost" id="mcfgModelDefaults" type="button" title="Fill this card from the defaults for this model on this GPU (model-defaults.toml) and the sampling from the model file">Model defaults</button>
           <span class="grow"></span>
           <button class="btn sm ghost" id="mcfgReset" type="button">Reset to auto</button>
           <button class="btn sm" id="mcfgTest" type="button">Test load</button>
           <button class="btn primary sm" id="mcfgSave" type="button">Save</button>
+          <p class="muted small" id="mcfgMsg"></p>
         </div>
-        <p class="muted small" id="mcfgMsg"></p>
       </div>
     </div>
   </div>
@@ -1067,7 +1133,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </div>
 <script src="vendor/qrcode/qrcode.min.js"></script>
-<script src="app.js?v=v0819ple"></script>
+<script src="app.js?v=v0825vaults"></script>
 <script src="desktop-core.js?v=v081a0lan"></script>
 <script src="desktop.js?v=v0813"></script>
 </body>

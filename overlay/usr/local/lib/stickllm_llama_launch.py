@@ -351,9 +351,40 @@ OVERRIDE_FLAG_SPECS: dict[str, int] = {
     "--min-p": 1,
     "--reasoning-budget": 1,
     "--chat-template-kwargs": 1,
+    # v0.8.25 item 27: MoE expert cache (RX570-VULKAN-PERF 13.3).
+    "-cmoe": 0,
+    "--cpu-moe": 0,
+    "--moe-cache-mib": 1,
+    "--moe-cache-cpu-share": 1,
 }
 # Flags whose values may be absolute paths (still blocked for --host / shell metachar).
 _OVERRIDE_PATH_FLAGS = frozenset({"--ple", "--mmproj"})
+
+
+def _int_in(lo: int, hi: int):
+    def ok(v: str) -> bool:
+        try:
+            return lo <= int(v) <= hi
+        except ValueError:
+            return False
+    return ok
+
+
+def _float_in(lo: float, hi: float):
+    def ok(v: str) -> bool:
+        try:
+            return lo <= float(v) <= hi
+        except ValueError:
+            return False
+    return ok
+
+
+# Numeric flags checked by value (others only get the generic unsafe-value checks).
+_OVERRIDE_VALUE_CHECKS = {
+    "--moe-cache-mib": (_int_in(0, 262144), "a whole number of MiB (0-262144)"),
+    "--moe-cache-cpu-share": (_float_in(0.0, 1.0), "a number from 0 to 1"),
+    "--spec-draft-n-max": (_int_in(1, 16), "a whole number 1-16"),
+}
 
 
 def parse_allowlisted_override(text: str) -> dict[str, Any]:
@@ -442,6 +473,14 @@ def parse_allowlisted_override(text: str) -> dict[str, Any]:
                     "ok": False,
                     "argv": [],
                     "error": f"blocked value for {key}",
+                    "dropped": dropped,
+                }
+            check = _OVERRIDE_VALUE_CHECKS.get(key)
+            if check and not check[0](val):
+                return {
+                    "ok": False,
+                    "argv": [],
+                    "error": f"{key} must be {check[1]}",
                     "dropped": dropped,
                 }
             vals.append(val)

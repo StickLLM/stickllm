@@ -421,6 +421,7 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 | Quantum unit UTF-8 BOM | EF BB BF before `[Unit]` | Strip BOM | Behavioural — **proven** |
 | A/B assemble `Failed to fetch … bookworm-updates/InRelease` + `not signed` after green ISO | Transient host→deb.debian.org TCP timeout (`connectex` / 403) during `build-ab-image.sh` `apt-get update` in `debian:bookworm` | Preflight `docker run --rm debian:bookworm bash -lc 'apt-get update -qq'`; retry A/B+CRED1 from existing ISO (do not burn full bake 2 for mirror-only) | **proven** v0.8.22 2026-12-09: bake-1 ISO OK; `prove-apt-mirror-v0822.txt` `APT_MIRROR_OK`; `finish-ab-v0822.log` `FINISH_AB END rc=0` |
 | Overlay pre-bake: `forbidden local in health subshell` after ISS-261 | ISS-099 gate split on missing `) 9>&- &` and scanned to EOF (false positive on later function `local`s) | Only check `local` when close marker still follows `start_step health 6` (ISS-271 / A0GATE1); **preflight pytest** before bake | **proven** v0.8.23: bake 1 `BAKE_EXIT=1`; isolated gate + `pytest test_overlay_integrity_099` 7 passed → bake 2 OK |
+| `lb build` chroot install: `Err:… xfdesktop4-data … 403 connecting to deb.debian.org:80 … connectex` then `E: Unable to fetch some archives` | Transient host→Fastly TCP timeout; Docker Desktop reports it as HTTP 403, which apt does not retry (live-build already passes `-o Acquire::Retries=5`). §2b mirrors were green minutes earlier | None in tree (network). Prove the exact `.deb` fetches before spending bake 2 | **proven** v0.8.25: bake 1 `rc=123`; `prove-apt-mirror-v0825.txt` `FETCH_OK=5/5` + `XFCE_SET_DOWNLOAD_OK` + both `APT_MIRROR_OK*` → bake 2 `rc=0` |
 
 ### 2026-12-09 — v0.8.22 counting bake (tip `79623f6`, America/Toronto)
 
@@ -444,6 +445,16 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
   - IMG `a265f69940a523065043eaedb0f14647df56f2045fdaa1b87a3cba73a8c87b7d`
 - **Flash:** Lexar Disk 1 `VID_21C4&PID_0CD1` (`…6940`); full readback match; `FLASH_EXIT=0`.
 - **Lesson:** mandatory §2b preflight so the next cut’s counting bake is attempt #1.
+
+### 2026-12-10 — v0.8.25 lab counting bake (tip `7ff7e50`, America/Toronto)
+
+- **Worktree:** `C:\Users\peter\stickllm-v056-wt` branch `cursor/v0825-vaults-boot-982b`. Profile amd-rtx3090, `STICKLLM_LAYOUT=ab`.
+- **§2b preflight:** all green (`out/preflight-v0825.sh`, `PREFLIGHT_RESULT=GREEN`).
+- **Bake 1:** `bake-1-of-2-v0825.log` → chroot fetch of `xfdesktop4-data` timed out (row in §10) → `BAKE=1_of_2 END rc=123`.
+- **Proof:** `prove-apt-mirror-v0825.txt` — the same `.deb` fetched 5/5, XFCE set download OK, trixie + bookworm `APT_MIRROR_OK*`. No code change.
+- **Bake 2:** `bake-2-of-2-v0825.log` → `BAKE=2_of_2 END rc=0` (20:33 America/Toronto). Artifacts:
+  - ISO `32720ade3b6c1da1673606fc0741dfa3a43eb245f18881bd2c415c57454b8bb0`
+  - IMG `bde3e6cd022480f2ecdc898939ae837f8d1dc6278a9de316af5742f13b949cb5`
 
 ---
 

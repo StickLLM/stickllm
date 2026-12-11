@@ -16,7 +16,9 @@ AB = ROOT / "boot/grub-ab.cfg"
 ISO = ROOT / "boot/grub.cfg"
 ISOLINUX = ROOT / "boot/isolinux/live.cfg"
 TTM_OPTS = ROOT / "overlay/usr/local/sbin/stickllm-ttm-opts"
-TUNE = ("amdgpu.ppfeaturemask=0xfff7ffff", "iommu=pt", "transparent_hugepage=madvise", "amd_pstate=active")
+TUNE = ("amdgpu.ppfeaturemask=0xfff7ffff", "transparent_hugepage=madvise")
+# v0.8.25 item 29: gated off the default lines until timed on the RX 570 (tunetest).
+GATED = ("iommu=pt", "amd_pstate=active")
 
 
 def _code(path: Path) -> str:
@@ -42,6 +44,8 @@ def test_default_and_test_entries_have_new_params_once(cfg):
         line = lines[title]
         for p in TUNE + ("pcie_aspm=off",):
             assert line.split().count(p) == 1, (cfg.name, title, p)
+        for p in GATED:
+            assert p not in line.split(), (cfg.name, title, p)
         assert "mitigations=off" not in line
         assert "ttm.pages_limit" not in line and "ttm.page_pool_size" not in line  # computed at boot
     assert "mitigations=off" not in _code(cfg)
@@ -53,6 +57,8 @@ def test_isolinux_default_and_test_params():
         block = text.split(label, 1)[1].split("\nlabel ", 1)[0]
         for p in TUNE + ("pcie_aspm=off",):
             assert block.split().count(p) == 1, (label, p)
+        for p in GATED:
+            assert p not in block.split(), (label, p)
     assert "mitigations=off" not in _code(ISOLINUX)
 
 

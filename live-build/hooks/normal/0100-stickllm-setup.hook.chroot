@@ -197,6 +197,10 @@ systemctl disable stickllm-ssh.service 2>/dev/null || true
 systemctl enable NetworkManager.service || true
 # NTP: wrong wall clock breaks TLS (StickLink). wait-online is masked — sync on Wi‑Fi up.
 systemctl enable systemd-timesyncd.service || true
+# v0.8.25 item 30: no After=network.target drop-in on timesyncd (ordering cycle).
+rm -f /etc/systemd/system/systemd-timesyncd.service.d/stickllm-network.conf
+rmdir /etc/systemd/system/systemd-timesyncd.service.d 2>/dev/null || true
+systemctl enable stickllm-timesync-kick.service || true
 systemctl enable nvidia-persistenced.service || true
 # Docker must not start at boot. stickllm-agent starts dockerd after the vault unlocks.
 systemctl disable docker.service 2>/dev/null || true

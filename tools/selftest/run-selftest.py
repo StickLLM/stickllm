@@ -89,6 +89,50 @@ def lines(out):
 def http_status_ok(out):
     return bool(lines(out)) and lines(out)[-1] == "200"
 
+# Test-mode NOPASSWD allow-list written by stickllm-ssh-bootstrap (keep in step with _units).
+SUDO_UNITS = ("stickllm-appagent", "stickllm-appagent-llm", "stickllm-control", "stickllm-ui",
+              "stickllm-llama", "stickllm-kiosk", "stickllm-agent", "stickllm-files",
+              "stickllm-filebrowser-quantum", "stickllm-kokoro", "stickllm-whisper", "stickllm-docs")
+SUDO_ALLOWED = ({"/usr/bin/systemctl %s %s" % (v, u) for u in SUDO_UNITS for v in ("restart", "status")}
+                | {"/usr/local/sbin/stickllm-livepatch"}
+                | {"/usr/local/bin/stickllm-updater " + v for v in ("check", "install", "commit", "status")})
+
+
+def sudo_rules(text):
+    """Parse `sudo -n -l` output into (runas, tags, command) tuples; None if no rule list."""
+    m = re.search(r"may run the following commands[^\n]*:\s*\n(.*)", text, re.S)
+    if not m:
+        return None
+    body = " ".join(ln.strip() for ln in m.group(1).splitlines())
+    parts = re.split(r"\(([^)]*)\)\s*", body)
+    rules = []
+    for i in range(1, len(parts) - 1, 2):
+        runas, rest = parts[i].strip(), parts[i + 1]
+        tags = []
+        while True:
+            t = re.match(r"([A-Z_]+):\s*", rest)
+            if not t:
+                break
+            tags.append(t.group(1))
+            rest = rest[t.end():]
+        for cmd in rest.split(","):
+            cmd = " ".join(cmd.split())
+            if cmd:
+                rules.append((runas, tags, cmd))
+    return rules
+
+
+def sudo_violations(rules):
+    bad = []
+    for runas, _tags, cmd in rules:
+        user, _, group = runas.partition(":")
+        if user.strip() != "root" or group.strip() not in ("", "root"):
+            bad.append("(%s) %s" % (runas, cmd))
+        elif cmd not in SUDO_ALLOWED and cmd.replace(".service", "") not in SUDO_ALLOWED:
+            bad.append(cmd)
+    return bad
+
+
 def judge(cid, rc, out, err, ctx):
     """Return (result, note). result in PASS / FAIL / SKIP."""
     o = out.strip()
@@ -97,8 +141,45 @@ def judge(cid, rc, out, err, ctx):
     j = lambda ok, note="": ("PASS" if ok else "FAIL", note)
 
     if cid == "BOOT-02": return j(rc == 0 and "stickllm.ssh" in o)
-    if cid in ("BOOT-03", "BOOT-04"): return j(rc == 0 and last.lstrip("v") == ctx["version"])
+    if cid in ("BOOT-03", "BOOT-04"):
+        return j(rc == 0 and bool(ctx["version"]) and last.lstrip("v") == ctx["version"], "expected " + (ctx["version"] or "?"))
     if cid == "BOOT-06": return j(o == "0" or o == "")   # grep -c exits 1 when the count is 0
+    if cid == "BOOT-07":
+        if not L or L[0] == "NOJOURNAL": return ("FAIL", "journal not readable by the test user")
+        cyc = L[0]; ntp = L[1] if len(L) > 1 else "ntp-unknown"
+        return j(cyc == "0" and ntp == "yes", "ordering cycles=%s ntp=%s" % (cyc, ntp))
+    if cid == "BOOT-08":
+        m = re.search(r"phase=ui-painted up=([\d.]+)", o)
+        if not m: return ("FAIL", "no ui-painted mark in kiosk.log")
+        up = float(m.group(1))
+        return j(up < 60, "kernel -> UI painted %.1f s" % up)
+    if cid == "UI-01":
+        rows = re.findall(r"MCFG_LAYOUT (\{.*?\})(?=\s|$)", o)
+        if not rows: return ("FAIL", "no layout probe output (chromium headless did not run the page)")
+        bad = []
+        for raw in rows:
+            try: d = json.loads(raw)
+            except ValueError: bad.append("unreadable probe"); continue
+            size = "%sx%s" % (d.get("vw"), d.get("vh"))
+            if d.get("overflow_y") not in ("auto", "scroll"): bad.append(size + " body does not scroll")
+            if not d.get("hd_above_bd"): bad.append(size + " header beside the body")
+            if not d.get("actions_visible"): bad.append(size + " Save/Test/Reset hidden")
+            if d.get("modal_h", 0) > 0.9 * d.get("vh", 0) + 2 and d.get("vw", 0) > 560: bad.append(size + " card taller than 90vh")
+            if d.get("vw", 0) > 760 and not (630 <= d.get("modal_w", 0) <= 722): bad.append(size + " width %s" % d.get("modal_w"))
+            if d.get("bd_scroll", 0) > d.get("bd_client", 0) + 1:
+                sb = d.get("scrollbar_w", 0)
+                # Headless Chromium hides all scrollbars (sb 0); then the card's CSS width counts.
+                if sb < 8 and not (sb == 0 and d.get("scrollbar_css_px", 0) >= 8):
+                    bad.append(size + " no visible scrollbar")
+        if len(rows) < 2: bad.append("only %d of 2 sizes measured" % len(rows))
+        note = "%d sizes OK" % len(rows)
+        if not bad and all(json.loads(x).get("scrollbar_w", 0) == 0 for x in rows):
+            note += " (scrollbar from CSS: headless draws none; check UI-02 by eye)"
+        return j(not bad, "; ".join(bad) if bad else note)
+    if cid == "KIOSK-07":
+        if not L or L[0] == "NOLOG": return ("FAIL", "chromium-kiosk.log not readable")
+        gpu = L[0]; sw = L[1] if len(L) > 1 else "0"
+        return j(gpu == "0" and sw == "0", "gpu-errors=%s sw-gl-fallback=%s" % (gpu, sw))
     if cid == "HW-01": return j("avx2" in o.split())
     if cid == "HW-02":
         m = re.search(r"([\d.]+) GB", o); return j(bool(m) and float(m.group(1)) >= 16)
@@ -111,6 +192,13 @@ def judge(cid, rc, out, err, ctx):
     if cid == "HW-06": return j(bool(re.search(r"--device (Vulkan|CUDA)\d", o)))
     if cid == "HW-07": return j("STICKLLM-OSA" in o and "STICKLLM-DATA" in o)
     if cid == "HW-08": return j(rc == 0 and "/mnt/stickllm-data" in o)
+    if cid == "VAULT-01": return j(rc == 0 and last == "VAULTS_OK")
+    if cid == "VAULT-02": return j(last == "rc=1" and len(L) == 1, "files still read a passcode from env: " + " ".join(L[:-1]) if len(L) > 1 else "")
+    if cid == "DATA-01":
+        m = re.search(r"data=(\S+) boot=(\S+) tail_free_sectors=(-?\d+)", o)
+        if not m: return ("FAIL", "could not locate STICKLLM-DATA or the boot disk")
+        return j(m.group(1) == m.group(2) and int(m.group(3)) < 2097152,
+                 "data=%s boot=%s unused tail %.2f GiB" % (m.group(1), m.group(2), int(m.group(3)) / 2097152))
     if cid == "NET-01": return j(bool(re.search(r"inet \d+\.\d+\.\d+\.\d+", o)))
     if cid == "NET-02": return j(bool(re.search(r"(ethernet|wifi):connected", o)))
     if cid == "NET-03": return j(rc == 0 and "SSH_OK" in o)
@@ -161,7 +249,11 @@ def judge(cid, rc, out, err, ctx):
         m = re.search(r"rc=(\d+)", o); return j(bool(m) and m.group(1) != "0")
     if cid == "SUDO-06":
         if "a password is required" in o + err: return ("FAIL", "sudo -n -l refused: no allow-list for the SSH user (known fix-list item 1)")
-        return j("NOPASSWD" in o)
+        rules = sudo_rules(o)
+        if not rules: return ("FAIL", "no sudo rule list in sudo -n -l output")
+        bad = sudo_violations(rules)
+        if bad: return ("FAIL", "outside the allow-list: " + "; ".join(bad[:5]))
+        return ("PASS", "%d allowed commands, nothing else" % len(rules))
     if cid == "SEC-04":
         codes = re.findall(r" (\d{3})$", o, re.M)
         return j(len(codes) >= 1 and all(c in ("403", "404") for c in codes))
@@ -339,6 +431,27 @@ def clean(s, limit=400):
     s = re.sub(r"[ \t]+", " ", s).strip()
     return s if len(s) <= limit else s[:limit] + " ...[cut]"
 
+def expected_version(a, here):
+    """BOOT-03/04 target: --expect-version, the EXPECTED_VERSION the build baked next to
+    this runner, or the repo checkout's overlay stickllm.json."""
+    if a.expect_version:
+        return a.expect_version.strip().lstrip("v")
+    baked = os.path.join(here, "EXPECTED_VERSION")
+    if os.path.exists(baked):
+        with open(baked, encoding="utf-8") as f:
+            v = f.read().strip().lstrip("v")
+        if v:
+            return v
+    repo = os.path.join(here, "..", "..", "overlay", "opt", "stickllm", "ui", "stickllm.json")
+    if os.path.exists(repo):
+        try:
+            with open(repo, encoding="utf-8") as f:
+                return str(json.load(f).get("version", "")).lstrip("v")
+        except (OSError, ValueError):
+            pass
+    return ""
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="10.0.0.167")
@@ -360,6 +473,7 @@ def main():
     ap.add_argument("--local", action="store_true", help="run on the stick itself (no SSH); dealcheck checks are skipped")
     ap.add_argument("--as-user", default="stickllm-test", help="with --local as root: run each check as this user (default stickllm-test)")
     ap.add_argument("--only", default="", help="comma list of check ids to run")
+    ap.add_argument("--expect-version", default="", help="version BOOT-03/04 must match (default: the build's EXPECTED_VERSION or the repo's stickllm.json)")
     a = ap.parse_args()
     if a.local and a.destructive:
         print("--destructive is not allowed with --local"); sys.exit(2)
@@ -376,7 +490,8 @@ def main():
     rc, o, e, t = ssh.run_kiosk("cat /opt/stickllm/ui/stickllm.json", 15)
     try: info = json.loads(o)
     except Exception: info = {}
-    ctx = {"version": str(info.get("version", "0.8.23")).lstrip("v")}
+    stick_ver = str(info.get("version", "")).lstrip("v")
+    ctx = {"version": expected_version(a, here) or stick_ver, "stick_version": stick_ver}
 
     # extra read-only check not in the YAML: USB link speed of the boot stick
     extra = {"id": "HW-09", "title": "Boot stick USB link speed (USB 3 = >=5000M)", "automated": "yes",

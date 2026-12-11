@@ -1,3 +1,16 @@
+## Unreleased (→ v0.8.25)
+
+Lab test bake on Nink's go (branch `cursor/v0825-vaults-boot-982b`; not main). Fix list items 24–32.
+
+- **Several vaults, one passcode (ISS-288 / MVAULT1, item 24).** `stickllm-vaults`: add a vault as a LUKS2+ext4 file on a mounted drive you pick (typed ADD-VAULT), unlock/lock all together, per-vault wrong-passcode wipe, grow/move/delete, all-or-nothing passcode change across every vault and the USB settings (added key slots removed on any failure). Passcodes reach the tools on stdin or a pipe only; the `STICKLLM_VAULT_PASS` environment variable and the re-key temp file are gone.
+- **Download or import into a vault (ISS-289 / VDL1, item 25).** Destination picker; `.partial` inside the vault then rename; locked vault = clear refusal, full vault = grow offer. GGUF import from a USB or folder; move-to-vault lists SSD and host models.
+- **Big drives (ISS-290 / BIGDRV1, item 26).** Vault size capped by the host drive's free space (was 2000/500 GiB); STICKLLM-DATA grows only on the boot disk; a boot SSD over 512 GiB is accepted when the live medium names it.
+- **MoE expert cache (ISS-291 / MOE1, item 27)** and **config card layout (ISS-292 / MCFG2, item 28).**
+- **Boot regression (ISS-293 / BOOTREG1, item 29).** Non-blocking dialog close, KMS wait, software GL fallback, first-paint mark; `iommu=pt` / `amd_pstate=active` only on `tunetest`; Agent Zero starts after the desktop at idle I/O.
+- **timesyncd ordering cycle (ISS-294 / TSYNC1, item 30).**
+- **No blanket sudo (ISS-295 / SUDO10, item 31).**
+- **Self-test gaps (ISS-296 / SELFTEST2, item 32).** New BOOT-07/08, KIOSK-07, UI-01/02, VAULT-01..03, DATA-01; fixed SUDO-06/09 and BOOT-03 judges.
+
 ## Unreleased (→ v0.8.24)
 
 Lab test bake on Nink's go (PR #26 branch; not main). From the v0.8.23 stick tests and Nink's v0.8.24 fix list.

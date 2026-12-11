@@ -25,7 +25,7 @@ def test_bootstrap_no_boot_password():
     assert "99-stickllm-test-empty.conf" in text
     assert "/etc/sudoers.d/stickllm-ssh" in text
     assert "timestamp_timeout=0" in text
-    assert "${TEST_USER} ALL=(ALL:ALL) ALL" in text
+    assert "ALL=(ALL:ALL) ALL" not in text
     assert "stickllm ALL=(ALL:ALL) ALL" not in text
     assert "NOPASSWD: ALL" not in text
     assert "stickllm-ssh-render-config" in text

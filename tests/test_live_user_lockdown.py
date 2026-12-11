@@ -59,13 +59,11 @@ def test_sudoers_has_no_all_rule_for_anyone():
     assert user == ["user ALL=(root) NOPASSWD: /usr/local/bin/stickllm-wifi-apply, /usr/local/bin/stickllm-wifi-setup"]
 
 
-def test_ssh_sudoers_is_password_all_not_nopasswd():
-    ssh = ROOT / "overlay" / "etc" / "sudoers.d" / "stickllm-ssh"
-    text = _read(ssh)
-    assert "stickllm ALL=(ALL:ALL) ALL" in text
-    rules = [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
-    assert rules == ["stickllm ALL=(ALL:ALL) ALL"]
-    assert not any("NOPASSWD" in l for l in rules)
+def test_no_blanket_sudo_for_the_kiosk_user():
+    # v0.8.25 item 31: the overlay no longer ships stickllm-ssh with (ALL:ALL) ALL.
+    assert not (ROOT / "overlay" / "etc" / "sudoers.d" / "stickllm-ssh").exists()
+    for f in (ROOT / "overlay" / "etc" / "sudoers.d").glob("*"):
+        assert "(ALL:ALL) ALL" not in _read(f), f
 
 
 def test_no_shipped_text_advertises_the_old_password():

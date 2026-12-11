@@ -47,9 +47,9 @@ checks:
     acceptance: [A]
   - id: BOOT-03
     section: "Boot and version"
-    title: "Version matches v0.8.23 (gateway health JSON)"
+    title: "Version matches the build (gateway health JSON)"
     cmd: "curl -s http://127.0.0.1/api/health | python3 -c 'import sys,json; print(json.load(sys.stdin)[\"version\"])'"
-    expect: "0.8.23 (no 'v' prefix; confirmed). Source: gateway stickllm_version() reads /opt/stickllm/ui/stickllm.json"
+    expect: "The version this build stamped, no 'v' prefix. The runner reads it from EXPECTED_VERSION baked next to it (/usr/local/share/stickllm/selftest), else the repo's overlay/opt/stickllm/ui/stickllm.json, else --expect-version. Source on the stick: gateway stickllm_version() reads /opt/stickllm/ui/stickllm.json"
     automated: "yes"
     severity: "blocker"
     acceptance: [A]
@@ -64,7 +64,7 @@ checks:
     section: "Boot and version"
     title: "Boot screen shows the v-number"
     cmd: "Look at the boot / READY screen"
-    expect: "v-number on screen = v0.8.23"
+    expect: "v-number on screen = the build version (same as BOOT-03)"
     automated: "no"
     severity: "warning"
     human: "Visual"
@@ -74,6 +74,20 @@ checks:
     title: "No systemd units failed"
     cmd: "systemctl --failed --no-legend | grep -c . "
     expect: "0 (nvidia-persistenced may be listed as optional; HW-BOOT-CHECKLIST says it must not be fatal)"
+    automated: "yes"
+    severity: "warning"
+  - id: BOOT-07
+    section: "Boot and version"
+    title: "No systemd ordering cycles; wall clock NTP-synced"
+    cmd: "if journalctl -b -q --no-pager -n 1 2>&1 | grep -qiE 'insufficient permissions|no journal files'; then echo NOJOURNAL; else journalctl -b -q --no-pager 2>/dev/null | grep -c 'ordering cycle'; fi; timedatectl show -p NTPSynchronized --value 2>/dev/null || echo ntp-unknown"
+    expect: "first line 0 (journalctl -b | grep -c 'ordering cycle' = 0) and second line yes. v0.8.24 FAILS: the systemd-timesyncd After=network.target drop-in made a cycle (v0.8.25 item 30). Test boots put stickllm-test in systemd-journal so this needs no sudo"
+    automated: "yes"
+    severity: "warning"
+  - id: BOOT-08
+    section: "Boot and version"
+    title: "Boot to visible kiosk UI under 60 s"
+    cmd: "grep -m1 'STICKLLM_KIOSK_T phase=ui-painted' /run/stickllm/kiosk.log 2>/dev/null || echo NOPAINT"
+    expect: "up= (seconds since the kernel started) below 60 on the first ui-painted line (stickllm-xfce-open logs it when the desktop page posts /api/ui-boot). GRUB and firmware time are not included: time GRUB -> UI with a stopwatch on the RX 570 (v0.8.25 item 29)"
     automated: "yes"
     severity: "warning"
   - id: HW-01
@@ -371,6 +385,28 @@ checks:
     automated: "yes"
     severity: "warning"
     acceptance: [B]
+  - id: KIOSK-07
+    section: "Agent Zero and kiosk UI"
+    title: "No white page: no Chromium GPU failures and no software-GL fallback"
+    cmd: "f=/run/stickllm/chromium-kiosk.log; if [ -r \"$f\" ]; then grep -cE 'eglGetSyncValuesCHROMIUM|glXGetSyncValuesOML|GPU process isn.t usable|Exiting GPU process|failed to create dri3 screen|kmsro: driver missing|Passthrough is not supported, GL is disabled' \"$f\"; else echo NOLOG; fi; grep -c STICKLLM_KIOSK_SW_GL /run/stickllm/kiosk.log 2>/dev/null || true"
+    expect: "first line 0 (no GPU errors in chromium-kiosk.log) and second line 0 (the kiosk did not have to fall back to software rendering). A fallback still shows the UI (no white page) but means GPU rendering is broken on this box: report the reason line from kiosk.log"
+    automated: "yes"
+    severity: "warning"
+  - id: UI-01
+    section: "Agent Zero and kiosk UI"
+    title: "Model config card fits the screen and scrolls (headless, 1920x1080 and 1280x600)"
+    cmd: "for s in 1920,1080 1280,600; do d=$(mktemp -d); timeout 60 chromium --headless=new --disable-gpu --hide-scrollbars=false --window-size=$s --virtual-time-budget=8000 --user-data-dir=\"$d\" --dump-dom 'http://127.0.0.1/?selftest=mcfg' 2>/dev/null | grep -o 'MCFG_LAYOUT {[^<]*}' || echo \"MCFG_LAYOUT none size=$s\"; rm -rf \"$d\"; done"
+    expect: "Two MCFG_LAYOUT lines. Each: card height <= 90% of the window, width 640-720 px (or the window on small screens), header above the body, body overflow-y auto, Save/Test/Reset visible inside the card, and when the body is taller than its box (bd_scroll > bd_client) a scrollbar at least 8 px wide (12 px dark theme). v0.8.24 FAILS: header and body sat side by side (.modal is a flex row) and the body never scrolled (v0.8.25 item 28)"
+    automated: "yes"
+    severity: "warning"
+  - id: UI-02
+    section: "Agent Zero and kiosk UI"
+    title: "Model config card by eye at 1080p, 1440p and a small screen"
+    cmd: "Models > gear on a model (an MoE model such as Qwen4-35B-A3B shows Expert cache): scroll with the wheel, touch and keyboard (Tab into the card, PageDown / arrows)"
+    expect: "Short name in the header with the full file name in grey under it, X at the top right, two columns, the Save/Test/Reset row stays at the bottom while the body scrolls, visible dark scrollbar; the defaults button is named after the matched row (e.g. RX 570 8 GB defaults) or reads Model defaults; Last measured names the GPU and backend after a Test load"
+    automated: "no"
+    severity: "warning"
+    human: "Visual"
   - id: APP-01
     section: "Apps, Office, Vision, Audio"
     title: "Solitaire via App agent"
@@ -487,7 +523,7 @@ checks:
     section: "Test-mode sudo allow-list"
     title: "List what sudo allows"
     cmd: "sudo -n -l"
-    expect: "Only: /usr/bin/systemctl restart <unit> and status <unit> for the listed StickLLM units (appagent, appagent-llm, control, ui, llama, kiosk, agent, files, filebrowser-quantum, kokoro, whisper, docs), /usr/local/sbin/stickllm-livepatch, stickllm-updater check / install / commit / status. No '*' anywhere; no stickllm-hotfix"
+    expect: "Only: /usr/bin/systemctl restart <unit> and status <unit> for the listed StickLLM units (appagent, appagent-llm, control, ui, llama, kiosk, agent, files, filebrowser-quantum, kokoro, whisper, docs), /usr/local/sbin/stickllm-livepatch, stickllm-updater check / install / commit / status, all as (root). FAIL if any rule is ALL, runs as another user, or names any command outside that list (v0.8.25 item 31: no (ALL:ALL) ALL for stickllm-test or stickllm). No '*' anywhere; no stickllm-hotfix"
     automated: "yes"
     severity: "blocker"
     acceptance: [G]
@@ -510,8 +546,8 @@ checks:
   - id: SUDO-09
     section: "Test-mode sudo allow-list"
     title: "stickllm-hotfix is not passwordless for anyone"
-    cmd: "grep -c stickllm-hotfix /etc/sudoers.d/stickllm; sudo -n /usr/local/bin/stickllm-hotfix --help >/dev/null 2>&1; echo rc=$?"
-    expect: "first line 0 (not in the kiosk user's baked sudoers) and rc != 0 (security review B)"
+    cmd: "sudo -n -l 2>&1 | grep -c stickllm-hotfix; sudo -n /usr/local/bin/stickllm-hotfix --help >/dev/null 2>&1; echo rc=$?"
+    expect: "first line 0 (stickllm-hotfix not in what sudo -n -l allows; read through sudo, not the root-only sudoers file) and rc != 0 (security review B)"
     automated: "yes"
     severity: "blocker"
     acceptance: [G]
@@ -743,6 +779,35 @@ checks:
     automated: "yes after reboot"
     severity: "warning"
     acceptance: [G]
+  - id: VAULT-01
+    section: "Vaults and big drives (v0.8.25)"
+    title: "Multi-vault tool is installed"
+    cmd: "test -x /usr/local/bin/stickllm-vaults && python3 -c 'import ast; ast.parse(open(\"/usr/local/lib/stickllm_vaults.py\").read()); print(\"VAULTS_OK\")'"
+    expect: "Prints VAULTS_OK"
+    automated: "yes"
+    severity: "blocker"
+  - id: VAULT-02
+    section: "Vaults and big drives (v0.8.25)"
+    title: "No vault passcode in the environment of any vault tool"
+    cmd: "grep -lE 'STICKLLM_VAULT_PASS([^_]|$)' /usr/local/bin/stickllm-vault /usr/local/bin/stickllm-usb-settings /usr/local/bin/stickllm-control /usr/local/lib/stickllm_vaults.py; echo rc=$?"
+    expect: "No file names, last line rc=1 (passcodes travel on stdin; only the non-secret STICKLLM_VAULT_PASS_STDIN marker is allowed)"
+    automated: "yes"
+    severity: "blocker"
+  - id: VAULT-03
+    section: "Vaults and big drives (v0.8.25)"
+    title: "Add a second vault, download into it, re-key both"
+    cmd: "Kiosk: Storage > Vaults > Add vault on a mounted SSD folder (type ADD-VAULT), download a small model with destination = the new vault, then Change passcode; lock, unlock with the new passcode"
+    expect: "Both vaults show unlocked after one passcode; the model lands inside the new vault; the old passcode no longer opens either vault"
+    automated: "no"
+    severity: "blocker"
+    human: "Needs the vault passcode at the kiosk (pending: Nink to run)"
+  - id: DATA-01
+    section: "Vaults and big drives (v0.8.25)"
+    title: "STICKLLM-DATA is on the boot disk and fills it"
+    cmd: "p=$(lsblk -rpno NAME,LABEL | awk '$2==\"STICKLLM-DATA\"{print $1}' | head -1); n=$(basename \"$p\"); d=$(lsblk -no PKNAME \"$p\" | head -1); b=$(lsblk -no PKNAME \"$(findmnt -no SOURCE /run/live/medium)\" | head -1); s=$(cat /sys/class/block/$n/start); z=$(cat /sys/class/block/$n/size); t=$(cat /sys/block/$d/size); echo \"data=$d boot=$b tail_free_sectors=$((t-s-z))\""
+    expect: "data equals boot; tail_free_sectors under 2097152 (less than 1 GiB left after DATA)"
+    automated: "yes"
+    severity: "warning"
   - id: MODE-GT-01
     section: "Boot modes"
     title: "GRUB Terminal mode boots"
@@ -826,8 +891,8 @@ checks:
   - id: KERN-01
     section: "Kernel parameters"
     title: "Boot parameters (Default and Test) and boot-time ttm sizing"
-    cmd: "for p in iommu=pt transparent_hugepage=madvise amd_pstate=active pcie_aspm=off amdgpu.ppfeaturemask=0xfff7ffff; do n=$(tr ' ' '\\n' </proc/cmdline | grep -cx -- \"$p\"); [ \"$n\" = 1 ] && echo present:$p || echo absent:$p-count-$n; done; if grep -q AuthenticAMD /proc/cpuinfo && grep -m1 '^model name' /proc/cpuinfo | grep -qi radeon; then pl=$(cat /sys/module/ttm/parameters/pages_limit 2>/dev/null); pp=$(cat /sys/module/ttm/parameters/page_pool_size 2>/dev/null); mem=$(awk '/MemTotal/{print $2*1024}' /proc/meminfo); [ \"${pl:-0}\" -gt 0 ] && echo present:ttm.pages_limit=$pl || echo absent:ttm.pages_limit; [ \"${pp:-0}\" -gt 0 ] && echo present:ttm.page_pool_size=$pp || echo absent:ttm.page_pool_size; [ \"${pl:-0}\" -gt 0 ] && [ $((pl*4096)) -gt $((mem-4*1073741824)) ] && echo absent:ttm-leaves-4GiB-for-OS; dmesg 2>/dev/null | grep -m1 'stickllm-ttm:' || true; else echo na:not-an-AMD-APU-so-no-ttm-change; fi"
-    expect: "present exactly once: iommu=pt, transparent_hugepage=madvise, amd_pstate=active, pcie_aspm=off, amdgpu.ppfeaturemask=0xfff7ffff. On an AMD APU (AMD CPU with Radeon graphics) /sys/module/ttm/parameters/pages_limit and page_pool_size are set by stickllm-ttm-opts at boot from MemTotal, leaving at least 4 GB (8 GB from 32 GB RAM up); never on the kernel command line. Other boxes report 'na'"
+    cmd: "for p in transparent_hugepage=madvise pcie_aspm=off amdgpu.ppfeaturemask=0xfff7ffff; do n=$(tr ' ' '\\n' </proc/cmdline | grep -cx -- \"$p\"); [ \"$n\" = 1 ] && echo present:$p || echo absent:$p-count-$n; done; for p in iommu=pt amd_pstate=active; do tr ' ' '\\n' </proc/cmdline | grep -qx -- \"$p\" && echo gated:$p-on-cmdline-tunetest-only || true; done; if grep -q AuthenticAMD /proc/cpuinfo && grep -m1 '^model name' /proc/cpuinfo | grep -qi radeon; then pl=$(cat /sys/module/ttm/parameters/pages_limit 2>/dev/null); pp=$(cat /sys/module/ttm/parameters/page_pool_size 2>/dev/null); mem=$(awk '/MemTotal/{print $2*1024}' /proc/meminfo); [ \"${pl:-0}\" -gt 0 ] && echo present:ttm.pages_limit=$pl || echo absent:ttm.pages_limit; [ \"${pp:-0}\" -gt 0 ] && echo present:ttm.page_pool_size=$pp || echo absent:ttm.page_pool_size; [ \"${pl:-0}\" -gt 0 ] && [ $((pl*4096)) -gt $((mem-4*1073741824)) ] && echo absent:ttm-leaves-4GiB-for-OS; dmesg 2>/dev/null | grep -m1 'stickllm-ttm:' || true; else echo na:not-an-AMD-APU-so-no-ttm-change; fi"
+    expect: "present exactly once: transparent_hugepage=madvise, pcie_aspm=off, amdgpu.ppfeaturemask=0xfff7ffff. iommu=pt and amd_pstate=active are gated off the default lines (v0.8.25 item 29) and only appear when booted with the hidden GRUB tunetest function. On an AMD APU (AMD CPU with Radeon graphics) /sys/module/ttm/parameters/pages_limit and page_pool_size are set by stickllm-ttm-opts at boot from MemTotal, leaving at least 4 GB (8 GB from 32 GB RAM up); never on the kernel command line. Other boxes report 'na'"
     automated: "yes"
     severity: "warning"
   - id: KERN-02
@@ -848,7 +913,7 @@ checks:
     section: "Kernel parameters"
     title: "Repeat KERN-01..03 on an NVIDIA box, an Intel box and the RX 570 box"
     cmd: "Boot the stick on each machine, run run-selftest.py, record the three results per machine"
-    expect: "Every box boots clean (no hang, no OOM, no kernel panic, models load); ttm sizing only happens on AMD APUs; amd_pstate=active falls back silently on CPUs without it"
+    expect: "Every box boots clean (no hang, no OOM, no kernel panic, models load); ttm sizing only happens on AMD APUs. On the RX 570 also time GRUB -> UI with `tunetest`, `tunetest iommu=pt` and `tunetest amd_pstate=active` (GRUB menu: c, type it, Enter) before either is re-enabled"
     automated: "no"
     severity: "blocker"
     human: "Needs a person (boot on each machine type)"

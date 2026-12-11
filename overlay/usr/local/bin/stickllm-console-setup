@@ -25,7 +25,19 @@ rm -f /etc/sudoers.d/live /etc/sudoers.d/stickllm-user
 if ! grep -qw stickllm.ssh /proc/cmdline 2>/dev/null; then
   rm -f /etc/sudoers.d/stickllm-ssh
   rm -f /etc/sudoers.d/stickllm-testmode /etc/sudoers.d/90-stickllm-testmode
+  gpasswd -d stickllm-test systemd-journal >/dev/null 2>&1 || true
+  gpasswd -d stickllm-test adm >/dev/null 2>&1 || true
 fi
+# Item 31: no full-sudo rule for any account, on any boot (older images baked one).
+for _sf in /etc/sudoers.d/*; do
+  [[ -f "$_sf" ]] || continue
+  if grep -Eq '^[^#]*ALL[[:space:]]*=[[:space:]]*\([^)]*\)[[:space:]]*(NOPASSWD:[[:space:]]*)?ALL[[:space:]]*$' "$_sf" 2>/dev/null; then
+    sed -i -E '/^[^#]*ALL[[:space:]]*=[[:space:]]*\([^)]*\)[[:space:]]*(NOPASSWD:[[:space:]]*)?ALL[[:space:]]*$/d' "$_sf" 2>/dev/null || true
+  fi
+done
+unset _sf
+gpasswd -d stickllm sudo >/dev/null 2>&1 || true
+gpasswd -d stickllm-test sudo >/dev/null 2>&1 || true
 
 # Strip CRLF from overlay scripts (Windows checkout → exec 127 on Linux).
 # Live root is writable overlay; ignore failures on pure squashfs.

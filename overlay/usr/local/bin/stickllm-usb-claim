@@ -120,7 +120,10 @@ resolve_boot_disk() {
     return 1
   fi
   bytes="$(lsblk -dn -b -o SIZE "/dev/$disk" | tr -d '[:space:]')"
-  if [[ -n "$bytes" ]] && (( bytes > 512 * 1024 * 1024 * 1024 )); then
+  # A large boot SSD is fine when the live medium itself names this disk.
+  # Guesses (volume label, the only removable disk) keep the 512 GiB cap so a
+  # big internal drive is never picked by mistake.
+  if [[ -z "$medium" && -n "$bytes" ]] && (( bytes > 512 * 1024 * 1024 * 1024 )); then
     return 1
   fi
   DISK="$disk"

@@ -1,0 +1,61 @@
+# StickLLM per-model load defaults ("Model defaults" button on the model config card).
+#
+# A row matches when every given key matches:
+#   match         case-insensitive substring of the model file name / id
+#   backend       cuda | vulkan | cpu (omit = any)
+#   vram_max_mib  the planning GPU has at most this much VRAM
+#   vram_min_mib  the planning GPU has at least this much VRAM
+# The first matching [[row]] wins. With no row, a [[scale]] entry for the model sizes the
+# expert cache from the GPU's VRAM; with neither, the card offers sampling defaults only
+# and the load stays on --fit (planner auto).
+#
+# settings keys are the model config card fields (same names the card saves).
+
+[[row]]
+name = "RX 570 8 GB defaults"
+match = "qwen4-35b-a3b"
+backend = "vulkan"
+vram_min_mib = 7168
+vram_max_mib = 8192
+measured = "24.2 tok/s decode, 7.3 GB VRAM (RX 570 8 GB, Vulkan, DDR4-2400)"
+[row.settings]
+ngl_mode = "all"
+moe_cache = true
+moe_cache_mib = 3500
+moe_cache_cpu_share = 0.9
+spec = "draft-mtp"
+spec_n_max = 2
+ctx = 65536
+ctk = "q8_0"
+ctv = "q8_0"
+threads = 6
+
+[[row]]
+name = "24 GB+ GPU defaults"
+match = "qwen4-35b-a3b"
+vram_min_mib = 24576
+measured = ""
+[row.settings]
+moe_cache = false
+spec = "draft-mtp"
+spec_n_max = 2
+
+# Between the rows: cache MiB = ref_cache_mib * (VRAM - reserve_mib) / (ref_vram_mib - reserve_mib)
+# (about 0.8 GB kept for the rest of the model and the KV cache), same other settings as the
+# 8 GB row. Below min_vram_mib the card falls back to --fit on.
+[[scale]]
+name = "Expert cache sized to this GPU"
+match = "qwen4-35b-a3b"
+ref_vram_mib = 8192
+ref_cache_mib = 3500
+reserve_mib = 800
+min_vram_mib = 4096
+[scale.settings]
+ngl_mode = "all"
+moe_cache = true
+moe_cache_cpu_share = 0.9
+spec = "draft-mtp"
+spec_n_max = 2
+ctx = 65536
+ctk = "q8_0"
+ctv = "q8_0"

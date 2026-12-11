@@ -42,6 +42,19 @@ luks_pass() {
   printf '%s' "$pass" | cryptsetup "$@" --key-file=-
 }
 
+# The vault passcode arrives on stdin (STICKLLM_VAULT_PASS_STDIN=1), one line.
+# Never env or argv.
+read_pass_line() {
+  local __var="$1" __val=""
+  if [[ "${STICKLLM_VAULT_PASS_STDIN:-0}" == "1" ]]; then
+    IFS= read -r __val || true
+  elif [[ -t 0 ]]; then
+    read -r -s -p "Vault passcode: " __val || true
+    echo >&2
+  fi
+  printf -v "$__var" '%s' "$__val"
+}
+
 stick_keyfile_path() {
   if findmnt -n "$DATA_MNT" >/dev/null 2>&1; then
     printf '%s\n' "$DATA_MNT/vault.key"
@@ -240,8 +253,9 @@ PY
 cmd_rekey_vault_pass() {
   # Align settings LUKS with a new vault passcode (luksAddKey when slot missing).
   need_root
-  local pass="${STICKLLM_VAULT_PASS:-}"
-  [[ -n "$pass" ]] || die "vault passcode required (STICKLLM_VAULT_PASS)"
+  local pass=""
+  read_pass_line pass
+  [[ -n "$pass" ]] || die "vault passcode required on stdin"
   local part
   part="$(find_settings_part 2>/dev/null || true)"
   [[ -n "$part" ]] || die "no settings partition on the boot USB or DATA disk"
@@ -258,12 +272,8 @@ cmd_rekey_vault_pass() {
     mount_mapper
     prepare_tree
   fi
-  local tmp
-  tmp="$(mktemp)"
-  chmod 600 "$tmp"
-  printf '%s' "$pass" >"$tmp"
-  luks_pass "$pass" luksAddKey --batch-mode "$part" "$tmp" || true
-  rm -f "$tmp"
+  # New key through a pipe (/dev/fd), never a file on disk.
+  luks_pass "$pass" luksAddKey --batch-mode "$part" <(printf '%s' "$pass") || true
   unset pass
   echo "settings LUKS accepts the vault passcode"
 }
@@ -315,8 +325,9 @@ cmd_open() {
     echo "settings already unlocked at $MNT"
     return 0
   fi
-  local pass="${STICKLLM_VAULT_PASS:-}"
-  [[ -n "$pass" ]] || die "vault passcode required (STICKLLM_VAULT_PASS); no second password"
+  local pass=""
+  read_pass_line pass
+  [[ -n "$pass" ]] || die "vault passcode required on stdin; no second password"
   local disk part
   disk="$(boot_disk)" || die "cannot identify the StickLLM boot USB"
   # Exit 3 = nothing to open yet (no partition, or raw before first init).
@@ -365,8 +376,9 @@ cmd_open_or_init() {
     echo "settings already unlocked at $MNT"
     return 0
   fi
-  local pass="${STICKLLM_VAULT_PASS:-}"
-  [[ -n "$pass" ]] || die "vault passcode required (STICKLLM_VAULT_PASS); no second password"
+  local pass=""
+  read_pass_line pass
+  [[ -n "$pass" ]] || die "vault passcode required on stdin; no second password"
   local disk part fstype ddisk=""
   disk="$(boot_disk)" || { unset pass; die "cannot identify the StickLLM boot USB"; }
   ddisk="$(data_disk 2>/dev/null || true)"
@@ -421,6 +433,15 @@ cmd_open_or_init() {
   mount_mapper
   prepare_tree
   echo "settings unlocked at $MNT"
+}
+
+# Settings LUKS partition path (for stickllm-vaults re-key). Exit 3 when
+# there is no LUKS settings partition.
+cmd_part() {
+  local part=""
+  part="$(find_settings_part 2>/dev/null || true)"
+  [[ -n "$part" ]] && cryptsetup isLuks "$part" 2>/dev/null || exit 3
+  printf '%s\n' "$part"
 }
 
 cmd_close() {
@@ -500,9 +521,10 @@ Encrypted with the SSD vault passcode. No second password.
   stickllm-usb-settings secret-set <name>
   stickllm-usb-settings secret-get <name>
   stickllm-usb-settings secret-delete <name>
-  stickllm-usb-settings rekey-vault-pass   # luksAddKey(settings) with STICKLLM_VAULT_PASS
+  stickllm-usb-settings rekey-vault-pass   # luksAddKey(settings) with the vault passcode
+  stickllm-usb-settings part               # settings LUKS partition path (exit 3 if none)
 
-Passcode: STICKLLM_VAULT_PASS (same value as the SSD vault).
+Passcode: one line on stdin with STICKLLM_VAULT_PASS_STDIN=1 (same value as the SSD vault).
 Secret values: STICKLLM_SECRET_VALUE. Never pass them as arguments.
 EOF
 }
@@ -523,6 +545,7 @@ main() {
     secret-delete) cmd_secret_delete "$@" ;;
     secret-list) cmd_secret_list ;;
     rekey-vault-pass) cmd_rekey_vault_pass ;;
+    part) cmd_part ;;
     -h|--help|help) usage ;;
     *) usage; exit 2 ;;
   esac
