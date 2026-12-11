@@ -2,7 +2,7 @@
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 
-**Current ship:** **v0.8.18** (N) · lab **v0.8.22** flashed · lab **v0.8.23** flashed · next bake **v0.8.24** (ISS-272–287). See [docs/NEXT-0.8.24.md](docs/NEXT-0.8.24.md) / [docs/NEXT-BAKE-FIXES.md](docs/NEXT-BAKE-FIXES.md).
+**Current ship:** **v0.8.18** (N) · lab **v0.8.25** · next bake **v0.8.26** (release + lab twin). See [docs/NEXT-0.8.26.md](docs/NEXT-0.8.26.md).
 
 **How to add an entry**
 1. Pick the next `ISS-NNN` ID.
@@ -14,6 +14,56 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+
+### ISS-307 — Bake container downloads fail on Docker Desktop's network (v0.8.26 bake 1 + retry)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | Option in tree → bake v0.8.26 (`STICKLLM_DOCKER_NETWORK`, default `host`). Root cause on the bake host not fixed: see Problem |
+| **Short id** | NET1 |
+| **Problem** | v0.8.26 lab-twin bake 1 and its retry failed rc=123 in `lb build` package download (`E: Failed to fetch http://deb.debian.org/… connection timed out [IP: 140.248.162.132 80]`, after ~500 good downloads). Isolated runs (no bake), bulk trixie download of the bake's package set: `--network host` failed 4/4 (two mirrors); bridge passed 2/3 with plain flags but failed with the bake's own `docker run` flags (427 debs, then `connection timed out`). Control without Docker: Windows `curl` fetched all 1225 URLs, 0 failures. So the drop is inside Docker Desktop 4.27.2's networking on this host, not the mirror or the code. |
+| **Fix** | `scripts/build.sh` reads `STICKLLM_DOCKER_NETWORK` (`host` default, `bridge` opt-in; anything else exit 2 before any docker work) for both bake containers (`lb build` and the A/B image), and prints `docker_network=` at start. Tests: `tests/test_build_docker_network.py` (14). Host remedy (restart/update Docker Desktop) needs Nink's go. |
+
+### ISS-306 — First boot: black screen for minutes before the UI shows (item 34)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 |
+| **Short id** | BOOT34 |
+| **Problem** | On first boot the kiosk window stays black for a long time. The UI posted `ui-boot` (which lets Agent Zero start loading) before Chromium had actually painted, so the multi-GB Agent Zero image load plus dockerd/containerd saturated the USB stick's IO while the first frame was still pending. A GPU that never paints had no fallback once a window existed, and the "waiting" page was white. |
+| **Fix** | UI posts `/api/ui-boot` only after two animation frames (a real paint). `stickllm-agent install` runs at idle IO / nice 10 and waits for the desktop first; `stickllm-dockerd.service` and the background dockerd run with idle IO class, low CPU weight and nice 10. `stickllm-xfce-open` restarts Chromium with `--disable-gpu` when the window has been mapped for 20 s without a paint (`STICKLLM_KIOSK_NO_PAINT_S`), logged as `no-paint-20s-after-window`. Dark splash and a dark `loading.html` that hands over to the gateway when it answers. Tests: `tests/test_v0826_first_boot_paint.py` (12), `tests/test_v0825_boot_kiosk.py`. |
+
+### ISS-305 — F10 SSH dialog hides its third line; title does not name the login (item 35)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 |
+| **Short id** | F10T1 |
+| **Problem** | The F10 result dialog had a blank line, so only two of the three lines showed, and the title did not say which user and address to log in with. |
+| **Fix** | Result is exactly three lines (password, login line, session line); title `stickllm-test@<LAN IP> SSH password`, or `stickllm-test SSH password (no LAN IP yet)`; window 480×220; single-instance kill/focus match the new title. Tests: `tests/test_f10_dialog_text.py` (22). |
+
+### ISS-304 — publish-downloads could upload an IMG, guess N-1, and prune without asking
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 (maintainer script; no image change) |
+| **Short id** | DL2 |
+| **Problem** | `scripts/publish-downloads.py` defaulted `--previous`, would upload any file in the bake folder (including the multi-GB IMG) and pruned old R2 versions automatically. Nink: enforce the R2 rules in the script, not only in the doc. |
+| **Fix** | `--previous` is required (no default; must differ from the version). Only `*.iso` and checksum files may be uploaded; anything else (IMG) fails non-zero before any upload. Pruning happens only with `--prune`: it lists exactly what would be deleted and deletes only after a typed `DELETE` on a TTY; non-interactive or no confirmation deletes nothing. `docs/RELEASE-PROCESS.md` step 14. Tests: `tests/test_publish_downloads_guards.py` (21). For 0.8.26 use `--previous 0.8.18`. |
+
+### ISS-302 — v0.8.25 "release" bake came out as a lab build
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 |
+| **Short id** | KIND1 |
+| **Problem** | `scripts/build.sh` never forwarded the build kind into the build container, so `docker-build-live.sh` fell back to `lab` and the v0.8.25 image says `lab` in `etc/stickllm/build-kind` (and Update Admin correctly refused stable). Store reports: `internal/v0825-lab-vs-release-stable-block.md`, `internal/v0825-how-it-became-lab.md`. |
+| **Fix** | `build.sh --kind lab\|release` is mandatory: no default, env `STICKLLM_BUILD_KIND` / `BUILD_KIND` alone is refused, invalid values refused, exit 2 before any docker work. The kind goes into the container (`-e STICKLLM_BUILD_KIND`), the container refuses an empty/unknown kind, the kind is printed at start and end, and after the bake `scripts/check-build-kind.py` reads `etc/stickllm/build-kind` from the ISO's squashfs and fails the bake on mismatch. Update Admin shows the kind of the bake and refuses stable unless it is `release` on every path (`/api/ship`, `/api/sign`, `/api/publish` via `build-kind.json` bound to the tar sha). Tests: `tests/test_build_kind_flag.py` (23), `tests/test_update_admin_kind_progress.py` (13); docker forwarding and the checker proven on the real v0.8.25 ISO (lab PASS, release FAIL). |
 
 ### ISS-301 — Version tag created before the update test, on a merge commit instead of the baked commit
 
@@ -30,7 +80,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | | |
 |---|---|
 | **Date** | 2026-12-10 |
-| **Status** | Agreed → implement (bake v0.8.26; Nink) |
+| **Status** | In tree → bake v0.8.26. Settings → Updates picker (Production / Lab); `stickllm-updater set-url --default \| --channel lab\|stable` writes one of two fixed URLs atomically or removes the override; lab refused on release builds unless booted with `stickllm.ssh`; kiosk reaches it only via `stickllm-updater-channel@lab/stable.service` (loopback + UI client); exact test-mode sudo entries. Tests: `tests/test_chan1_update_channel.py` (21) |
 | **Short id** | CHAN1 |
 | **Problem** | The only switch is the root-owned file `Data/stickllm/update-url`. On 0.8.25 nobody can clear it in the field: `stickllm-test` sudo is a fixed list (livepatch, `stickllm-updater check/install/commit/status`; item 31) and the kiosk Terminal has no sudo password. Found when removing the lab override on 10.0.0.165 after the 0.8.18 → 0.8.25 lab update test. |
 | **Fix** | Kiosk UI channel picker (About → Updates): shows the current channel / manifest URL clearly; choosing **lab** or **prod** writes or clears the override through a privileged helper (e.g. the updater service or a root-owned helper with a fixed allow-list of two URLs), never by widening `stickllm-test` sudo and never via a shell. Guard so prod users cannot land on lab by accident: lab offered only on test-mode boots (`stickllm.ssh`) and/or behind an explicit confirmation; prod (clear override) always allowed. Alternative or companion: updater subcommand `stickllm-updater set-url --default` / `--channel lab|stable`, added to the test-mode sudo list as a fixed command. Tests: picker state matches resolved URL; lab hidden on release boots; no arbitrary URL accepted. |
@@ -40,7 +90,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | | |
 |---|---|
 | **Date** | 2026-12-10 |
-| **Status** | Agreed → implement (bake v0.8.26; Nink, during the v0.8.25 lab publish) |
+| **Status** | In tree → bake v0.8.26 (maintainer tool). Update Admin progress bar + step list for prepare (bake check, build kind, sign, verify) and publish (upload tar with bytes, upload manifest, verify host) via `/api/progress`. Tests: `tests/test_update_admin_kind_progress.py` |
 | **Short id** | SHIPPROG1 |
 | **Problem** | After **Sign and publish** the page shows one static line until the whole sign + upload finishes; a multi-GB tar upload looks hung. |
 | **Fix** | Live status/progress per step: sign (+ post-sign verify), upload tar (bytes sent / total), upload manifest; each step ends done/failed. No change to signing, guards or seed handling. |

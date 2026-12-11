@@ -3,10 +3,18 @@
 // First-paint readiness for stickllm-xfce-open: loopback POST touches
 // /run/stickllm/ui-boot.ready so a blank Chromium can get one F5 — never
 // during setup (app.js has already booted when the wizard shows).
-try {
-  fetch("/api/ui-boot", { method: "POST", keepalive: true, cache: "no-store",
-    headers: { "X-StickLLM-Client": "ui" } }).catch(() => {});
-} catch (_) {}
+// Item 34: post only after a frame has really been painted (two animation frames;
+// none run while the GPU process is stuck), because Agent Zero's first-boot load
+// and the kiosk's software-GL fallback both wait on this marker.
+const postUiBoot = () => {
+  try {
+    fetch("/api/ui-boot", { method: "POST", keepalive: true, cache: "no-store",
+      headers: { "X-StickLLM-Client": "ui" } }).catch(() => {});
+  } catch (_) {}
+};
+const afterFirstPaint = () => requestAnimationFrame(() => requestAnimationFrame(postUiBoot));
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", afterFirstPaint, { once: true });
+else afterFirstPaint();
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $("#app");
@@ -3367,8 +3375,10 @@ function openSettings(sec = "general") {
   if (sec === "storage") refreshStorage().catch((e) => showError(e, "Storage"));
   if (sec === "devices" || sec === "network" || sec === "system" || sec === "about")
     refreshStatus().catch(() => {});
-  if (sec === "system" || sec === "about")
+  if (sec === "system" || sec === "about") {
     refreshUpdateStatus().catch(() => {});
+    refreshUpdateChannel();
+  }
   if (sec === "devices") {
     refreshSticklinkQr(false).catch(() => {});
     // ISS-200: StickLink Generate is hidden until enrollment — show Wi‑Fi QR
@@ -4123,6 +4133,63 @@ async function updStart(cmd) {
   setTimeout(() => refreshUpdateStatus().catch(() => {}), 1500);
   if (!updTimer) updTimer = setInterval(() => refreshUpdateStatus().catch(() => {}), 2000);
 }
+/** ISS-300 / CHAN1: lab / production update channel (kiosk only; fixed URLs in the updater). */
+function chanPaint(doc) {
+  const row = $("#updChannelRow");
+  const sel = $("#updChannel");
+  if (!row || !sel) return;
+  row.hidden = !(doc && doc.ok);
+  if (row.hidden) return;
+  const ch = String(doc.channel || "");
+  const labOpt = sel.querySelector('option[value="lab"]');
+  if (labOpt) labOpt.disabled = !doc.lab_allowed && ch !== "lab";
+  let custom = sel.querySelector('option[value="custom"]');
+  if (ch === "custom" && !custom) {
+    custom = document.createElement("option");
+    custom.value = "custom";
+    custom.textContent = "Custom (set by maintainer)";
+    custom.disabled = true;
+    sel.appendChild(custom);
+  }
+  sel.value = ch === "lab" || ch === "stable" || ch === "custom" ? ch : "stable";
+  $("#updChannelMsg").textContent = ch === "lab"
+    ? "Lab: this stick installs test builds that are not public releases."
+    : ch === "custom" ? "A maintainer set a custom update address." : "Production gets signed releases only.";
+}
+async function refreshUpdateChannel() {
+  try {
+    const r = await fetch("/api/update/channel", { cache: "no-store" });
+    chanPaint(r.ok ? await r.json() : null);
+  } catch (_) { chanPaint(null); }
+}
+document.addEventListener("change", async (ev) => {
+  const sel = ev.target;
+  if (!sel || sel.id !== "updChannel") return;
+  const want = sel.value;
+  if (want === "lab" && !window.confirm("Switch to the Lab channel? This stick will offer test builds that are not public releases.")) {
+    refreshUpdateChannel();
+    return;
+  }
+  sel.disabled = true;
+  let fail = "";
+  try {
+    const r = await fetch("/api/update/channel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-StickLLM-Client": "ui" },
+      body: JSON.stringify({ channel: want }),
+    });
+    const doc = await r.json().catch(() => ({}));
+    if (r.ok && doc.ok) chanPaint(doc);
+    else fail = doc.error === "refused" ? "This build can't use the Lab channel." : "Couldn't change the update channel.";
+  } catch (_) {
+    fail = "Couldn't change the update channel.";
+  }
+  sel.disabled = false;
+  if (fail) {
+    await refreshUpdateChannel();
+    $("#updChannelMsg").textContent = fail;
+  }
+});
 document.addEventListener("click", (ev) => {
   const t = ev.target;
   if (!t || !t.id) return;

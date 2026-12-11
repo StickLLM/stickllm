@@ -3697,6 +3697,38 @@ def start_updater(cmd: str) -> bool:
     return r.returncode == 0
 
 
+UPDATER_BIN = os.environ.get("STICKLLM_UPDATER_BIN") or "/usr/local/bin/stickllm-updater"
+
+
+def update_channel_snapshot() -> dict:
+    """ISS-300 / CHAN1: which update channel the stick follows (read-only)."""
+    try:
+        r = subprocess.run([UPDATER_BIN, "channel"], capture_output=True, text=True, timeout=10, check=False)
+        doc = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        doc = {}
+    if not isinstance(doc, dict) or not doc.get("channel"):
+        return {"ok": False, "channel": "unknown"}
+    return {"ok": True, **{k: doc.get(k) for k in ("channel", "url", "override", "lab_allowed")}}
+
+
+def set_update_channel(name: str) -> dict:
+    """Kiosk-only: switch lab/stable through the fixed systemd unit (no sudo, no free-form URL)."""
+    if name not in ("lab", "stable"):
+        return {"ok": False, "error": "bad_channel"}
+    try:
+        r = subprocess.run(
+            ["systemctl", "start", f"stickllm-updater-channel@{name}.service"],
+            capture_output=True, text=True, timeout=40, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"ok": False, "error": "switch_failed"}
+    snap = update_channel_snapshot()
+    if r.returncode != 0 or snap.get("channel") != name:
+        return {"ok": False, "error": "refused" if name == "lab" else "switch_failed", **snap}
+    return snap
+
+
 def vault_host_mounted() -> bool:
     """True when the vault is mounted in the host (pid 1) mount namespace."""
     mnt = str(VAULT_MNT)
@@ -9710,6 +9742,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             self._json(200, update_status_snapshot())
             return
+        if path == "/api/update/channel":
+            if ab_layout_active() and self._is_loopback() and not self._is_sticklink_proxy():
+                self._json(200, update_channel_snapshot())
+                return
         if path == "/api/update" or path.startswith("/api/update/"):
             self._reject_update_write()
             return
@@ -10414,6 +10450,20 @@ class Handler(SimpleHTTPRequestHandler):
             ):
                 ok = start_updater(path.rsplit("/", 1)[-1])
                 self._json(202 if ok else 500, {"ok": ok, "started": ok})
+                return
+        if path == "/api/update/channel":
+            if (
+                ab_layout_active()
+                and self._is_loopback()
+                and not self._is_sticklink_proxy()
+                and stickllm_ui_client(self.headers)
+            ):
+                name = req.get("channel") if isinstance(req, dict) else None
+                if name not in ("lab", "stable"):
+                    self._json(400, {"ok": False, "error": "bad_channel"})
+                    return
+                out = set_update_channel(name)
+                self._json(200 if out.get("ok") else 409, out)
                 return
         if path == "/api/update" or path.startswith("/api/update/"):
             self._reject_update_write()

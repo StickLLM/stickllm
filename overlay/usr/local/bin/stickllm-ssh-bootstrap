@@ -71,7 +71,7 @@ _tmp_sudo="$(mktemp /tmp/stickllm-testmode-sudoers.XXXXXX)"
 cat >"$_tmp_sudo" <<EOF
 # Installed by stickllm-ssh-bootstrap on stickllm.ssh boots only (FIX 9).
 # Narrow NOPASSWD for live app patches — no shell, no ALL, no /etc edits, no wildcards.
-Cmnd_Alias STICKLLM_TESTMODE = ${_cmds}/usr/local/sbin/stickllm-livepatch, /usr/local/bin/stickllm-updater check, /usr/local/bin/stickllm-updater install, /usr/local/bin/stickllm-updater commit, /usr/local/bin/stickllm-updater status
+Cmnd_Alias STICKLLM_TESTMODE = ${_cmds}/usr/local/sbin/stickllm-livepatch, /usr/local/bin/stickllm-updater check, /usr/local/bin/stickllm-updater install, /usr/local/bin/stickllm-updater commit, /usr/local/bin/stickllm-updater status, /usr/local/bin/stickllm-updater channel, /usr/local/bin/stickllm-updater set-url --default, /usr/local/bin/stickllm-updater set-url --channel lab, /usr/local/bin/stickllm-updater set-url --channel stable
 ${TEST_USER} ALL=(root) NOPASSWD: STICKLLM_TESTMODE
 EOF
 unset _units _cmds _u

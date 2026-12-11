@@ -810,6 +810,14 @@
         <button class="btn sm primary" id="sysUpdInstall" type="button" hidden>Download and install</button>
       </div>
     </div>
+    <div class="row" id="updChannelRow" hidden><div><b>Update channel</b><small id="updChannelMsg">Production gets signed releases only.</small></div>
+      <div class="actions">
+        <select id="updChannel" aria-label="Update channel">
+          <option value="stable">Production</option>
+          <option value="lab">Lab (test builds)</option>
+        </select>
+      </div>
+    </div>
   </div>
   <h3>Help</h3>
   <div class="group">

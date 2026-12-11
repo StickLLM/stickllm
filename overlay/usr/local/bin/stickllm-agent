@@ -702,6 +702,12 @@ cmd_install() {
       a0_wipe_graph "$why"
     fi
   fi
+  # Item 34: the first-boot bundle load saturated the stick while Chromium was still
+  # trying to paint. Load only after the desktop painted (bounded), at idle priority;
+  # dockerd itself runs at idle IO class (stickllm-dockerd.service / start_daemon_background).
+  ionice -c3 -p $$ >/dev/null 2>&1 || true
+  renice -n 10 -p $$ >/dev/null 2>&1 || true
+  wait_for_desktop_first
   ensure_dockerd agent-install
   # Success or failure, the installer's own hold on dockerd ends with it.
   trap 'a0_dirty_restore; release_dockerd agent-install' EXIT
