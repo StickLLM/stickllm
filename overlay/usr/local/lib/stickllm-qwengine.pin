@@ -1,0 +1,106 @@
+# StickLLM qwengine pins (fix-list item 40). Experimental, opt-in add-on.
+# Not baked into the base image. llama.cpp stays the shipped default and the
+# automatic fallback. Engines run natively (no containers).
+#
+# Everything fetched on the stick is pinned here by exact commit/revision and
+# sha256. stickllm-qwengine refuses any artifact whose sha256 is empty or
+# does not match. Change a pin only in a reviewed commit.
+
+[engine]
+id = qwengine
+repo = https://github.com/satellitedown/qwengine
+license = Apache-2.0
+commit = c1a62a3a3608133bd67b91aabde4379273b08288
+commit_date = 2026-12-10T20:19:23Z
+source_url = https://github.com/satellitedown/qwengine/archive/c1a62a3a3608133bd67b91aabde4379273b08288.tar.gz
+source_bytes = 1192084
+source_sha256 = f6c653094d36427f1f331572b41a7f35b6f3b127d69adb7256ac76737aaed0ef
+cuda = 13.4.92
+min_driver = 580
+api = OpenAI-compatible: GET /health, GET /v1/models, POST /v1/chat/completions
+model_id = qwen4-35b-a3b
+upstream_port = 8004
+note = Upstream ships no binary releases. The add-on tarball is built by a maintainer from source_url (see docs/QWENGINE.md) and pinned below.
+
+# Prebuilt add-on per CUDA arch: bin/qwengine-serve + private CUDA 13.4 runtime
+# libs (cudart, cublas from the pip wheels in upstream runtime-manifest.json).
+# Empty sha256 = not published yet: the Download button stays blocked.
+[artifact.sm_86]
+name = qwengine-c1a62a3-sm86-cuda13.4.92-linux-x86_64.tar.gz
+url = https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-sm86-cuda13.4.92-linux-x86_64.tar.gz
+bytes =
+sha256 =
+cards = RTX 3090 / 3090 Ti / RTX A6000
+
+[artifact.sm_89]
+name = qwengine-c1a62a3-sm89-cuda13.4.92-linux-x86_64.tar.gz
+url = https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-sm89-cuda13.4.92-linux-x86_64.tar.gz
+bytes =
+sha256 =
+cards = RTX 4090 / L40S
+
+[artifact.sm_120a]
+name = qwengine-c1a62a3-sm120a-cuda13.4.92-linux-x86_64.tar.gz
+url = https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-sm120a-cuda13.4.92-linux-x86_64.tar.gz
+bytes =
+sha256 =
+cards = RTX 5090 / RTX PRO 6000
+
+# Weights are downloaded separately into the StickLLM models folder (~47 GB).
+# The user picks a variant; neither is fetched automatically.
+[model.base]
+label = Qwen4-35B-A3B NVFP4 (base weights)
+repo_id = Integral-Inference/Qwen4-35B-A3B-NVFP4
+revision = 763c554c71cddfb177471a2437292ce180ea009a
+license = Apache-2.0
+directory = Qwen4-35B-A3B-NVFP4
+files = config.json:26326:018d75a4c98b57e2fc37708ee25bb8e813f9ee098374309f46c28116d5d48990
+  generation_config.json:214:41ada76e72a046d97b8fd01dce882fc74e896f47d505de86865208b051c2fa44
+  model.safetensors.index.json:13846407:8e6a4071a3b4d5ca42c374b9a74f71c6b7d0ba35cff66a136e3f69905f9b8c85
+  model-00001-of-00003.safetensors:10006116632:9727285d0f6978aef4890525ae8f7a2f3f49bee26c9eef3889ceb25ee980602a
+  model-00002-of-00003.safetensors:10007327728:7d2c6b7e5ec26fe52e40c2b71f142c8964a5c3d3be2327384c10d1beafc985d7
+  model-00003-of-00003.safetensors:4773412320:fde4a036c927c3250062fe56ae2895b3ab8bc2b21296466a46208c792458d665
+  model-fp8-mtp-ple.safetensors:21286170818:49f3224ba6425c8d820adfa73ff97c0236bf3e461acf8ceb2a55d33bcaa05f30
+  tokenizer-compat/chat_template.jinja:11897:33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0
+  tokenizer-compat/tokenizer.json:13305274:acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e
+  tokenizer-compat/tokenizer_config.json:8645:316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9
+
+[model.abliterated]
+label = Qwen4-35B-A3B NVFP4 Abliterated v3 (qwengine upstream default)
+repo_id = satellitedown/Qwen4-35B-A3B-NVFP4-Abliterated
+revision = e0eb70d36f6607602cb8c8c709c8edb9ef282dc3
+license = Apache-2.0
+directory = Qwen4-35B-A3B-NVFP4-Abliterated
+files = config.json:26326:018d75a4c98b57e2fc37708ee25bb8e813f9ee098374309f46c28116d5d48990
+  generation_config.json:214:41ada76e72a046d97b8fd01dce882fc74e896f47d505de86865208b051c2fa44
+  model.safetensors.index.json:13846407:8e6a4071a3b4d5ca42c374b9a74f71c6b7d0ba35cff66a136e3f69905f9b8c85
+  model-00001-of-00003.safetensors:10006116632:9727285d0f6978aef4890525ae8f7a2f3f49bee26c9eef3889ceb25ee980602a
+  model-00002-of-00003.safetensors:10007327728:51ffffd2b3d4ac12aa29160e7a3370b6f51086084d254dff642117e4d8e557f4
+  model-00003-of-00003.safetensors:4773412320:a1b6113debe226282970274bd393ef8d7a8143966eedf3ac2ba0b9e8d31d9298
+  model-fp8-mtp-ple.safetensors:21286170818:49f3224ba6425c8d820adfa73ff97c0236bf3e461acf8ceb2a55d33bcaa05f30
+  tokenizer-compat/chat_template.jinja:11897:33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0
+  tokenizer-compat/tokenizer.json:13305274:acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e
+  tokenizer-compat/tokenizer_config.json:8645:316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9
+
+# DFlash2 speculative drafter (shared by both variants), placed at <model>/dflash2.
+[drafter]
+repo_id = incoai/Qwen4-35B-A3B-DFlash2
+revision = c5a9152602aa9af9165e518f1df3aa09688217fe
+subdirectory = dflash2
+files = config.json:2072:62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f
+  model.safetensors:790326328:9b707b7f542bedc150929ccaa303f1d9a86214d9ea8dabdb24f09189373881a1
+
+# Serving profile on the StickLLM loopback port (same :8080 path the gateway
+# and Agent Zero already use). ctx is chosen by VRAM; product floor is 32K.
+[serve]
+host = 127.0.0.1
+port = 8080
+kv_24gb = k8v8
+ctx_24gb = 65536
+prefill_chunk_24gb = 2048
+kv_32gb = k8v8
+ctx_32gb = 262144
+prefill_chunk_32gb = 4096
+spec = auto
+default_max_tokens = 32768
+start_timeout_s = 900

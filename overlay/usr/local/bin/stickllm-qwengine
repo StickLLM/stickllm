@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""qwengine add-on helper (Experimental, opt-in; fix-list item 40).
+
+  stickllm-qwengine gate                       # is qwengine offered here, on which card (JSON)
+  stickllm-qwengine serve [--print]            # supervised serve on :8080; falls back to llama.cpp
+  stickllm-qwengine model-download --variant base|abliterated --models-root DIR --i-understand
+  stickllm-qwengine verify-model --variant V --models-root DIR [--full]
+  stickllm-qwengine selftest [--no-llama-model] # start, /v1/models, chat, stop, llama.cpp back
+  stickllm-qwengine fallback-status
+
+serve is what stickllm-exp-engine.service runs (via stickllm-experimental-serve)
+when qwengine is the default engine. Any start/health/model-list failure, or a
+later crash, switches StickLLM back to llama.cpp and records why in
+/var/lib/stickllm/experimental/engine-fallback.json.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LIB_DIR = Path(os.environ.get("STICKLLM_LIB_DIR", "/usr/local/lib"))
+QW_LIB = Path(os.environ.get("STICKLLM_QWENGINE_LIB", str(LIB_DIR / "stickllm_qwengine.py")))
+EXP_LIB = Path(os.environ.get("STICKLLM_EXPERIMENTAL_LIB", str(LIB_DIR / "stickllm_experimental.py")))
+RUN = Path(os.environ.get("STICKLLM_RUN", "/run/stickllm"))
+CONTROL_URL = os.environ.get("STICKLLM_CONTROL_URL", "http://127.0.0.1:8091/action")
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"missing lib: {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _systemctl(args: list[str]) -> dict:
+    try:
+        p = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=60, check=False)
+        return {"ok": p.returncode == 0, "rc": p.returncode}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _gate(qw, pin, preferred_bus: str = "") -> dict:
+    return qw.gate(
+        qw.query_gpus(),
+        pin=pin,
+        host_ram=qw.host_ram_mib(),
+        machine=platform.machine(),
+        preferred_bus=preferred_bus,
+    )
+
+
+def _resolve_model(qw, pin, doc: dict) -> dict | None:
+    variant = str(doc.get("model_key") or "")
+    mdir = str(doc.get("model_dir") or "")
+    if variant and mdir and qw.verify_model_dir(pin, variant, mdir)["ok"]:
+        return {"variant": variant, "dir": mdir}
+    root = os.environ.get("STICKLLM_QWENGINE_MODELS_ROOT", "")
+    if root:
+        return qw.find_installed_model(pin, root, prefer=variant)
+    return None
+
+
+def cmd_gate(qw, pin, _args) -> int:
+    g = _gate(qw, pin)
+    print(json.dumps(g, indent=2))
+    return 0 if g.get("offered") else 2
+
+
+def cmd_serve(qw, pin, args) -> int:
+    exp = _load("stickllm_experimental", EXP_LIB)
+    doc = exp.read_active_engine() or {}
+    g = _gate(qw, pin, preferred_bus=str(doc.get("card_bus") or ""))
+    server = qw.find_server(doc["root"]) if doc.get("root") else None
+    model = _resolve_model(qw, pin, doc)
+    plan = qw.serve_plan(pin=pin, g=g, server=server, model=model)
+    if args.print:
+        shown = {k: v for k, v in plan.items() if k != "env"}
+        if plan.get("env"):
+            shown["env"] = {k: plan["env"][k] for k in ("CUDA_DEVICE_ORDER", "CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH") if k in plan["env"]}
+        print(json.dumps(shown, indent=2))
+        return 0 if plan.get("ok") else 2
+
+    def fall(reason: str, phase: str) -> int:
+        rec = qw.fall_back_to_llama(reason, phase=phase, write_active=exp.write_active_engine, systemctl=_systemctl)
+        print(f"qwengine failed ({phase}): {reason}; switched to llama.cpp", file=sys.stderr)
+        print(json.dumps(rec), flush=True)
+        return qw.EX_FELL_BACK
+
+    if not plan.get("ok"):
+        return fall(str(plan.get("error") or "qwengine plan failed"), "preflight")
+    RUN.mkdir(parents=True, exist_ok=True)
+    qw.clear_fallback()
+    res = qw.supervise(plan, log_path=RUN / qw.SERVE_LOG, popen_kwargs=qw.run_as_kwargs())
+    return fall(str(res.get("reason") or "qwengine stopped"), str(res.get("phase") or "running"))
+
+
+def _write_progress(doc: dict) -> None:
+    try:
+        RUN.mkdir(parents=True, exist_ok=True)
+        doc = {**doc, "updated": int(time.time())}
+        tmp = RUN / "experimental-download.json.tmp"
+        tmp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(RUN / "experimental-download.json")
+    except OSError:
+        return
+
+
+def cmd_model_download(qw, pin, args) -> int:
+    if not args.i_understand:
+        print("Refusing without --i-understand (Cancel/Continue required).", file=sys.stderr)
+        return 1
+    dest = qw.model_dir(args.models_root, pin, args.variant)
+    files = qw.model_download_plan(pin, args.variant, dest)
+    total = sum(int(f["bytes"]) for f in files)
+    have = sum(Path(f["path"]).stat().st_size for f in files if Path(f["path"]).is_file())
+    need = total - have + 2 * 1024**3
+    base = {
+        "id": "qwengine",
+        "engine": "qwengine",
+        "kind": "experimental_engine",
+        "name": f"qwengine model ({args.variant})",
+        "dest": str(dest),
+        "files_total": len(files),
+        "bytes_total": total,
+    }
+    free = qw.disk_free_bytes(dest)
+    if free < need:
+        err = f"not enough space in {args.models_root}: need {need / 1024**3:.0f} GB free, have {free / 1024**3:.0f} GB"
+        _write_progress({**base, "state": "failed", "phase": "plan", "error": err, "percent": 0})
+        print(err, file=sys.stderr)
+        return 2
+    done = 0
+    for idx, f in enumerate(files, start=1):
+        def prog(n: int, _f=f, _idx=idx) -> None:
+            _write_progress(
+                {
+                    **base,
+                    "state": "downloading",
+                    "phase": "download",
+                    "file": _f["name"],
+                    "file_index": _idx,
+                    "bytes_done": done + n,
+                    "percent": round(min(99.9, 100.0 * (done + n) / total), 1),
+                    "note": f"Downloading {_f['name']}",
+                }
+            )
+
+        try:
+            qw.download_file(f["url"], f["path"], size=int(f["bytes"]), sha256=f["sha256"], progress=prog)
+        except Exception as exc:
+            _write_progress({**base, "state": "failed", "phase": "download", "file": f["name"], "error": str(exc), "bytes_done": done})
+            print(f"{f['name']}: {exc}", file=sys.stderr)
+            return 3
+        done += int(f["bytes"])
+    result = {
+        **base,
+        "state": "done",
+        "phase": "done",
+        "ok": True,
+        "variant": args.variant,
+        "bytes_done": total,
+        "percent": 100.0,
+        "note": "qwengine model downloaded and sha256-verified. Set default → qwengine to use it.",
+    }
+    _write_progress(result)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_verify_model(qw, pin, args) -> int:
+    dest = qw.model_dir(args.models_root, pin, args.variant)
+    res = qw.verify_model_dir(pin, args.variant, dest, full_hash=args.full)
+    print(json.dumps(res, indent=2))
+    return 0 if res["ok"] else 2
+
+
+def _control_set_default(engine: str) -> dict:
+    import urllib.request
+
+    body = json.dumps({"action": "experimental_engine_set_default", "params": {"engine": engine, "confirmed": True}}).encode()
+    req = urllib.request.Request(CONTROL_URL, data=body, method="POST", headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except Exception as exc:
+        return {"ok": False, "error": f"control call failed: {exc}"}
+
+
+def cmd_selftest(qw, pin, args) -> int:
+    res = qw.selftest(
+        set_default=_control_set_default,
+        model_id=(pin.get("engine") or {}).get("model_id", "qwen4-35b-a3b"),
+        start_timeout_s=float((pin.get("serve") or {}).get("start_timeout_s", "900")),
+        expect_llama_model=not args.no_llama_model,
+    )
+    res["fallback"] = qw.read_fallback()
+    res["ts"] = int(time.time())
+    try:
+        RUN.mkdir(parents=True, exist_ok=True)
+        (RUN / qw.SELFTEST_FILE).write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    print(json.dumps(res, indent=2))
+    return 0 if res["ok"] else 1
+
+
+def cmd_fallback_status(qw, _pin, _args) -> int:
+    print(json.dumps(qw.read_fallback(), indent=2))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("gate")
+    sp = sub.add_parser("serve")
+    sp.add_argument("--print", action="store_true")
+    for name in ("model-download", "verify-model"):
+        p = sub.add_parser(name)
+        p.add_argument("--variant", required=True, choices=("base", "abliterated"))
+        p.add_argument("--models-root", required=True)
+        if name == "model-download":
+            p.add_argument("--i-understand", action="store_true")
+        else:
+            p.add_argument("--full", action="store_true", help="also sha256 every file (slow)")
+    st = sub.add_parser("selftest")
+    st.add_argument("--no-llama-model", action="store_true", help="no GGUF selected: skip the llama /health check")
+    sub.add_parser("fallback-status")
+    args = ap.parse_args(argv)
+    qw = _load("stickllm_qwengine", QW_LIB)
+    pin = qw.load_pin()
+    handler = {
+        "gate": cmd_gate,
+        "serve": cmd_serve,
+        "model-download": cmd_model_download,
+        "verify-model": cmd_verify_model,
+        "selftest": cmd_selftest,
+        "fallback-status": cmd_fallback_status,
+    }[args.cmd]
+    return handler(qw, pin, args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
