@@ -34,7 +34,21 @@ STICKLLM_VERSION=X.Y.Z ./scripts/build.sh
 
 ## Publish (immutable once done)
 
-- [ ] `git tag vX.Y.Z` on the bake commit; push tag + `main`.
+- [ ] Tag per the **release tag rule** below (never before the lab update test passes and Nink approves).
+
+## Release tag rule (ISS-301 / TAG1)
+
+A version tag is created **once**, by hand, and only when all of these hold:
+
+1. The **lab update test passed** for X.Y.Z (lab stick updated to X.Y.Z and committed; see [UPDATE-SHIP.md](UPDATE-SHIP.md#lab-test-stick)) **and Nink approved** the tag. Merging PRs or a green bake is not a reason to tag.
+2. The tag goes on the commit **stamped in the image**: `commit` in `opt/stickllm/ui/stickllm.json` of the baked squashfs (`BUILD_COMMIT` from `scripts/build.sh`), never on a later merge or docs commit. Read it read-only:
+   ```powershell
+   C:\Python314\python.exe -c "import importlib.util as u;s=u.spec_from_file_location('m','scripts/make-update-bundle.py');m=u.module_from_spec(s);s.loader.exec_module(m);print(m.read_squash_json(r'<bake>\update-slot\live\filesystem.squashfs','opt/stickllm/ui/stickllm.json')['commit'])"
+   ```
+   That commit must already be on GitHub (reachable from `main`).
+3. Verify the tag does not exist, locally and on GitHub: `git rev-parse -q --verify refs/tags/vX.Y.Z` prints nothing and `git ls-remote --tags origin vX.Y.Z` prints nothing. If either prints a line, **stop**.
+4. Create and push only that tag: `git tag -a vX.Y.Z <stamp commit> -m "..."` then `git push origin refs/tags/vX.Y.Z` (never `--tags`, never `-f`).
+5. **Never move, delete or re-push a tag once pushed.** If a tag turns out wrong, leave it and record the facts in NEXT/ISSUES (example: `v0.8.25` sits on merge `c8c421b`, while the image is stamped `7ff7e50`; the only difference is `checksums/v0.8.25.sha256` + 2 docs files; kept as is, Nink 2026-12-10).
 - [ ] GitHub Release for `vX.Y.Z` (notes + R2 download link; GitHub 2 GB asset limit).
 - [ ] Publish via `scripts/publish-downloads.py` to `downloads/vX.Y.Z/` + `downloads/latest.json`; verify against `checksums/vX.Y.Z.sha256`.
 - [ ] Do **not** replace an existing `downloads/vN/…` object with a different digest.

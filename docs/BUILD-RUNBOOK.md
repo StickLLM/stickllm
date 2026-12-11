@@ -473,6 +473,7 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 - [ ] Flash only with explicit go; Lexar `VID_21C4&PID_0CD1`; full readback  
 - [ ] Update [NEXT-BAKE-FIXES.md](NEXT-BAKE-FIXES.md) with stick findings  
 - [ ] Tag / R2 / StickApp **only** when separately requested  
+- [ ] **No tag after a bake or a merge.** Tag only per the release tag rule ([RELEASE.md](RELEASE.md#release-tag-rule-iss-301--tag1)): lab update test passed + Nink approved; on the image's stamped `commit` (`stickllm.json` / `BUILD_COMMIT`); `git ls-remote --tags origin vX.Y.Z` empty first; never move or delete a pushed tag  
 
 ---
 

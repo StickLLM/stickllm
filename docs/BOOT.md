@@ -24,7 +24,7 @@ steps — USB above the NVMe entry. That hardware is an example, not a requireme
 | # | Entry | What you get |
 |---|---|---|
 | **1** | **Server / Local** | On-stick browser when a display is present + LAN UI (`stickllm.chat`). Loopback needs no pair; phone/LAN uses pair code. |
-| **2** | **Terminal** | Console login or SSH (`stickllm.ssh`): `ssh stickllm@<ip>` up to v0.8.24, `ssh stickllm-test@<ip>` from v0.8.25 (F10 grant; see [UPDATE-SHIP.md](UPDATE-SHIP.md#lab-test-stick)) — `nvidia-smi`, `stickllm-status`. |
+| **2** | **Terminal** | Console login or SSH (`stickllm.ssh`): `ssh stickllm@<ip>` up to v0.8.22, `ssh stickllm-test@<ip>` from v0.8.23 (F10 grant; see [UPDATE-SHIP.md](UPDATE-SHIP.md#lab-test-stick)) — `nvidia-smi`, `stickllm-status`. |
 | **3** | **Test - SSH Enabled** | Same as Server / Local plus SSH (`stickllm.chat stickllm.ssh`). Random SSH password on READY before the browser takes the screen. |
 
 Menu timeout ~**20s**; default is **1 Server / Local**. Secure Client returns when that path ships.

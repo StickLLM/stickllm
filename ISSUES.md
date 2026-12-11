@@ -15,6 +15,16 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-301 — Version tag created before the update test, on a merge commit instead of the baked commit
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | Docs rule in tree (RELEASE.md, BUILD-RUNBOOK.md, UPDATE-SHIP.md); guard script proposed, needs Nink's go |
+| **Short id** | TAG1 |
+| **Problem** | Annotated tag `v0.8.25` was created 2026-12-10 21:20:53 EST, 89 s after PR #27 was merged (`c8c421b`). It was created manually with `git tag -a` under this machine's git identity (`Nink <peter_finn@hotmail.com>`, shared by agent sessions), not by any script: no repo script creates tags. The tag message cites the bake tip and both merges. It landed on merge `c8c421b`, before the lab update test passed, while the image is stamped `7ff7e50` (`stickllm.json` `commit`). The only old instruction was RELEASE.md "`git tag vX.Y.Z` on the bake commit", with no update-test gate, no stamp check and no existence check. Nink: keep `v0.8.25` as is (`c8c421b` vs `7ff7e50` differ only by `checksums/v0.8.25.sha256` + 2 docs). |
+| **Fix** | Release tag rule: tag only after the lab update test passes and Nink approves; only on the image's stamped `commit` (`BUILD_COMMIT`); `git ls-remote --tags origin vX.Y.Z` and the local check must be empty first; push only `refs/tags/vX.Y.Z`; never move or delete a pushed tag. Proposed guard: `scripts/tag-release.py --version X.Y.Z --bake <dir>`. It reads the stamp from the squashfs, then refuses if the tag exists locally or on origin, if the stamp commit is not on `origin/main`, if the stamp version differs from X.Y.Z, or if no "update test passed" record exists. It prints the exact `git tag` / `git push` commands, and creates the tag only with `--yes`. Not written yet. |
+
 ### ISS-300 — No way to switch a stick between lab and prod update channels
 
 | | |
