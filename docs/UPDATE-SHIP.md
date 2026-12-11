@@ -76,8 +76,8 @@ Both channels are signed with the same Update Admin flow; only the channel (Adva
 
 | Stick version | User | Password |
 |---------------|------|----------|
-| v0.8.24 and older (e.g. 0.8.18) | `stickllm` | random 10-word phrase made at every boot, shown on the kiosk / F10 |
-| v0.8.25 and newer (SSH v5.2, ISS-260) | `stickllm-test` | none at boot; **F10** (after the vault passcode) shows a 5-word password valid for one login within 5 minutes, or for repeat logins until the deadline if **Keep SSH open** is ticked (1 h default, 12 h cap). Test-mode boots only. |
+| v0.8.22 and older (e.g. 0.8.18) | `stickllm` | random 10-word phrase made at every boot, shown on the kiosk / F10 |
+| v0.8.23 and newer (SSH v5.2, ISS-260; e.g. 0.8.25) | `stickllm-test` | none at boot; **F10** (after the vault passcode) shows a 5-word password valid for one login within 5 minutes, or for repeat logins until the deadline if **Keep SSH open** is ticked (1 h default, 12 h cap). Test-mode boots only. |
 
 An update reboot ends the old password; ask Nink for a fresh one. Never `stick` or `root`. On 0.8.25 `stickllm-test` may run only `stickllm-livepatch` and `stickllm-updater check|install|commit|status` as root.
 
@@ -89,6 +89,10 @@ stickllm-updater check       # available before; nothing newer after
 ```
 
 Shipped sticks (default channel `stable`, no `update-url` override) check stable.
+
+## After the update test: tag
+
+Tag `vX.Y.Z` only after the lab update test above passed **and** Nink approved, on the commit stamped in the image (`commit` in `opt/stickllm/ui/stickllm.json`, i.e. `BUILD_COMMIT`), after `git ls-remote --tags origin vX.Y.Z` shows it does not exist. Never move or delete a pushed tag. Full rule: [RELEASE.md](RELEASE.md#release-tag-rule-iss-301--tag1).
 
 ## Stick helpers
 
