@@ -44,7 +44,15 @@ function channel() {
   return (el("channel").value || "stable").trim();
 }
 
+function bakeFolderInUse() {
+  return Boolean(el("bake-dir").value.trim());
+}
+
 function paintFileBanner(file) {
+  if (bakeFolderInUse()) {
+    setBanner("file-banner", "Using the bake folder above (the old .tar option is ignored).", "muted");
+    return;
+  }
   if (file && file.ok) {
     setBanner(
       "file-banner",
@@ -58,6 +66,10 @@ function paintFileBanner(file) {
 
 async function inspectOverridePath() {
   const path = el("existing-tar").value.trim();
+  if (bakeFolderInUse()) {
+    paintFileBanner(null);
+    return;
+  }
   if (!path) {
     // Fall back to auto-detect from last /api/ready.
     if (state.ready && state.ready.file) paintFileBanner(state.ready.file);
@@ -92,6 +104,9 @@ function applyReady(data) {
     setBanner("key-banner", key.message || "Insert your USB key", "bad");
   }
 
+  if (data.bake_dir && !el("bake-dir").value) {
+    el("bake-dir").value = data.bake_dir;
+  }
   const file = data.file || {};
   // Only auto-fill Advanced override when empty — never clobber a path Nink typed.
   if (!el("existing-tar").value && file.ok && file.path) {
@@ -113,9 +128,6 @@ function applyReady(data) {
       "Currently published (" + channel() + "): unknown — " + (pub.error || "could not read host");
   }
 
-  if (data.bake_dir && !el("bake-dir").value) {
-    el("bake-dir").value = data.bake_dir;
-  }
   if (data.suggested_version && !el("version").value) {
     el("version").value = data.suggested_version;
   }
@@ -296,6 +308,7 @@ el("channel").addEventListener("change", () => {
 });
 el("existing-tar").addEventListener("input", scheduleInspectOverride);
 el("existing-tar").addEventListener("change", scheduleInspectOverride);
+el("bake-dir").addEventListener("input", scheduleInspectOverride);
 
 el("confirm-form").addEventListener("submit", (ev) => {
   const val = ev.submitter && ev.submitter.value;
