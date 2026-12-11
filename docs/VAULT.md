@@ -138,7 +138,9 @@ grows). A 20 TB drive can hold a vault of almost its whole free space.
 - **Wrong passcode** counts per vault; the wipe limit erases only that vault's header.
 - **Change passcode** updates every vault and the USB settings partition, or none:
   if any step fails, new key slots are removed and the old passcode keeps working.
-- Extra vaults have **no recovery-phrase slot**; only the primary's phrase exists.
+  A vault on an unplugged drive that already has the recovery phrase is flagged
+  and changed when it is next attached (item 33); otherwise connect it first.
+- Every vault carries the **same recovery phrase** (item 33, below).
 - **Downloads and imports** can target an unlocked vault: the file is written as
   `.partial` inside the vault, then renamed. Locked vault = refusal; full vault =
   a grow offer.
@@ -153,6 +155,45 @@ sudo stickllm-vaults rekey         # old passcode line, then new passcode line
 
 Passcodes never travel in the environment, argv, files or logs: stdin, or a pipe
 file descriptor to `cryptsetup`. `STICKLLM_VAULT_PASS_STDIN=1` is only a marker.
+
+## One passcode, one recovery phrase (item 33, ISS-311)
+
+Every vault has two LUKS2 key slots: the shared passcode and the shared recovery
+phrase. The phrase's slot key is `sha256(phrase)` (12 words, lower case, single
+spaces), the slot `stickllm-vault setup` has always given the main vault.
+
+- **Where the phrase key lives:** inside the main vault, `.stickllm-keys/recovery.json`
+  (root, 0600; folder 0700). Never on STICKLLM-DATA or the USB settings. It is read
+  only while the main vault is unlocked.
+- **New vaults** get the phrase slot at creation; no new phrase is shown. Added while
+  the main vault is locked: marked pending and added at the next unlock.
+- **Vaults from v0.8.25:** after each unlock, a vault that opened with the passcode and
+  lacks the phrase slot gets it **added**. Nothing is removed, changed or formatted; a
+  wrong passcode adds nothing; an interrupted add is picked up next time without a
+  second slot. A v0.8.25 main vault never stored the phrase key, so Settings → Vault →
+  **Recovery phrase** asks for the phrase once (**Add phrase to all vaults**).
+- **Forgot the passcode:** **Recover all vaults** with the phrase and a new passcode.
+  Every vault (and the USB settings) gets the new passcode or none does; the old
+  passcode slot is removed only when it is the one slot that is neither the phrase
+  nor the stick key file, otherwise it is kept and a warning says so. A vault with no
+  phrase slot yet blocks recovery (nothing changes) unless `--skip-unrecoverable`.
+- **New recovery phrase:** needs the passcode; every vault gets the new phrase or
+  none does, the new phrase is shown once, the old one stops working.
+- **Unplugged drive** during a passcode change, recovery or new phrase: that vault is
+  flagged and finished when next attached (through the stored phrase key). While
+  flagged it never counts a wrong passcode and is never wiped.
+
+```bash
+sudo stickllm-vaults recover [--dry-run]           # phrase line, then new passcode line
+sudo stickllm-vaults enroll-recovery [--dry-run]   # phrase line, then passcode line
+sudo stickllm-vaults migrate-recovery [--dry-run]  # passcode line
+sudo stickllm-vaults reset-phrase --confirm NEW-PHRASE [--dry-run]   # passcode line
+sudo stickllm-vaults rekey [--dry-run]             # old, then new passcode line
+sudo stickllm-vaults verify-keys --no-secrets      # self-test VAULT-04 (stored key only)
+```
+
+The USB settings partition's phrase slot stays `sha256(phrase + newline)` (the value
+in `vault-meta/recovery.sha256`); recovery and new phrase handle both forms.
 
 ## Big boot drive (v0.8.25)
 

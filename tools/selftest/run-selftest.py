@@ -231,6 +231,18 @@ def judge(cid, rc, out, err, ctx):
     if cid == "HW-08": return j(rc == 0 and "/mnt/stickllm-data" in o)
     if cid == "VAULT-01": return j(rc == 0 and last == "VAULTS_OK")
     if cid == "VAULT-02": return j(last == "rc=1" and len(L) == 1, "files still read a passcode from env: " + " ".join(L[:-1]) if len(L) > 1 else "")
+    if cid in ("VAULT-04", "VAULT-05"):
+        try:
+            doc = json.loads(last)
+        except ValueError:
+            return j(False, "no JSON from stickllm-vaults verify-keys")
+        vols = [v for v in doc.get("volumes") or [] if v.get("name") != "usb-settings"]
+        bad = [v.get("name") for v in doc.get("volumes") or []
+               if v.get("recovery") is False or v.get("passcode") is False]
+        ok = bool(doc.get("ok")) and bool(doc.get("checked_recovery")) and bool(vols) and not bad
+        if cid == "VAULT-05":
+            ok = ok and bool(doc.get("checked_passcode")) and not doc.get("missing")
+        return j(ok, "does not open: " + " ".join(map(str, bad)) if bad else "")
     if cid == "DATA-01":
         m = re.search(r"data=(\S+) boot=(\S+) tail_free_sectors=(-?\d+)", o)
         if not m: return ("FAIL", "could not locate STICKLLM-DATA or the boot disk")

@@ -16,12 +16,21 @@ chats and settings today; extra vaults with a models role add model folders.
 
 Passcodes: one line each on stdin. Never env, argv or a file. A new passcode
 reaches cryptsetup through a pipe (/dev/fd/N), never the disk.
+
+One recovery phrase (item 33): every vault carries two key slots, the shared
+passcode and the shared recovery phrase. The phrase's slot key is
+sha256(phrase) in hex, the same key ``stickllm-vault setup`` gives the main
+vault. That key is kept inside the main vault (``.stickllm-keys/recovery.json``,
+root 0600) so a vault added or attached later gets the slot without showing a
+new phrase. Adding the recovery slot to an existing vault only ever ADDS a key
+slot after the passcode opened it; it never removes, changes or formats.
 """
 
 from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -45,10 +54,42 @@ FAT32_MAX_GB = 3
 FAT_TYPES = ("vfat", "msdos", "fat", "fat32", "fuse.vfat")
 # cryptsetup: 2 = no key available with this passphrase.
 CRYPT_WRONG_PASS = 2
+RECOVERY_DIR = ".stickllm-keys"
+RECOVERY_FILE = "recovery.json"
+PHRASE_WORDS = 12
+NEW_PHRASE_CONFIRM = "NEW-PHRASE"
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class VaultError(Exception):
     pass
+
+
+def _norm_phrase(phrase: str) -> str:
+    norm = " ".join(str(phrase or "").lower().split())
+    if len(norm.split()) != PHRASE_WORDS:
+        raise VaultError(f"a recovery phrase is {PHRASE_WORDS} words")
+    return norm
+
+
+def recovery_key(phrase: str) -> str:
+    """Key slot material for the phrase (``printf '%s' phrase | sha256sum``)."""
+    return hashlib.sha256(_norm_phrase(phrase).encode("utf-8")).hexdigest()
+
+
+def settings_recovery_key(phrase: str) -> str:
+    """The USB settings partition's phrase slot: vault-meta/recovery.sha256,
+    which ``stickllm-vault setup`` writes as sha256(phrase + newline)."""
+    return hashlib.sha256((_norm_phrase(phrase) + "\n").encode("utf-8")).hexdigest()
+
+
+def _new_phrase() -> str:
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from stickllm_bip39 import mnemonic
+
+    return mnemonic(PHRASE_WORDS)
 
 
 class Runner:
@@ -115,6 +156,12 @@ class Config:
     reserve_mib: int = int(os.environ.get("STICKLLM_VAULT_RESERVE_MIB", "1024") or 1024)
     owner_user: str = "stickllm"
     model_group: str = "stickllm-llama"
+    # Stick key file (stickllm-vault stick_keyfile_path): a slot on the main
+    # vault and the USB settings that is neither the passcode nor the phrase.
+    keyfile_paths: tuple[str, ...] = (
+        str(Path(os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data")) / "vault.key"),
+        "/var/lib/stickllm/vault.key",
+    )
 
 
 def _clean_label(label: str, fallback: str) -> str:
@@ -156,10 +203,12 @@ def _free_bytes(path: Path) -> int:
 
 class Vaults:
     def __init__(self, cfg: Config | None = None, runner: Runner | None = None,
-                 now: Callable[[], float] = time.time):
+                 now: Callable[[], float] = time.time,
+                 gen_phrase: Callable[[], str] = _new_phrase):
         self.cfg = cfg or Config()
         self.r = runner or Runner()
         self.now = now
+        self.gen_phrase = gen_phrase
 
     # ---------- registry ----------
     @property
@@ -266,6 +315,9 @@ class Vaults:
             "models_dir": str(self.models_dir(v)),
             "unlock_fails": int(v.get("unlock_fails") or 0),
             "wipe_after": int(v.get("wipe_after") or 0),
+            "recovery": str(v.get("recovery") or ("ok" if v.get("primary") else "unknown")),
+            "rekey_pending": bool(v.get("rekey_pending")),
+            "phrase_pending": bool(v.get("phrase_pending")),
         }
         try:
             s = os.stat(blob)
@@ -286,7 +338,12 @@ class Vaults:
     def list(self) -> dict:
         self.migrate()
         doc = self.load()
-        return {"ok": True, "vaults": [self.describe(v) for v in doc["vaults"]]}
+        out = {"ok": True, "vaults": [self.describe(v) for v in doc["vaults"]]}
+        if self._primary_blob() and self.is_mounted(self._primary()):
+            # Main vault open but its recovery key is not stored (v0.8.25 and
+            # older): the user types the phrase once (``enroll-recovery``).
+            out["recovery_needs_phrase"] = not self.read_escrow()
+        return out
 
     def models_dirs(self) -> list[str]:
         doc = self.load()
@@ -326,6 +383,104 @@ class Vaults:
                 if m:
                     slots.add(int(m.group(1)))
         return slots
+
+    def _slot_opens(self, dev: str, slot: int, key: str) -> bool:
+        rc, _, _ = self._crypt(["open", "--test-passphrase", "--key-slot", str(slot), dev], key,
+                               timeout=120)
+        return rc == 0
+
+    def _slot_opens_keyfile(self, dev: str, slot: int, path: str) -> bool:
+        rc, _, _ = self.r.run(["cryptsetup", "open", "--test-passphrase", "--key-slot", str(slot),
+                               "--key-file", path, dev], timeout=120)
+        return rc == 0
+
+    def _add_key(self, dev: str, auth: str, new: str) -> int:
+        """Add ``new`` as one key slot, authorised by ``auth``. Returns the slot."""
+        before = self.keyslots(dev)
+        rc, _, _ = self._crypt(["luksAddKey", "--batch-mode", dev, KEYFILE], auth, keyfile=new)
+        if rc != 0:
+            raise VaultError("could not add the key slot")
+        new_slots = sorted(self.keyslots(dev) - before)
+        if len(new_slots) != 1:
+            raise VaultError("unexpected key slots after adding one")
+        return new_slots[0]
+
+    def _remove_key(self, dev: str, key: str) -> bool:
+        """Remove every slot that ``key`` opens. True when none is left."""
+        for _ in range(8):
+            if not self.test_pass(dev, key):
+                return True
+            rc, _, _ = self._crypt(["luksRemoveKey", "--batch-mode", dev], key)
+            if rc != 0:
+                break
+        return not self.test_pass(dev, key)
+
+    def _old_passcode_slots(self, dev: str, keep: set[int], known_keys: list[str]) -> set[int]:
+        """Slots that are not ``keep``, not a known key and not the stick key file."""
+        rest = self.keyslots(dev) - keep
+        keyfiles = [p for p in self.cfg.keyfile_paths if _is_regular_file(Path(p))]
+        out = set()
+        for slot in sorted(rest):
+            if any(self._slot_opens(dev, slot, k) for k in known_keys if k):
+                continue
+            if any(self._slot_opens_keyfile(dev, slot, p) for p in keyfiles):
+                continue
+            out.add(slot)
+        return out
+
+    # ---------- recovery key kept inside the main vault ----------
+    def _primary(self) -> dict:
+        return {"id": PRIMARY_ID, "primary": True}
+
+    @property
+    def escrow_path(self) -> Path:
+        return self.cfg.primary_mount / RECOVERY_DIR / RECOVERY_FILE
+
+    def read_escrow(self) -> dict:
+        """{key, previous} while the main vault is unlocked, else {}."""
+        if not self.is_mounted(self._primary()):
+            return {}
+        try:
+            doc = json.loads(self.escrow_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(doc, dict) or not HEX64_RE.match(str(doc.get("key") or "")):
+            return {}
+        prev = [p for p in doc.get("previous") or [] if HEX64_RE.match(str(p))]
+        return {"key": doc["key"], "previous": prev}
+
+    def write_escrow(self, key: str, previous: list[str]) -> None:
+        if not self.is_mounted(self._primary()):
+            raise VaultError("unlock the main vault first")
+        d = self.escrow_path.parent
+        if os.path.islink(self.cfg.primary_mount) or os.path.islink(d):
+            raise VaultError("refusing: recovery key folder is a symlink")
+        d.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
+        prev = [p for p in dict.fromkeys(previous) if p != key]
+        tmp = d / f".{RECOVERY_FILE}.{os.getpid()}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"version": 1, "key": key, "previous": prev}) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self.escrow_path)
+
+    def _write_settings_digest(self, digest: str) -> None:
+        """vault-meta/recovery.sha256: what stickllm-usb-settings adds as a slot."""
+        p = self.cfg.meta_dir / "recovery.sha256"
+        tmp = p.with_name(f".recovery.sha256.{os.getpid()}")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(digest + "\n")
+        os.replace(tmp, p)
+
+    def _read_settings_digest(self) -> str:
+        try:
+            s = (self.cfg.meta_dir / "recovery.sha256").read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+        return s if HEX64_RE.match(s) else ""
 
     def _assert_blob_file(self, blob: Path) -> None:
         if not _is_regular_file(blob):
@@ -404,6 +559,10 @@ class Vaults:
                     "error": f"vault file not found: {blob} (connect the drive)"}
         try:
             if not self.is_open(v):
+                if v.get("rekey_pending") and not self.test_pass(str(blob), passcode):
+                    done = self._finish_pending_rekey(doc, v, passcode)
+                    if not done["ok"]:
+                        return done
                 rc, _, err = self._crypt(["open", "--type", "luks2", str(blob), self.mapper(v)],
                                          passcode, timeout=180)
                 if rc == CRYPT_WRONG_PASS:
@@ -414,10 +573,93 @@ class Vaults:
             self._prepare_mount(v)
         except VaultError as exc:
             return {"id": vid, "ok": False, "state": "locked", "error": str(exc)}
-        if v.get("unlock_fails"):
+        if v.get("unlock_fails") or v.get("rekey_pending"):
             v["unlock_fails"] = 0
+            v.pop("rekey_pending", None)
             self.save(doc)
         return {"id": vid, "ok": True, "state": "unlocked"}
+
+    def _finish_pending_rekey(self, doc: dict, v: dict, passcode: str) -> dict:
+        """The passcode changed while this vault's drive was unplugged.
+
+        Open it with the stored recovery key, add the current passcode, then
+        drop the one slot that is neither the phrase nor the new passcode.
+        A failure here is never a wrong passcode: no fail count, no wipe.
+        """
+        vid = v["id"]
+        blob = str(self.blob(v))
+        stuck = {"id": vid, "ok": False, "state": "locked", "rekey_pending": True,
+                 "error": "this vault was unplugged when the passcode changed and still uses the "
+                          "previous passcode; unlock the main vault first, or recover with the phrase"}
+        esc = self.read_escrow()
+        keys = [k for k in [esc.get("key", "")] + esc.get("previous", []) if k]
+        auth = next((k for k in keys if self.test_pass(blob, k)), "")
+        if not auth:
+            return stuck
+        try:
+            slot = self._add_key(blob, auth, passcode)
+        except VaultError:
+            return stuck
+        if not self.test_pass(blob, passcode):
+            self._crypt(["luksKillSlot", "--batch-mode", blob, str(slot)], auth)
+            return stuck
+        old = self._old_passcode_slots(blob, {slot}, keys)
+        if len(old) == 1:
+            self._crypt(["luksKillSlot", "--batch-mode", blob, str(old.pop())], passcode)
+        v.pop("rekey_pending", None)
+        v["unlock_fails"] = 0
+        self.save(doc)
+        return {"id": vid, "ok": True}
+
+    def _ensure_recovery(self, doc: dict, v: dict, passcode: str, esc: dict) -> str:
+        """Give an unlocked vault the recovery slot. Adds only, never removes,
+        except the previous phrase's slot after an explicit phrase reset."""
+        blob = str(self.blob(v))
+        if v.get("wiped") or not esc or not _is_regular_file(Path(blob)):
+            return str(v.get("recovery") or "pending")
+        key = esc["key"]
+        state = "ok"
+        if not self.test_pass(blob, key):
+            if not self.test_pass(blob, passcode):
+                return str(v.get("recovery") or "pending")
+            try:
+                self._add_key(blob, passcode, key)
+            except VaultError:
+                v["recovery"] = "pending"
+                self.save(doc)
+                return "pending"
+            if not self.test_pass(blob, key):
+                v["recovery"] = "pending"
+                self.save(doc)
+                return "pending"
+            state = "added"
+        if v.get("phrase_pending"):
+            if all(self._remove_key(blob, p) for p in esc.get("previous", [])):
+                v.pop("phrase_pending", None)
+        if v.get("recovery") != "ok" or state == "added":
+            v["recovery"] = "ok"
+            self.save(doc)
+        return state
+
+    def ensure_recovery_all(self, passcode: str, *, dry_run: bool = False) -> dict:
+        """Add the recovery slot to every unlocked vault that lacks it."""
+        esc = self.read_escrow()
+        if not esc:
+            return {"ok": True, "recovery": "needs_phrase", "vaults": []}
+        res = []
+        with self._lock():
+            doc = self.load()
+            for v in doc["vaults"]:
+                if v.get("wiped") or not self.is_mounted(v):
+                    continue
+                blob = str(self.blob(v))
+                if dry_run:
+                    has = self.test_pass(blob, esc["key"])
+                    res.append({"id": v["id"], "recovery": "ok" if has else "would_add"})
+                    continue
+                res.append({"id": v["id"], "recovery": self._ensure_recovery(doc, v, passcode, esc)})
+        return {"ok": all(r["recovery"] in ("ok", "added", "would_add") for r in res),
+                "dry_run": dry_run, "vaults": res}
 
     def lock_one(self, v: dict) -> dict:
         vid = v["id"]
@@ -439,7 +681,22 @@ class Vaults:
         with self._lock():
             doc = self.load()
             res = [self.unlock_one(doc, v, passcode) for v in self._extras(doc)]
-        return {"ok": all(r["ok"] for r in res), "vaults": res}
+        out = {"ok": all(r["ok"] for r in res), "vaults": res}
+        # Migration of v0.8.25 vaults: after this explicit unlock, add the
+        # recovery slot to every open vault that lacks it. Never fails unlock.
+        try:
+            rec = self.ensure_recovery_all(passcode)
+        except (VaultError, OSError) as exc:
+            rec = {"recovery": "error", "error": str(exc)[:200], "vaults": []}
+        by = {r["id"]: r["recovery"] for r in rec.get("vaults", [])}
+        for r in res:
+            if r["id"] in by:
+                r["recovery"] = by[r["id"]]
+        if rec.get("recovery") == "needs_phrase":
+            out["recovery_needs_phrase"] = True
+        if PRIMARY_ID in by:
+            out["primary_recovery"] = by[PRIMARY_ID]
+        return out
 
     def unlock_all(self, passcode: str) -> dict:
         env = dict(os.environ, STICKLLM_VAULT_PASS_STDIN="1")
@@ -449,8 +706,13 @@ class Vaults:
         if rc != 0:
             primary["error"] = (err.strip().splitlines() or ["unlock failed"])[-1]
         extras = self.unlock_extras(passcode)
+        if "primary_recovery" in extras:
+            primary["recovery"] = extras["primary_recovery"]
         res = [primary] + extras["vaults"] if self._primary_blob() else extras["vaults"]
-        return {"ok": all(r["ok"] for r in res), "vaults": res}
+        out = {"ok": all(r["ok"] for r in res), "vaults": res}
+        if extras.get("recovery_needs_phrase"):
+            out["recovery_needs_phrase"] = True
+        return out
 
     def lock_extras(self) -> dict:
         with self._lock():
@@ -513,6 +775,15 @@ class Vaults:
                     passcode, timeout=300)
                 if rc != 0:
                     raise VaultError(f"luksFormat failed: {err.strip()[-200:]}")
+                v["recovery"] = "pending"
+                esc = self.read_escrow()
+                if esc:
+                    try:
+                        self._add_key(str(blob), passcode, esc["key"])
+                        if self.test_pass(str(blob), esc["key"]):
+                            v["recovery"] = "ok"
+                    except VaultError:
+                        pass
                 rc, _, err = self._crypt(["open", "--type", "luks2", str(blob), self.mapper(v)],
                                          passcode, timeout=180)
                 if rc != 0:
@@ -534,7 +805,8 @@ class Vaults:
                 raise
             doc["vaults"].append(v)
             self.save(doc)
-        out = {"ok": True, "vault": self.describe(v), "size_gb": size_gb, "fstype": fstype}
+        out = {"ok": True, "vault": self.describe(v), "size_gb": size_gb, "fstype": fstype,
+               "recovery": v["recovery"]}
         if size_gb != requested:
             out["size_gb_requested"] = requested
         return out
@@ -745,10 +1017,12 @@ class Vaults:
         return {"ok": True, "vault": self.describe(v)}
 
     # ---------- re-key ----------
-    def _participants(self) -> list[tuple[str, str]]:
-        """(name, device-or-blob) for every LUKS volume on this passcode."""
+    def _participants(self, allow_missing: bool = False) -> tuple[list[tuple[str, str]], list[dict]]:
+        """(name, device-or-blob) for every LUKS volume on this passcode, plus
+        the extra vaults whose drive is not connected (only with allow_missing)."""
         doc = self.load()
         parts: list[tuple[str, str]] = []
+        missing: list[dict] = []
         pblob = self._primary_blob()
         if pblob:
             if not _is_regular_file(Path(pblob)):
@@ -761,6 +1035,9 @@ class Vaults:
             if not _is_regular_file(blob):
                 self.r.run([self.cfg.vault_bin, "host-mount", str(blob)], timeout=120)
             if not _is_regular_file(blob):
+                if allow_missing:
+                    missing.append(v)
+                    continue
                 raise VaultError(
                     f"vault '{v.get('label') or v['id']}' is not connected; connect it or delete it "
                     "before changing the passcode (all vaults change together)")
@@ -768,75 +1045,234 @@ class Vaults:
         rc, out, _ = self.r.run([self.cfg.settings_bin, "part"], timeout=30)
         if rc == 0 and out.strip():
             parts.append(("usb-settings", out.strip().splitlines()[-1]))
-        return parts
+        return parts, missing
 
-    def rekey(self, old: str, new: str) -> dict:
+    def _add_all(self, plan: list[tuple[str, str, str, str]], what: str,
+                 keep: str) -> tuple[list[tuple[str, str, int, str]], dict | None]:
+        """Add one key slot to every volume, or none.
+
+        plan: (name, device, authorising key, new key). On any failure the
+        slots added so far are killed again and an error result comes back.
+        """
+        added: list[tuple[str, str, int, str]] = []
+
+        def rollback(reason: str) -> dict:
+            failed = []
+            for name, dev, slot, auth in reversed(added):
+                rc, _, _ = self._crypt(["luksKillSlot", "--batch-mode", dev, str(slot)], auth)
+                if rc != 0:
+                    failed.append(name)
+            res = {"ok": False, "error": f"{reason}; nothing changed ({keep})",
+                   "rolled_back": [n for n, _, _, _ in added if n not in failed]}
+            if failed:
+                res["error"] = f"{reason}; rollback incomplete for {', '.join(failed)}"
+                res["rollback_failed"] = failed
+            return res
+
+        for name, dev, auth, new in plan:
+            try:
+                slot = self._add_key(dev, auth, new)
+            except VaultError:
+                return added, rollback(f"could not add the new {what} to {name}")
+            added.append((name, dev, slot, auth))
+        for (name, dev, _, _), (_, _, _, new) in zip(added, plan):
+            if not self.test_pass(dev, new):
+                return added, rollback(f"new {what} did not open {name}")
+        return added, None
+
+    def _mark(self, ids: set[str], flag: str, reset_fails: bool = True) -> None:
+        doc = self.load()
+        for v in doc["vaults"]:
+            if reset_fails:
+                v["unlock_fails"] = 0
+            if v.get("id") in ids:
+                v[flag] = True
+        self.save(doc)
+
+    def rekey(self, old: str, new: str, *, dry_run: bool = False) -> dict:
         if len(new) < 8:
             raise VaultError("new passcode must be at least 8 characters")
         if new == old:
             raise VaultError("new passcode is the same as the old one")
         with self._lock():
-            parts = self._participants()
+            parts, missing = self._participants(allow_missing=True)
             if not parts:
                 raise VaultError("no vaults to re-key")
+            # An unplugged vault is re-keyed on its next attach through the
+            # recovery key; without that key all vaults must be connected.
+            esc = self.read_escrow()
+            for v in missing:
+                if not esc or v.get("recovery") != "ok":
+                    raise VaultError(
+                        f"vault '{v.get('label') or v['id']}' is not connected; connect it or delete "
+                        "it before changing the passcode (all vaults change together)")
             for name, dev in parts:
                 if not self.test_pass(dev, old):
                     raise VaultError(f"current passcode does not open {name}; nothing changed")
-            added: list[tuple[str, str, int]] = []
-
-            def rollback(reason: str) -> dict:
-                failed = []
-                for name, dev, slot in reversed(added):
-                    rc, _, _ = self._crypt(["luksKillSlot", "--batch-mode", dev, str(slot)], old)
-                    if rc != 0:
-                        failed.append(name)
-                res = {"ok": False, "error": f"{reason}; nothing changed (old passcode still works)",
-                       "rolled_back": [n for n, _, _ in added if n not in failed]}
-                if failed:
-                    res["error"] = f"{reason}; rollback incomplete for {', '.join(failed)}"
-                    res["rollback_failed"] = failed
-                return res
-
-            for name, dev in parts:
-                try:
-                    before = self.keyslots(dev)
-                except VaultError as exc:
-                    return rollback(str(exc))
-                rc, _, err = self._crypt(["luksAddKey", "--batch-mode", dev, KEYFILE], old, keyfile=new)
-                if rc != 0:
-                    return rollback(f"could not add the new passcode to {name}")
-                try:
-                    after = self.keyslots(dev)
-                except VaultError as exc:
-                    return rollback(str(exc))
-                new_slots = sorted(after - before)
-                if len(new_slots) != 1:
-                    return rollback(f"unexpected key slots on {name}")
-                added.append((name, dev, new_slots[0]))
-            for name, dev, _ in added:
-                if not self.test_pass(dev, new):
-                    return rollback(f"new passcode did not open {name}")
+            pending = [v["id"] for v in missing]
+            if dry_run:
+                return {"ok": True, "dry_run": True, "would_rekey": [n for n, _ in parts],
+                        "pending": pending}
+            added, err = self._add_all([(n, d, old, new) for n, d in parts], "passcode",
+                                       "old passcode still works")
+            if err:
+                return err
             # Commit: every volume opens with the new passcode. Drop the old one.
             warnings = []
-            for name, dev, _ in added:
-                removed = False
-                for _ in range(8):
-                    if not self.test_pass(dev, old):
-                        break
-                    rc, _, _ = self._crypt(["luksRemoveKey", "--batch-mode", dev], old)
-                    if rc != 0:
-                        break
-                    removed = True
-                if self.test_pass(dev, old):
+            for name, dev, _, _ in added:
+                had = self.test_pass(dev, old)
+                if not self._remove_key(dev, old):
                     warnings.append(f"old passcode still opens {name}; run change passcode again")
-                elif not removed:
+                elif not had:
                     warnings.append(f"old passcode slot on {name} was already gone")
+            self._mark(set(pending), "rekey_pending")
+        res = {"ok": True, "rekeyed": [n for n, _, _, _ in added], "warnings": warnings}
+        if pending:
+            res["pending"] = pending
+        return res
+
+    # ---------- recovery phrase ----------
+    def recover(self, phrase: str, new: str, *, dry_run: bool = False,
+                skip_unrecoverable: bool = False) -> dict:
+        """Forgotten passcode: the phrase opens every vault; set a new passcode on all."""
+        if len(new) < 8:
+            raise VaultError("new passcode must be at least 8 characters")
+        rkey, skey = recovery_key(phrase), settings_recovery_key(phrase)
+        with self._lock():
+            parts, missing = self._participants(allow_missing=True)
+            if not parts or parts[0][0] != PRIMARY_ID:
+                raise VaultError("no main vault to recover; connect its drive first")
+            plan, skipped, warnings = [], [], []
+            for name, dev in parts:
+                auth = next((k for k in (rkey, skey) if self.test_pass(dev, k)), "")
+                if auth:
+                    plan.append((name, dev, auth, new))
+                elif name == PRIMARY_ID:
+                    raise VaultError("that recovery phrase does not open the main vault; nothing changed")
+                elif name == "usb-settings":
+                    warnings.append("the USB settings partition does not take the phrase; "
+                                    "it keeps the old passcode")
+                else:
+                    skipped.append(name)
+            if skipped and not skip_unrecoverable:
+                raise VaultError(
+                    f"the recovery phrase does not open {', '.join(skipped)} (no recovery slot yet); "
+                    "nothing changed")
+            pending = [v["id"] for v in missing]
+            if dry_run:
+                return {"ok": True, "dry_run": True, "would_rekey": [n for n, _, _, _ in plan],
+                        "skipped": skipped, "pending": pending, "warnings": warnings}
+            added, err = self._add_all(plan, "passcode", "the old passcode and the phrase still work")
+            if err:
+                return err
+            for name, dev, slot, _ in added:
+                old = self._old_passcode_slots(dev, {slot}, [rkey, skey])
+                if len(old) == 1:
+                    rc, _, _ = self._crypt(["luksKillSlot", "--batch-mode", dev, str(old.pop())], new)
+                    if rc != 0:
+                        warnings.append(f"the old passcode may still open {name}")
+                elif old:
+                    warnings.append(f"could not tell which key slot held the old passcode on {name}; "
+                                    "it may still open it")
+            self._mark(set(pending) | set(skipped), "rekey_pending")
+        res = {"ok": True, "rekeyed": [n for n, _, _, _ in added], "skipped": skipped,
+               "pending": pending, "warnings": warnings}
+        res["unlock"] = self.unlock_all(new)
+        if self.is_mounted(self._primary()) and not self.read_escrow():
+            self.write_escrow(rkey, [])
+            res["recovery_stored"] = True
+            res["recovery_added"] = self.ensure_recovery_all(new).get("vaults", [])
+        return res
+
+    def enroll_recovery(self, phrase: str, passcode: str, *, dry_run: bool = False) -> dict:
+        """v0.8.25 and older never stored the phrase key: type the phrase once."""
+        rkey = recovery_key(phrase)
+        pblob = self._primary_blob()
+        if not pblob or not self.is_mounted(self._primary()):
+            raise VaultError("unlock the vaults first")
+        if not self.test_pass(pblob, passcode):
+            raise VaultError("wrong passcode; nothing changed")
+        if not self.test_pass(pblob, rkey):
+            raise VaultError("that recovery phrase does not open the main vault; nothing changed")
+        esc = self.read_escrow()
+        if esc and esc["key"] != rkey:
+            raise VaultError("a different recovery phrase is already set up; nothing changed")
+        if dry_run:
+            res = []
+            for v in self.load()["vaults"]:
+                if v.get("wiped") or not self.is_mounted(v):
+                    continue
+                has = self.test_pass(str(self.blob(v)), rkey)
+                res.append({"id": v["id"], "recovery": "ok" if has else "would_add"})
+            return {"ok": True, "dry_run": True, "vaults": res}
+        self.write_escrow(rkey, esc.get("previous", []) if esc else [])
+        rec = self.ensure_recovery_all(passcode)
+        return {"ok": rec["ok"], "stored": True, "vaults": rec["vaults"]}
+
+    def reset_phrase(self, passcode: str, confirm: str, *, dry_run: bool = False) -> dict:
+        """New recovery phrase on every vault, or none. Shown once in the result."""
+        if confirm != NEW_PHRASE_CONFIRM:
+            raise VaultError(f"typed confirm must be {NEW_PHRASE_CONFIRM}")
+        with self._lock():
+            esc = self.read_escrow()
+            if not esc:
+                raise VaultError("unlock the vaults and enter the current recovery phrase once first")
+            parts, missing = self._participants(allow_missing=True)
+            for name, dev in parts:
+                if not self.test_pass(dev, passcode):
+                    raise VaultError(f"passcode does not open {name}; nothing changed")
+            pending = [v["id"] for v in missing]
+            if dry_run:
+                return {"ok": True, "dry_run": True, "would_rekey": [n for n, _ in parts],
+                        "pending": pending}
+            phrase = self.gen_phrase()
+            nkey, nskey = recovery_key(phrase), settings_recovery_key(phrase)
+            plan = [(n, d, passcode, nskey if n == "usb-settings" else nkey) for n, d in parts]
+            added, err = self._add_all(plan, "recovery phrase", "the old recovery phrase still works")
+            if err:
+                return err
+            old_keys = [esc["key"]] + esc["previous"]
+            old_skey = self._read_settings_digest()
+            # Unplugged vaults still carry the old phrase slot until they attach.
+            self.write_escrow(nkey, old_keys if pending else [])
+            self._write_settings_digest(nskey)
+            warnings = []
+            for name, dev, _, _ in added:
+                olds = [old_skey] if name == "usb-settings" else old_keys
+                if not all(self._remove_key(dev, k) for k in olds if k):
+                    warnings.append(f"the old recovery phrase still opens {name}")
             doc = self.load()
             for v in doc["vaults"]:
-                v["unlock_fails"] = 0
+                if v.get("id") in pending:
+                    v["phrase_pending"] = True
+                elif any(n == v.get("id") for n, _, _, _ in added):
+                    v.pop("phrase_pending", None)
+                    v["recovery"] = "ok"
             self.save(doc)
-        return {"ok": True, "rekeyed": [n for n, _, _ in added], "warnings": warnings}
+        return {"ok": True, "recovery_phrase": phrase, "rekeyed": [n for n, _, _, _ in added],
+                "pending": pending, "warnings": warnings}
 
+    def verify_keys(self, passcode: str = "", phrase: str = "") -> dict:
+        """Read-only: does every vault open with the passcode and with the phrase?"""
+        rkey = recovery_key(phrase) if phrase else self.read_escrow().get("key", "")
+        parts, missing = self._participants(allow_missing=True)
+        rows = []
+        for name, dev in parts:
+            row: dict = {"name": name, "slots": len(self.keyslots(dev))}
+            if passcode:
+                row["passcode"] = self.test_pass(dev, passcode)
+            if name == "usb-settings":
+                if phrase:
+                    row["recovery"] = self.test_pass(dev, settings_recovery_key(phrase))
+            elif rkey:
+                row["recovery"] = self.test_pass(dev, rkey)
+            rows.append(row)
+        vault_rows = [r for r in rows if r["name"] != "usb-settings"]
+        ok = bool(vault_rows) and bool(passcode or rkey) and all(
+            r.get("passcode", True) and r.get("recovery", True) for r in rows
+        ) and all(r["slots"] >= 2 for r in vault_rows)
+        return {"ok": ok, "checked_passcode": bool(passcode), "checked_recovery": bool(rkey),
+                "volumes": rows, "missing": [v["id"] for v in missing]}
 
 def _read_stdin_lines(n: int) -> list[str]:
     out = []
@@ -876,7 +1312,21 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--id", required=True)
     s.add_argument("--label")
     s.add_argument("--role")
-    sub.add_parser("rekey", help="old then new passcode on stdin, one per line")
+    rk = sub.add_parser("rekey", help="old then new passcode on stdin, one per line")
+    rk.add_argument("--dry-run", action="store_true")
+    rc_ = sub.add_parser("recover", help="recovery phrase then new passcode on stdin")
+    rc_.add_argument("--dry-run", action="store_true")
+    rc_.add_argument("--skip-unrecoverable", action="store_true")
+    en = sub.add_parser("enroll-recovery", help="recovery phrase then passcode on stdin")
+    en.add_argument("--dry-run", action="store_true")
+    mr = sub.add_parser("migrate-recovery", help="passcode on stdin; add the recovery slot")
+    mr.add_argument("--dry-run", action="store_true")
+    rp = sub.add_parser("reset-phrase", help="passcode on stdin; prints the new phrase once")
+    rp.add_argument("--confirm", default="")
+    rp.add_argument("--dry-run", action="store_true")
+    vk = sub.add_parser("verify-keys", help="optional passcode, then optional phrase, on stdin")
+    vk.add_argument("--no-secrets", action="store_true",
+                    help="read nothing from stdin; check the stored recovery key only")
     pm = sub.add_parser("place-model")
     pm.add_argument("--src", required=True)
     pm.add_argument("--id", required=True)
@@ -916,7 +1366,25 @@ def main(argv: list[str] | None = None) -> int:
             res = vs.place_model(args.src, args.id, args.mode, args.confirm)
         elif args.cmd == "rekey":
             old, new = _read_stdin_lines(2)
-            res = vs.rekey(old, new)
+            res = vs.rekey(old, new, dry_run=args.dry_run)
+        elif args.cmd == "recover":
+            phrase, new = _read_stdin_lines(2)
+            res = vs.recover(phrase, new, dry_run=args.dry_run,
+                             skip_unrecoverable=args.skip_unrecoverable)
+        elif args.cmd == "enroll-recovery":
+            phrase, pw = _read_stdin_lines(2)
+            res = vs.enroll_recovery(phrase, pw, dry_run=args.dry_run)
+        elif args.cmd == "migrate-recovery":
+            (pw,) = _read_stdin_lines(1)
+            if not pw:
+                raise VaultError("passcode required on stdin")
+            res = vs.ensure_recovery_all(pw, dry_run=args.dry_run)
+        elif args.cmd == "reset-phrase":
+            (pw,) = _read_stdin_lines(1)
+            res = vs.reset_phrase(pw, args.confirm, dry_run=args.dry_run)
+        elif args.cmd == "verify-keys":
+            pw, phrase = ("", "") if args.no_secrets else _read_stdin_lines(2)
+            res = vs.verify_keys(pw, phrase)
         else:  # pragma: no cover
             raise VaultError("unknown command")
     except VaultError as exc:

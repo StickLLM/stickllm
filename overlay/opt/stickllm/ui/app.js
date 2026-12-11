@@ -7729,6 +7729,7 @@ async function refreshVaults() {
   let res;
   try { res = await control("vaults_list"); } catch (e) { if (box) box.innerHTML = `<div class="row"><small>${esc(e.message)}</small></div>`; return; }
   state.vaults = (res && res.vaults) || [];
+  rcShowEnrollHint(!!(res && res.recovery_needs_phrase));
   syncDlVaultPick();
   if (!box) return;
   if (!state.vaults.length) { box.innerHTML = '<div class="row"><small>No vault yet. Create one below.</small></div>'; return; }
@@ -7876,6 +7877,66 @@ if ($("#rkGo")) $("#rkGo").onclick = async () => {
   }
 };
 try { hardenVaultPassFields($("#vxPass"), $("#avPass"), $("#rkOld"), $("#rkNew1"), $("#rkNew2")); } catch (_) {}
+
+// Item 33: one recovery phrase for every vault.
+const RC_FIELDS = ["#rcPhrase", "#rcNew1", "#rcNew2", "#rcPass"];
+function rcWords() { return ($("#rcPhrase")?.value || "").trim().split(/\s+/).filter(Boolean).length; }
+function rcMsg(t) { const m = $("#rcMsg"); if (m) { m.hidden = !t; m.textContent = t || ""; } }
+function rcSync() {
+  const a = $("#rcNew1")?.value || "", b = $("#rcNew2")?.value || "", p = $("#rcPass")?.value || "";
+  if ($("#rcGo")) $("#rcGo").disabled = !(rcWords() === 12 && a.length >= 8 && a === b);
+  if ($("#rcEnroll")) $("#rcEnroll").disabled = !(rcWords() === 12 && p.length >= 8);
+  if ($("#rcReset")) $("#rcReset").disabled = p.length < 8;
+}
+function rcClear() { RC_FIELDS.forEach((s) => { if ($(s)) $(s).value = ""; }); rcSync(); }
+function rcShowEnrollHint(on) { if ($("#rcEnrollHint")) $("#rcEnrollHint").hidden = !on; }
+RC_FIELDS.forEach((s) => { if ($(s)) $(s).oninput = rcSync; });
+if ($("#rcGo")) $("#rcGo").onclick = async () => {
+  const params = { phrase: $("#rcPhrase").value, new_passcode: $("#rcNew1").value, new_passcode2: $("#rcNew2").value };
+  rcClear();
+  rcMsg("Setting the new passcode on every vault…");
+  try {
+    const res = await control("vault_recover", params);
+    if (!res || res.ok === false) throw new Error((res && res.error) || "recovery failed");
+    const pend = (res.pending || []).length ? ` ${res.pending.length} unplugged vault(s) change when connected.` : "";
+    const warn = (res.warnings || []).length ? " " + res.warnings.join("; ") : "";
+    rcMsg(`New passcode set on ${(res.rekeyed || []).length} volume(s).${pend}${warn}`);
+    await refreshVaults();
+  } catch (e) { rcMsg(String(e.message || e)); }
+};
+if ($("#rcEnroll")) $("#rcEnroll").onclick = async () => {
+  const params = { phrase: $("#rcPhrase").value, passcode: $("#rcPass").value };
+  rcClear();
+  rcMsg("Adding the recovery phrase to every open vault…");
+  try {
+    const res = await control("vault_recovery_enroll", params);
+    if (!res || res.ok === false) throw new Error((res && res.error) || "could not add the phrase");
+    rcShowEnrollHint(false);
+    rcMsg("Recovery phrase added. Every vault now opens with it.");
+    await refreshVaults();
+  } catch (e) { rcMsg(String(e.message || e)); }
+};
+if ($("#rcReset")) $("#rcReset").onclick = () => {
+  confirmBox({
+    title: "New recovery phrase",
+    text: "Every vault gets a new recovery phrase and the old phrase stops working. The new phrase is shown once.",
+    check: "I understand the old recovery phrase stops working",
+    ok: "Make new phrase",
+    cb: async () => {
+      const passcode = $("#rcPass").value;
+      rcClear();
+      rcMsg("Changing the recovery phrase on every vault…");
+      try {
+        const res = await control("vault_reset_phrase", { passcode, confirm: "NEW-PHRASE" });
+        if (!res || res.ok === false) throw new Error((res && res.error) || "could not change the phrase");
+        rcMsg("");
+        await showRecoveryPhraseOnce(res.recovery_phrase || "");
+        rcMsg(`Recovery phrase changed on ${(res.rekeyed || []).length} volume(s).`);
+      } catch (e) { rcMsg(String(e.message || e)); }
+    },
+  });
+};
+try { hardenVaultPassFields($("#rcPhrase"), $("#rcNew1"), $("#rcNew2"), $("#rcPass")); } catch (_) {}
 
 async function importScan(folder) {
   const box = $("#importHits");

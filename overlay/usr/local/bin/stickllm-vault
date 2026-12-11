@@ -2171,6 +2171,23 @@ PY
 
 # --- Meta / recovery -------------------------------------------------------
 
+# Item 33: the recovery phrase's slot key, kept inside the encrypted vault
+# (root-only) so stickllm-vaults can give every other vault the same phrase
+# slot without showing a new phrase. Best effort; never on the plain USB.
+write_recovery_escrow() {
+  local key="$1" dir="$MNT_POINT/.stickllm-keys"
+  [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 0
+  findmnt -n "$MNT_POINT" >/dev/null 2>&1 || return 0
+  [[ -L "$MNT_POINT" || -L "$dir" ]] && return 0
+  (
+    umask 077
+    mkdir -p "$dir" && chown root:root "$dir" 2>/dev/null
+    chmod 700 "$dir" || exit 1
+    printf '{"version": 1, "key": "%s", "previous": []}\n' "$key" >"$dir/.recovery.json.$$" \
+      && mv -f "$dir/.recovery.json.$$" "$dir/recovery.json"
+  ) || true
+}
+
 ensure_dirs_in_vault() {
   mkdir -p "$MNT_POINT"/{models,chats,settings}
   # The file helper runs as stickllm. Own the mount directory only, not the
@@ -3306,6 +3323,7 @@ cmd_setup() {
   mkdir -p "$MNT_POINT"
   mount "$MAPPER" "$MNT_POINT"
   ensure_dirs_in_vault
+  write_recovery_escrow "$rec_key"
 
   # Bind host models dir into vault mount for a unified tree (optional convenience)
   if [[ -d "$models" ]]; then

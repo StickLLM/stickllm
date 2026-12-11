@@ -15306,6 +15306,22 @@ def vaults_action(action: str, params: dict) -> dict:
             if new != str(params.get("new_passcode2") or new):
                 return {"ok": False, "error": "new passcodes do not match"}
             return extra_vaults_cli(["rekey"], [passcode, new], timeout=1800)
+        # Item 33: one recovery phrase for every vault. Phrase and passcodes on stdin only.
+        dry = ["--dry-run"] if params.get("dry_run") else []
+        phrase = str(params.get("phrase") or "")
+        if action == "vault_recover":
+            new = str(params.get("new_passcode") or "")
+            if new != str(params.get("new_passcode2") or new):
+                return {"ok": False, "error": "new passcodes do not match"}
+            skip = ["--skip-unrecoverable"] if params.get("skip_unrecoverable") else []
+            return extra_vaults_cli(["recover", *dry, *skip], [phrase, new], timeout=1800)
+        if action == "vault_recovery_enroll":
+            return extra_vaults_cli(["enroll-recovery", *dry], [phrase, passcode], timeout=1800)
+        if action == "vault_reset_phrase":
+            args = ["reset-phrase", "--confirm", str(params.get("confirm") or ""), *dry]
+            return extra_vaults_cli(args, [passcode], timeout=1800)
+        if action == "vault_verify_keys":
+            return extra_vaults_cli(["verify-keys"], [passcode, phrase], timeout=600)
         if not vid:
             return {"ok": False, "error": "vault id required"}
         if action == "vault_extra_grow":
@@ -15331,6 +15347,7 @@ def vaults_action(action: str, params: dict) -> dict:
         return {"ok": False, "error": "invalid number"}
     finally:
         passcode = ""
+        phrase = ""
     return {"ok": False, "error": f"unknown action: {action}"}
 
 
@@ -15425,6 +15442,10 @@ VAULTS_ACTIONS = (
     "vault_extra_delete",
     "vault_extra_move",
     "vault_extra_set",
+    "vault_recover",
+    "vault_recovery_enroll",
+    "vault_reset_phrase",
+    "vault_verify_keys",
 )
 
 
@@ -15808,7 +15829,10 @@ def vault_action(cmd: str, params: dict) -> dict:
         # Item 24: the same passcode opens every extra vault. A missing or
         # failed extra is reported per vault and never blocks the main one.
         if passcode:
-            r["vaults"] = extra_vaults_cli(["unlock-extras"], [passcode], timeout=600).get("vaults") or []
+            extras = extra_vaults_cli(["unlock-extras"], [passcode], timeout=600)
+            r["vaults"] = extras.get("vaults") or []
+            if extras.get("recovery_needs_phrase"):
+                r["recovery_needs_phrase"] = True
         passcode = ""
         r = merge_vault_run(r)
         return r
