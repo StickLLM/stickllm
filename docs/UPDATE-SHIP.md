@@ -22,7 +22,7 @@ Public keys in tree: `docs/update-pubkey.lab-2026-12.json`, `docs/update-pubkey.
 ## The canonical copy
 
 - Code: `tools/update-admin/` on `main`. The signing core it calls is `scripts/make-update-bundle.py` (build, guards, verify) and `scripts/publish-update.py` (upload).
-- Checkout: a local-disk worktree on `main`, used only for signing (proposed: `C:\Users\peter\stickllm-main-wt`). Never OneDrive.
+- Checkout: a local-disk worktree on `main`, used only for signing: `C:\Users\peter\stickllm-main-wt`. Never OneDrive.
 - Launch: the Desktop shortcut **StickLLM Update Admin** points at `<main worktree>\tools\update-admin\Update-Admin.bat`. The Desktop holds no copy of the tool.
 - `Update-Admin.bat` runs the checkout it lives in and refuses to start if that checkout is not on `main`, has local changes under `scripts/ tools/ overlay/ checksums/`, or is behind GitHub `main` (it prints the `git pull --ff-only` to run). So the page always runs the reviewed code, with these guards. The "behind" check runs `git fetch -q origin main` (read-only network; never pulls); offline it warns and starts.
 
@@ -59,21 +59,34 @@ The checks (2, 5, 7) live in `scripts/make-update-bundle.py` (`prepare_slot_from
 
 A hand-over update (UPDATE-SIGNING-KEY.md section 5) is signed with the **old** key while the image carries the new one. The key guard allows exactly that only when the old key's public file is passed as `handover_pubkey`; the page has no field for it, so a hand-over needs an agreed change first.
 
-## Lab stick test (after a lab-channel publish)
+## Lab vs stable
 
-1. **Point the lab stick** (Data survives OS slot swaps):
-   ```text
-   echo https://updates.stickllm.com/v1/lab/manifest.json > /mnt/stickllm-data/stickllm/update-url
-   ```
-2. **On the stick**
-   ```text
-   stickllm-updater check      # expect available
-   stickllm-updater install    # download, verify, write inactive slot, trial
-   reboot
-   # after boot: /health must be 200 (model loaded) before commit finishes
-   stickllm-updater commit     # or wait for boot commit service
-   stickllm-updater check      # already latest → idle
-   ```
+| Channel | Manifest | Who checks it | Publish rule |
+|---------|----------|---------------|--------------|
+| `stable` | `v1/stable/manifest.json` | every shipped stick (no `update-url` override) | release builds only, prod key, Nink's explicit go |
+| `lab` | `v1/lab/manifest.json` | only sticks with the lab `update-url` override | lab or release builds; never shown to customers |
+
+Both channels are signed with the same Update Admin flow; only the channel (Advanced) differs. The image's key decides who can verify it: images from v0.8.18 on carry `prod-2026-12`, so lab and stable updates for them are both signed with the prod seed.
+
+## Lab test stick
+
+**10.0.0.165** is the designated lab test stick (Nink, 2026-12-10). It keeps the lab override `/mnt/stickllm-data/stickllm/update-url` = `https://updates.stickllm.com/v1/lab/manifest.json` on purpose, so it is offered every lab publish. On 0.8.25 that file is root-owned and cannot be changed in the field (test-mode sudo is a fixed list, the kiosk Terminal has no sudo); a lab/prod picker is planned (ISS-300 / CHAN1).
+
+**SSH login depends on the version the stick runs** (kiosk shows the version):
+
+| Stick version | User | Password |
+|---------------|------|----------|
+| v0.8.24 and older (e.g. 0.8.18) | `stickllm` | random 10-word phrase made at every boot, shown on the kiosk / F10 |
+| v0.8.25 and newer (SSH v5.2, ISS-260) | `stickllm-test` | none at boot; **F10** (after the vault passcode) shows a 5-word password valid for one login within 5 minutes, or for repeat logins until the deadline if **Keep SSH open** is ticked (1 h default, 12 h cap). Test-mode boots only. |
+
+An update reboot ends the old password; ask Nink for a fresh one. Never `stick` or `root`. On 0.8.25 `stickllm-test` may run only `stickllm-livepatch` and `stickllm-updater check|install|commit|status` as root.
+
+**Test an update** (Nink drives it from the kiosk: About → Updates → Check → Download and install → restart; the boot health check commits). Read-only watch over SSH:
+
+```text
+stickllm-updater status      # downloading → installing → trial (slot b, reboot_required) → after reboot: idle, committed
+stickllm-updater check       # available before; nothing newer after
+```
 
 Shipped sticks (default channel `stable`, no `update-url` override) check stable.
 
@@ -99,4 +112,6 @@ C:\Python314\python.exe scripts\ship-update.py verify --channel stable --expect-
 
 ## History
 
-Lab 0.8.17 (ISS-220) was signed with the lab seed through `ship-update.py` / `make-update-bundle.py`; stable 0.8.17 was prod-signed and published by Nink in Update Admin (launched from the OneDrive Desktop bat, running `C:\Users\peter\stickllm-v0812-int-wt`). From v0.8.26 (ISS-297) Update Admin on `main` with the guards above is the only process.
+Lab 0.8.17 (ISS-220) was signed with the lab seed through `ship-update.py` / `make-update-bundle.py`; stable 0.8.17 was prod-signed and published by Nink in Update Admin (launched from the OneDrive Desktop bat, running `C:\Users\peter\stickllm-v0812-int-wt`). Since ISS-297 (PR #28) Update Admin on `main` with the guards above is the only process.
+
+**First run, v0.8.25 → lab (2026-12-10, America/Toronto):** Nink signed in Update Admin on `main` (`f45f3e5`) from `E:\stickllm-v0820-out\v0.8.25` (IMG `bde3e6cd…`, image built from `7ff7e50`, tag `v0.8.25`), key `prod-2026-12`, min-from 0.8.16; all guard and verify checks passed; published to `v1/lab/` (tar `3bbd00b6…`, 2983710720 bytes). Independent read-only check: signature verifies with `prod-2026-12`, published manifest = signed one, tar hash/size match, tar slot = OS-A of the IMG, stable untouched (0.8.17). Lab test stick 10.0.0.165: 0.8.18 (slot a) → check offered 0.8.25 → install → trial slot b → committed b at 22:45 (`prod-2026-12` still trusted). Test **passed**.

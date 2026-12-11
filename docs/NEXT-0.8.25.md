@@ -1,8 +1,10 @@
 # NEXT — v0.8.25 (lab test bake)
 
-**Status:** On `cursor/v0825-vaults-boot-982b` (from `f7cd5a2`); lab bake + Lexar flash on Nink's go (2026-12-10). Not pushed to main; not a release.
+**Status:** Lab bake from `cursor/v0825-vaults-boot-982b` (from `f7cd5a2`), merged to `main` and tagged `v0.8.25` (2026-12-10). Lab only; not a public release.
 
 **Lab bake (2 of 2, tip `7ff7e50`):** `E:\stickllm-v0820-out\v0.8.25\` — IMG `bde3e6cd022480f2ecdc898939ae837f8d1dc6278a9de316af5742f13b949cb5`, ISO `32720ade3b6c1da1673606fc0741dfa3a43eb245f18881bd2c415c57454b8bb0` (`checksums/v0.8.25.sha256`). Lab build — not a shipping release.
+
+**Merged + tagged:** PRs #26 (`4282000`) and #27 (`c8c421b`) on `main`; annotated tag `v0.8.25` on `c8c421b` (differs from the baked tip `7ff7e50` only by `checksums/v0.8.25.sha256` and two docs files). **Lab update (2026-12-10):** signed by Nink in Update Admin (prod-2026-12), published to `v1/lab/` only; lab test stick 10.0.0.165 updated 0.8.18 → 0.8.25 and committed slot b — **passed**. See [UPDATE-SHIP.md](UPDATE-SHIP.md#history).
 
 Source: `E:\stickllm-manuals\FIX-LIST-next-version.md` items 24–32 and `TEST-RESULTS-v0.8.24-selftest-run1-2026-12-10.md`.
 

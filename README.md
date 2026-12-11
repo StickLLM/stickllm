@@ -164,6 +164,8 @@ Restore policy: [docs/RESTORE.md](docs/RESTORE.md).
 
 Dev loop, SSH iterate, release bake: [docs/DEV-WORKFLOW.md](docs/DEV-WORKFLOW.md).  
 Maintainer flash / lab notes: [docs/MAINTAINER.md](docs/MAINTAINER.md).  
+OS updates (signing, lab vs stable, lab test stick): [docs/UPDATE-SHIP.md](docs/UPDATE-SHIP.md) — one process, **Update Admin** on `main`, prod key `prod-2026-12`; key handling: [docs/UPDATE-SIGNING-KEY.md](docs/UPDATE-SIGNING-KEY.md).  
+Lab line: **v0.8.25** (tag `v0.8.25`) is on the **lab** update channel only and passed the 0.8.18 → 0.8.25 update test; it is not a public download.  
 Contributing pointers: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Folder layout

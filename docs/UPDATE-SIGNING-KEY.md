@@ -34,7 +34,7 @@ This works by design with the existing updater, with one condition. A lab-key st
 Best on an offline PC, with a USB stick plugged in. From the repo folder:
 
 ```powershell
-cd C:\Users\peter\stickllm-v0812-int-wt
+cd C:\Users\peter\stickllm-main-wt
 C:\Python314\python.exe scripts\make-update-key.py
 ```
 
