@@ -1,7 +1,8 @@
 # StickLLM docs
 
 **Current ship:** **v0.8.18** ([`checksums/v0.8.18.sha256`](../checksums/v0.8.18.sha256) → ISO `4d44e3c2…`, img `859d2f47…`, tag `v0.8.18` on `71d8480`) · R2 `https://updates.stickllm.com/downloads/v0.8.18/`  
-**N-1:** **v0.8.15** (in `downloads/latest.json`) · **Next:** [NEXT-0.8.19.md](NEXT-0.8.19.md) (VS3 / UPB1 / HC1 decision)  
+**N-1:** **v0.8.15** (in `downloads/latest.json`)  
+**Lab:** **v0.8.25** (tag `v0.8.25` on `c8c421b`; image built from `7ff7e50`, [`checksums/v0.8.25.sha256`](../checksums/v0.8.25.sha256)) on the lab update channel only; 0.8.18 → 0.8.25 update test passed on lab stick 10.0.0.165 · **Next:** [NEXT-0.8.26.md](NEXT-0.8.26.md) · Updates/signing: [UPDATE-SHIP.md](UPDATE-SHIP.md)  
 Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md) · Changelog: [CHANGELOG.md](../CHANGELOG.md)
 
 ## Start here
@@ -29,7 +30,8 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 | [NEXT-0.8.18.md](NEXT-0.8.18.md) | **SHIPPED** v0.8.18 |
 | [NEXT-0.8.19.md](NEXT-0.8.19.md) | Next bake: VS3, UPB1; HC1 decision |
 | [StickLLM-USB-Upgrade-Review-v3.pdf](StickLLM-USB-Upgrade-Review-v3.pdf) | Engineering review deck (v3: vault wording; regenerate via `scripts/gen-usb-upgrade-review-pdf.py`) |
-| [UPDATE-SHIP.md](UPDATE-SHIP.md) | Lab/stable OS update ship (tars, not ISO downloads) |
+| [UPDATE-SHIP.md](UPDATE-SHIP.md) | The one update-signing process (Update Admin on `main`), lab vs stable, lab test stick + SSH login by version |
+| [UPDATE-SIGNING-KEY.md](UPDATE-SIGNING-KEY.md) | Production update key `prod-2026-12`: creation, storage, hand-over |
 | [MODELS.md](MODELS.md) | Baked vs catalog models |
 | [CHANGE-DEFAULT-MODEL.md](CHANGE-DEFAULT-MODEL.md) | Runbook: everything to change (and verify) when the default model changes; verified-default gate |
 | [DEBIAN13-EXPERIMENTAL.md](DEBIAN13-EXPERIMENTAL.md) | Experimental tab / NInfer / unlocks |
