@@ -124,8 +124,7 @@ class TestSshV52SshdConfig(unittest.TestCase):
         self.assertIn('passwd -l "$TEST_USER"', boot)
         self.assertIn('usermod -L "$TEST_USER"', boot)
         self.assertIn("timestamp_timeout=0", boot)
-        self.assertIn("${TEST_USER} ALL=(ALL:ALL) ALL", boot)
-        self.assertNotIn("stickllm ALL=(ALL:ALL) ALL", boot)
+        self.assertNotIn("(ALL:ALL) ALL", boot)  # v0.8.25 item 31
 
     def test_render_body_includes_required_directives(self):
         body = self.sshd.render_main_dropin_body(
