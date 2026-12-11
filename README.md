@@ -134,15 +134,16 @@ cd stickllm
 STICKLLM_VERSION=0.8.18 ./scripts/build.sh
 # → out/v0.8.18/StickLLM-v0.8.18-ab-source.iso (+ A/B .img via STICKLLM_LAYOUT=ab)
 # Exact published-ship tree: git checkout v0.8.18
+# From v0.8.26 on, build.sh needs the image kind: ./scripts/build.sh --kind lab   (or --kind release)
 ```
 
-Windows (Git Bash):
+Windows (Git Bash, v0.8.26+ tree):
 
 ```bash
-"C:\Program Files\Git\bin\bash.exe" -lc "./scripts/build.sh"
+"C:\Program Files\Git\bin\bash.exe" -lc "./scripts/build.sh --kind lab"
 ```
 
-Docs index: [docs/README.md](docs/README.md). Cold-start: [docs/BUILD.md](docs/BUILD.md). Release cut: [docs/RELEASE.md](docs/RELEASE.md).  
+Docs index: [docs/README.md](docs/README.md). Cold-start: [docs/BUILD.md](docs/BUILD.md). Release process (maintainers, end to end): [docs/RELEASE-PROCESS.md](docs/RELEASE-PROCESS.md).  
 NInfer how-to: [docs/NINFER.md](docs/NINFER.md). USB layout: [docs/USB-LAYOUT.md](docs/USB-LAYOUT.md).  
 Roadmap: [FEATURES.md](FEATURES.md). Next bake: [docs/NEXT-0.8.19.md](docs/NEXT-0.8.19.md). Vault: [docs/VAULT.md](docs/VAULT.md).  
 Companion apps: [docs/APPS.md](docs/APPS.md). Troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).

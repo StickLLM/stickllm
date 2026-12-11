@@ -76,13 +76,13 @@ published checksums or shipping tags. **Do not flash v0.3.5** (truncated).
 ## v0.8.16 A/B image bake (partitioned disk image)
 
 ```bash
-STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 STICKLLM_OUT_DIR=/e/stickllm-v0816-out ./scripts/build.sh   # STICKLLM_LAYOUT=ab is the default; lab-key bake, not for customers
+STICKLLM_ALLOW_LAB_KEY=1 STICKLLM_OUT_DIR=/e/stickllm-v0816-out ./scripts/build.sh --kind lab   # STICKLLM_LAYOUT=ab is the default; lab-key bake, not for customers
 # -> v0.8.16/StickLLM-v0.8.16-ab-source.iso   (OS-only live ISO, intermediate; NOT a product)
 # -> v0.8.16/StickLLM-v0.8.16.img             (GPT: BOOT, OSA, OSB, settings slot, DATA; the flashable product)
 # -> v0.8.16/SHA256SUMS (both files) -> copy to checksums/v0.8.16.sha256 when the bake is accepted
 ```
 
-**Update key gate (ISS-188).** `scripts/build.sh` refuses to start unless the baked update public key is allowed for the build kind: a customer-bound image needs `STICKLLM_BUILD_KIND=release` and the production key (the staged `docs/update-pubkey.prod-2026-12.json` copied over `overlay/usr/local/share/stickllm/update-pubkey.json`); a lab-key image needs `STICKLLM_ALLOW_LAB_KEY=1` and prints a "NOT FOR CUSTOMERS" banner. Keep the lab seed until lab sticks have moved to the production key with a lab-signed update. Details: [UPDATE-SIGNING-KEY.md](UPDATE-SIGNING-KEY.md) section 6.
+**Update key gate (ISS-188).** `scripts/build.sh` refuses to start unless the baked update public key is allowed for the build kind: a customer-bound image needs `--kind release` and the production key (the staged `docs/update-pubkey.prod-2026-12.json` copied over `overlay/usr/local/share/stickllm/update-pubkey.json`); a lab-key image needs `STICKLLM_ALLOW_LAB_KEY=1` and prints a "NOT FOR CUSTOMERS" banner. Keep the lab seed until lab sticks have moved to the production key with a lab-signed update. Details: [UPDATE-SIGNING-KEY.md](UPDATE-SIGNING-KEY.md) section 6.
 
 `STICKLLM_LAYOUT=iso` builds the old single-partition hybrid ISO. The image assembler is
 `scripts/lib/build-ab-image.sh` (layout comes from `overlay/usr/local/lib/stickllm_layout.py`; helper
@@ -166,7 +166,7 @@ Limits and gotchas:
 - **Deploy vs rebuild:** the SSH hotfix path deploys `/usr/local/bin`, UI, systemd units, and `etc/chromium/policies/managed/stickllm-*.json`. Other `/etc` drop-ins may still need a hand install or rebuild.
 - **Real-browser tests:** Playwright on the host in `C:\StickLLM-VM\browser-test`, with `--host-resolver-rules=MAP stickllm.test 127.0.0.1` so the LAN path isn't seen as local (with hostname 127.0.0.1 the UI shows "local"). Reach the kiosk through `ssh -N -L 28080:127.0.0.1:80`. Extra NAT rules (e.g. 5451 for add-ons) are runtime only; remove them afterwards.
 - **Realistic stick image:** test with the ISO converted and resized to ~60 GB (`VBoxManage modifymedium --resize 61184`). The raw ISO size has no free space, so there is no settings partition and no agent.
-- **Build (product ISO):** Git Bash (not WSL), never on OneDrive. `STICKLLM_VERSION=0.8.18 ./scripts/build.sh` → `out/v0.8.18/`. Keep N/N-1 under `out/` — see [RESTORE.md](RESTORE.md). (Historical Agent Zero fork ISOs lived under `build-agentzero\`; do not confuse those with the public product ship.)
+- **Build (product ISO):** Git Bash (not WSL), never on OneDrive. A release follows [RELEASE-PROCESS.md](RELEASE-PROCESS.md). `STICKLLM_VERSION=0.8.18 ./scripts/build.sh` (v0.8.26+ trees add `--kind lab|release`) → `out/v0.8.18/`. Keep N/N-1 under `out/` — see [RESTORE.md](RESTORE.md). (Historical Agent Zero fork ISOs lived under `build-agentzero\`; do not confuse those with the public product ship.)
 - **Copying files:** the agent box copies files into `C:\Users\peter\...`, then you move them into `C:\StickLLM-VM`.
 - **Snapshots for 0.5.2** (powered off): `v052-dev-state`, `v052-reflash-base`, `v052-60g-base` (60 GB stick + test-vault SSD), `v052-fresh-base` (fresh 60 GB stick + blank SSD).
 - **Flash:** `out\_flash-agentzero-v052-safe-elev.ps1` (elevated) refuses every disk except the USB Samsung Type-C with serial `AA00000000000489`, then reads the stick back and verifies (`out\verify-boot-v052.out`).

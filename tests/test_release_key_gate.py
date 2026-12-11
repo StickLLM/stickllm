@@ -87,5 +87,5 @@ def test_build_runs_the_gate_before_the_bake_and_docs_name_the_rule():
     assert build.index("check-release-key.py") < build.index("verify-host.sh")
     for doc in ("DEV-WORKFLOW.md", "UPDATE-SIGNING-KEY.md"):
         text = (ROOT / "docs" / doc).read_text(encoding="utf-8")
-        assert "STICKLLM_BUILD_KIND=release" in text and "STICKLLM_ALLOW_LAB_KEY=1" in text
+        assert "--kind release" in text and "STICKLLM_ALLOW_LAB_KEY=1" in text
         assert "lab-signed update" in text
