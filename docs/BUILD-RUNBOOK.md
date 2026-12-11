@@ -37,7 +37,7 @@ Between bakes on C:: `docker builder prune` / `docker image prune`, remove idle 
 | Worktree | Local disk only (e.g. `C:\Users\peter\stickllm-kiosk-model-wt`). **Never OneDrive.** | **proven** (lab practice; tip `6872c3d`) |
 | Branch tip | Intended bake tip on `main` including CRED1 `cygpath` (PR #20) | **proven** full green bake with #20 |
 | Version name | New name only (never reuse a published `vX.Y.Z`). Bump `scripts/build.sh` default + `overlay/opt/stickllm/ui/stickllm.json` + CHANGELOG/NEXT/ISSUES **before** bake. | **proven** (v0.8.20–0.8.23) |
-| Build kind | **Lab test stick** (maintenance SSH / test-mode): `STICKLLM_BUILD_KIND=lab` + `STICKLLM_ALLOW_LAB_KEY=1`. **Customer-bound image only:** `STICKLLM_BUILD_KIND=release` (prod update key). Do not bake `release` when Nink needs test-mode SSH. | **proven** v0.8.23 lab |
+| Build kind | Required flag: `./scripts/build.sh --kind lab` (+ `STICKLLM_ALLOW_LAB_KEY=1`) for the lab test stick, `--kind release` for customer-bound images. No default; env `STICKLLM_BUILD_KIND` alone is refused (ISS-302 / KIND1: v0.8.25 came out lab because the kind was never forwarded). The bake fails unless the squashfs `etc/stickllm/build-kind` matches. | flag + gate in tree v0.8.26 |
 | Out dir | Absolute Git-Bash path on a large drive, e.g. `/e/stickllm-v0820-out` (reuse warm `cache/` across versions) | **proven** |
 | Voice cache | `$STICKLLM_OUT_DIR/cache/{kokoro,whisper,spacy}` (+ `models/speech` Kitten/Whisper blobs) | **proven** (`OK voice seed`, speech SHA256 lines) |
 | Bake budget | **Max 2 counting bakes** per cycle. Aborted/killed bakes marked `ABORTED_DOES_NOT_COUNT=1` do **not** count. Bake 2 fail → STOP, no bake 3. | **proven** (v0.8.20: aborted `bake-1.log`, counting `bake-budget-1.log`) |
@@ -138,9 +138,14 @@ ERROR: overlay pre-bake gate failed:
 # bash -n on agent (BOM/CRLF shebang is covered by the pytest above)
 bash -n overlay/usr/local/bin/stickllm-agent && echo BASH_N_OK
 
-# Release/lab key gate (matches build.sh start)
+# Release/lab key gate (matches build.sh start; build.sh sets STICKLLM_BUILD_KIND from --kind)
 STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 /c/Python314/python.exe scripts/check-release-key.py
 # or for customer images: STICKLLM_BUILD_KIND=release /c/Python314/python.exe scripts/check-release-key.py
+
+# ISS-302 / KIND1: build.sh refuses a missing/invalid --kind (exit 2, before docker) and shows the kind it forwards
+./scripts/build.sh; echo "rc=$?"                       # expect: rc=2, "no --kind given"
+STICKLLM_BUILD_KIND=release ./scripts/build.sh; echo "rc=$?"   # expect: rc=2 (env alone does not count)
+./scripts/build.sh --kind release --print-docker-run | grep -o 'STICKLLM_BUILD_KIND=release'
 ```
 
 Optional isolated CRED1 (when a prior ISO exists for this version):
@@ -228,12 +233,11 @@ Example (adapt version/out; keep structure):
 **Run §2b preflight first.** Then (adapt version/out; keep structure):
 
 ```bash
-export STICKLLM_VERSION=0.8.23            # new name only; must match stickllm.json + build.sh default
-# Lab test stick (maintenance SSH / test-mode) — Nink stick acceptance:
-export STICKLLM_BUILD_KIND=lab
-export STICKLLM_ALLOW_LAB_KEY=1
-# Customer-bound image only (no lab key; no test-mode SSH expectations):
-# export STICKLLM_BUILD_KIND=release
+export STICKLLM_VERSION=0.8.26            # new name only; must match stickllm.json + build.sh default
+# ISS-302 / KIND1: the kind is the --kind flag on build.sh (required; env alone is refused).
+KIND=lab                                  # lab test stick (maintenance SSH / test-mode)
+export STICKLLM_ALLOW_LAB_KEY=1           # lab only
+# KIND=release                            # customer-bound image (no lab key; unset STICKLLM_ALLOW_LAB_KEY)
 export STICKLLM_OUT_DIR=/e/stickllm-v0820-out   # reuse warm cache/ across versions
 export STICKLLM_LAYOUT=ab                 # default: source ISO + StickLLM-vX.Y.Z.img
 export MSYS_NO_PATHCONV=1
@@ -247,8 +251,7 @@ LOG="$STICKLLM_OUT_DIR/bake-1-of-2-v0823.log"
 # log name (e.g. bake-budget-1.log) and BAKE=BUDGET_1_of_2 so the counting bake is obvious.
 {
   echo "BAKE=1_of_2 START $(date '+%Y-%m-%dT%H:%M:%S%z') tip=$(git rev-parse --short HEAD) America/Toronto"
-  echo "BUILD_KIND=$STICKLLM_BUILD_KIND VERSION=$STICKLLM_VERSION"
-  ./scripts/build.sh
+  ./scripts/build.sh --kind "$KIND"     # prints BUILD_KIND at start and end; fails if the squashfs kind differs
   echo "BAKE=1_of_2 END rc=$? $(date '+%Y-%m-%dT%H:%M:%S%z')"
 } 2>&1 | tee -a "$LOG"
 ```
