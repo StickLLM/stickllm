@@ -52,6 +52,10 @@ class FakeDisk:
         if self.fail.get(name, 0) > 0:
             self.fail[name] -= 1
             return 1, f"{name}: simulated failure"
+        if name == "findmnt":
+            return 0, "/dev/sdx2\n"
+        if name == "lsblk" and "-ndo" in argv:
+            return 0, "sdx\n"
         if name == "lsblk":
             doc = {"blockdevices": [{
                 "name": "sdx", "path": "/dev/sdx", "size": self.disk_bytes, "type": "disk",

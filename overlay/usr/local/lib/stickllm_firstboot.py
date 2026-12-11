@@ -120,7 +120,12 @@ def parse_df_avail(text: str) -> int:
 
 # ---- grow state machine -------------------------------------------------------
 
-def find_data_partition(lsblk_doc: dict) -> dict:
+def find_data_partition(lsblk_doc: dict, boot_disk: str | None = None) -> dict:
+    """The one STICKLLM-DATA partition, on the boot disk when that is known.
+
+    A second StickLLM stick (or an SSD that once held one) plugged in must never
+    be grown: only the disk the running system booted from is touched.
+    """
     found = []
 
     def walk(nodes, disk=None):
@@ -130,6 +135,10 @@ def find_data_partition(lsblk_doc: dict) -> dict:
             elif n.get("type") == "part" and (n.get("label") or "") == layout.LABEL_DATA:
                 found.append((n, disk))
     walk(lsblk_doc.get("blockdevices"))
+    if boot_disk:
+        found = [(p, d) for p, d in found if d is not None and (d.get("path") or f"/dev/{d['name']}") == boot_disk]
+        if len(found) != 1:
+            raise GrowError(f"expected one {layout.LABEL_DATA} partition on the boot disk {boot_disk}, found {len(found)}")
     if len(found) != 1:
         raise GrowError(f"expected exactly one {layout.LABEL_DATA} partition, found {len(found)}")
     part, disk = found[0]
@@ -229,11 +238,23 @@ class Grow:
         tmp.write_text(json.dumps(self.doc, indent=2) + "\n", encoding="utf-8")
         tmp.replace(self.path)
 
+    def _boot_disk(self) -> str | None:
+        """Disk holding the live medium (the booted OS slot), or None if unknown."""
+        rc, out = self.run(["findmnt", "-n", "-o", "SOURCE", "/run/live/medium"])
+        src = (out or "").strip().splitlines()[0].strip() if rc == 0 and (out or "").strip() else ""
+        if not src.startswith("/dev/"):
+            return None
+        rc, out = self.run(["lsblk", "-ndo", "PKNAME", src])
+        name = (out or "").strip().splitlines()[0].strip() if rc == 0 and (out or "").strip() else ""
+        return f"/dev/{name}" if name else None
+
     def _step_preflight(self) -> None:
+        boot_disk = self._boot_disk()
         rc, out = self.run(["lsblk", "-b", "-J", "-p", "-o", "NAME,PATH,SIZE,TYPE,LABEL,FSTYPE,PARTN"])
         if rc != 0:
             raise GrowError(f"lsblk failed: {out.strip()[-160:]}")
-        info = find_data_partition(_json_object(out, "lsblk"))
+        info = find_data_partition(_json_object(out, "lsblk"), boot_disk)
+        info["boot_disk"] = boot_disk or ""
         if info["fstype"] != "ext4":
             raise GrowError(f"data partition is {info['fstype'] or 'unformatted'}, not ext4")
         start, size, lastlba, _ = _data_geometry(_sfdisk(self.run, info["disk"]), info["partn"])
