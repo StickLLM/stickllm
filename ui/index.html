@@ -535,6 +535,26 @@
     </div>
   </details>
 
+  <details class="adv" id="recoveryPanel">
+    <summary>Recovery phrase</summary>
+    <div class="advBody">
+      <p class="muted small">One recovery phrase opens every vault. Forgot the passcode? Type the 12 words and a new passcode; every vault gets the new passcode together, or none does.</p>
+      <p class="muted small" id="rcEnrollHint" hidden>This stick does not have your recovery phrase stored yet, so your other vaults cannot use it. Type the phrase once with your passcode below (Add phrase to all vaults).</p>
+      <label class="field"><span>Recovery phrase (12 words)</span><input type="text" id="rcPhrase" aria-label="Recovery phrase"></label>
+      <div class="row2">
+        <label class="field"><span>New passcode (min 8)</span><input type="text" id="rcNew1" aria-label="New passcode"></label>
+        <label class="field"><span>Confirm new passcode</span><input type="text" id="rcNew2" aria-label="Confirm new passcode"></label>
+      </div>
+      <div class="row" style="gap:8px;margin-top:8px"><button class="btn primary" id="rcGo" type="button" disabled>Recover all vaults</button></div>
+      <label class="field"><span>Current passcode (to add the phrase or make a new one)</span><input type="text" id="rcPass" aria-label="Current passcode"></label>
+      <div class="row" style="gap:8px;margin-top:8px">
+        <button class="btn" id="rcEnroll" type="button" disabled>Add phrase to all vaults</button>
+        <button class="btn" id="rcReset" type="button" disabled>New recovery phrase…</button>
+      </div>
+      <small class="muted" id="rcMsg" role="alert" hidden></small>
+    </div>
+  </details>
+
 <details class="adv">
     <summary>Create a new vault file</summary>
     <div class="advBody">
