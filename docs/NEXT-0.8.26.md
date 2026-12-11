@@ -1,6 +1,8 @@
 # NEXT — v0.8.26
 
-**Status:** Open. v0.8.25 is a lab bake on `main` (tag `v0.8.25`); nothing below is in an ISO yet. GO-1 (Nink): bake a release and a lab twin of v0.8.26 from the same commit; stop before signing.
+**Superseded (Nink, 2026-12-11):** v0.8.26 was never baked and the name is not reused. Every In-tree row below rides in the **v0.8.27** bake ([NEXT-0.8.27.md](NEXT-0.8.27.md)); rows still "Agreed → implement" stay open.
+
+**Status (historical):** Open. v0.8.25 is a lab bake on `main` (tag `v0.8.25`); nothing below is in an ISO yet. GO-1 (Nink): bake a release and a lab twin of v0.8.26 from the same commit; stop before signing.
 
 **Bake attempts (2026-12-11, commit `b3152df`):** lab twin bake 1 and its one network retry both failed rc=123 in `lb build` package download (`E: Failed to fetch http://deb.debian.org/… [IP: 140.248.162.132 80]`). The release bake was not started; there is no v0.8.26 image. Isolated repro: Docker `--network host` bulk downloads fail on the bake host 3/3 (two mirrors), bridge network passes 2/2. Report: `E:\stickllm-v0819-out\BAKE-REPORT.md`. Next: Nink's go on a bridge-network option for the bake container and a new 2-bake budget.
 

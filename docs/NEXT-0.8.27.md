@@ -1,6 +1,6 @@
 # NEXT — v0.8.27
 
-**Status:** Open. Scope (Nink, 2026-12-11): fix-list items 33, 36, 37, 38, 39, 40, each on its own branch off `dc03864`, integrated later. Nothing below is in an ISO yet; no bake without Nink's go.
+**Status:** Open. Scope (Nink, 2026-12-11): fix-list items 33, 36, 37, 38, 39, 40, each on its own branch off `dc03864`, integrated later. Nothing below is in an ISO yet; no bake without Nink's go. Integrated on `cursor/release-0.8.27` (version stamped 0.8.27, no tag). The In-tree rows of [NEXT-0.8.26.md](NEXT-0.8.26.md) (never baked) also ride in this bake.
 
 ## Must bake
 

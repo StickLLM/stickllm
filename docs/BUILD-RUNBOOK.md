@@ -245,7 +245,7 @@ Example (adapt version/out; keep structure):
 **Run §2b preflight first.** Then (adapt version/out; keep structure):
 
 ```bash
-export STICKLLM_VERSION=0.8.26            # new name only; must match stickllm.json + build.sh default
+export STICKLLM_VERSION=0.8.27            # new name only; must match stickllm.json + build.sh default
 # ISS-302 / KIND1: the kind is the --kind flag on build.sh (required; env alone is refused).
 KIND=lab                                  # lab test stick (maintenance SSH / test-mode)
 export STICKLLM_ALLOW_LAB_KEY=1           # lab only

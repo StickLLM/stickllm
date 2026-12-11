@@ -2,7 +2,7 @@
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 
-**Current ship:** **v0.8.18** (N) · lab **v0.8.25** · next bake **v0.8.26** (release + lab twin). See [docs/NEXT-0.8.26.md](docs/NEXT-0.8.26.md).
+**Current ship:** **v0.8.18** (N) · lab **v0.8.25** · next bake **v0.8.27** (release + lab twin; 0.8.26 never baked, not reused). See [docs/NEXT-0.8.27.md](docs/NEXT-0.8.27.md).
 
 **How to add an entry**
 1. Pick the next `ISS-NNN` ID.
