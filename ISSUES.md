@@ -15,6 +15,16 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-307 — Bake container downloads fail on Docker Desktop's network (v0.8.26 bake 1 + retry)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | Option in tree → bake v0.8.26 (`STICKLLM_DOCKER_NETWORK`, default `host`). Root cause on the bake host not fixed: see Problem |
+| **Short id** | NET1 |
+| **Problem** | v0.8.26 lab-twin bake 1 and its retry failed rc=123 in `lb build` package download (`E: Failed to fetch http://deb.debian.org/… connection timed out [IP: 140.248.162.132 80]`, after ~500 good downloads). Isolated runs (no bake), bulk trixie download of the bake's package set: `--network host` failed 4/4 (two mirrors); bridge passed 2/3 with plain flags but failed with the bake's own `docker run` flags (427 debs, then `connection timed out`). Control without Docker: Windows `curl` fetched all 1225 URLs, 0 failures. So the drop is inside Docker Desktop 4.27.2's networking on this host, not the mirror or the code. |
+| **Fix** | `scripts/build.sh` reads `STICKLLM_DOCKER_NETWORK` (`host` default, `bridge` opt-in; anything else exit 2 before any docker work) for both bake containers (`lb build` and the A/B image), and prints `docker_network=` at start. Tests: `tests/test_build_docker_network.py` (14). Host remedy (restart/update Docker Desktop) needs Nink's go. |
+
 ### ISS-306 — First boot: black screen for minutes before the UI shows (item 34)
 
 | | |

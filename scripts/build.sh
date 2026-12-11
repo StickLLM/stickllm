@@ -48,6 +48,17 @@ esac
 unset BUILD_KIND
 export STICKLLM_BUILD_KIND="$KIND"
 
+# ISS-307 / NET1: Docker network for the bake containers. Default host (unchanged); bridge is
+# opt-in for hosts where Docker Desktop's host-network path drops bulk downloads.
+DOCKER_NET="${STICKLLM_DOCKER_NETWORK:-host}"
+case "$DOCKER_NET" in
+  host|bridge) ;;
+  *)
+    echo "REFUSE: STICKLLM_DOCKER_NETWORK must be host or bridge, got '${DOCKER_NET}'." >&2
+    exit 2
+    ;;
+esac
+
 PROFILE="amd-rtx3090"
 # Next unshipped bake. Override only for a *new* version name.
 # Never point this at a published or lab ISO (see refuse list below).
@@ -100,7 +111,7 @@ BUILD_COMMIT="${STICKLLM_BUILD_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null 
 BUILD_TIME="${STICKLLM_BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 
 LB_DOCKER_ARGS=(
-  run --rm --privileged --network host
+  run --rm --privileged --network "$DOCKER_NET"
   -e "STICKLLM_VERSION=${VERSION}"
   -e "STICKLLM_BUILD_KIND=${KIND}"
   -e "STICKLLM_BUILD_COMMIT=${BUILD_COMMIT}"
@@ -122,7 +133,7 @@ if (( PRINT_DOCKER_RUN )); then
   printf '%s\n' docker "${LB_DOCKER_ARGS[@]}"
   exit 0
 fi
-echo "=== BUILD_KIND=${KIND} VERSION=${VERSION} PROFILE=${PROFILE} commit=${BUILD_COMMIT} (start) ==="
+echo "=== BUILD_KIND=${KIND} VERSION=${VERSION} PROFILE=${PROFILE} commit=${BUILD_COMMIT} docker_network=${DOCKER_NET} (start) ==="
 
 # Method C peer wheels must be vendored before bake (no first-boot pip).
 if [[ ! -d overlay/opt/stickllm/methodc-wheelhouse ]] || \
@@ -241,7 +252,7 @@ else
 fi
 if [[ "$LAYOUT" == "ab" ]]; then
   echo "=== Assembling A/B disk image ${IMG_NAME} ==="
-  docker run --rm --network host \
+  docker run --rm --network "$DOCKER_NET" \
     -e "MODEL_GGUF=${BASE_GGUF_1}" \
     -v "${ROOT}:/stickllm:ro" \
     -v "${OUT_HOST}:/stickllm-out" \

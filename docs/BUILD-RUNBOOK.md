@@ -38,6 +38,7 @@ Between bakes on C:: `docker builder prune` / `docker image prune`, remove idle 
 | Branch tip | Intended bake tip on `main` including CRED1 `cygpath` (PR #20) | **proven** full green bake with #20 |
 | Version name | New name only (never reuse a published `vX.Y.Z`). Bump `scripts/build.sh` default + `overlay/opt/stickllm/ui/stickllm.json` + CHANGELOG/NEXT/ISSUES **before** bake. | **proven** (v0.8.20–0.8.23) |
 | Build kind | Required flag: `./scripts/build.sh --kind lab` (+ `STICKLLM_ALLOW_LAB_KEY=1`) for the lab test stick, `--kind release` for customer-bound images. No default; env `STICKLLM_BUILD_KIND` alone is refused (ISS-302 / KIND1: v0.8.25 came out lab because the kind was never forwarded). The bake fails unless the squashfs `etc/stickllm/build-kind` matches. | flag + gate in tree v0.8.26 |
+| Docker network | `STICKLLM_DOCKER_NETWORK` = `host` (default) or `bridge`, for both bake containers; anything else exit 2 before docker (ISS-307 / NET1). Pick the mode that passes the bulk-download proof (`net-proof.sh`-style: the printed bake `docker run` argv minus the work volume, running `apt-get install --download-only` of the desktop set) **before** a counting bake. v0.8.26: host failed 4/4, bridge 2/3 on this host; Windows curl 1225/1225, so the drop is inside Docker Desktop. | option in tree v0.8.26 |
 | Out dir | Absolute Git-Bash path on a large drive, e.g. `/e/stickllm-v0820-out` (reuse warm `cache/` across versions) | **proven** |
 | Voice cache | `$STICKLLM_OUT_DIR/cache/{kokoro,whisper,spacy}` (+ `models/speech` Kitten/Whisper blobs) | **proven** (`OK voice seed`, speech SHA256 lines) |
 | Bake budget | **Max 2 counting bakes** per cycle. Aborted/killed bakes marked `ABORTED_DOES_NOT_COUNT=1` do **not** count. Bake 2 fail → STOP, no bake 3. | **proven** (v0.8.20: aborted `bake-1.log`, counting `bake-budget-1.log`) |
@@ -238,6 +239,7 @@ export STICKLLM_VERSION=0.8.26            # new name only; must match stickllm.j
 KIND=lab                                  # lab test stick (maintenance SSH / test-mode)
 export STICKLLM_ALLOW_LAB_KEY=1           # lab only
 # KIND=release                            # customer-bound image (no lab key; unset STICKLLM_ALLOW_LAB_KEY)
+# export STICKLLM_DOCKER_NETWORK=bridge   # ISS-307: only if the bulk-download proof fails on host; same value for both twins
 export STICKLLM_OUT_DIR=/e/stickllm-v0820-out   # reuse warm cache/ across versions
 export STICKLLM_LAYOUT=ab                 # default: source ISO + StickLLM-vX.Y.Z.img
 export MSYS_NO_PATHCONV=1
