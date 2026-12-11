@@ -15,6 +15,16 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-299 — Update Admin: Sign and publish shows no progress
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | Agreed → implement (bake v0.8.26; Nink, during the v0.8.25 lab publish) |
+| **Short id** | SHIPPROG1 |
+| **Problem** | After **Sign and publish** the page shows one static line until the whole sign + upload finishes; a multi-GB tar upload looks hung. |
+| **Fix** | Live status/progress per step: sign (+ post-sign verify), upload tar (bytes sent / total), upload manifest; each step ends done/failed. No change to signing, guards or seed handling. |
+
 ### ISS-298 — Update Admin: seed copies not wiped consistently
 
 | | |

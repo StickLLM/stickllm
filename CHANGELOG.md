@@ -2,6 +2,7 @@
 
 - **One update-signing process (ISS-297 / SIGN1).** Update Admin on `main` signs from the bake folder: ISO/IMG checked against `checksums/`, update slot taken from the ISO and required to equal OS-A of the IMG, seed required to be the key baked in the image, stable only for release builds, min-from always 0.8.16, signed bundle verified the way a stick does before any publish. The launcher runs its own checkout and refuses anything but a clean, current `main`. Docs: `docs/UPDATE-SHIP.md`, `docs/UPDATE-SIGNING-KEY.md`, `tools/update-admin/README.md`. A key file the page finds itself is shown and not read until the operator confirms that exact path.
 - **Seed copies wiped consistently (ISS-298 / SEEDWIPE1).** Agreed, not yet implemented: one zeroed buffer for the seed through signing; `/api/sign` stops keeping plain bytes.
+- **Sign and publish progress (ISS-299 / SHIPPROG1).** Agreed, not yet implemented: Update Admin shows live status per step (sign, upload tar with bytes sent, upload manifest) so a long upload does not look hung.
 
 ## Unreleased (→ v0.8.25)
 
