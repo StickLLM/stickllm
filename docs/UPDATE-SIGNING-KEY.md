@@ -82,3 +82,48 @@ Every customer-bound image must be baked with the production key `prod-2026-12`.
 ## 7. The lab key is lab-only
 
 The tree currently bakes the **lab** public key (`lab-2026-12`). Its private seed sits outside the repo on the maintainer PC. Sticks with the lab key accept manifests signed by the lab seed from any host, and reject production-signed ones. Lab-signed test updates may only be published to the `v1/lab/` path, never to `v1/stable/`. Retire the lab seed once no lab-key stick still needs updating.
+
+## 8. Promote a tested lab image to the production key (no rebake)
+
+ISS-308 / PROMO1 (FIX-LIST item 36). v0.8.25 was baked and hardware-tested with `lab-2026-12`, then fully rebaked with `prod-2026-12` to ship. `scripts/promote-to-prod.py` instead turns the **exact tested lab bake** into a production bake folder and proves that nothing else changed. It is a step **before** the one signing process, not a second one: it never reads a seed, signs, uploads or tags. Tests: `tests/test_promote_to_prod.py`.
+
+**What changes, and nothing else** (the gates refuse the promotion on any other difference):
+
+| Where | Allowed difference |
+|---|---|
+| squashfs | `usr/local/share/stickllm/update-pubkey.json` = the production key file (content only; mode, owner, mtime kept) |
+| squashfs, `--target-kind release` only | `etc/stickllm/build-kind` `lab` → `release`; `etc/stickllm/release-no-maintenance-ssh` added (empty, same mode/owner/mtime as `build-kind`). This is exactly what `build.sh --kind release` writes, so stable's release-only rule (KIND1) holds. |
+| ISO | `live/filesystem.squashfs`, and the squashfs line of `md5sum.txt`/`sha*sum.txt` if the ISO has them |
+| IMG | OS-A (`STICKLLM-OSA`): `live/filesystem.squashfs` + `SLOT-MANIFEST`; same partition offset, size, label and filesystem UUID. Every byte outside OS-A (GPT, boot, OS-B, settings, Data) identical; vmlinuz and initrd identical. |
+
+The squashfs is repacked with the lab squashfs's own options (compressor, block size, compressor options, flags, mkfs time), read from its superblock. The initrd is never rewritten: if it carries the update key the tool refuses and you rebake. `opt/stickllm/ui/stickllm.json` (version, `commit`, `build_time`) stays byte-identical, so the stamp commit is still the lab bake's commit.
+
+**Inputs:** the lab bake folder (`StickLLM-vX.Y.Z.img`, `StickLLM-vX.Y.Z-ab-source.iso`) whose sha256 equal the hashes recorded when it was flashed and tested (`--lab-sums`, sha256sum format), and the public `docs/update-pubkey.prod-2026-12.json`. The key file must hold only the public fields, its fingerprint must equal the recorded `FFD9:3FE5:8FCC:C043:F3CA:7D99:A238:5452`, and it must be the staged prod file. The lab image must really be a lab build (lab key, `build-kind` lab, no release marker, version X.Y.Z, a stamped commit).
+
+**Run** (Windows, from a local-disk worktree on `main`; Docker Desktop running; never OneDrive):
+
+```powershell
+# once, with network: the offline tools image (debian:bookworm, same base as the bake)
+C:\Python314\python.exe scripts\promote-to-prod.py tools-image
+# inputs only, writes nothing
+C:\Python314\python.exe scripts\promote-to-prod.py promote --dry-run --lab-dir E:\bake\v0.8.26-lab `
+  --version 0.8.26 --lab-sums E:\bake\v0.8.26-lab\SHA256SUMS `
+  --prod-pubkey docs\update-pubkey.prod-2026-12.json --target-kind release --out-dir E:\bake\v0.8.26
+# the promotion (container runs with --network none; output folder must not exist)
+C:\Python314\python.exe scripts\promote-to-prod.py promote --lab-dir E:\bake\v0.8.26-lab `
+  --version 0.8.26 --lab-sums E:\bake\v0.8.26-lab\SHA256SUMS `
+  --prod-pubkey docs\update-pubkey.prod-2026-12.json --target-kind release --out-dir E:\bake\v0.8.26 `
+  [--lab-signed-manifest <lab-signed manifest.json>] [--prod-signed-manifest <prod-signed manifest.json>]
+```
+
+It refuses when the output folder exists, when `checksums/vX.Y.Z.sha256` already exists (that version is recorded and immutable), or on a OneDrive path. Scratch: the Docker volume `stickllm-promote-work` (unpacked rootfs, about twice the squashfs size) and `--host-tmp` for 7-Zip reads.
+
+**Proof** (all must PASS, else `PROMOTE-PROOF.json` says `REFUSED` and no `SHA256SUMS` is written): file manifests (content, mode, owner, mtime, xattrs) and `unsquashfs -lln` listings of the lab vs promoted squashfs; ISO file list; OS-A file list; superblock options; IMG bytes outside OS-A; slot guard (ISO `live/*` = IMG OS-A `SLOT-MANIFEST`); an independent host read of the promoted squashfs (`check-release-key.py` and `check-build-kind.py` for the target kind, version stamp unchanged); trust self-test with public material only (a manifest signed by any other key is rejected by the promoted image key; optional real lab-signed manifest rejected and prod-signed manifest accepted). Output folder: `StickLLM-vX.Y.Z.img`, `StickLLM-vX.Y.Z-ab-source.iso`, `SHA256SUMS`, `PROMOTE-PROOF.json` (lab and promoted hashes, key ids and fingerprints, stamp commit, every diff), `PROMOTE-DIFF.txt`, `proof/`.
+
+**After the proof, the normal release process, unchanged:**
+
+1. Add `SHA256SUMS` as the new file `checksums/vX.Y.Z.sha256` on `main` (never edit an existing one). `promote-to-prod.py verify --out-dir <folder>` re-hashes the files against the proof and that checksum file.
+2. Hardware smoke of the promoted IMG (new bytes; a release target also turns maintenance SSH off): flash a lab stick ([FLASH.md](FLASH.md)), boot to the kiosk, About shows X.Y.Z, SEC-08 (release marker present, no test-mode sudo). A promoted image is not tested until this is done.
+3. Sign and verify in **Update Admin** ([UPDATE-SHIP.md](UPDATE-SHIP.md)) with the promoted folder as the bake folder: checksums, slot guard, build kind (stable needs `release`), key guard (the prod seed must match the promoted image key), sign, post-sign verify (prod-signed accepted by the image key, the lab key does not accept it). The seed is read only there, by path.
+4. Lab update test, then Nink's go; tag per the [RELEASE.md](RELEASE.md#release-tag-rule-iss-301--tag1) tag rule on the stamped commit printed in the proof.
+5. Downloads: `scripts/publish-downloads.py` uploads the ISO and checksum files only; the IMG is never uploaded.
