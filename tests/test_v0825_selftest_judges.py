@@ -119,3 +119,19 @@ def test_yaml_has_new_checks_automated(rs):
     xfce = (ROOT / "overlay/usr/local/bin/stickllm-xfce-open").read_text(encoding="utf-8")
     gpu_re = re.search(r"^GPU_FAIL_RE='([^']*)'", xfce, re.M).group(1)
     assert gpu_re in checks["KIOSK-07"]["cmd"]
+
+
+def test_vault_and_data_judges(rs):
+    assert rs.judge("VAULT-01", 0, "VAULTS_OK\n", "", {})[0] == "PASS"
+    assert rs.judge("VAULT-02", 0, "rc=1\n", "", {})[0] == "PASS"
+    assert rs.judge("VAULT-02", 0, "/usr/local/bin/stickllm-vault\nrc=0\n", "", {})[0] == "FAIL"
+    assert rs.judge("DATA-01", 0, "data=sda boot=sda tail_free_sectors=2014\n", "", {})[0] == "PASS"
+    assert rs.judge("DATA-01", 0, "data=sdb boot=sda tail_free_sectors=0\n", "", {})[0] == "FAIL"
+    assert rs.judge("DATA-01", 0, "data=sda boot=sda tail_free_sectors=900000000\n", "", {})[0] == "FAIL"
+    assert rs.judge("DATA-01", 0, "", "", {})[0] == "FAIL"
+
+
+def test_yaml_lists_vault_and_data_checks():
+    text = YAML.read_text(encoding="utf-8")
+    for cid in ("VAULT-01", "VAULT-02", "VAULT-03", "DATA-01"):
+        assert f"- id: {cid}\n" in text

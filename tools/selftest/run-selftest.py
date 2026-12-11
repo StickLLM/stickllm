@@ -192,6 +192,13 @@ def judge(cid, rc, out, err, ctx):
     if cid == "HW-06": return j(bool(re.search(r"--device (Vulkan|CUDA)\d", o)))
     if cid == "HW-07": return j("STICKLLM-OSA" in o and "STICKLLM-DATA" in o)
     if cid == "HW-08": return j(rc == 0 and "/mnt/stickllm-data" in o)
+    if cid == "VAULT-01": return j(rc == 0 and last == "VAULTS_OK")
+    if cid == "VAULT-02": return j(last == "rc=1" and len(L) == 1, "files still read a passcode from env: " + " ".join(L[:-1]) if len(L) > 1 else "")
+    if cid == "DATA-01":
+        m = re.search(r"data=(\S+) boot=(\S+) tail_free_sectors=(-?\d+)", o)
+        if not m: return ("FAIL", "could not locate STICKLLM-DATA or the boot disk")
+        return j(m.group(1) == m.group(2) and int(m.group(3)) < 2097152,
+                 "data=%s boot=%s unused tail %.2f GiB" % (m.group(1), m.group(2), int(m.group(3)) / 2097152))
     if cid == "NET-01": return j(bool(re.search(r"inet \d+\.\d+\.\d+\.\d+", o)))
     if cid == "NET-02": return j(bool(re.search(r"(ethernet|wifi):connected", o)))
     if cid == "NET-03": return j(rc == 0 and "SSH_OK" in o)

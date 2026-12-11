@@ -779,6 +779,35 @@ checks:
     automated: "yes after reboot"
     severity: "warning"
     acceptance: [G]
+  - id: VAULT-01
+    section: "Vaults and big drives (v0.8.25)"
+    title: "Multi-vault tool is installed"
+    cmd: "test -x /usr/local/bin/stickllm-vaults && python3 -c 'import ast; ast.parse(open(\"/usr/local/lib/stickllm_vaults.py\").read()); print(\"VAULTS_OK\")'"
+    expect: "Prints VAULTS_OK"
+    automated: "yes"
+    severity: "blocker"
+  - id: VAULT-02
+    section: "Vaults and big drives (v0.8.25)"
+    title: "No vault passcode in the environment of any vault tool"
+    cmd: "grep -lE 'STICKLLM_VAULT_PASS([^_]|$)' /usr/local/bin/stickllm-vault /usr/local/bin/stickllm-usb-settings /usr/local/bin/stickllm-control /usr/local/lib/stickllm_vaults.py; echo rc=$?"
+    expect: "No file names, last line rc=1 (passcodes travel on stdin; only the non-secret STICKLLM_VAULT_PASS_STDIN marker is allowed)"
+    automated: "yes"
+    severity: "blocker"
+  - id: VAULT-03
+    section: "Vaults and big drives (v0.8.25)"
+    title: "Add a second vault, download into it, re-key both"
+    cmd: "Kiosk: Storage > Vaults > Add vault on a mounted SSD folder (type ADD-VAULT), download a small model with destination = the new vault, then Change passcode; lock, unlock with the new passcode"
+    expect: "Both vaults show unlocked after one passcode; the model lands inside the new vault; the old passcode no longer opens either vault"
+    automated: "no"
+    severity: "blocker"
+    human: "Needs the vault passcode at the kiosk (pending: Nink to run)"
+  - id: DATA-01
+    section: "Vaults and big drives (v0.8.25)"
+    title: "STICKLLM-DATA is on the boot disk and fills it"
+    cmd: "p=$(lsblk -rpno NAME,LABEL | awk '$2==\"STICKLLM-DATA\"{print $1}' | head -1); n=$(basename \"$p\"); d=$(lsblk -no PKNAME \"$p\" | head -1); b=$(lsblk -no PKNAME \"$(findmnt -no SOURCE /run/live/medium)\" | head -1); s=$(cat /sys/class/block/$n/start); z=$(cat /sys/class/block/$n/size); t=$(cat /sys/block/$d/size); echo \"data=$d boot=$b tail_free_sectors=$((t-s-z))\""
+    expect: "data equals boot; tail_free_sectors under 2097152 (less than 1 GiB left after DATA)"
+    automated: "yes"
+    severity: "warning"
   - id: MODE-GT-01
     section: "Boot modes"
     title: "GRUB Terminal mode boots"
