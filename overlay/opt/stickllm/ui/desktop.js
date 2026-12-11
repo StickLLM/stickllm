@@ -646,8 +646,12 @@
       const body = Object.assign({
         volume: Number(vol.value) / 100,
         mute: !!mute.checked,
-        sink_id: sink.value ? Number(sink.value) : undefined,
-        source_id: source.value ? Number(source.value) : undefined,
+        sink_name: sink.selectedOptions && sink.selectedOptions[0]
+          ? (sink.selectedOptions[0].dataset.name || sink.selectedOptions[0].textContent || "").trim()
+          : undefined,
+        source_name: source.selectedOptions && source.selectedOptions[0]
+          ? (source.selectedOptions[0].dataset.name || source.selectedOptions[0].textContent || "").trim()
+          : undefined,
       }, extra || {});
       api.control("audio_set", body).then((j) => {
         if (j && j.status) syncAudioState(j.status);
@@ -703,9 +707,10 @@
     const fill = (sel, rows) => {
       if (!sel) return;
       const cur = sel.value;
-      sel.innerHTML = (rows || []).map((r) =>
-        `<option value="${r.id}"${r.default ? " selected" : ""}>${(r.name || ("Device " + r.id)).replace(/[<>&]/g, "")}</option>`
-      ).join("");
+      sel.innerHTML = (rows || []).map((r) => {
+        const nm = String(r.name || ("Device " + r.id)).replace(/[<>&]/g, "");
+        return `<option value="${r.id}" data-name="${nm}"${r.default ? " selected" : ""}>${nm}</option>`;
+      }).join("");
       if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
     };
     fill(sink, audioState.sinks);

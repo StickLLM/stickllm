@@ -1,15 +1,21 @@
 [Unit]
 Description=StickLLM FileBrowser Quantum (loopback; pair via gateway /apps/files)
 After=local-fs.target network-online.target stickllm-usb.service stickllm-firstboot.service
-Wants=network-online.target
+Wants=network-online.target stickllm-usb.service
+# DATA must be mounted before we seed into it (avoids CHDIR every 3s at boot).
+RequiresMountsFor=/mnt/stickllm-data
+ConditionPathIsMountPoint=/mnt/stickllm-data
 # Baked squash copy OR DATA lab/hotfix copy (OR triggering conditions).
 ConditionPathExists=|/usr/local/lib/stickllm/filebrowser-quantum/filebrowser
 ConditionPathExists=|/mnt/stickllm-data/stickllm/filebrowser-quantum/filebrowser
 
 [Service]
 Type=simple
-WorkingDirectory=/mnt/stickllm-data/stickllm/filebrowser-quantum
-# Seed baked binary → DATA, then refresh sources (never fail the unit on sync).
+# Do NOT set WorkingDirectory to the DATA path: systemd chdirs before
+# ExecStartPre, so a missing dir makes the unit fail with status 200/CHDIR
+# every RestartSec. Seed creates the dir; ExecStart uses absolute paths.
+# Create parent dirs first (absolute), then seed.
+ExecStartPre=/bin/mkdir -p /mnt/stickllm-data/stickllm/filebrowser-quantum
 ExecStartPre=/usr/local/bin/stickllm-filebrowser-seed
 ExecStartPre=-/usr/local/bin/stickllm-filebrowser-sync --write-only --force
 ExecStart=/mnt/stickllm-data/stickllm/filebrowser-quantum/filebrowser -c /mnt/stickllm-data/stickllm/filebrowser-quantum/config.yaml

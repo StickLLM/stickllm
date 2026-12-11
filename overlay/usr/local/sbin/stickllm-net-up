@@ -1,0 +1,60 @@
+#!/bin/bash
+# Terminal mode (GRUB 2) network bring-up (fix-list item 13). No kiosk/UI runs there,
+# so nothing else nudges NetworkManager: make sure it runs, networking and the Wi-Fi
+# radio are on, every physical NIC is managed, wired autoconnects (stickllm-ethernet)
+# and any Wi-Fi profile already live this boot (RAM pending, or restored by a vault
+# unlock) is tried. Saved Wi-Fi is only in the encrypted vault, so it needs
+# `stickllm-vault unlock` first; this never reads the vault. Logs no secrets.
+set -u
+RUN="${STICKLLM_RUN:-/run/stickllm}"
+NM_DIR="${STICKLLM_NM_SYS_DIR:-/etc/NetworkManager/system-connections}"
+mkdir -p "$RUN" 2>/dev/null || true
+log() { printf '%s %s\n' "$(date -Is)" "$*" >>"$RUN/net-up.log" 2>/dev/null || true; }
+
+command -v nmcli >/dev/null 2>&1 || { log "no nmcli"; exit 0; }
+systemctl start NetworkManager.service 2>/dev/null || true
+for _ in $(seq 1 20); do
+  nmcli -t general status >/dev/null 2>&1 && break
+  sleep 1
+done
+nmcli networking on >/dev/null 2>&1 || true
+nmcli radio wifi on >/dev/null 2>&1 || true
+
+# RAM-only profiles entered earlier this boot (stickllm-wifi-apply before a vault exists).
+if [[ -d "$RUN/wifi-pending" && ! -L "$RUN/wifi-pending" ]]; then
+  for f in "$RUN/wifi-pending"/*.nmconnection; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    b="$(basename "$f")"
+    [[ -f "$NM_DIR/$b" ]] || install -m 600 "$f" "$NM_DIR/$b" 2>/dev/null || true
+  done
+fi
+nmcli connection reload >/dev/null 2>&1 || true
+
+while IFS=: read -r dev type state; do
+  case "$dev" in en*|eth*|em*|wl*|wlan*|usb*) ;; *) continue ;; esac
+  if [[ "$state" == unmanaged ]]; then
+    nmcli device set "$dev" managed yes >/dev/null 2>&1 || true
+    log "managed $dev ($type)"
+  fi
+done < <(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null || true)
+
+# Wired: activate the baked profile on any ethernet device with a cable.
+while IFS=: read -r dev type state; do
+  [[ "$type" == ethernet ]] || continue
+  case "$state" in connected|connecting*|unavailable) continue ;; esac
+  nmcli -w 20 connection up stickllm-ethernet ifname "$dev" >/dev/null 2>&1 \
+    || nmcli -w 20 device connect "$dev" >/dev/null 2>&1 || true
+  log "wired up attempt $dev"
+done < <(nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null || true)
+
+# Wi-Fi: try live stickllm-wifi* profiles if no Wi-Fi device is connected yet.
+if ! nmcli -t -f TYPE,STATE device 2>/dev/null | grep -q '^wifi:connected'; then
+  while read -r name; do
+    [[ "$name" == stickllm-wifi* ]] || continue
+    nmcli -w 30 connection up id "$name" >/dev/null 2>&1 && { log "wifi up $name"; break; }
+  done < <(nmcli -t -f NAME,TYPE connection show 2>/dev/null | awk -F: '$2 ~ /wireless/ {print $1}')
+fi
+
+ip="$(/usr/local/bin/stickllm-lan-ip --wait 30 2>/dev/null | tr -d '[:space:]')"
+log "lan-ip=${ip:-none}"
+exit 0

@@ -32,6 +32,8 @@ def test_ssh_password_view_hide_and_normal_font():
     assert "font-size:22px" not in css
     assert "setSshPassReveal" in app
     assert "sshPassRevealed" in app
-    assert 'paintSshDetails(c, { reveal: true })' in app
-    # Copy/paste must use dataset, not visible text (works while masked).
-    assert "el.dataset.sshPass" in app
+    # v5.2: browser cannot reveal/grant; physical F10 / stickllm-ssh-grant only.
+    assert "stickllm-ssh-grant" in app
+    assert "browser cannot show the SSH password" in app
+    assert 'paintSshDetails(c, { reveal: false })' in app
+    assert "window.__stickllmKioskSsh removed" in app

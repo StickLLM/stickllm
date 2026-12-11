@@ -723,6 +723,21 @@ def cmd_stage_install(status_path: Path | None = None) -> int:
 
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd in ("check", "install", "commit") and hasattr(os, "geteuid") and os.geteuid() != 0:
+        if not os.access(STATUS_PATH.parent, os.W_OK):
+            print("stickllm-updater: must run as root (sudo -n stickllm-updater %s)" % cmd, file=sys.stderr)
+            return 1
+    try:
+        return _main(cmd)
+    except PermissionError as exc:
+        print("stickllm-updater: must run as root (%s)" % (exc.filename or exc.strerror), file=sys.stderr)
+        return 1
+    except (UpdateError, OSError) as exc:
+        print("stickllm-updater: %s" % " ".join(str(exc).split()), file=sys.stderr)
+        return 1
+
+
+def _main(cmd: str) -> int:
     if cmd == "check":
         doc = check()
         print(json.dumps({k: v for k, v in doc.items() if k != "manifest"}))

@@ -85,9 +85,9 @@ def test_packaging():
     wrap = WRAPPER.read_text(encoding="utf-8")
     assert "--host 127.0.0.1" in wrap and "8795" in wrap
     hook = HOOK.read_text(encoding="utf-8")
-    # 0.5.6: nothing auto-loads; the user loads the app agent from the chat page
-    assert "systemctl enable stickllm-appagent.service" not in hook
-    assert "systemctl disable stickllm-appagent.service" in hook
+    # v0.8.24 item 14: the app agent runs from boot (its helper model stays off)
+    assert "systemctl enable stickllm-appagent.service" in hook
+    assert "systemctl disable stickllm-appagent.service" not in hook
     assert "stickllm_appagent/service.py" in BUILD.read_text(encoding="utf-8")
 
 

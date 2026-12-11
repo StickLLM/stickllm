@@ -1,0 +1,602 @@
+#!/usr/bin/env python3
+"""Narrow live patch helper for stickllm.ssh / test-mode boots (FIX 7 / FIX 9, items 19-23).
+
+Usage (as root via sudo -n):
+  stickllm-livepatch --sha256 <hex> /home/stickllm-test/livepatch/<name>.tgz
+  stickllm-livepatch --list
+  stickllm-livepatch --rollback
+  stickllm-livepatch --rollback <date-id>
+
+Integrity: every archive needs its sha256 on the command line (--sha256) AND a
+detached Ed25519 signature <name>.tgz.sig next to it, signed with the update
+signing key (same key and code as the A/B updater's verify_manifest). Sign with
+scripts/sign-livepatch.py on the machine that holds the seed. Missing or wrong
+hash or signature: rejected, nothing written.
+
+Accepts only archive members whose install targets are under:
+  /usr/local/lib/stickllm_appagent/
+  /usr/local/share/stickllm/
+  /opt/stickllm/ui/apps/
+
+Apply is all-or-nothing: every member is checked first (path, allow-list, type,
+py_compile). Only then is a backup set /root/stickllm-patch-backup-<date-id>/
+created; MANIFEST.txt records, per file, whether it was replaced or created and
+the sha256 before and after. A write error restores what was already written.
+
+--rollback restores the latest set that is not rolled back yet (or a named
+date-id): replaced files come back from the backup, created files and created
+directories are removed. Each file's sha256 is checked before (must still be
+what the patch wrote) and after (must equal the pre-patch value).
+
+No shell, no sudoers edits, no systemd unit edits, no /etc, no Agent Zero upstream.
+No password, key or token is stored anywhere. Logs to /var/log/stickllm-livepatch.log.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import tarfile
+import tempfile
+import time
+import zlib
+from pathlib import Path
+
+ALLOWED_PREFIXES = (
+    Path("/usr/local/lib/stickllm_appagent"),
+    Path("/usr/local/share/stickllm"),
+    Path("/opt/stickllm/ui/apps"),
+)
+TAR_ROOT = Path("/home/stickllm-test/livepatch")
+BACKUP_ROOT = Path("/root")
+BACKUP_PREFIX = "stickllm-patch-backup-"
+LOG = Path("/var/log/stickllm-livepatch.log")
+PUBKEY_PATH = Path("/usr/local/share/stickllm/update-pubkey.json")
+LIB_DIR = Path("/usr/local/lib")
+SIG_KIND = "stickllm-livepatch-v1"
+ROLLED_BACK = "ROLLED-BACK"
+MAX_ARCHIVE_BYTES = 64 << 20
+MAX_TOTAL_BYTES = 256 << 20
+MAX_MEMBERS = 2000
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+class Rejected(Exception):
+    pass
+
+
+def die(msg: str, code: int = 1) -> None:
+    sys.stderr.write("stickllm-livepatch: %s\n" % " ".join(str(msg).split()))
+    sys.exit(code)
+
+
+def log(line: str) -> None:
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), line))
+    except OSError:
+        pass
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _updater():
+    if str(LIB_DIR) not in sys.path:
+        sys.path.insert(0, str(LIB_DIR))
+    import stickllm_updater  # noqa: PLC0415
+
+    return stickllm_updater
+
+
+def resolve_tar(arg: str) -> Path:
+    raw = Path(arg)
+    if ".." in raw.parts:
+        die("rejected path with '..': %s" % arg)
+    try:
+        path = raw.resolve(strict=True)
+    except FileNotFoundError:
+        die("tarball not found: %s" % arg)
+    try:
+        path.relative_to(TAR_ROOT.resolve())
+    except ValueError:
+        die("tarball must live under %s (got %s)" % (TAR_ROOT, path))
+    if path.parent != TAR_ROOT.resolve():
+        die("tarball must sit directly in %s (got %s)" % (TAR_ROOT, path))
+    if not path.is_file():
+        die("not a file: %s" % path)
+    return path
+
+
+def open_tar_fd(path: Path) -> int:
+    # TAR_ROOT is writable by the SSH user, so open it and the archive without
+    # following symlinks; a swapped link must not make root read another file.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if os.open not in getattr(os, "supports_dir_fd", set()):
+        fd = os.open(path, os.O_RDONLY | nofollow)
+    else:
+        try:
+            dfd = os.open(TAR_ROOT, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow)
+        except OSError as exc:
+            die("cannot open %s: %s" % (TAR_ROOT, exc.strerror))
+        try:
+            fd = os.open(path.name, os.O_RDONLY | nofollow, dir_fd=dfd)
+        except FileNotFoundError:
+            die("not found: %s" % path)
+        except OSError as exc:
+            die("cannot open %s: %s" % (path.name, exc.strerror))
+        finally:
+            os.close(dfd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        die("not a regular file: %s" % path)
+    return fd
+
+
+def read_in_tar_root(path: Path, limit: int) -> bytes:
+    with os.fdopen(open_tar_fd(path), "rb") as fh:
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        die("%s is larger than %d bytes" % (path.name, limit))
+    return data
+
+
+def load_pubkey() -> bytes:
+    try:
+        return _updater().load_pubkey(PUBKEY_PATH)
+    except Exception as exc:  # noqa: BLE001
+        die("update public key unusable (%s): %s" % (PUBKEY_PATH, exc))
+    return b""
+
+
+def verify_archive(tar_path: Path, data: bytes, want_sha: str | None) -> str:
+    """sha256 must match --sha256 and the signed payload; signature by the update key."""
+    if not want_sha:
+        die("missing --sha256 <hex> (required for every patch)")
+    want_sha = want_sha.strip().lower()
+    if not HEX64.match(want_sha):
+        die("--sha256 must be 64 hex characters")
+    got = sha256_bytes(data)
+    if got != want_sha:
+        die("sha256 mismatch: archive is %s, --sha256 says %s" % (got, want_sha))
+    sig_path = tar_path.with_name(tar_path.name + ".sig")
+    try:
+        raw = read_in_tar_root(sig_path, 64 * 1024)
+    except SystemExit:
+        die("missing or unreadable signature %s (sign with scripts/sign-livepatch.py)" % sig_path.name)
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+        payload = doc["payload"]
+        sig = _updater().b64d(doc["sig"])
+    except Exception:  # noqa: BLE001
+        die("signature file %s is malformed" % sig_path.name)
+    if not isinstance(payload, dict) or payload.get("kind") != SIG_KIND:
+        die("signature file %s is not a livepatch signature" % sig_path.name)
+    up = _updater()
+    if len(sig) != 64 or not up.ed25519.verify(load_pubkey(), up.canonical(payload), sig):
+        die("signature check failed for %s (wrong key or tampered)" % tar_path.name)
+    if payload.get("sha256") != got:
+        die("signature is for a different archive (sha256 %s)" % payload.get("sha256"))
+    return got
+
+
+def safe_member_target(name: str) -> Path:
+    # Members are relative paths under an allowed prefix, e.g.
+    # usr/local/lib/stickllm_appagent/adapters/browser.py
+    n = name.replace("\\", "/").lstrip("/")
+    if not n or n.endswith("/"):
+        die("bad member name: %r" % name)
+    if ".." in Path(n).parts:
+        die("rejected '..' in member: %s" % name)
+    target = Path("/") / n
+    try:
+        resolved = target.resolve(strict=False)
+    except (OSError, RuntimeError):
+        die("cannot resolve member target: %s" % name)
+    for prefix in ALLOWED_PREFIXES:
+        try:
+            resolved.relative_to(prefix.resolve())
+            return resolved
+        except ValueError:
+            continue
+    die("target outside allowed dirs: %s" % resolved)
+
+
+def assert_allowed_abs(path: Path) -> Path:
+    try:
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        die("cannot resolve path: %s" % path)
+    if ".." in path.parts:
+        die("rejected '..' in path: %s" % path)
+    for prefix in ALLOWED_PREFIXES:
+        try:
+            resolved.relative_to(prefix.resolve())
+            return resolved
+        except ValueError:
+            continue
+    die("target outside allowed dirs: %s" % resolved)
+
+
+def backup_sets() -> list[Path]:
+    out = []
+    if not BACKUP_ROOT.is_dir():
+        return out
+    for p in BACKUP_ROOT.iterdir():
+        if p.is_dir() and p.name.startswith(BACKUP_PREFIX):
+            out.append(p)
+    out.sort(key=lambda p: p.name, reverse=True)
+    return out
+
+
+def is_rolled_back(backup: Path) -> bool:
+    return (backup / ROLLED_BACK).exists()
+
+
+def date_id_of(backup: Path) -> str:
+    name = backup.name
+    if name.startswith(BACKUP_PREFIX):
+        return name[len(BACKUP_PREFIX) :]
+    return name
+
+
+def find_backup(date_id: str | None) -> Path:
+    sets = backup_sets()
+    if not sets:
+        die("no backup sets under %s/%s*" % (BACKUP_ROOT, BACKUP_PREFIX))
+    if date_id is None or date_id == "":
+        live = [p for p in sets if not is_rolled_back(p)]
+        if not live:
+            die("nothing to roll back: every backup set is already rolled back")
+        return live[0]
+    want = date_id
+    if want.startswith(BACKUP_PREFIX):
+        want = want[len(BACKUP_PREFIX) :]
+    if ".." in want or "/" in want or "\\" in want:
+        die("bad date-id: %s" % date_id)
+    for p in sets:
+        if date_id_of(p) == want:
+            return p
+    die("backup not found: %s (try --list)" % date_id)
+
+
+def posix_abs(path: Path) -> str:
+    """Canonical absolute POSIX path for MANIFEST / backup layout (Linux stick)."""
+    s = path.as_posix()
+    if not s.startswith("/"):
+        s = "/" + s.lstrip("/")
+    return s
+
+
+def manifest_entries(backup: Path) -> list[tuple[str, str, str, Path]]:
+    """(op, sha_before, sha_after, abs path). op: replace | create | mkdir.
+
+    Older sets list bare paths; those read as replace with unknown hashes."""
+    manifest = backup / "MANIFEST.txt"
+    out: list[tuple[str, str, str, Path]] = []
+    if not manifest.is_file():
+        for f in backup.rglob("*"):
+            if f.is_file() and f.name not in ("ROLLBACK.sh", "MANIFEST.txt", ROLLED_BACK):
+                out.append(("replace", "-", "-", Path("/") / f.relative_to(backup).as_posix()))
+        return out
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(" ", 3)
+        if len(parts) == 4 and parts[0] in ("replace", "create", "mkdir"):
+            op, before, after, p = parts
+        else:
+            op, before, after, p = "replace", "-", "-", line
+        rel = p.lstrip("/")
+        if ".." in Path(rel).parts:
+            die("corrupt manifest entry: %s" % line)
+        out.append((op, before, after, Path("/") / rel))
+    return out
+
+
+def recorded_files(backup: Path) -> list[Path]:
+    """Absolute file paths recorded in this backup set (replaced or created)."""
+    return [p for op, _b, _a, p in manifest_entries(backup) if op in ("replace", "create")]
+
+
+def write_manifest(backup: Path, entries: list[tuple[str, str, str, Path]]) -> None:
+    man = ["# stickllm-livepatch %s: op sha256-before sha256-after path" % date_id_of(backup)]
+    sh = ["#!/bin/bash", "set -euo pipefail", "# Reference only; use stickllm-livepatch --rollback %s" % date_id_of(backup)]
+    for op, before, after, p in entries:
+        man.append("%s %s %s %s" % (op, before, after, posix_abs(p)))
+        rel = posix_abs(p).lstrip("/")
+        if op == "replace":
+            sh.append("install -m \"$(stat -c %%a %s)\" %s %s" % (backup / rel, backup / rel, posix_abs(p)))
+        elif op == "create":
+            sh.append("rm -f %s" % posix_abs(p))
+        else:
+            sh.append("rmdir %s 2>/dev/null || true" % posix_abs(p))
+    (backup / "MANIFEST.txt").write_text("\n".join(man) + "\n", encoding="utf-8")
+    script = backup / "ROLLBACK.sh"
+    script.write_text("\n".join(sh) + "\n", encoding="utf-8")
+    script.chmod(0o755)
+
+
+def cmd_list() -> int:
+    sets = backup_sets()
+    if not sets:
+        print("no backup sets")
+        return 0
+    for backup in sets:
+        files = recorded_files(backup)
+        state = "  rolled back" if is_rolled_back(backup) else ""
+        print("%s  (%d file%s)%s" % (date_id_of(backup), len(files), "" if len(files) == 1 else "s", state))
+        for op, _b, _a, t in manifest_entries(backup):
+            if op != "mkdir":
+                print("  %s %s" % (op, t))
+    return 0
+
+
+def _atomic_write(target: Path, data: bytes, mode: int) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".%s.livepatch-" % target.name, dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _restore(backup: Path, entries: list[tuple[str, str, str, Path]], check_after: bool) -> int:
+    """Undo entries newest-first. check_after: the file must still be what the patch wrote."""
+    targets: list[tuple[str, str, str, Path, Path]] = []
+    for op, before, after, target in entries:
+        rel = posix_abs(target).lstrip("/")
+        if ".." in Path(rel).parts:
+            die("bad manifest path: %s" % target)
+        allowed = assert_allowed_abs(target)
+        targets.append((op, before, after, allowed, backup.joinpath(*rel.split("/"))))
+    # Check everything before touching anything.
+    for op, before, after, allowed, bak in targets:
+        if op == "mkdir":
+            continue
+        if check_after and after != "-":
+            if not allowed.is_file():
+                die("cannot roll back: %s is missing (changed since the patch)" % allowed)
+            if sha256_file(allowed) != after:
+                die("cannot roll back: %s changed since the patch (sha256 differs)" % allowed)
+        if op == "replace":
+            if not bak.is_file():
+                die("missing backup blob for %s" % allowed)
+            try:
+                bak.resolve(strict=True).relative_to(backup.resolve())
+            except (ValueError, FileNotFoundError, OSError):
+                die("backup blob escapes set: %s" % bak)
+            if before != "-" and sha256_file(bak) != before:
+                die("backup blob for %s is damaged (sha256 differs)" % allowed)
+    restored = 0
+    for op, before, _after, allowed, bak in reversed(targets):
+        if op == "replace":
+            _atomic_write(allowed, bak.read_bytes(), stat.S_IMODE(bak.stat().st_mode))
+            if before != "-" and sha256_file(allowed) != before:
+                die("restored %s but sha256 differs from the pre-patch value" % allowed)
+            log("rollback %s <- %s" % (allowed, bak))
+        elif op == "create":
+            try:
+                allowed.unlink()
+            except FileNotFoundError:
+                pass
+            log("rollback removed created %s" % allowed)
+        else:
+            try:
+                allowed.rmdir()
+            except OSError:
+                pass
+            continue
+        restored += 1
+    return restored
+
+
+def cmd_rollback(date_id: str | None) -> int:
+    backup = find_backup(date_id)
+    if is_rolled_back(backup):
+        die("backup %s is already rolled back" % date_id_of(backup))
+    entries = manifest_entries(backup)
+    if not entries:
+        die("backup %s has no recorded files" % date_id_of(backup))
+    restored = _restore(backup, entries, check_after=True)
+    (backup / ROLLED_BACK).write_text(time.strftime("%Y-%m-%dT%H:%M:%S") + "\n", encoding="utf-8")
+    log("rollback complete set=%s files=%d" % (date_id_of(backup), restored))
+    print("ok: restored %d file(s) from %s" % (restored, date_id_of(backup)))
+    return 0
+
+
+def _new_backup_dir() -> Path:
+    BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    base = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + "-%06d" % int((now % 1) * 1_000_000)
+    for n in range(100):
+        stamp = base if n == 0 else "%s-%02d" % (base, n)
+        backup = BACKUP_ROOT / (BACKUP_PREFIX + stamp)
+        try:
+            backup.mkdir(mode=0o700)
+            return backup
+        except FileExistsError:
+            continue
+    die("cannot create a unique backup set under %s" % BACKUP_ROOT)
+    return BACKUP_ROOT
+
+
+def _plan(tf: tarfile.TarFile) -> list[tuple[Path, bytes, int]]:
+    """Validate every member; return (target, data, mode). Nothing is written."""
+    import py_compile  # noqa: PLC0415
+
+    members = tf.getmembers()
+    if len(members) > MAX_MEMBERS:
+        die("archive has more than %d members" % MAX_MEMBERS)
+    plan: list[tuple[Path, bytes, int]] = []
+    seen: set[Path] = set()
+    total = 0
+    with tempfile.TemporaryDirectory(prefix="stickllm-livepatch-") as tmp:
+        for i, m in enumerate(members):
+            if m.isdir():
+                continue
+            if not m.isfile():
+                die("rejected non-file member (link/device): %s" % m.name)
+            target = safe_member_target(m.name)
+            if target in seen:
+                die("duplicate member: %s" % m.name)
+            seen.add(target)
+            if target.exists() or target.is_symlink():
+                st = os.lstat(target)
+                if not stat.S_ISREG(st.st_mode):
+                    die("target exists and is not a regular file: %s" % target)
+            total += m.size
+            if total > MAX_TOTAL_BYTES:
+                die("archive unpacks to more than %d bytes" % MAX_TOTAL_BYTES)
+            src = tf.extractfile(m)
+            if src is None:
+                die("cannot extract %s" % m.name)
+            data = src.read()
+            if target.suffix == ".py":
+                probe = Path(tmp) / ("m%d.py" % i)
+                probe.write_bytes(data)
+                try:
+                    py_compile.compile(str(probe), cfile=str(probe) + "c", doraise=True)
+                except py_compile.PyCompileError as exc:
+                    die("py_compile failed for %s: %s" % (m.name, str(exc).splitlines()[-1] if str(exc) else "syntax error"))
+            plan.append((target, data, 0o755 if m.mode & 0o111 else 0o644))
+    if not plan:
+        die("tarball has no files")
+    return plan
+
+
+def apply_tar(tar_path: Path, want_sha: str | None = None, verify: bool = True) -> int:
+    data = read_in_tar_root(tar_path, MAX_ARCHIVE_BYTES)
+    if verify:
+        verify_archive(tar_path, data, want_sha)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
+            plan = _plan(tf)
+    except (tarfile.TarError, EOFError, zlib.error, OSError) as exc:
+        die("archive is not a valid tar/tar.gz: %s" % (exc.__class__.__name__))
+    backup = _new_backup_dir()
+    entries: list[tuple[str, str, str, Path]] = []
+    created_dirs: list[Path] = []
+    for target, body, _mode in plan:
+        missing = []
+        d = target.parent
+        while not d.exists():
+            missing.append(d)
+            d = d.parent
+        for d in reversed(missing):
+            if d not in created_dirs:
+                created_dirs.append(d)
+                entries.append(("mkdir", "-", "-", d))
+        if target.exists():
+            before = sha256_file(target)
+            bak = backup / posix_abs(target).lstrip("/")
+            bak.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, bak)
+            entries.append(("replace", before, sha256_bytes(body), target))
+        else:
+            entries.append(("create", "-", sha256_bytes(body), target))
+    write_manifest(backup, entries)
+    done: list[tuple[str, str, str, Path]] = [e for e in entries if e[0] == "mkdir"]
+    try:
+        for d in created_dirs:
+            d.mkdir(exist_ok=True)
+        files = [e for e in entries if e[0] != "mkdir"]
+        for (target, body, mode), entry in zip(plan, files):
+            _atomic_write(target, body, mode)
+            done.append(entry)
+            log("wrote %s from %s" % (target, tar_path.name))
+    except OSError as exc:
+        # Undo what this apply already wrote, then drop the set.
+        _restore(backup, done, check_after=False)
+        shutil.rmtree(backup, ignore_errors=True)
+        die("write failed, nothing changed: %s" % exc)
+    log("backup %s (%d files) sha256=%s" % (backup, len(plan), sha256_bytes(data)))
+    print("ok: patched %d file(s); backup %s" % (len(plan), date_id_of(backup)))
+    return 0
+
+
+USAGE = (
+    "usage:\n"
+    "  stickllm-livepatch --sha256 <hex> %s/<archive.tgz>\n"
+    "      needs <archive.tgz>.sig beside it: detached Ed25519 signature by the update key\n"
+    "      (scripts/sign-livepatch.py); missing/wrong sha256 or signature is rejected\n"
+    "  stickllm-livepatch --list\n"
+    "  stickllm-livepatch --rollback [date-id]   (sha256 verified before and after restore)"
+)
+
+
+def usage(code: int = 2) -> None:
+    if code == 0:
+        print(USAGE % TAR_ROOT)
+        sys.exit(0)
+    die(USAGE % TAR_ROOT, code)
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    if args and args[0] in ("-h", "--help"):
+        usage(0)
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        die("must run as root (use sudo -n)", 2)
+    if not args:
+        usage()
+    if args[0] == "--list":
+        if len(args) != 1:
+            usage()
+        return cmd_list()
+    if args[0] == "--rollback":
+        if len(args) > 2:
+            usage()
+        return cmd_rollback(args[1] if len(args) == 2 else None)
+    want_sha = None
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--sha256":
+            if i + 1 >= len(args):
+                usage()
+            want_sha = args[i + 1]
+            i += 2
+            continue
+        if args[i].startswith("-"):
+            usage()
+        rest.append(args[i])
+        i += 1
+    if len(rest) != 1:
+        usage()
+    return apply_tar(resolve_tar(rest[0]), want_sha)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except SystemExit:
+        raise
+    except KeyboardInterrupt:
+        die("interrupted", 130)
+    except Exception as exc:  # noqa: BLE001
+        die("error: %s: %s" % (exc.__class__.__name__, exc))

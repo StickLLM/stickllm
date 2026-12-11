@@ -20,8 +20,11 @@ fi
 # Blanket passwordless root rules from live-config (live) and pre-0.5.1 images (stickllm-user).
 rm -f /etc/sudoers.d/live /etc/sudoers.d/stickllm-user
 # Password-sudo for Terminal/Test is re-created by stickllm-ssh-bootstrap when stickllm.ssh is set.
+# FIX 7/9: narrow test-mode NOPASSWD (stickllm-testmode; legacy 90-stickllm-testmode)
+# must never survive a non-test boot.
 if ! grep -qw stickllm.ssh /proc/cmdline 2>/dev/null; then
   rm -f /etc/sudoers.d/stickllm-ssh
+  rm -f /etc/sudoers.d/stickllm-testmode /etc/sudoers.d/90-stickllm-testmode
 fi
 
 # Strip CRLF from overlay scripts (Windows checkout → exec 127 on Linux).

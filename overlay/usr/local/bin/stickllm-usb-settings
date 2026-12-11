@@ -230,9 +230,42 @@ import sys
 sys.path.insert(0, "/usr/local/lib")
 import stickllm_agent as a
 if a.settings_mounted():
+    a.sync_baked_apps_seed()
+    a.seed_a0_kokoro_offline()
     a.ensure_apps_instructions()
 PY
   fi
+}
+
+cmd_rekey_vault_pass() {
+  # Align settings LUKS with a new vault passcode (luksAddKey when slot missing).
+  need_root
+  local pass="${STICKLLM_VAULT_PASS:-}"
+  [[ -n "$pass" ]] || die "vault passcode required (STICKLLM_VAULT_PASS)"
+  local part
+  part="$(find_settings_part 2>/dev/null || true)"
+  [[ -n "$part" ]] || die "no settings partition on the boot USB or DATA disk"
+  if ! cryptsetup isLuks "$part" 2>/dev/null; then
+    die "settings partition is not LUKS yet"
+  fi
+  if ! mounted; then
+    if ! adopt_open_mapper "$part"; then
+      if ! luks_pass "$pass" open --type luks2 "$part" "$MAPPER_NAME"; then
+        unset pass
+        die "settings unlock failed — re-key needs the current vault passcode"
+      fi
+    fi
+    mount_mapper
+    prepare_tree
+  fi
+  local tmp
+  tmp="$(mktemp)"
+  chmod 600 "$tmp"
+  printf '%s' "$pass" >"$tmp"
+  luks_pass "$pass" luksAddKey --batch-mode "$part" "$tmp" || true
+  rm -f "$tmp"
+  unset pass
+  echo "settings LUKS accepts the vault passcode"
 }
 
 cmd_status() {
@@ -467,6 +500,7 @@ Encrypted with the SSD vault passcode. No second password.
   stickllm-usb-settings secret-set <name>
   stickllm-usb-settings secret-get <name>
   stickllm-usb-settings secret-delete <name>
+  stickllm-usb-settings rekey-vault-pass   # luksAddKey(settings) with STICKLLM_VAULT_PASS
 
 Passcode: STICKLLM_VAULT_PASS (same value as the SSD vault).
 Secret values: STICKLLM_SECRET_VALUE. Never pass them as arguments.
@@ -488,6 +522,7 @@ main() {
     secret-get) cmd_secret_get "$@" ;;
     secret-delete) cmd_secret_delete "$@" ;;
     secret-list) cmd_secret_list ;;
+    rekey-vault-pass) cmd_rekey_vault_pass ;;
     -h|--help|help) usage ;;
     *) usage; exit 2 ;;
   esac

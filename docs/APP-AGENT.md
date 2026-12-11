@@ -28,14 +28,14 @@ Server-side apps (ONLYOFFICE slides, Node-RED) use adapters under `adapters/` th
 ## Files (file manager)
 
 - **Desktop / StickApp / Open Files / `open_app`** → FileBrowser Quantum at **`/apps/files/`** (pair/apps-session; kiosk loopback auto-trusted). StickApp hardcodes this href and only tunnels `/apps/*` (not `/fb`), so Quantum’s `baseURL` is `/apps/files`. Gateway still accepts `/fb/` as an alias rewritten to `/apps/files`.
-- **App agent bridge** → gateway injects `/apps/files-legacy/stickllm-adapter.js` (+ bridge) into Quantum HTML; adapter still uses `/api/files` hard excludes. Old static Files UI lives only under `/apps/files-legacy/`.
+- **App agent bridge** → gateway injects `/apps/stickllm-files-adapter.js` (+ bridge) into Quantum HTML; adapter uses `/api/files` hard excludes (`confirm:true`, no `window.confirm`). Old static Files UI (if kept) lives under `/apps/files-legacy/` with the same adapter.
 - Adapter actions: list, read, write/text, upload via UI, download/read, rename, move, delete, search, mkdir.
 - Hard excludes unchanged: vault image, identity, settings, Docker, `/opt`.
-- Destructive delete: Yes/No (`window.confirm`) for adapter deletes.
+- Destructive delete: chat request is the confirmation (`confirm:true` in the action; no `window.confirm`).
 - Manual: `overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_files.md`.
 
 Example after App agent is on:
 
 - `open files` → Quantum `/apps/files/`
 - `@files list the Data models folder` → opens `/apps/files/` if needed, then `root "data"` / `list`
-- `@files delete scratch.txt` → Yes/No confirm via the injected adapter
+- `@files delete scratch.txt` → adapter delete with `confirm:true` (no Yes/No window)

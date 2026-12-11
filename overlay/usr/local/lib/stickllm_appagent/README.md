@@ -29,4 +29,4 @@ Adapters (`adapters/`): `name`, `manual`, `state()`, `list_actions()`, `do(line)
 * Browser apps (`adapters/browser.py` + `ui/apps/*/stickllm-adapter.js` + `stickllm-bridge.js`):
   notepad, calculator, solitaire, tetris, minesweeper, media, **files**, browser. Chat reads
   `window.stickllmApp.state()` and runs `client_actions` via `act()`. Files uses `/api/files` with the
-  same hard excludes and Yes/No delete confirm; manual `manuals/MANUAL_files.md`.
+  same hard excludes; delete sends confirm:true (no Yes/No window); manual `manuals/MANUAL_files.md`.

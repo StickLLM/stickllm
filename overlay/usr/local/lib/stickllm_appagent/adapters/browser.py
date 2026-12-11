@@ -50,7 +50,7 @@ class NotepadApp(ClientApp):
   append "TEXT"           add TEXT at the end (starts a new line when the document is not empty)
   replace "OLD" "NEW"     replace every OLD with NEW
   clear                   empty the document
-  saveas                  open Notepad's Save As dialog (the user picks the file name)
+  saveas ["NAME"]         save to Home/vault as NAME (default notes.txt). Never opens a file picker.
   undo                    put back the text from before the previous request
   done                    finish this request"""
     def __init__(self, start=None):
@@ -74,6 +74,18 @@ class NotepadApp(ClientApp):
     def _set(self, t):
         self.client_state = dict(self.client_state, text=t)
         self.actions.append({"set_text": t})
+    def _saveas_name(self, raw: str) -> tuple[bool, str]:
+        """Return (ok, name_or_error). JS adapter needs a string name (never true)."""
+        name = str(raw or "").strip() or "notes.txt"
+        # Reject path tricks before normalizing (backslash, drive letters, ..).
+        if "\\" in name or ":" in name or name.startswith("/") or ".." in name:
+            return False, "ERROR: bad save-as name"
+        name = name.lstrip("/").split("/")[-1].strip()
+        if not name or name in {".", ".."}:
+            return False, "ERROR: bad save-as name"
+        if "." not in name:
+            name = name + ".txt"
+        return True, name
     def do(self, line):
         tk = _toks(line.strip()); v = tk[0].lower() if tk else ""
         if v == "undo" and len(tk) == 1: return self.undo()
@@ -87,7 +99,13 @@ class NotepadApp(ClientApp):
             if not old or old not in t: return False, "ERROR: %r is not in the document" % old
             self._set(t.replace(old, new)); return True, "OK replaced %d" % t.count(old)
         if v == "clear" and len(tk) == 1: self._set(""); return True, "OK cleared"
-        if v == "saveas" and len(tk) == 1: self.actions.append({"save_as": True}); return True, "OK Save As opened"
+        if v == "saveas" and len(tk) in (1, 2):
+            raw = tk[1] if len(tk) == 2 else "notes.txt"
+            ok, name = self._saveas_name(raw)
+            if not ok:
+                return False, name
+            self.actions.append({"save_as": name})
+            return True, "OK saved as %s" % name
         return False, "ERROR: unknown or malformed action %r" % line
 
 
@@ -192,7 +210,12 @@ class SolitaireApp(ClientApp):
     def state(self):
         st = self.client_state; piles = st.get("piles") or {}
         if not piles: return "SOLITAIRE: no state (is the game open?)"
-        lines = ["SOLITAIRE score=%s stock=%s%s" % (st.get("score", ""), st.get("stock_count", "?"), " WON" if st.get("won") else "")]
+        head = "SOLITAIRE score=%s stock=%s%s" % (
+            st.get("score", ""),
+            st.get("stock_count", "?"),
+            " WON" if st.get("won") else (" STUCK" if st.get("stuck") else ""),
+        )
+        lines = [head]
         for k in ["waste", "f1", "f2", "f3", "f4", "t1", "t2", "t3", "t4", "t5", "t6", "t7"]:
             if k not in piles:
                 continue
@@ -207,13 +230,23 @@ class SolitaireApp(ClientApp):
         if legal:
             # Bug K: surface auto-suggested legal moves (best first) like the browser adapter.
             shown = []
+            only_draw = True
             for m in legal[:12]:
                 if isinstance(m, dict) and m.get("move"):
+                    only_draw = False
                     shown.append("move " + m["move"] + ((" " + m["card"]) if m.get("card") else ""))
                 elif isinstance(m, dict) and m.get("draw"):
                     shown.append("draw")
+                else:
+                    only_draw = False
             if shown:
-                lines.append("LEGAL MOVES (best first): " + ", ".join(shown))
+                # v7 harness / MANUAL: sole draw → "none, so draw" (not bare "draw").
+                if only_draw and shown == ["draw"]:
+                    lines.append("LEGAL MOVES (best first): none, so draw")
+                else:
+                    lines.append("LEGAL MOVES (best first): " + ", ".join(shown))
+        if st.get("stuck"):
+            lines.append("STUCK: real loss — full stock cycle with no new move.")
         return "\n".join(lines) + "\nTop card is last. # = face down."
     def do(self, line):
         tk = _toks(line.strip()); v = tk[0].lower() if tk else ""
@@ -401,7 +434,7 @@ class FilesApp(ClientApp):
   mkdir "NAME"         create a folder here
   write "PATH" "TEXT"  write a text file under this root (PATH may be NAME or nested)
   read "NAME"          read a text file whose name is in STATE (or a relative path)
-  delete "NAME"        delete that entry after the Files window Yes/No confirm
+  delete "NAME"        delete that entry (chat request is the confirmation; send confirm:true — no Yes/No window)
   rename "NAME" "NEW"  rename within this folder
   move "PATH" "DEST"   move PATH to DEST under the same root
   search "QUERY"       search names under this root
@@ -474,7 +507,8 @@ class FilesApp(ClientApp):
                 return False, "ERROR: %r is protected and cannot be deleted" % name
             if (self.client_state.get("entries") or []) and not e:
                 return False, "ERROR: %r is not in this folder" % name
-            self.actions.append({"delete": name}); return True, "OK"
+            # Dec 8 Files JS adapter: no window.confirm; require confirm:true in the action.
+            self.actions.append({"delete": name, "confirm": True}); return True, "OK"
         if v == "rename" and len(tk) == 3:
             old, new = tk[1], tk[2]
             e = self._entry(old)

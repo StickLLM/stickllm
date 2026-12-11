@@ -3,7 +3,6 @@ name: stickllm-apps
 description: "Open and play StickLLM apps on the user's screen with open_app, app_state, and app_act, and show pages with open_url / open_file. Ids: minesweeper, solitaire, tetris, notepad, calculator, files, media, monitor, docs, tasks-md, paisa, trilium, node-red, comfyui, plus the browser. The desktop label minesweep is id minesweeper."
 ---
 
-Use open_app / app_state / app_act for StickLLM apps. Never use your own browser or external sites for them. At most 30 actions, then summarise.
 
 When the user says open/start/show an app, use open_app, not the browser tool.
 
@@ -14,7 +13,7 @@ Minesweeper: {"reveal":[row,col]} or {"flag":[row,col]}.
 Solitaire: {"move":"t3->f1"}, {"move":"t2->t5","card":"9H"}, {"draw":true}, {"click":"t4"}, {"undo":true}, or {"new_game":true}. Piles are stock, waste, f1-f4 (foundations), t1-t7 (tableau). Cards are rank A 2-9 T J Q K plus suit S H D C; # is face down; the last card is on top. An illegal move returns ok false and changes nothing.
 
 ## Solitaire manual (follow it exactly)
-State: piles waste, f1-f4 (foundations), t1-t7 (tableau). Last card on a line is the top. # = face down. `legal_moves` lists the moves the game accepts now, best first, already written as app_act actions.
+State: piles waste, f1-f4 (foundations), t1-t7 (tableau). Last card on a line is the top. # = face down. `legal_moves` lists the moves the game accepts now, best first, already written as app_act actions. `stuck` true means a real loss after a full stock cycle with no new move.
 
 To play (when the user says play, a good move, help me, your turn, keep playing, play until you win):
 1. Read `legal_moves` in the newest state. Every app_act reply contains the new state, so you do not need app_state between moves.
@@ -24,6 +23,7 @@ To play (when the user says play, a good move, help me, your turn, keep playing,
 4. If a reply says ok false, its state has a fresh legal_moves list: send the FIRST item of that new list right away. Do not stop, do not think long, never resend the failed move.
 5. If legal_moves is [{"draw":true}], send {"draw":true}. An empty stock with cards in the waste is fine: draw turns the waste back into the stock.
 6. If the state says won true, stop and answer: I won.
+7. If the state says stuck true, stop and say plainly that this deal is a real loss. Never say the deal cannot be won, is unwinnable or is stuck while legal_moves lists a move, or while the stock or waste still has cards to draw. Keep playing instead.
 
 Move search order (every turn, before drawing). legal_moves is already sorted this way, so the FIRST item follows it:
 1. Any card to the foundations: the waste top and every tableau top.

@@ -50,12 +50,73 @@
     };
   }
 
+  function quantumSourceName(id) {
+    /* Map adapter root ids to Quantum source names that actually exist. */
+    const map = {
+      home: "Home",
+      data: "Data models",
+      strata_data: "Strata-data",
+      experimental: "Experimental",
+      ssd_drive: "SSD Data drive",
+      ssd: "SSD Data drive",
+      vault: "Vault",
+      a0work: "Vault",
+    };
+    return map[id] || id;
+  }
+
+  function followQuantumView() {
+    /* Drive FileBrowser Quantum's SPA only into a source Quantum actually has. */
+    try {
+      const source = quantumSourceName(root);
+      const pathPart = String(rel || "").replace(/^\/+/, "");
+      const go = function (allowed) {
+        if (!allowed) return;
+        const targetPath = "/files/" + encodeURIComponent(source) + "/" + pathPart;
+        const router = window.__filebrowserRouter
+          || (window.$nuxt && window.$nuxt.$router)
+          || (window.__VUE_ROUTER__);
+        if (router && typeof router.push === "function") {
+          router.push(targetPath);
+          return;
+        }
+        const base = (window.location.pathname || "/apps/files/").replace(/\/files\/.*$/, "/");
+        const next = (base.replace(/\/?$/, "/")) + "files/" + encodeURIComponent(source) + (pathPart ? "/" + pathPart : "");
+        if (window.history && typeof window.history.pushState === "function") {
+          window.history.pushState({}, "", next);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        } else {
+          window.location.hash = "#/files/" + encodeURIComponent(source) + "/" + pathPart;
+        }
+      };
+      return fetch("/apps/files/api/settings/sources", { cache: "no-store", credentials: "same-origin" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (doc) {
+          const names = [];
+          const list = (doc && (doc.sources || doc)) || [];
+          if (Array.isArray(list)) {
+            list.forEach(function (s) {
+              const n = (s && (s.name || s.sourceName || s)) || "";
+              if (n) names.push(String(n));
+            });
+          } else if (list && typeof list === "object") {
+            Object.keys(list).forEach(function (k) { names.push(k); });
+          }
+          go(names.length === 0 || names.indexOf(source) >= 0);
+        })
+        .catch(function () { /* no follow on probe failure — avoids Home 403 */ });
+    } catch (e) { /* view-follow is best-effort */ }
+  }
+
   function refresh() {
     return api("/api/files/roots").then(function (rootsDoc) {
       const roots = rootsDoc.roots || [];
       if (!root) {
+        /* Prefer Quantum-backed roots; never default to home (no Home source → 403). */
         const prefer = roots.find(function (item) { return item.id === "data" && item.available; })
           || roots.find(function (item) { return item.id === "ssd_drive" && item.available; })
+          || roots.find(function (item) { return item.id === "vault" && item.available; })
+          || roots.find(function (item) { return item.id !== "home" && item.available; })
           || roots.find(function (item) { return item.available; });
         if (prefer) root = prefer.id;
       }
@@ -65,6 +126,7 @@
       }
       return api("/api/files/list?root=" + encodeURIComponent(root) + "&path=" + encodeURIComponent(rel)).then(function (doc) {
         lastMsg = "";
+        followQuantumView();
         return { ok: true, state: stateFrom(doc) };
       });
     });
@@ -171,10 +233,11 @@
       const msg = isDir
         ? "Delete folder \"" + path + "\" and everything inside?"
         : "Delete file \"" + path + "\"?";
-      if (!window.confirm(msg)) {
-        lastMsg = "Delete cancelled.";
+      // No window.confirm (freezes under the agent). Caller confirms with "confirm": true.
+      if (!(action.confirm === true || action.yes === true)) {
+        lastMsg = msg + " Send the delete again with \"confirm\": true to do it.";
         return refresh().then(function (st) {
-          return { ok: false, error: "cancelled", state: st.state };
+          return { ok: false, error: "confirm_required", hint: "add \"confirm\": true", state: st.state };
         });
       }
       return api("/api/files/delete", {

@@ -290,6 +290,11 @@ running_containers() {
 }
 
 halt_now() {
+  # ISS-266: never restart/halt dockerd while A0 is running — stop A0 first.
+  if daemon_up; then
+    docker_cli stop -t 20 stickllm-agent-zero >/dev/null 2>&1 || true
+    docker_cli rm -f stickllm-agent-zero >/dev/null 2>&1 || true
+  fi
   if use_systemd; then
     systemctl stop "$UNIT" >/dev/null 2>&1 || true
   fi

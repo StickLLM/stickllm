@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Local-console maintenance SSH grant (SSH-ACCESS-PLAN v5.2).
+
+Equivalent of physical F10. Refuses SSH, StickApp, remote desktop, and pipes.
+Never prints the password to stdout/journal; shows it on the local screen only.
+"""
+from __future__ import annotations
+
+import atexit
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, "/usr/local/lib")
+import stickllm_ssh_grant as g  # noqa: E402
+
+DIALOG_TITLE = "StickLLM SSH"
+DIALOG_TIMEOUT_S = 60
+RESULT_TIMEOUT_S = 300
+# Grace on top of zenity's own --timeout before the whole process group is killed.
+KILL_GRACE_S = 15
+LOCK_PATH = Path(os.environ.get("STICKLLM_SSH_GRANT_LOCK", "/run/stickllm/ssh-grant-dialog.lock"))
+
+_dialog_groups: set[int] = set()
+_lock_handle = None
+
+
+def _gui_available() -> bool:
+    display = os.environ.get("DISPLAY", "")
+    return display.startswith(":")
+
+
+def _kiosk_user() -> str:
+    return os.environ.get("STICKLLM_KIOSK_USER", "stickllm")
+
+
+def _kiosk_cmd(tool: list[str]) -> list[str]:
+    display = os.environ.get("DISPLAY", ":0")
+    return ["runuser", "-u", _kiosk_user(), "--", "env", f"DISPLAY={display}", *tool]
+
+
+def _kill_group(pgid: int) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            return
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pgid, 0)
+            except (ProcessLookupError, PermissionError, OSError):
+                return
+            time.sleep(0.05)
+
+
+def _kill_all_dialogs() -> None:
+    for pgid in list(_dialog_groups):
+        _kill_group(pgid)
+        _dialog_groups.discard(pgid)
+
+
+def _on_signal(signum, _frame) -> None:
+    _kill_all_dialogs()
+    sys.exit(128 + int(signum))
+
+
+def acquire_single_instance():
+    """Non-blocking flock; returns the open handle or None when another grant runs."""
+    import fcntl
+
+    try:
+        LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError:
+        return None
+    fh = os.fdopen(fd, "r+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f"{os.getpid()}\n")
+    fh.flush()
+    return fh
+
+
+def _lock_holder_pid() -> int:
+    try:
+        return int(LOCK_PATH.read_text(encoding="utf-8").strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def _focus_existing_dialog() -> None:
+    for tool in (["wmctrl", "-a", DIALOG_TITLE], ["xdotool", "search", "--name", DIALOG_TITLE, "windowactivate"]):
+        try:
+            subprocess.run(
+                _kiosk_cmd(tool),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+            )
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+
+
+def close_dialogs() -> int:
+    """Desktop reload: end a running grant (its handler kills its dialogs) and stray ones."""
+    probe = acquire_single_instance()
+    if probe is None:
+        pid = _lock_holder_pid()
+        if pid > 1 and pid != os.getpid():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+    else:
+        probe.close()
+    try:
+        subprocess.run(
+            ["pkill", "-TERM", "-u", _kiosk_user(), "-f", f"zenity .*--title={DIALOG_TITLE}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return 0
+
+
+def _run_dialog(cmd: list[str], *, text_in: str | None = None, timeout_s: int = DIALOG_TIMEOUT_S) -> tuple[int, str]:
+    """Run one dialog in its own process group; kill the whole group on timeout."""
+    try:
+        p = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE if text_in is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return 127, ""
+    _dialog_groups.add(p.pid)
+    try:
+        out, _ = p.communicate(
+            input=(text_in.encode("utf-8") if text_in is not None else None),
+            timeout=timeout_s + KILL_GRACE_S,
+        )
+    except subprocess.TimeoutExpired:
+        _kill_group(p.pid)
+        try:
+            p.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        return 124, ""
+    finally:
+        # zenity may leave helpers in the group even after a clean exit.
+        _kill_group(p.pid)
+        _dialog_groups.discard(p.pid)
+    return int(p.returncode), (out or b"").decode("utf-8", "replace").rstrip("\n")
+
+
+def _run_zenity(args: list[str], *, text_in: str | None = None, timeout_s: int = DIALOG_TIMEOUT_S) -> tuple[int, str]:
+    return _run_dialog(
+        _kiosk_cmd(["zenity", *args, f"--timeout={timeout_s}"]),
+        text_in=text_in,
+        timeout_s=timeout_s,
+    )
+
+
+PROMPT_LABEL = "Enter vault password"
+RESULT_LOGIN_LINE = "Use within %d minutes" % (g.LOGIN_WINDOW_S // 60)
+# One minute under the cap so the screen never promises more than the session gets.
+RESULT_SESSION_LINE = "SSH stays open %d minutes" % ((g.SESSION_CAP_S - 60) // 60)
+
+
+def _tty_ask(prompt: str, *, secret: bool = False) -> str:
+    """Read one line on the console TTY this process owns.
+
+    F10 in Terminal mode runs from bash `bind -x`, where readline has the TTY in
+    raw mode (no ICANON, no ICRNL): input()/getpass would never see Enter. Force a
+    sane line mode for this read and restore the caller's settings afterwards.
+    """
+    import termios
+
+    fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    try:
+        old = termios.tcgetattr(fd)
+        new = termios.tcgetattr(fd)
+        new[0] |= termios.ICRNL
+        new[0] &= ~(termios.INLCR | termios.IGNCR)
+        new[3] |= termios.ICANON | termios.ISIG
+        if secret:
+            new[3] &= ~termios.ECHO
+        else:
+            new[3] |= termios.ECHO
+        new[6][termios.VMIN] = 1
+        new[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSADRAIN, new)
+        try:
+            os.write(fd, prompt.encode("utf-8"))
+            buf = b""
+            while b"\n" not in buf:
+                chunk = os.read(fd, 1024)
+                if not chunk:
+                    raise EOFError
+                buf += chunk.replace(b"\r", b"\n")
+            if secret:
+                os.write(fd, b"\n")
+            return buf.split(b"\n", 1)[0].decode("utf-8", "replace")
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    finally:
+        os.close(fd)
+
+
+def _prompt_passcode_gui() -> str | None:
+    rc, out = _run_zenity(
+        [
+            "--forms",
+            f"--title={DIALOG_TITLE}",
+            f"--text={PROMPT_LABEL}",
+            f"--add-password={PROMPT_LABEL}",
+        ]
+    )
+    if rc != 0:
+        return None
+    return out
+
+
+def _confirm_fresh_gui() -> bool:
+    rc, _ = _run_zenity(
+        [
+            "--question",
+            "--title=StickLLM SSH",
+            "--text=Enable maintenance access on this fresh stick?",
+            "--ok-label=Enable",
+            "--cancel-label=Cancel",
+        ]
+    )
+    return rc == 0
+
+
+def _ask_keep_open_gui() -> bool:
+    # Unticked by default (plan §7).
+    rc, out = _run_zenity(
+        [
+            "--list",
+            "--checklist",
+            "--title=StickLLM SSH",
+            "--text=Grant options",
+            "--column= ",
+            "--column=Option",
+            "FALSE",
+            "Keep SSH open (reconnects until deadline; default off)",
+            "--hide-header",
+            "--print-column=2",
+        ]
+    )
+    if rc != 0:
+        return False
+    return "Keep SSH open" in out
+
+
+def result_lines(password: str, keep_until: float | None, *, now: float | None = None) -> list[str]:
+    """Result screen: the password and two plain lines; no user, host or key."""
+    session_line = RESULT_SESSION_LINE
+    if keep_until:
+        left = max(0, int(keep_until - (time.time() if now is None else now)))
+        session_line = "SSH stays open %d minutes" % max(1, left // 60)
+    return [password, "", RESULT_LOGIN_LINE, session_line]
+
+
+def _show_local(password: str, keep_until: float | None) -> None:
+    body = "\n".join(result_lines(password, keep_until)) + "\n"
+    if _gui_available():
+        t = RESULT_TIMEOUT_S
+        for tool in (
+            ["zenity", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=420", "--height=200"],
+            ["yad", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=420", "--height=200"],
+            ["xmessage", "-center", "-timeout", str(t), "-buttons", "OK:0", "-default", "OK", "-file", "-"],
+        ):
+            rc, _ = _run_dialog(_kiosk_cmd(tool), text_in=body, timeout_s=t)
+            if rc != 127:
+                return
+    # TTY fallback: the console TTY only (never stdout, which may be a pipe or log).
+    try:
+        with open("/dev/tty", "w", encoding="utf-8") as fh:
+            fh.write("\n" + body)
+            fh.flush()
+        try:
+            _tty_ask("\nPress Enter to clear...")
+        except EOFError:
+            pass
+        with open("/dev/tty", "w", encoding="utf-8") as fh:
+            fh.write("\033[2J\033[H")
+    except OSError:
+        print("stickllm-ssh-grant: could not display on local console", file=sys.stderr)
+        sys.exit(2)
+
+
+def main(argv: list[str]) -> int:
+    global _lock_handle
+    if "--close-dialogs" in argv:
+        return close_dialogs()
+    _lock_handle = acquire_single_instance()
+    if _lock_handle is None:
+        if _gui_available():
+            _focus_existing_dialog()
+        print("stickllm-ssh-grant: already open on this screen", file=sys.stderr)
+        return 0
+    atexit.register(_kill_all_dialogs)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, _on_signal)
+
+    if g.production_ignores_ssh():
+        print("stickllm-ssh-grant: production image — maintenance SSH disabled", file=sys.stderr)
+        return 1
+    if not g.maintenance_boot():
+        print("stickllm-ssh-grant: not a maintenance boot (need GRUB 2/3/4)", file=sys.stderr)
+        return 1
+    ok, why = g.is_local_console()
+    if not ok:
+        print(f"stickllm-ssh-grant: {why}", file=sys.stderr)
+        return 1
+
+    keep_open = "--keep-open" in argv
+    keep_seconds = g.KEEP_DEFAULT_S
+    for i, a in enumerate(argv):
+        if a == "--keep-seconds" and i + 1 < len(argv):
+            try:
+                keep_seconds = int(argv[i + 1])
+            except ValueError:
+                pass
+
+    # Prefer GUI whenever local DISPLAY is set (F10 hotkey has no TTY).
+    use_gui = _gui_available() and Path("/usr/bin/zenity").is_file()
+
+    state, _blob = g.vault_blob_status()
+    confirm_fresh = False
+    passcode: str | None = None
+    if state == "fresh":
+        if use_gui:
+            if not _confirm_fresh_gui():
+                print("stickllm-ssh-grant: cancelled", file=sys.stderr)
+                return 1
+            confirm_fresh = True
+        else:
+            try:
+                ans = _tty_ask('Fresh stick: type YES to "Enable maintenance access": ').strip()
+            except (EOFError, OSError):
+                ans = ""
+            if ans != "YES":
+                print("stickllm-ssh-grant: cancelled", file=sys.stderr)
+                return 1
+            confirm_fresh = True
+    elif state in ("missing", "corrupt", "ambiguous"):
+        msg = f"vault {state} — plug in / fix the vault drive"
+        if use_gui:
+            _run_zenity(["--error", "--title=StickLLM SSH", f"--text={msg}"])
+        print(f"stickllm-ssh-grant: {msg}", file=sys.stderr)
+        return 1
+    else:
+        rate = g.passcode_rate_state()
+        if rate["blocked"]:
+            msg = "passcode throttled; wait or reboot"
+            if use_gui:
+                _run_zenity(["--error", "--title=StickLLM SSH", f"--text={msg}"])
+            print(f"stickllm-ssh-grant: {msg}", file=sys.stderr)
+            return 1
+        if use_gui:
+            passcode = _prompt_passcode_gui()
+            if passcode is None:
+                print("stickllm-ssh-grant: cancelled", file=sys.stderr)
+                return 1
+            if not keep_open:
+                keep_open = _ask_keep_open_gui()
+        else:
+            try:
+                passcode = _tty_ask(f"{PROMPT_LABEL}: ", secret=True)
+            except (EOFError, OSError):
+                print("stickllm-ssh-grant: passcode required", file=sys.stderr)
+                return 1
+            if not keep_open and sys.stdin.isatty():
+                try:
+                    keep_open = _tty_ask("Keep SSH open? [y/N]: ").strip().lower() in ("y", "yes")
+                except (EOFError, OSError):
+                    keep_open = False
+
+    if state == "fresh" and use_gui and not keep_open:
+        keep_open = _ask_keep_open_gui()
+
+    try:
+        result = g.issue_grant_flow(
+            passcode=passcode,
+            confirm_fresh=confirm_fresh,
+            keep_open=keep_open,
+            keep_seconds=keep_seconds,
+            local_ok=True,
+        )
+    except g.GrantError as exc:
+        if use_gui:
+            _run_zenity(["--error", "--title=StickLLM SSH", f"--text={exc.message}"])
+        print(f"stickllm-ssh-grant: {exc.message}", file=sys.stderr)
+        return 1
+
+    password = result.pop("password")
+    try:
+        _show_local(password, result.get("keep_until"))
+    finally:
+        password = None  # noqa: F841
+        result.clear()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

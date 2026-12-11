@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "updated": "2026-12-10",
+  "note": "sha256 of reviewed Dec 8 app-patch artifacts that must ship. Update deliberately when a FIX changes a listed file (do not silently drift).",
+  "files": [
+    {
+      "id": "solitaire-adapter",
+      "path": "ui/apps/solitaire/stickllm-adapter.js",
+      "sha256": "e80e2fb9a239bca793a936005bb176f496143a2f997e6b3d7a704ed68b7b08d2",
+      "note": "Dec 8 base 253cb76b… + FIX4 new_game noop / stuck / _v8 hook"
+    },
+    {
+      "id": "notepad-adapter",
+      "path": "ui/apps/notepad/stickllm-adapter.js",
+      "sha256": "1f29541cfe1b2cbbeb58834846403aba20a2f0a3d45c2fe331b6bde7142506c5",
+      "source": "E:/stickllm-manuals/notepad/stick-changes/stickllm-adapter.js"
+    },
+    {
+      "id": "nr-tool",
+      "path": "overlay/usr/local/lib/stickllm_appagent/adapters/nr_tool.py",
+      "sha256": "6024ab78bff7981c5c7ec8eb4c585caffe80b451c4629c6c101ef01cca2de6ab",
+      "source": "E:/stickllm-manuals/nodered/stick-changes/nr_tool.py"
+    },
+    {
+      "id": "manual-calculator",
+      "path": "overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_calculator.md",
+      "sha256": "64703e315753b39c54afe8abebc12ab64d614f7dc7762fdeaadb49760813edde"
+    },
+    {
+      "id": "manual-notepad",
+      "path": "overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_notepad.md",
+      "sha256": "1e870900b74158e8840a08bbb04271e4c49267186afe532b028e851020592613",
+      "note": "FIX2 saveas name string"
+    },
+    {
+      "id": "manual-browser",
+      "path": "overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_browser.md",
+      "sha256": "2adf620a8bf703647aef970da61eda0118d6805011844039f80453c7075d094c"
+    },
+    {
+      "id": "manual-nodered",
+      "path": "overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_nodered.md",
+      "sha256": "c7e2279059b1ea02f4ffadfcf49afd0087c595004c1e655f48e193006fc51778"
+    },
+    {
+      "id": "manual-slides",
+      "path": "overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_slides.md",
+      "sha256": "56166284ccd0ea6cfdb43e0f45099e5d9e35264eff53ca62d6d7cacb593e264e"
+    },
+    {
+      "id": "manual-files",
+      "path": "overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_files.md",
+      "sha256": "d847aa4efafc06da627e2877c4321b3bc56068925c6136e2ea726fcad84335dd",
+      "note": "FIX1 delete confirm via chat; no Yes/No window"
+    },
+    {
+      "id": "manual-solitaire",
+      "path": "overlay/usr/local/lib/stickllm_appagent/manuals/MANUAL_solitaire.md",
+      "sha256": "078fb18ed7792f44e42a83145b864c862787801713f8b8e8458a3167898e9258",
+      "note": "FIX4 stuck + worked example (v8); keeps numbered undo line"
+    },
+    {
+      "id": "a0-manual-notepad",
+      "path": "overlay/usr/local/share/stickllm/agent-zero-manuals/MANUAL_notepad.agent-zero.md",
+      "sha256": "6379e7caffe8bbfa544ca6fec9b27841c2bbdf870be47151d9ddf6b237575805",
+      "source": "E:/stickllm-manuals/notepad/MANUAL_notepad.agent-zero.v2.md"
+    },
+    {
+      "id": "a0-manual-files",
+      "path": "overlay/usr/local/share/stickllm/agent-zero-manuals/MANUAL_files.agent-zero.md",
+      "sha256": "aa6a3d582c6c80431a6013d0641b0168971dd5f8b115f8c7967ae06942197658"
+    },
+    {
+      "id": "a0-manual-docs",
+      "path": "overlay/usr/local/share/stickllm/agent-zero-manuals/MANUAL_docs.agent-zero.md",
+      "sha256": "8039e9da0558df416097ce5b3911b6471fd398b9182a5886593a83d4dbffe132"
+    }
+  ]
+}

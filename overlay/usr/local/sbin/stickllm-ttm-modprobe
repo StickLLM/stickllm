@@ -1,0 +1,9 @@
+#!/bin/sh
+# modprobe install hook for ttm / amdgpu (fix-list item 18a): adds the options that
+# stickllm-ttm-opts computes from MemTotal on AMD APUs, then loads the module.
+# /etc/modprobe.d/stickllm-ttm.conf falls back to a plain load if this script fails.
+mod="$1"
+shift
+opts="$(/usr/local/sbin/stickllm-ttm-opts "$mod" 2>/dev/null)"
+# shellcheck disable=SC2086
+exec /sbin/modprobe --ignore-install "$mod" $opts "$@"

@@ -10,15 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "overlay/usr/local/bin"
 
 
-def test_safe_boot_iommu_off_grub_and_isolinux():
-    g = (ROOT / "boot/grub.cfg").read_text()
-    safe = g.split('menuentry "4 Safe boot', 1)[1].split("}", 1)[0]
-    assert "amd_iommu=off" in safe
-    iso = (ROOT / "boot/isolinux/live.cfg").read_text()
-    block = iso.split("label stickllm-safe", 1)[1]
-    assert "4 Safe boot" in block and "amd_iommu=off" in block and "live-config.noautologin" in block
-    # The normal entries keep the IOMMU on.
-    assert "amd_iommu" not in iso.split("label stickllm-safe", 1)[0]
+def test_safe_boot_removed_grub_and_isolinux():
+    # v0.8.24 item 16: Safe mode (menu 4, amd_iommu=off) is gone from every boot menu.
+    for rel in ("boot/grub.cfg", "boot/grub-ab.cfg", "boot/isolinux/live.cfg"):
+        text = (ROOT / rel).read_text()
+        assert "Safe boot" not in text and "stickllm-safe" not in text and "amd_iommu" not in text, rel
 
 
 def test_xfwm_titleless_maximize():

@@ -1,52 +1,128 @@
 #!/bin/bash
-# Random per-boot SSH password for user stickllm (shown on Terminal / Test console).
+# Maintenance SSH boot prep (SSH-ACCESS-PLAN v5.2).
+# No password at boot. Dedicated stickllm-test stays locked until F10 / stickllm-ssh-grant.
 set -euo pipefail
 RUN="${STICKLLM_RUN:-/run/stickllm}"
-mkdir -p "$RUN"
+TEST_USER="${STICKLLM_SSH_USER:-stickllm-test}"
+mkdir -p "$RUN" /run/sshd
+chmod 755 /run/sshd
 
-# ISS-217 / PH1: BIP39-word SSH phrase (10 words ≈ 110 bits), hyphen-joined for chpasswd.
-# Display layers add wide spacing between words. Falls back to OCR alphabet (ISS-209) if BIP39 missing.
-PASS=""
-if PASS="$(python3 - <<'PY'
-import sys
-sys.path.insert(0, "/usr/local/lib")
-from stickllm_bip39 import ssh_word_phrase
-print(ssh_word_phrase(10))
-PY
-)"; then
-  :
-else
-  # OCR-friendly fallback (ISS-209 / PW1): lowercase alphabet, 16 chars grouped.
-  ALPHABET='acdefhkmnpqrtxy3479'
-  gen_group() {
-    tr -dc "$ALPHABET" </dev/urandom | head -c 4 || true
-  }
-  g1="$(gen_group)"; g2="$(gen_group)"; g3="$(gen_group)"; g4="$(gen_group)"
-  if [[ ${#g1} -lt 4 || ${#g2} -lt 4 || ${#g3} -lt 4 || ${#g4} -lt 4 ]]; then
-    raw="$(openssl rand 512 | tr -dc "$ALPHABET" | head -c 16)"
-    g1="${raw:0:4}"; g2="${raw:4:4}"; g3="${raw:8:4}"; g4="${raw:12:4}"
-  fi
-  PASS="${g1}-${g2}-${g3}-${g4}"
+# Production release images: ignore stickllm.ssh entirely.
+if [[ -f /etc/stickllm/release-no-maintenance-ssh ]] || [[ "$(tr -d '[:space:]' </etc/stickllm/build-kind 2>/dev/null || true)" == "release" ]]; then
+  rm -f /etc/sudoers.d/stickllm-testmode /etc/sudoers.d/90-stickllm-testmode
+  echo "stickllm-ssh-bootstrap: production image — maintenance SSH disabled" >&2
+  exit 0
 fi
 
-echo "stickllm:${PASS}" | chpasswd
-umask 077
-printf '%s\n' "$PASS" >"$RUN/ssh-password.txt"
-chmod 600 "$RUN/ssh-password.txt"
-# Drop any stale world-readable copies.
+# Ensure host keys exist (listener may start later).
+ssh-keygen -A >/dev/null 2>&1 || true
+
+# Dedicated test account (not kiosk stickllm). Ship / stay locked.
+if ! getent passwd "$TEST_USER" >/dev/null 2>&1; then
+  useradd --create-home --shell /bin/bash \
+    --comment "StickLLM maintenance SSH test account" "$TEST_USER" 2>/dev/null || true
+fi
+# Never put stickllm-test in video/render/audio/sudo — kiosk/desktop stays stickllm only.
+gpasswd -d "$TEST_USER" sudo 2>/dev/null || true
+gpasswd -d "$TEST_USER" video 2>/dev/null || true
+gpasswd -d "$TEST_USER" render 2>/dev/null || true
+gpasswd -d "$TEST_USER" audio 2>/dev/null || true
+passwd -l "$TEST_USER" 2>/dev/null || true
+usermod -L "$TEST_USER" 2>/dev/null || true
+
+# Clear legacy boot password files from older images.
 rm -f /etc/stickllm/ssh-password.txt 2>/dev/null || true
-# Never leave a lab empty-password sshd drop-in from older WIP trees.
+rm -f "$RUN/ssh-password.txt" 2>/dev/null || true
 rm -f /etc/ssh/sshd_config.d/99-stickllm-test-empty.conf 2>/dev/null || true
-# Terminal/Test: allow password sudo for real shell work (helpers stay NOPASSWD).
-# Not NOPASSWD:ALL — uses the per-boot password shown on READY / F10.
+
+# Sudo for the test account only: password every time; log commands only.
 umask 022
-cat >/etc/sudoers.d/stickllm-ssh <<'EOF'
-# Installed by stickllm-ssh-bootstrap (stickllm.ssh boots only). Password required.
-stickllm ALL=(ALL:ALL) ALL
+cat >/etc/sudoers.d/stickllm-ssh <<EOF
+# Installed by stickllm-ssh-bootstrap. Dedicated maintenance account only.
+Defaults:${TEST_USER} timestamp_timeout=0
+Defaults:${TEST_USER} logfile=/var/log/stickllm-sudo.log
+${TEST_USER} ALL=(ALL:ALL) ALL
 EOF
 chmod 440 /etc/sudoers.d/stickllm-ssh
 if ! visudo -cf /etc/sudoers.d/stickllm-ssh >/dev/null 2>&1; then
   rm -f /etc/sudoers.d/stickllm-ssh
-  echo "stickllm-ssh-bootstrap: WARNING stickllm-ssh sudoers rejected" >&2
+  echo "stickllm-ssh-bootstrap: WARNING sudoers rejected" >&2
 fi
-echo "stickllm-ssh-bootstrap: password written to $RUN/ssh-password.txt" >&2
+
+# FIX 9: narrow NOPASSWD for the SSH user (not the kiosk user): livepatch, the A/B updater
+# verbs and restart/status of named StickLLM units. Never baked into a normal image; written
+# only on stickllm.ssh boots; removed when off.
+# sudo reads sudoers.d in lexical order and the last match wins: this file must sort
+# after stickllm-ssh (password ALL for the same user) or NOPASSWD never applies.
+# No wildcards: a `*` in a sudoers command also matches spaces ("stickllm-x sshd").
+rm -f /etc/sudoers.d/90-stickllm-testmode
+_units=(stickllm-appagent stickllm-appagent-llm stickllm-control stickllm-ui
+  stickllm-llama stickllm-kiosk stickllm-agent stickllm-files stickllm-filebrowser-quantum
+  stickllm-kokoro stickllm-whisper stickllm-docs)
+_cmds=""
+for _u in "${_units[@]}"; do
+  _cmds+="/usr/bin/systemctl restart ${_u}, /usr/bin/systemctl status ${_u}, "
+done
+_tmp_sudo="$(mktemp /tmp/stickllm-testmode-sudoers.XXXXXX)"
+cat >"$_tmp_sudo" <<EOF
+# Installed by stickllm-ssh-bootstrap on stickllm.ssh boots only (FIX 9).
+# Narrow NOPASSWD for live app patches — no shell, no ALL, no /etc edits, no wildcards.
+Cmnd_Alias STICKLLM_TESTMODE = ${_cmds}/usr/local/sbin/stickllm-livepatch, /usr/local/bin/stickllm-updater check, /usr/local/bin/stickllm-updater install, /usr/local/bin/stickllm-updater commit, /usr/local/bin/stickllm-updater status
+${TEST_USER} ALL=(root) NOPASSWD: STICKLLM_TESTMODE
+EOF
+unset _units _cmds _u
+chmod 440 "$_tmp_sudo"
+chown root:root "$_tmp_sudo" 2>/dev/null || true
+if visudo -cf "$_tmp_sudo" >/dev/null 2>&1; then
+  install -m 440 -o root -g root "$_tmp_sudo" /etc/sudoers.d/stickllm-testmode
+  echo "stickllm-ssh-bootstrap: installed /etc/sudoers.d/stickllm-testmode" >&2
+else
+  echo "stickllm-ssh-bootstrap: WARNING stickllm-testmode sudoers rejected; not installed" >&2
+fi
+rm -f "$_tmp_sudo"
+unset _tmp_sudo
+# Ensure livepatch helper exists and is root-owned executable.
+if [[ -f /usr/local/sbin/stickllm-livepatch ]]; then
+  chown root:root /usr/local/sbin/stickllm-livepatch 2>/dev/null || true
+  chmod 755 /usr/local/sbin/stickllm-livepatch 2>/dev/null || true
+fi
+_test_home="$(getent passwd "$TEST_USER" | cut -d: -f6)"
+_test_home="${_test_home:-/home/$TEST_USER}"
+mkdir -p "$_test_home/livepatch"
+chown "$TEST_USER:$TEST_USER" "$_test_home" "$_test_home/livepatch" 2>/dev/null || true
+chmod 700 "$_test_home/livepatch" 2>/dev/null || true
+unset _test_home
+
+# Tmpfs grant state (fail closed if missing).
+mkdir -p "$RUN/ssh-grant"
+chmod 700 "$RUN/ssh-grant"
+rm -f "$RUN/ssh-grant/grant.json" 2>/dev/null || true
+
+# Ensure PAM grant consume + logout lock are in sshd stack (idempotent).
+PAM_SSHD=/etc/pam.d/sshd
+SNIP_AUTH='auth	required	pam_exec.so /usr/local/bin/stickllm-ssh-pam-grant'
+SNIP_SESS='session	optional	pam_exec.so /usr/local/bin/stickllm-ssh-pam-logout'
+if [[ -f "$PAM_SSHD" ]]; then
+  if ! grep -qF 'stickllm-ssh-pam-grant' "$PAM_SSHD" 2>/dev/null; then
+    if grep -q '^@include common-auth' "$PAM_SSHD"; then
+      awk -v snip="$SNIP_AUTH" '
+        { print }
+        /^@include common-auth$/ && !done { print snip; done=1 }
+        END { if (!done) print snip }
+      ' "$PAM_SSHD" >"$PAM_SSHD.stickllm.tmp" && mv "$PAM_SSHD.stickllm.tmp" "$PAM_SSHD"
+    else
+      printf '%s\n' "$SNIP_AUTH" >>"$PAM_SSHD"
+    fi
+  fi
+  if ! grep -qF 'stickllm-ssh-pam-logout' "$PAM_SSHD" 2>/dev/null; then
+    printf '%s\n' "$SNIP_SESS" >>"$PAM_SSHD"
+  fi
+fi
+
+# Build KexAlgorithms from this OpenSSH's `sshd -Q kex` (bake also runs this).
+if [[ -x /usr/local/bin/stickllm-ssh-render-config ]]; then
+  /usr/local/bin/stickllm-ssh-render-config >&2 || \
+    echo "stickllm-ssh-bootstrap: WARNING sshd config render failed" >&2
+fi
+
+echo "stickllm-ssh-bootstrap: ${TEST_USER} locked; grant via F10 / stickllm-ssh-grant" >&2

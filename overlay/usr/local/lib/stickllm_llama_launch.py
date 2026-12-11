@@ -319,7 +319,8 @@ def ngram_draft_mtp_args(ple_path: str) -> list[str]:
     ]
 
 
-# Settings > Advanced override: allowlisted flags only (no --host / free-text).
+# Settings > Advanced override / model config card: allowlisted flags only
+# (no --host / free-text paths except picker-validated --mmproj / --ple).
 OVERRIDE_FLAG_SPECS: dict[str, int] = {
     "-ngl": 1,
     "--n-gpu-layers": 1,
@@ -332,6 +333,8 @@ OVERRIDE_FLAG_SPECS: dict[str, int] = {
     "-ctv": 1,
     "--cache-type-v": 1,
     "--ple": 1,
+    "--mmproj": 1,
+    "--no-mmproj-offload": 0,
     "--spec-type": 1,
     "--spec-draft-n-max": 1,
     "--flash-attn": 1,
@@ -340,7 +343,17 @@ OVERRIDE_FLAG_SPECS: dict[str, int] = {
     "--n-cpu-moe": 1,
     "--tensor-split": 1,
     "--parallel": 1,
+    "--presence-penalty": 1,
+    "--temp": 1,
+    "--temperature": 1,
+    "--top-k": 1,
+    "--top-p": 1,
+    "--min-p": 1,
+    "--reasoning-budget": 1,
+    "--chat-template-kwargs": 1,
 }
+# Flags whose values may be absolute paths (still blocked for --host / shell metachar).
+_OVERRIDE_PATH_FLAGS = frozenset({"--ple", "--mmproj"})
 
 
 def parse_allowlisted_override(text: str) -> dict[str, Any]:
@@ -406,18 +419,29 @@ def parse_allowlisted_override(text: str) -> dict[str, Any]:
                     "dropped": dropped,
                 }
             val = tokens[i]
-            if key in ("--ple",) and (".." in Path(val).parts or val.startswith("-")):
+            if key in _OVERRIDE_PATH_FLAGS and (
+                ".." in Path(val).parts or val.startswith("-") or not val
+            ):
                 return {
                     "ok": False,
                     "argv": [],
                     "error": f"bad value for {key}",
                     "dropped": dropped,
                 }
-            if any(bad in val for bad in (";", "|", "&", "`", "$(", "\n")):
+            # --mmproj paths must come from the model-card picker (validated earlier);
+            # still reject shell metacharacters and obvious free-text hosts.
+            if any(bad in val for bad in (";", "|", "&", "`", "$(", "\n", "://")):
                 return {
                     "ok": False,
                     "argv": [],
                     "error": f"unsafe value for {key}",
+                    "dropped": dropped,
+                }
+            if key in ("--host", "--port") or val in ("0.0.0.0", "::"):
+                return {
+                    "ok": False,
+                    "argv": [],
+                    "error": f"blocked value for {key}",
                     "dropped": dropped,
                 }
             vals.append(val)
@@ -618,6 +642,9 @@ def build_llama_argv(
         argv.extend(["--device", str(device)])
     if mmproj:
         argv.extend(["--mmproj", str(mmproj)])
+        # ISS-269: vision encoder on CPU when STICKLLM_NO_MMPROJ_OFFLOAD=1.
+        if str(os.environ.get("STICKLLM_NO_MMPROJ_OFFLOAD") or "").strip() in ("1", "true", "yes"):
+            argv.append("--no-mmproj-offload")
 
     ple_path = str(ple or "").strip()
     if not ple_path:
@@ -762,8 +789,9 @@ def run_llama_with_retry(
     if child_env:
         probe_env.update(child_env)
     override_extra: list[str] = list(extra or [])
+    env_union = child_env or env or os.environ
     if not override_extra:
-        raw_ov = (child_env or env or os.environ).get("STICKLLM_LLAMA_OVERRIDE") or ""
+        raw_ov = env_union.get("STICKLLM_LLAMA_OVERRIDE") or ""
         if raw_ov.strip():
             parsed = parse_allowlisted_override(raw_ov)
             if parsed.get("ok") and parsed.get("argv"):
@@ -784,7 +812,20 @@ def run_llama_with_retry(
                     )
                 except OSError:
                     pass
-    fit_supported = probe_binary_supports_fit(binary, env=probe_env)
+    # ISS-269: model config card args append last (win over global Advanced override).
+    raw_card = str(env_union.get("STICKLLM_MODEL_CARD_ARGS") or "").strip()
+    if raw_card and str(env_union.get("STICKLLM_MODEL_CARD_FALLBACK") or "").strip() not in (
+        "1",
+        "true",
+        "yes",
+    ):
+        parsed_card = parse_allowlisted_override(raw_card)
+        if parsed_card.get("ok") and parsed_card.get("argv"):
+            override_extra = list(override_extra) + list(parsed_card["argv"])
+        elif raw_card:
+            _log(f"ignoring bad model-card args: {parsed_card.get('error') or 'rejected'}")
+    fit_off = str(env_union.get("STICKLLM_FIT_OFF") or "").strip() in ("1", "true", "yes")
+    fit_supported = False if fit_off else probe_binary_supports_fit(binary, env=probe_env)
     _log(
         f"binary {binary}: --fit {'yes' if fit_supported else 'no'} "
         f"(tag heuristic {llama_tag!r} -> {supports_fit(llama_tag)}); "
@@ -936,6 +977,45 @@ def run_llama_with_retry(
         nxt = next_load_attempt(attempt, fail_reason=why)
         if nxt is None:
             _log("retry ladder exhausted")
+            # ISS-269: one auto fallback when a model config card caused the fail.
+            # Keep the saved card; surface the reason — do not delete prefs.
+            card_on = str(
+                (child_env or env or os.environ).get("STICKLLM_MODEL_CARD") or ""
+            ).strip() in ("1", "true", "yes")
+            card_retried = str(
+                (child_env or env or os.environ).get("STICKLLM_MODEL_CARD_FALLBACK") or ""
+            ).strip() in ("1", "true", "yes")
+            if card_on and not card_retried:
+                try:
+                    (run / "model-card-failed.json").write_text(
+                        json.dumps(
+                            {
+                                "reason": "load_failed",
+                                "fail": why,
+                                "id": (child_env or env or os.environ).get("STICKLLM_MODEL_ID")
+                                or "",
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    os.chmod(run / "model-card-failed.json", 0o644)
+                except OSError:
+                    pass
+                _log("model card load failed — falling back to planner auto once")
+                # Strip card-forced bits; keep mmproj path but allow GPU offload / fit.
+                if child_env is not None:
+                    child_env = dict(child_env)
+                    child_env["STICKLLM_MODEL_CARD_FALLBACK"] = "1"
+                    child_env.pop("STICKLLM_LLAMA_OVERRIDE", None)
+                    child_env.pop("STICKLLM_MODEL_CARD_ARGS", None)
+                override_extra = []
+                attempt = dict(base_attempt)
+                # Ensure next spawn does not force --fit off / card sampling.
+                os.environ["STICKLLM_MODEL_CARD_FALLBACK"] = "1"
+                os.environ.pop("STICKLLM_NO_MMPROJ_OFFLOAD", None)
+                os.environ.pop("STICKLLM_FIT_OFF", None)
+                continue
             # Auto-drop Advanced override so the next Load uses defaults.
             if override_extra:
                 try:
@@ -1009,6 +1089,12 @@ def main_from_env() -> int:
                 "STICKLLM_LLAMA_CPU",
                 "STICKLLM_LIB_CPU",
                 "STICKLLM_LLAMA_OVERRIDE",
+                "STICKLLM_MODEL_CARD",
+                "STICKLLM_MODEL_CARD_ARGS",
+                "STICKLLM_MODEL_CARD_FALLBACK",
+                "STICKLLM_MODEL_ID",
+                "STICKLLM_FIT_OFF",
+                "STICKLLM_NO_MMPROJ_OFFLOAD",
             )
             if k in e and e[k]
         },

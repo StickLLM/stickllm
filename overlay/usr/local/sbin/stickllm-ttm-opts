@@ -1,0 +1,61 @@
+#!/bin/sh
+# stickllm-ttm-opts <ttm|amdgpu> — module options computed at boot for AMD APU
+# unified memory (fix-list item 18a). Prints nothing on any other machine.
+#
+# Runs from the modprobe install hook (initramfs and rootfs), so POSIX sh/busybox
+# only. Never a fixed value: GTT = MemTotal minus a reserve kept for the OS
+# (8 GiB from 32 GiB RAM up, else 4 GiB); machines under 12 GiB are left alone.
+# AMD APU = AMD CPU whose model name carries "Radeon" and an AMD (0x1002) display
+# device on PCI. A discrete Radeon on an Intel or non-Radeon AMD CPU gets nothing.
+# Opt out with stickllm.nottm; explicit ttm.* / amdgpu.gttsize on the cmdline win.
+
+mod="${1:-ttm}"
+cmdline="$(cat /proc/cmdline 2>/dev/null)"
+case " $cmdline " in
+  *" stickllm.nottm "*) exit 0 ;;
+esac
+case "$mod" in
+  ttm) case " $cmdline " in *" ttm.pages_limit="*|*" ttm.page_pool_size="*) exit 0 ;; esac ;;
+  amdgpu) case " $cmdline " in *" amdgpu.gttsize="*) exit 0 ;; esac ;;
+  *) exit 0 ;;
+esac
+
+grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD' /proc/cpuinfo 2>/dev/null || exit 0
+grep -m1 '^model name' /proc/cpuinfo 2>/dev/null | grep -qi 'radeon' || exit 0
+amd_disp=0
+for d in /sys/bus/pci/devices/*; do
+  [ -r "$d/class" ] || continue
+  case "$(cat "$d/class" 2>/dev/null)" in 0x03*) ;; *) continue ;; esac
+  [ "$(cat "$d/vendor" 2>/dev/null)" = "0x1002" ] && amd_disp=1
+done
+[ "$amd_disp" = 1 ] || exit 0
+
+mem_kb="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
+[ -n "$mem_kb" ] || exit 0
+gib=1048576
+[ "$mem_kb" -ge $((12 * gib)) ] || exit 0
+if [ "$mem_kb" -ge $((32 * gib)) ]; then
+  reserve_kb=$((8 * gib))
+else
+  reserve_kb=$((4 * gib))
+fi
+pages=$(((mem_kb - reserve_kb) / 4))
+[ "$pages" -gt 0 ] || exit 0
+
+if [ "$mod" = ttm ]; then
+  out="pages_limit=$pages page_pool_size=$pages"
+else
+  # amdgpu.gttsize only matters before ttm.pages_limit drove the GTT size (< 6.10).
+  rel="$(uname -r 2>/dev/null)"
+  maj="${rel%%.*}"
+  rest="${rel#*.}"
+  min="${rest%%[!0-9]*}"
+  case "$maj$min" in *[!0-9]*|"") exit 0 ;; esac
+  if [ "$maj" -lt 6 ] || { [ "$maj" -eq 6 ] && [ "$min" -lt 10 ]; }; then
+    out="gttsize=$((pages / 256))"
+  else
+    exit 0
+  fi
+fi
+echo "stickllm-ttm: $mod $out (MemTotal ${mem_kb} kB, reserve ${reserve_kb} kB)" >/dev/kmsg 2>/dev/null || true
+echo "$out"

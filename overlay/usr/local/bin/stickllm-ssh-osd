@@ -1,0 +1,100 @@
+#!/bin/bash
+# Show the per-boot SSH password on the local X11 screen only.
+# HARD RULE: password never goes into argv, environment, or any message file —
+# only streamed on stdin to zenity/yad/xmessage. Never prints the password to
+# stdout/journal. Not served over HTTP.
+# ISS-267: raise above fullscreen Chromium; auto-dismiss ~30 s.
+set -euo pipefail
+
+PASS_FILE="${STICKLLM_SSH_PASSWORD_FILE:-/run/stickllm/ssh-password.txt}"
+USER_NAME="${STICKLLM_KIOSK_USER:-stickllm}"
+DISPLAY_NUM="${DISPLAY:-:0}"
+LOG=/run/stickllm/ssh-osd.log
+LOCK=/run/stickllm/ssh-osd.lock
+# Boot OSD kept as-is (Nink); F10 / ssh_show_osd may set STICKLLM_SSH_OSD_SECS=60.
+OSD_SECS="${STICKLLM_SSH_OSD_SECS:-30}"
+
+# Single launcher: flock so service + accidental second start cannot stack.
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "STICKLLM_SSH_OSD_BUSY" >>"$LOG" 2>/dev/null || true
+  exit 0
+fi
+
+if [[ ! -f "$PASS_FILE" ]]; then
+  exit 0
+fi
+
+# Wait for X briefly (kiosk may start after us).
+for _ in $(seq 1 60); do
+  if [[ -S "/tmp/.X11-unix/X${DISPLAY_NUM#:}" ]] || [[ -S "/tmp/.X11-unix/X0" ]]; then
+    break
+  fi
+  sleep 1
+done
+
+HOST="$(hostname -I 2>/dev/null | awk '{print $1}')"
+HOST="${HOST:-(no LAN IP yet)}"
+
+run_osd() {
+  runuser -u "$USER_NAME" -- env DISPLAY="$DISPLAY_NUM" HOME="/home/$USER_NAME" \
+    XDG_RUNTIME_DIR="/run/user/$(id -u "$USER_NAME")" "$@"
+}
+
+# Stream the dialog body on stdin only — password bytes never land in a file
+# under /run (except the existing root-owned ssh-password.txt source).
+osd_message_stream() {
+  printf 'SSH  stickllm-test@%s\n' "$HOST"
+  printf 'Password (this grant only — do not share):\n'
+  tr -d '\r\n' <"$PASS_FILE"
+  printf '\n\nOn this screen, top-centre. Esc or OK dismisses. Auto-hides in %ss.\n' "$OSD_SECS"
+  printf 'Not in the browser, clipboard, API, or logs.\n'
+}
+
+raise_osd_windows() {
+  # Best-effort: stack above fullscreen Chromium (override-redirect / on-top).
+  if command -v wmctrl >/dev/null 2>&1; then
+    for _ in $(seq 1 20); do
+      wmctrl -l 2>/dev/null | awk '/StickLLM SSH/{print $1}' | while read -r wid; do
+        wmctrl -i -r "$wid" -b add,above,sticky 2>/dev/null || true
+        wmctrl -i -a "$wid" 2>/dev/null || true
+      done
+      sleep 0.25
+    done &
+  elif command -v xdotool >/dev/null 2>&1; then
+    (
+      for _ in $(seq 1 20); do
+        xdotool search --name "StickLLM SSH" windowraise windowactivate 2>/dev/null || true
+        sleep 0.25
+      done
+    ) &
+  fi
+}
+
+shown=0
+{
+  if command -v yad >/dev/null 2>&1; then
+    # yad --on-top stacks above fullscreen browsers more reliably than zenity.
+    osd_message_stream | run_osd yad yad --text-info --title="StickLLM SSH" \
+      --width=560 --height=240 --on-top --sticky --center \
+      --button=OK:0 --timeout="$OSD_SECS" --timeout-indicator=top || true
+    shown=1
+  elif command -v zenity >/dev/null 2>&1; then
+    # zenity has no --on-top; raise via wmctrl/xdotool after map.
+    raise_osd_windows
+    osd_message_stream | run_osd zenity zenity --text-info --title="StickLLM SSH" \
+      --width=560 --height=240 --timeout="$OSD_SECS" || true
+    shown=1
+  elif command -v xmessage >/dev/null 2>&1; then
+    raise_osd_windows
+    osd_message_stream | run_osd xmessage xmessage -center -buttons OK:0 -default OK -file - || true
+    shown=1
+  else
+    echo "STICKLLM_SSH_OSD_NO_TOOL" >>"$LOG" 2>/dev/null || true
+  fi
+  if [[ "$shown" -eq 1 ]]; then
+    echo "STICKLLM_SSH_OSD_SHOWN host=${HOST}" >>"$LOG" 2>/dev/null || true
+  fi
+} >/dev/null 2>&1
+
+exit 0

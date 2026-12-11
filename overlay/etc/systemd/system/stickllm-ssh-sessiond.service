@@ -1,0 +1,15 @@
+[Unit]
+Description=StickLLM maintenance SSH grant/session deadline watcher
+ConditionKernelCommandLine=stickllm.ssh
+ConditionPathExists=!/etc/stickllm/release-no-maintenance-ssh
+After=stickllm-ssh-prep.service
+Wants=stickllm-ssh-prep.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/stickllm-ssh-sessiond
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

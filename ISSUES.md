@@ -2,7 +2,7 @@
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 
-**Current ship:** **v0.8.18** (N) · lab **v0.8.19** accepted img · next bake **v0.8.20** (manuals/audio). See [docs/NEXT-BAKE-FIXES.md](docs/NEXT-BAKE-FIXES.md). Historical NEXT files remain for inventory only.
+**Current ship:** **v0.8.18** (N) · lab **v0.8.22** flashed · lab **v0.8.23** flashed · next bake **v0.8.24** (ISS-272–287). See [docs/NEXT-0.8.24.md](docs/NEXT-0.8.24.md) / [docs/NEXT-BAKE-FIXES.md](docs/NEXT-BAKE-FIXES.md).
 
 **How to add an entry**
 1. Pick the next `ISS-NNN` ID.
@@ -13,6 +13,421 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ---
 
 ## Open
+
+
+### ISS-287 — Livepatch integrity and rollback gaps (items 2, 19–23)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Livepatch / updater |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | LPATCH2 |
+| **Found by** | Fix list v0.8.24 items 2, 19–23 |
+| **Fix (in tree)** | Archives only from `/home/stickllm-test/livepatch/`; create-only rollback deletes created files; rejected apply leaves no backup set, unique backup ids, clean error on corrupt gzip; all members validated before the first write, atomic writes; `--sha256` required plus Ed25519 `<archive>.sig` over the sha256 with the baked update key (`scripts/sign-livepatch.py`); `stickllm-updater` as non-root → one-line error. Tests: `tests/test_livepatch_integrity.py`, `tools/selftest/patch_suite.sh` (PATCH-01..13, `--destructive --sign-seed`). A/B slot rollback untested. |
+
+### ISS-286 — Boot-time ttm / GTT sizing on AMD APUs
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Boot / kernel |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | TTM1 |
+| **Found by** | Fix list v0.8.24 item 18 |
+| **Fix (in tree)** | `stickllm-ttm-opts` via `/etc/modprobe.d/stickllm-ttm.conf` install hooks (copied into the initrd): ttm `pages_limit` = `page_pool_size` = MemTotal minus 8 GiB (32 GiB RAM and up) or 4 GiB; `amdgpu.gttsize` only on kernels < 6.10; nothing under 12 GiB, on Intel or discrete-only; `stickllm.nottm` opt-out. KERN-01. |
+
+### ISS-285 — Kernel parameters for Default and Test boots
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Boot / GRUB |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | KPARAM1 |
+| **Found by** | Fix list v0.8.24 items 17–18 |
+| **Fix (in tree)** | `$stickllm_tune` = `amdgpu.ppfeaturemask=0xfff7ffff iommu=pt transparent_hugepage=madvise amd_pstate=active` on entries 1 and 3 (grub.cfg, grub-ab.cfg, isolinux). `pcie_aspm=off` once; no `mitigations=off`. Tests: `tests/test_v0824_grub_kernel.py`; KERN-01..03 on the stick, KERN-04 (other hardware) needs a person. |
+
+### ISS-284 — Safe mode boot entry removed
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Boot / GRUB |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | NOSAFE1 |
+| **Found by** | Fix list v0.8.24 item 16 |
+| **Fix (in tree)** | Removed from grub.cfg, grub-ab.cfg and isolinux; menu is 1 Server / Local, 2 Terminal, 3 Test - SSH Enabled. Runbooks/selftest drop MODE-SAFE-*; MODE-NOSAFE-01 added. |
+
+### ISS-283 — Hidden GRUB self-test boot
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Boot / test |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | SELFTEST1 |
+| **Found by** | Fix list v0.8.24 item 15 |
+| **Fix (in tree)** | GRUB `function selftest` (no menu line; `c` → `selftest`), isolinux hidden label. `stickllm-selftest-boot.service` (only with `stickllm.selftest`) runs `run-selftest.py --local` from `/usr/local/share/stickllm/selftest/`, shows PASS/FAIL on tty9, saves the report on the Data partition (else `/run/stickllm`), reboots on a key. MODE-SELFTEST-01. |
+
+### ISS-282 — Terminal mode: F10 vault prompt hangs; no network for SSH
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Term |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | TERMF10 |
+| **Found by** | Fix list v0.8.24 item 13 (Nink on v0.8.23 GRUB Terminal) |
+| **Fix (in tree)** | Cause: under bash `bind -x` readline leaves the TTY raw, so `input()`/getpass never see Enter (reproduced). Fix: `stickllm-ssh-grant` reads with a line-mode termios helper on /dev/tty; the profile wrapper runs `stty sane` and prints `ssh stickllm-test@<LAN IP>`. `stickllm-net-up.service` (stickllm.ssh without chat) brings up wired + live Wi-Fi. Saved Wi-Fi is vault-encrypted (ISS-166): needs `stickllm-vault unlock`. Tests: `tests/test_terminal_f10_tty.py`. Untested on the stick. |
+
+### ISS-281 — Security review: test-mode sudoers wildcard and kiosk hotfix NOPASSWD
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Security |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | SUDOX1 |
+| **Found by** | Nink security review of FIX 9–14 (v0.8.24) |
+| **Fix (in tree)** | `/etc/sudoers.d/stickllm-testmode` lists explicit units (restart/status for 12 StickLLM units), livepatch and `stickllm-updater check|install|commit|status` — no wildcards, so `restart stickllm-docs sshd` cannot match. Kiosk `/etc/sudoers.d/stickllm` no longer has passwordless `stickllm-hotfix` (it installs sudoers files = root); `scripts/vm.ps1` vmtest now needs a password for it. SUDO-08/09. |
+
+### ISS-280 — Advanced panel duplicates the Model card (merge them)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local / UI |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | ADVMERGE1 |
+| **Found by** | Nink, v0.8.23 review |
+| **Notes** | Remove `#sec-advanced`; move its settings onto the Model card (Ctx slider + quick-pick) with nothing lost. Current Advanced settings: allowed GPUs (`advGpus`), pin models to one GPU (`advPin`), default model (`advDefaultModel`), per-model load: model / ctx / `-ngl` / parallel / `-ctk` / `-ctv` / `--override-tensor` / GPU for this model / mmap / mlock (`advModel`…`advMlock`, `saveAdvModel`), override flags (`advOverride`), app agent toggle (`advAppAgent`). Most per-model fields already exist on the Config card (`openModelConfig` / `mcfgCollect`); GPU allow/pin, default model, override flags and app agent need a new home. Deliverable must list where each old setting lives. |
+| **Fix (in tree)** | `#sec-advanced` and the Models-page Advanced panel removed. Models page Model card: context quick pick, Ctx slider + VRAM bar, KV, sampling. GPUs card: allowed GPUs, pin, default model, override flags, app agent toggle. Config card adds parallel, override tensor, GPU for this model, mmap, mlock. Map in `docs/APP-PATCH-ACCEPTANCE.md` item 10. Test: `tests/test_v0824_model_card_merge.py`. |
+
+### ISS-279 — Config card does not show the context actually loaded
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local / UI + control |
+| **Status** | In tree → bake v0.8.24 |
+| **Short id** | CTXSHOW1 |
+| **Found by** | Nink, v0.8.23 review |
+| **Notes** | Show requested and actual loaded context (llama `n_ctx`) on the Config card. Reconcile `overlay/etc/stickllm/profile.toml` `ctx_size = 32768` with control `LLAMA_CTX_DEFAULT = 65536` (UI default). When `--fit` drops context (e.g. to 8192) say so on the card instead of silently. |
+| **Fix (in tree)** | Control `llama_loaded_ctx()` reads `/props` `n_ctx`; `load_settings_get` returns `ctx_status` (requested, loaded, note when `--fit` loaded less); Config card shows it. `profile.toml` `ctx_size = 65536` (both profiles). Test: `tests/test_v0824_model_card_merge.py`. |
+
+### ISS-278 — "Qwen3.5 defaults" button applies Qwen numbers to every model
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local / UI |
+| **Status** | Open — In tree → bake v0.8.24 |
+| **Short id** | MDEF1 |
+| **Found by** | Nink, v0.8.23 review |
+| **Fix (in tree)** | Button renamed "Model defaults" (`mcfgModelDefaults`). `load_settings_get` returns `sample_defaults` from the model's GGUF `general.sampling.temp/top_k/top_p/min_p`; a Qwen3.5 file without those keys gets the Qwen3.5 recommendation; any other model gets nothing and the button says so and leaves the fields alone. Test: `tests/test_model_defaults_button.py`. |
+
+### ISS-277 — Health caption shows a planner guess ("about 128 tok/s") instead of real speed
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local / health |
+| **Status** | Open — In tree → bake v0.8.24 |
+| **Short id** | TOKS1 |
+| **Found by** | v0.8.23 stick test LLM-04 (caption ~128 tok/s; measured ~33 tok/s on RX 570) |
+| **Cause** | `/api/health` `llama_load.caption` is the pre-load planner caption (`estimate_tok_s` ballpark). |
+| **Fix (in tree)** | FIX 14: gateway records `timings` (`prompt_per_second`, `predicted_per_second`) from the last real chat reply (stream final chunk and non-stream); caption = planner text without its guess + "Prompt: ~X tok/s · Generation: ~Y tok/s". No request yet → no number; another model loaded → no borrowed number; fully cached prompt keeps the last real prompt rate. Model picker estimate unchanged. |
+
+
+### ISS-276 — App agent disabled at boot; acceptance treated it as a failure
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | App agent / acceptance |
+| **Status** | Superseded by item 14 — app agent enabled at boot, In tree → bake v0.8.24 |
+| **Short id** | AAGENT1 |
+| **Found by** | v0.8.23 stick test SVC-08 / SVC-09 (run 1 FAIL; run 2 PASS after the chat loaded it) |
+| **Cause** | By design since 0.5.6/0.5.9 the app agent is experimental and on demand: the bake hook disables it and the chat "App agent: on" toggle runs `appagent_load` (systemctl start + port wait). The selftest expected it active at boot and probed `/` (404 even when up). |
+| **Fix (in tree)** | FIX 13 decision: keep on demand (no boot RAM/CPU, DynamicUser, loopback only; uses the shared chat model). Acceptance D (+ new M) starts it first (chat toggle, or `sudo -n systemctl restart stickllm-appagent` under FIX 9), then `/health` 200. SVC-08/09 updated; tests pin hook-disabled + control start path. |
+
+
+### ISS-275 — "Agent Zero status monitor stopped" while Agent Zero is still installing/starting
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Kiosk / Agent Zero status |
+| **Status** | Open — In tree → bake v0.8.24 |
+| **Short id** | A0PROG1 |
+| **Found by** | v0.8.23 stick test KIOSK-06 / KIOSK-04 (Nink saw an error starting A0) |
+| **Cause** | ISS-261 stale-poller check fired on any `state=starting`; steps 1–5 (written by `start_step`, no poller yet) have no `poller_ts`, so the status flipped to error until step 6. A retry could also carry an old `poller_ts`. |
+| **Fix (in tree)** | FIX 12: stale check only at step 6 (phase `health`); missing first beat gets `POLLER_STALE_S` from the status-file mtime; never error while `stickllm-agent-install` / `stickllm-agent` / `stickllm-agent-ready` is `activating`. Kiosk line: "Agent Zero installing… (step N of 6: name NN%)" / "Agent Zero starting… (…)". A dead step-6 poller still surfaces. |
+
+
+### ISS-274 — F10 prompt/result wording (vault password; minimal result screen)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Test-mode SSH / local F10 |
+| **Status** | Open — In tree → bake v0.8.24 |
+| **Short id** | F10TXT |
+| **Found by** | v0.8.23 stick test SEC-11 (Nink) |
+| **Cause** | Prompt said "Vault passcode (does not unlock the vault)"; result showed user@host, host key and help text. |
+| **Fix (in tree)** | FIX 11: `zenity --forms` with field label and text exactly "Enter vault password" (hidden entry); TTY prompt same label. Result screen = password, "Use within 5 minutes", "SSH stays open 59 minutes" (keep-open shows its remaining minutes). Password only on the dialog's stdin; grant CLI has no network imports and never prints/logs it. Host key still via `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the console. |
+
+
+### ISS-273 — F10 opens a new grant dialog per press; zenity orphaned after timeout
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Test-mode SSH (`stickllm.ssh`) / local F10 |
+| **Status** | Open — In tree → bake v0.8.24 (security review required) |
+| **Short id** | F10LOCK |
+| **Found by** | v0.8.23 stick tests SEC-09 / SEC-10 |
+| **Cause** | No single-instance lock in `stickllm-ssh-grant`; `subprocess.run(timeout=600)` killed `runuser` only, leaving the `zenity` child; no zenity timeout; nothing cleared stray dialogs on a desktop reload. |
+| **Fix (in tree)** | FIX 10: non-blocking `flock` on `/run/stickllm/ssh-grant-dialog.lock` (second press focuses the open dialog and exits); every dialog runs with `start_new_session=True` and its process group is killed on timeout, on exit (atexit + SIGTERM/HUP/INT) and after it closes; `zenity --timeout=60` on prompts (result screen 300 s); `stickllm-ssh-grant --close-dialogs` called from `restore_display_console` on every desktop (re)start. Offline: 3 concurrent presses → 1 dialog; timed-out child gone (Linux). |
+
+
+### ISS-272 — Test-mode NOPASSWD granted to kiosk user, not the SSH user (livepatch unusable)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Test-mode SSH (`stickllm.ssh`) |
+| **Status** | Open — In tree → bake v0.8.24 (security review required) |
+| **Short id** | SUDO9 |
+| **Found by** | v0.8.23 stick tests SUDO-02/03/06, PATCH-01..03 |
+| **Cause** | FIX 7 wrote `stickllm ALL=(root) NOPASSWD: …` but SSH logs in as `stickllm-test`; livepatch only accepted `/home/stickllm/livepatch` (not writable by `stickllm-test`). Also `90-stickllm-testmode` sorts before `stickllm-ssh`, whose password `ALL` rule would win for the same user (last match). |
+| **Fix (in tree)** | FIX 9: bootstrap writes `/etc/sudoers.d/stickllm-testmode` (sorts last) for `${TEST_USER}` only: systemctl restart/status `stickllm-*` + `/usr/local/sbin/stickllm-livepatch`; kiosk `stickllm` gets none; legacy `90-…` removed; console-setup removes both when `stickllm.ssh` is off; release path removes both. `TAR_ROOT=/home/stickllm-test/livepatch` (bootstrap creates, owner stickllm-test, 0700); archive must sit directly in it and is opened with `O_NOFOLLOW` via a dir fd. Offline: sudoers last-match model + `visudo -cf` + apply/rollback sha256 (Linux). |
+
+
+### ISS-271 — ISS-099 health-subshell gate false-positive after ISS-261
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Bake / overlay pre-bake gate |
+| **Status** | Open — In tree → bake v0.8.23 (bake-1 blocker; proven isolated) |
+| **Short id** | A0GATE1 |
+| **Found by** | Bake 1 of 2 v0.8.23 (`BAKE_EXIT=1`) |
+| **Cause** | ISS-261 removed the background health subshell that ended at `) 9>&- &`. Pre-bake / smoke / ISS-099 tests still split on that marker; when absent, they scanned to EOF and flagged valid function `local`s (`restarts`, `c_err`, `start_agent_unit`). |
+| **Fix (in tree)** | Only scan for forbidden `local` when `) 9>&- &` still follows `start_step health 6`; otherwise require readiness unit path (ISS-261). Proven: isolated gate script + `pytest tests/test_overlay_integrity_099.py` (7 passed) + smoke awk. |
+
+
+### ISS-270 — Dec 8 app-patch gaps vs v0.8.22 (Files/Notepad/Solitaire + CI + test-mode livepatch)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | App agent / Agent Zero / test-mode SSH |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | APPATCH1 |
+| **Found by** | Nink / AUDIT-APP-PATCHES-v0822.md |
+| **Cause** | Dec 8 JS adapters shipped; Python manuals lagged (Files delete missing `confirm:true`; Notepad `save_as: true` opened picker; Solitaire LEGAL MOVES wording + v8 new_game/stuck). No CI tying manuals to adapters. files-legacy adapter still had `window.confirm`. Test-mode SSH user could not live-patch without full sudo/rebake. |
+| **Fix (in tree)** | FIX1 FilesApp `confirm:true` + MANUAL_files; FIX2 NotepadApp string `save_as` + MANUAL_notepad; FIX3 LEGAL MOVES `none, so draw`; FIX4 Solitaire new_game noop + `stuck` + worked example + A0 SKILL/app_act; FIX5 `check_manual_refs.py` + `docs/APP-PATCH-MANIFEST.json` bake gate; FIX6 sync files-legacy adapter; FIX7 `/etc/sudoers.d/90-stickllm-testmode` (stickllm.ssh only) + `/usr/local/sbin/stickllm-livepatch` (`--list` / `--rollback` [date-id]). FIX8 F10 re-shows SSH password OSD above kiosk (60 s; loopback-only). No bake/flash without Nink. Security review required before bake for FIX7. |
+
+
+### ISS-269 — Qwen3.5-9B+mmproj capped at 32K; need per-model config cards (MC1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local kiosk / Models / llama.cpp Vulkan |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | MC1 |
+| **Found by** | Nink — RX 570 8 GB race: measured 64K q8_0 + all layers + mmproj CPU ≈ 6.5 GB / 23 tok/s |
+| **Cause** | (1) `kv_bytes_per_token` counted every layer as full attention (hybrid Qwen3.5 KV ~3–4× overestimate). (2) `plan_gpu_fit` charged a flat 1.5 GiB buffer + full mmproj even when the projector runs on CPU. (3) Only global Advanced override existed; `--no-mmproj-offload` not allowlisted. |
+| **Fix (in tree)** | Hybrid KV from GGUF interval / layer_types / arch defaults + fixed recurrent state; ctx-scaled compute buffer; mmproj charged only when GPU-offloaded. Per-model Config card (ctx/ngl/KV/vision CPU|GPU/spec/sampling) in `load-settings.json`; precedence card › override › planner; honor saved ctx; one auto fallback keeps the card. Allowlist `--no-mmproj-offload` / `--mmproj` / sampling / `--spec-type ngram-mod`. Queue auto-advance; bare `mmproj-F16` pairing; download filename sanitize. |
+
+
+### ISS-268 — Last/default model never auto-loads on boot (SM1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Mode** | Local kiosk / vault unlock |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | SM1 |
+| **Found by** | Nink — dealcheck over SSH on v0.8.22 test boot |
+| **Cause** | `stickllm-llama.service` needs `/run/stickllm/model.env`; `restore_last_model()` existed but nothing called it after the OOM fix removed ensure-addons restore. Advanced Default model was display-only. |
+| **Fix (in tree)** | Settings → Advanced: Startup model dropdown + Load at startup. Persist `startup-model.json` (vault/USB). `stickllm-startup-model.service` runs once after A0 running/error (never parallel with A0 init). |
+
+
+### ISS-267 — F10 SSH password OSD not visible / not triggered (SSOSD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 / root-cause update 2026-12-10 |
+| **Mode** | Test/Terminal kiosk (stickllm.ssh) |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | SSOSD1 |
+| **Found by** | Nink — F10 from desktop; dealcheck over SSH |
+| **Cause** | (1) `issueSshHotkey()` only fetched `/api/health` and never triggered OSD. (2) `stickllm-ssh-osd.service` oneshot at boot only. (3) Hotkey unit may be missing on image. (4) No plain F10 in xfce shortcuts. (5) Help text claimed F10 shows password. OSD also could sit behind fullscreen Chromium. |
+| **Fix (in tree)** | Local F10 → control `ssh_show_osd` (show only; no secret in JSON). OSD `--on-top` / wmctrl raise, ~30s dismiss. Help text matches. Fallback: `stickllm-ssh-grant` on console. |
+
+
+### ISS-266 — Second A0 start in same boot / unclean leftover container (A0S5)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero start (hypothesis H3) |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0S5 |
+| **Found by** | Nink RCA — hung boot was a second start after dockerd restart |
+| **Fix (in tree)** | Graceful `docker stop -t 20` before run; stop A0 before dockerd halt; pre-start scan + quarantine bad `chat.json`; `start_count_this_boot` + start reason in status. |
+
+
+### ISS-265 — F10 "Failed to fetch" + empty journal-previous (F10J1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Local kiosk |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | F10J1 |
+| **Found by** | Nink — 23:04 boot: current 230 KB, previous 0 bytes |
+| **Fix (in tree)** | Honest F10 offline toast; rotate current→previous before rewrite; 60s + shutdown flush; gateway liveness on bootstatus. |
+
+
+### ISS-264 — A0 init network / watch-tree dependence (A0OFF1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero first start |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0OFF1 |
+| **Found by** | Nink RCA (H2) |
+| **Fix (in tree)** | Default HF/transformers/datasets offline + short hub timeouts; HF/ST caches outside `/a0/usr`; wait DATA/SSD + dockerd socket + egress (30s) before `docker run`. |
+
+
+### ISS-263 — A0 hang diagnostics (A0DIAG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero hang |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0DIAG1 |
+| **Found by** | Nink RCA (defect B not pinned) |
+| **Fix (in tree)** | StickLLM sitecustomize (faulthandler SIGUSR2 + 180s dump); host capture stacks/proc/net (no Env); docker log-driver local 5m×2; host py-spy on non-release bakes. |
+
+
+### ISS-262 — Bounded A0 startup watchdog (A0WD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero start |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0WD1 |
+| **Found by** | Nink RCA |
+| **Fix (in tree)** | 240s (600s first install) deadline → diagnostics + `docker restart` (max 2, 10s/30s backoff) → visible error with top frame. Status shows attempt N of 3. Never wipe images/volumes. Related: ISS-088. |
+
+
+### ISS-261 — Readiness poller dies silently on empty a0-init.log (A0POL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero start (confirmed healthy boot 23:05) |
+| **Status** | Open — In tree → bake (post-v0.8.22) |
+| **Short id** | A0POL1 |
+| **Found by** | Nink RCA — root cause A PROVEN |
+| **Cause** | Bash step-6 subshell under `set -euo pipefail`: `detail="$(grep…\|…)"` exits 1 on empty log → poller dies iteration 1; status freezes at step 6; timeout never runs. Same class as ISS-199. |
+| **Fix (in tree)** | Python `a0-readiness` / `a0-watchdog` via `stickllm-agent-ready.service`; heartbeats `poller_ts`; stale → "Agent Zero status monitor stopped". Root-causes ISS-199. Related: ISS-088, ISS-099. |
+
+
+### ISS-260 — Maintenance SSH v5.2 (SSHv52)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Maintenance SSH (GRUB 2/3/4) |
+| **Status** | Open — In tree → bake (post-v0.8.22); stick acceptance pending |
+| **Short id** | SSHv52 |
+| **Found by** | Nink — SSH-ACCESS-PLAN.md status v5.2 |
+| **Summary** | No boot password; F10 / stickllm-ssh-grant after vault passcode; single-use 5-min grant; EFF 5-word password; unified lock; release images ignore stickllm.ssh. |
+| **Fix (in tree)** | Grant module + PAM consume + prep/sessiond/hotkey; remove `__stickllmKioskSsh`; Safe boot gets stickllm.ssh; dedicated `stickllm-test`; Kex from `sshd -Q kex`; PerSourceMaxStartups/NetBlockSize; acceptance matrix docs/SSH-V52-ACCEPTANCE.md. |
+
+
+
+### ISS-259 — A0 wipe parent gate before any deletion (A0P1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Agent Zero / DATA docker graph |
+| **Status** | Open — In tree → bake v0.8.23 (post-v0.8.22) |
+| **Short id** | A0P1 |
+| **Found by** | Nink stick test (partial FAIL on wipe_a0_image) |
+| **Cause** | Parent check only ran inside `fail_safe`; readable `repositories.json` skipped missing/empty parents; fail-safe still scrubbed A0 imagedb/repos; early `_full_docker_graph_wipe` ran before parent gate. |
+| **Fix (in tree)** | Compute parent-file status first; gate every selective and early full-wipe path; on bad parent delete nothing (no chains/imagedb/repos/full wipe); `ok=False` + `reflash_required:layer_parent_unreadable`. Unit tests (i)(ii)(iii). |
+
+
+### ISS-258 — Wi-Fi psk vault + live NM only (WIFI1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Local kiosk `.165` (v0.8.21 Lexar) |
+| **Status** | Closed — by design (confirmed read-only; no code change) |
+| **Short id** | WIFI1 |
+| **Found by** | Grok / TEST-RESULTS-v0.8.21.md |
+| **Summary** | Confirm Wi-Fi `psk=` is not stored on unencrypted media. |
+| **Findings** | Live NM `0600` + LUKS vault copy only. Settings partition: no psk. DATA `*.nmconnection` hits are only under `stickllm-docker/overlay2/…/var/run/live/overlay/rw/…` (container-visible live overlay paths), not product Wi-Fi persistence. |
+
+### ISS-257 — FileBrowser Quantum CHDIR loop before DATA dir exists (FBCH1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Boot / Files |
+| **Status** | Open — In tree → bake v0.8.22 |
+| **Short id** | FBCH1 |
+| **Found by** | Grok TEST-RESULTS: 24× “Changing to the requested working directory failed” |
+| **Cause** | Unit set `WorkingDirectory=` under DATA; systemd chdirs before `ExecStartPre`, so missing dir → status 200/CHDIR every `RestartSec`. |
+| **Fix (in tree)** | Drop `WorkingDirectory`; `RequiresMountsFor` + `mkdir -p` in `ExecStartPre`; absolute `ExecStart` paths. |
+
+### ISS-256 — SSH password embedded in loopback kiosk HTML (SSHPW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Test / Terminal (stickllm.ssh) |
+| **Status** | Open — In tree → bake v0.8.22 |
+| **Short id** | SSHPW1 |
+| **Found by** | Grok: `__stickllmKioskSsh.ssh_password` plaintext on `http://127.0.0.1/` (LAN `/` and `/api/health` already clean) |
+| **Fix (in tree)** | Inject status only (`ssh_password: null`); local X11 `stickllm-ssh-osd` streams password on stdin only (no msg file/argv/env/clipboard); UI Copy/Paste hidden; dead `_ssh_password_local` removed. |
+
+### ISS-255 — First-boot white kiosk until F5 (KIOSK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Local kiosk first boot |
+| **Status** | Open — In tree → bake v0.8.22 |
+| **Short id** | KIOSK1 |
+| **Found by** | Nink + Grok TEST-RESULTS |
+| **Cause** | Chromium opened before usable JS/assets; window title always `StickLLM` so title-based F5 never fired on blank pages. |
+| **Fix (in tree)** | `wait_gateway_ready`; app.js `POST /api/ui-boot` → `/run/stickllm/ui-boot.ready`; `schedule_home_reload` one F5 only if marker missing after 8s (never during setup once app.js booted); Chromium stderr log. |
+
+### ISS-254 — A0 install exec-format + 11 min load after power-cut (A0L1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-09 |
+| **Mode** | Boot `stickllm-agent-install` (A/B DATA bundle) |
+| **Status** | Open — In tree → bake v0.8.22 (L5-R parent fail-closed) |
+| **Short id** | A0L1 |
+| **Found by** | Grok TEST-RESULTS: `exec /bin/sh: exec format error`; 0-byte overlay layers after mid-load power loss |
+| **Cause** | Power-cut mid-`docker load` left 0-byte layer files; next boot reused them; smoke hung ~8 min in `ovl_sync_fs`; failed smoke did not wipe graph. Review of 7bafbb8/51d6f65/59f0301/2bf77b9: `timeout docker_cli` 127; wipe cleared marker + wrong repos shape; timeout left in-progress so next start wiped; `docker rmi` no-op when config absent; bad repos/empty repos/malformed non-A0 could still full-wipe or orphan-sweep foreign layers. |
+| **Fix (in tree)** | in-progress → wipe; after sync → smoke-pending (smoke only, never wipe); install_running guard before wipe; any-layer 0-byte critical → corrupt; real `docker_bin` smoke + `rm -f` between retries; offline A0 wipe (engine-only full wipe when A0-only; fail-safe L1–L5 transitive ancestors; missing/empty/unreadable non-A0 `parent` → delete no A0 + `reflash_required:layer_parent_unreadable`; write-status) + `Repositories` scrub; release/halt dockerd before wipe; do-not-unplug. |
 
 ### ISS-253 — Stick manuals/audio/voice bake-in (MAN1 / AUD1)
 
@@ -654,10 +1069,11 @@ gram / metadata) from model list + auto-restore. |
 |---|---|
 | **Date** | 2026-12-04 |
 | **Mode** | First-boot / vault unlock (A/B bake 5, Drive F @ 10.0.0.165) |
-| **Status** | Open — observe; bake if still stale after next A0 start path change |
+| **Status** | Open — root-caused by ISS-261 (A0POL1); bake with ISS-261 |
 | **Found by** | Nink hardware test; SSH check after Test entry |
 | **Summary** | `/run/stickllm/agent-status.json` stayed at `state=starting` / step 6 health wait while `stickllm-agent` was active, A0 websockets accepted, and StickLLM chat returned PONG. Desktop usable; status chip can look stuck. |
-| **Notes** | Not blocking tonight's setup hotfix. Confirm whether status writer only flips on a specific health URL. |
+| **Root cause** | ISS-261: bash step-6 poller died on empty `a0-init.log` under `set -euo pipefail` (confirmed 2026-12-09 healthy boot: health 200 @ 23:05:08, status mtime frozen at container create, no poller child). |
+| **Notes** | Fix lands with ISS-261 Python readiness unit. Related: ISS-088, ISS-099. |
 
 ### ISS-198 — System monitor "USB ~27 GB free" sums boot + Data + settings (MON1)
 

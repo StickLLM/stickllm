@@ -1,0 +1,13 @@
+#!/bin/sh
+# Copy the item 18a ttm/amdgpu modprobe helpers into the initramfs, so the
+# computed options apply when amdgpu loads before switch_root.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+  prereqs) prereqs; exit 0 ;;
+esac
+. /usr/share/initramfs-tools/hook-functions
+copy_file script /usr/local/sbin/stickllm-ttm-opts /usr/local/sbin/stickllm-ttm-opts
+copy_file script /usr/local/sbin/stickllm-ttm-modprobe /usr/local/sbin/stickllm-ttm-modprobe
+copy_file config /etc/modprobe.d/stickllm-ttm.conf /etc/modprobe.d/stickllm-ttm.conf
+exit 0

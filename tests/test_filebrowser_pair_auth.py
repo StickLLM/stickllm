@@ -41,7 +41,9 @@ def test_gateway_pair_gates_filebrowser_and_sets_forwarded_user():
     assert "_filebrowser_fix_set_cookie" in text
     # StickApp tunnels /apps/* only — Quantum must live under /apps/files.
     assert 'FILES_LEGACY_PREFIX = "/apps/files-legacy"' in text
-    assert "/apps/files-legacy/stickllm-adapter.js" in text
+    # Dec 8: Quantum injects the live adapter path (files-legacy was never routed → 404).
+    assert "/apps/stickllm-files-adapter.js" in text
+    assert "/apps/files-legacy/stickllm-adapter.js" not in text.split("def _proxy_filebrowser", 1)[1].split("def _system_status", 1)[0]
     # Quantum SPA often has no </body>; inject must fall back to </html> / append.
     proxy = text.split("def _proxy_filebrowser", 1)[1].split("def _system_status", 1)[0]
     assert 'rfind(b"</body>")' in proxy

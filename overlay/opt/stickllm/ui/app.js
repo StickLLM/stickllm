@@ -1,5 +1,12 @@
 (() => {
 "use strict";
+// First-paint readiness for stickllm-xfce-open: loopback POST touches
+// /run/stickllm/ui-boot.ready so a blank Chromium can get one F5 — never
+// during setup (app.js has already booted when the wizard shows).
+try {
+  fetch("/api/ui-boot", { method: "POST", keepalive: true, cache: "no-store",
+    headers: { "X-StickLLM-Client": "ui" } }).catch(() => {});
+} catch (_) {}
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $("#app");
@@ -383,8 +390,8 @@ function agentProgressLine(s) {
   const pct = Number.isFinite(Number(s.progress)) && s.progress !== null && s.progress !== "" ? Math.round(Number(s.progress)) : null;
   const tail = pct !== null ? " " + Math.max(0, Math.min(99, pct)) + "%" : "";
   if (s.state !== "installing" && s.state !== "starting") return "";
-  const who = s.state === "starting" ? "Starting Agent Zero" : "Installing Agent Zero";
-  if (s.step && s.steps) return `${who} — step ${s.step} of ${s.steps}: ${s.step_name || s.phase || ""}…${tail}`;
+  const who = s.state === "starting" ? "Agent Zero starting…" : "Agent Zero installing…";
+  if (s.step && s.steps) return `${who} (step ${s.step} of ${s.steps}: ${s.step_name || s.phase || ""}${tail})`;
   const phase = {
     loading: "Loading Agent Zero from the stick…",
     downloading: "Downloading Agent Zero…",
@@ -718,7 +725,41 @@ const DESK_APP_GLYPHS = {
   comfyui: { label: "ComfyUI", color: "#0e7490", svg: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 12h3l4-5M11.5 12l4 5"/>' },
 };
 function deskAppOpenable(a) {
-  return !!(a && a.installed && a.open_url && a.installer);
+  // v0.8.21: hide orphan icons when marker exists but Docker image is gone.
+  return !!(a && a.installed && !a.needs_reinstall && a.open_url && a.installer);
+}
+function vaultUnlockErrorKind(msg) {
+  const s = String(msg || "").toLowerCase();
+  if (!s) return "unknown";
+  if (s.includes("drive_missing") || s.includes("directory missing")
+      || s.includes("host ssd not mounted") || s.includes("not mounted")
+      || s.includes("no such file") || s.includes("blob missing")
+      || s.includes("plug the drive") || s.includes("plug it in")) {
+    return "drive_missing";
+  }
+  if ((s.includes("wrong") || s.includes("invalid") || s.includes("denied"))
+      && (s.includes("pass") || s.includes("password") || s.includes("passcode") || s.includes("phrase"))) {
+    return "wrong_password";
+  }
+  return "other";
+}
+function vaultDriveLabel(st) {
+  const d = (st && st.drive) || {};
+  return d.label || d.fs_uuid || d.part_uuid || d.disk_model || (st && st.vault_path) || "your vault drive";
+}
+async function forgetVaultLocation(opts) {
+  const quiet = !!(opts && opts.quiet);
+  const res = await control("vault_forget_location", {});
+  if (!res || res.ok === false) {
+    const err = new Error((res && (res.error || res.message)) || "forget failed");
+    if (!quiet) toast(String(err.message));
+    throw err;
+  }
+  try { localStorage.removeItem("stickllm_vault_skipped"); } catch (_) {}
+  clearVaultPresenceCache();
+  try { await refreshSetupState(true); } catch (_) {}
+  if (!quiet) toast("Forgot vault location. Create a new vault or plug the drive back in.");
+  return true;
 }
 function syncCatalogDesktop(apps) {
   const desk = $("#deskIcons");
@@ -1663,7 +1704,7 @@ function md(t) {
     .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
     .split(/\n\n/).map((p) => `<p>${p.replace(/\n/g, "<br>")}</p>`).join("");
 }
-function msgHtml(m, i) {
+function msgHtml(m, i, lastAiIdx) {
   const src = m.src?.length
     ? `<details class="sources"><summary>${m.src.length} web source${m.src.length > 1 ? "s" : ""}</summary>${m.src.map((item) => {
         const u = typeof item === "string" ? item : (item?.url || "");
@@ -1674,6 +1715,10 @@ function msgHtml(m, i) {
     : m.webNotice
       ? `<div class="attWarn webNotice">${esc(m.webNotice)}</div>`
       : "";
+  // Only the latest assistant turn shows Continue (older cutOff flags stay hidden).
+  const cut = m.cutOff && typeof lastAiIdx === "number" && i === lastAiIdx
+    ? `<div class="attWarn cutOffNotice" role="status">Reply cut off — <button type="button" class="link cutOffContinue" data-cutoff="${i}">Continue</button></div>`
+    : "";
   const cls = m.r === "system" ? "system" : m.r;
   const av = m.r === "ai" ? "S" : m.r === "system" ? "!" : "";
   const pics = (m.imgs || []).map((u) => `<img class="msgImg" alt="" src="${esc(u)}">`).join("");
@@ -1691,7 +1736,7 @@ function msgHtml(m, i) {
   // 0.6.2 (A6): Agent Zero's steps inline, link to the full window.
   const a0 = a0Html(m);
   const a0Link = m.a0 && !m.pending ? '<div class="msgTools"><a href="#agent" class="a0Full">Open the full Agent Zero window</a></div>' : "";
-  return `<div class="msg ${cls}"><div class="av">${av}</div><div class="body">${pics}${m.pending ? a0 + wait : why + a0 + md(parts.answer)}${warn}${src}${speak}${undo}${a0Link}</div></div>`;
+  return `<div class="msg ${cls}"><div class="av">${av}</div><div class="body">${pics}${m.pending ? a0 + wait : why + a0 + md(parts.answer)}${warn}${src}${cut}${speak}${undo}${a0Link}</div></div>`;
 }
 function renderThread(opts) {
   if (!(opts && opts.keepSpeech) && typeof stopSpeak === "function") stopSpeak();
@@ -1704,7 +1749,9 @@ function renderThread(opts) {
       <p>${esc(heroModeLine(state.mode))}</p></div>`;
     return;
   }
-  th.innerHTML = `<div class="msgs">${c.msgs.map((m, i) => msgHtml(m, i)).join("")}</div>`;
+  let lastAiIdx = -1;
+  c.msgs.forEach((m, i) => { if (m.r === "ai") lastAiIdx = i; });
+  th.innerHTML = `<div class="msgs">${c.msgs.map((m, i) => msgHtml(m, i, lastAiIdx)).join("")}</div>`;
   th.scrollTop = th.scrollHeight;
 }
 function paintStream(text) {
@@ -1949,8 +1996,9 @@ let sendAbort = null;
 let sendGen = 0;
 let sendFlight = null;
 let userStopGen = 0;
-const CHAT_TOKENS = 1024;
-const CHAT_TOKENS_RETRY = 4096;
+const CHAT_TOKENS = 4096;
+const CHAT_TOKENS_MAX = 8192;
+const CHAT_TOKENS_RETRY = 8192;
 // Two short spoken sentences. Voice off keeps the normal budget.
 const VOICE_CHAT_TOKENS = 80;
 const BUDGET_NOTE = "The model used its token budget and returned no answer.";
@@ -2112,7 +2160,7 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
         throw err;
       }
       if (data?.stopped || userStopGen === gen) {
-        return { shown: "", content: "", reasoning: "", stopped: true, web: null, attachments: null, usage: null };
+        return { shown: "", content: "", reasoning: "", stopped: true, web: null, attachments: null, usage: null, finish_reason: null };
       }
       const content = textOfMessage(data?.choices?.[0]?.message?.content);
       const reasoning = textOfMessage(data?.choices?.[0]?.message?.reasoning_content != null ? data.choices[0].message.reasoning_content : data?.choices?.[0]?.message?.reasoning);
@@ -2129,6 +2177,7 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
         web: data?.stickllm_web || null,
         attachments: data?.stickllm_attachments || null,
         usage: data?.usage || null,
+        finish_reason: data?.choices?.[0]?.finish_reason || data?.finish_reason || null,
       };
     }
     const reader = r.body && r.body.getReader ? r.body.getReader() : null;
@@ -2140,6 +2189,7 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
     let web = null;
     let attachments = null;
     let usage = null;
+    let finish_reason = null;
     let stopped = false;
     let errText = "";
     const applyBlock = (block) => {
@@ -2152,12 +2202,14 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
       if (ev.stickllm_web) web = ev.stickllm_web;
       if (ev.stickllm_attachments) attachments = ev.stickllm_attachments;
       if (ev.usage) usage = ev.usage;
+      if (ev.finish_reason) finish_reason = String(ev.finish_reason);
       if (ev.done) {
         // The gateway repeats the full reply on the last event. Appending it
         // doubles the text and makes the speech buffer look new, so the first
         // sentence is thrown away and only spoken after the stream ends.
         if (!content && ev.content) content = String(ev.content);
         if (!reasoning && ev.reasoning) reasoning = String(ev.reasoning);
+        if (ev.finish_reason) finish_reason = String(ev.finish_reason);
       } else {
         if (ev.content) content += String(ev.content);
         if (ev.reasoning) reasoning += String(ev.reasoning);
@@ -2200,7 +2252,7 @@ async function takeChatStream(gen, abort, body, onShown, opts) {
     const answer = dropEmptyPlaceholder(stripThink(content)).trim();
     const think = [stripThink(reasoning).trim(), splitThink(content).think].filter(Boolean).join("\n\n");
     const shown = answer;
-    return { shown, think, content, reasoning, stopped, web, attachments, usage };
+    return { shown, think, content, reasoning, stopped, web, attachments, usage, finish_reason };
   }
   throw new Error(lastMsg);
 }
@@ -2349,7 +2401,7 @@ function appAgentExperimental() {
 function renderAppAgentBar() {
   const row = $("#appAgentRow");
   if (!row) return;
-  // 0.5.9: the app agent is experimental and off by default (Settings > Advanced).
+  // Toggle lives on the Models page (GPUs / override / app agent card); on at boot (item 14).
   row.hidden = !(appAgentExperimental() || appAgentOn);
   if ($("#advAppAgent")) $("#advAppAgent").checked = appAgentOn;
   const tog = $("#appAgentToggle");
@@ -3013,7 +3065,7 @@ async function runSend(gen, abort, prev) {
       base.top_p = t.top_p;
       base.top_k = Math.round(t.top_k);
       base.repeat_penalty = t.repeat_penalty;
-      base.max_tokens = holdVoice ? VOICE_CHAT_TOKENS : Math.max(64, Math.min(4096, Math.round(t.max_tokens) || CHAT_TOKENS));
+      base.max_tokens = holdVoice ? VOICE_CHAT_TOKENS : Math.max(64, Math.min(CHAT_TOKENS_MAX, Math.round(t.max_tokens) || CHAT_TOKENS));
     }
     if (holdVoice) base.chat_template_kwargs = { enable_thinking: false };
     const onShown = (shown) => {
@@ -3093,6 +3145,7 @@ async function runSend(gen, abort, prev) {
     }
     messages.push({ role: "assistant", content: reply });
     pend.pending = false; pend.thinking = false; pend.t = reply; if (acc.think) pend.think = acc.think; if (src.length) pend.src = src; if (webNotice) pend.webNotice = webNotice;
+    if (String(acc.finish_reason || "") === "length") pend.cutOff = true;
     updatePerfStrip(perfFromChatResponse(perfData, wallMs, reply));
     if (sessionMode === "vault" && state.vaultOpen) saveCurrentChat(true).catch(() => {});
   } catch (e) {
@@ -3137,6 +3190,18 @@ async function runSend(gen, abort, prev) {
   }
 }
 $("#composer").onsubmit = (e) => { e.preventDefault(); send(); };
+// finish_reason=length: Continue asks the model to keep going from the cut-off.
+$("#thread")?.addEventListener("click", (e) => {
+  const btn = e.target && e.target.closest && e.target.closest(".cutOffContinue");
+  if (!btn) return;
+  e.preventDefault();
+  const inp = $("#input");
+  if (inp) {
+    inp.value = "Continue";
+    autosize();
+  }
+  send();
+});
 const autosize = () => { const i = $("#input"); i.style.height = "auto"; i.style.height = Math.min(i.scrollHeight, 200) + "px"; };
 $("#input").addEventListener("input", () => { composerFromMic = false; autosize(); });
 $("#input").addEventListener("keydown", (e) => {
@@ -4182,10 +4247,13 @@ function renderModelsList() {
       ? `<button class="btn sm danger ghost" data-delf="${esc(id)}" type="button" title="Permanently delete model files">Delete</button>`
       : "";
     const infoBtn = `<button class="btn sm ghost" data-info="${esc(id)}" type="button" title="Read about this model">Info</button>`;
+    const cfgBtn = have
+      ? `<button class="btn sm ghost" data-mcfg="${esc(id)}" type="button" title="Model config (context, layers, vision, sampling)">Config</button>`
+      : "";
     if (trust === "blocked") {
       actions = infoBtn + delBtn;
     } else if (have) {
-      actions = `${infoBtn}<span class="pill ok">installed</span><button class="btn sm primary" data-load="${esc(id)}" type="button" ${fit.k === "no" && m.runnable === false ? "disabled" : ""}>${run ? "Running" : loading ? "Loading…" : "Load"}</button>${(run || loading) ? `<button class="btn sm ghost" data-unload="${esc(id)}" type="button" title="Stop this model (chat and the app agent have no model until you load one)">Unload</button>` : ""}${delBtn}`;
+      actions = `${infoBtn}${cfgBtn}<span class="pill ok">installed</span><button class="btn sm primary" data-load="${esc(id)}" type="button" ${fit.k === "no" && m.runnable === false ? "disabled" : ""}>${run ? "Running" : loading ? "Loading…" : "Load"}</button>${(run || loading) ? `<button class="btn sm ghost" data-unload="${esc(id)}" type="button" title="Stop this model (chat and the app agent have no model until you load one)">Unload</button>` : ""}${delBtn}`;
     } else if (m.downloading || queueState(id) === "active" || dlActiveId === id) {
       actions = `${infoBtn}<span class="pill warn">downloading</span>`;
     } else if (queueState(id) === "pending") {
@@ -4232,6 +4300,10 @@ function renderModelsList() {
   $$("#modelList [data-info]").forEach((b) => (b.onclick = (e) => {
     e.stopPropagation();
     openModelCard(b.dataset.info);
+  }));
+  $$("#modelList [data-mcfg]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    openModelConfig(b.dataset.mcfg).catch((err) => showError(err));
   }));
   $$("#modelList [data-dl]").forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation();
@@ -4987,7 +5059,7 @@ function stopDlPoll() {
   if (dlPollTimer) { clearTimeout(dlPollTimer); dlPollTimer = null; }
 }
 
-// Models > Preset / Advanced. A preset is ctx + KV type + temperature; the
+// Models > Model card (quick pick / context slider). A preset is ctx + KV type + temperature; the
 // highlight follows the knobs, so moving one away from a preset shows "Custom".
 const TUNE_PRESETS = {
   // 0.6.5: Minimum 32k / Balanced 64k / Long 128k (Agent Zero wants >= 32K).
@@ -5457,12 +5529,14 @@ function showLoadMismatch(actual) {
   toast(loadMismatchText);
 }
 let healthFails = 0;
+let loadControlBurstAt = 0;
 function startLoadPoll() {
   stopLoadPoll();
   let ticks = 0;
   let modelErr = "";
   loadPollTimer = setInterval(async () => {
     ticks += 1;
+    if (document.visibilityState === "hidden") return;
     try {
       await refreshStatus();
       if (!loadingModelId) {
@@ -5470,7 +5544,11 @@ function startLoadPoll() {
         return;
       }
       // Never await a slow control status here: health drives the chip.
-      if (!modelsFlight) refreshModels().then(() => { modelErr = ""; }).catch((e) => { modelErr = (e && e.message) || "control error"; });
+      const now = Date.now();
+      if (!modelsFlight && now - loadControlBurstAt >= 5000) {
+        loadControlBurstAt = now;
+        refreshModels().then(() => { modelErr = ""; }).catch((e) => { modelErr = (e && e.message) || "control error"; });
+      }
       if (!loadingModelId) return;
       if (!loadActivateSettled && ticks * 2 >= 60) {
         const secs = ticks * 2;
@@ -5487,7 +5565,7 @@ function startLoadPoll() {
         toast("Still loading — check Models");
       }
     } catch (_) {}
-  }, 2000);
+  }, 3000);
 }
 function showFewerLayers(on) {
   const show = !!on;
@@ -6930,13 +7008,13 @@ function formatFsLabel(fstype) {
 }
 /** ISS-233 / VS3: design table (64→8, 128→32, 256→64, 512→128). Min stick 64 GB. */
 function stickVaultDefaultGiB(capacityGiB) {
+  // v0.8.21: bucket on nominal stick class. 64 GB (~57.6 GiB) and 128 GB (~115 or 128) → 8.
   const c = Number(capacityGiB);
   if (!(c > 0)) return VAULT_STICK_DEFAULT_GIB;
-  if (c < 64) return 8; // under-spec stick: smallest vault; flasher should warn
-  if (c < 128) return 8;
-  if (c < 256) return 32;
-  if (c < 512) return 64;
-  return 128;
+  if (c <= 128) return 8;
+  if (c < 256) return 16;
+  if (c < 512) return 32;
+  return 64;
 }
 function stickCapacityGiBFromDrive(drv) {
   if (!drv || typeof drv !== "object") return NaN;
@@ -7051,6 +7129,12 @@ $("#createVault").onclick = async () => {
         }
         await enterVaultModeNow();
         await refreshStorage();
+        if (res.usb_settings_rekey_offer) {
+          try {
+            const rk = await control("usb_settings_rekey_vault_pass", { passcode: p1 });
+            if (rk && rk.ok) toast(rk.message || "USB settings now use your vault passcode");
+          } catch (_) { /* optional */ }
+        }
         await showRecoveryPhraseOnce(res.recovery_phrase || "");
         $("#np1").value = $("#np2").value = "";
       } catch (e) { createDone = true; showVaultCreating(false); showError(e); }
@@ -9159,22 +9243,15 @@ function setSshPassReveal(on) {
     }
   }
 }
-/** Bridge SSH password onto stick X11 CLIPBOARD/PRIMARY (loopback control). */
-async function bridgeSshPasswordClipboard() {
-  try {
-    const r = await control("terminal_ssh_password_clipboard", {});
-    return !!(r && r.ok);
-  } catch (_) {
-    return false;
-  }
-}
 function paintSshDetails(connect, opts) {
   const box = $("#sshDetails");
   const line = $("#sshLine");
   if (!box || !line) return;
   const c = connect || {};
+  // HARD RULE: password is never in /api/health, page source, or clipboard.
+  // v5.2: window.__stickllmKioskSsh removed; grant is F10 / stickllm-ssh-grant only.
+  const kioskSsh = {};
   const enabled = !!c.ssh_enabled;
-  const pass = String(c.ssh_password || "").trim();
   const local = detectLocalHost();
   const passRow = $("#sshPassRow");
   const passShow = $("#sshPassShow");
@@ -9182,8 +9259,6 @@ function paintSshDetails(connect, opts) {
   const copyBtn = $("#sshCopyPass");
   const pasteBtn = $("#sshPastePass");
   const hint = $("#sshPasteHint");
-  const forceReveal = !!(opts && opts.reveal);
-  // Password only exists on loopback health; LAN never gets it.
   if (!local || !enabled) {
     box.hidden = true;
     if (passRow) passRow.hidden = true;
@@ -9192,95 +9267,74 @@ function paintSshDetails(connect, opts) {
     sshPassRevealed = false;
     return;
   }
-  const user = c.ssh_user || "stickllm";
-  const host = c.ssh_host || c.ip || "(LAN IP not up yet)";
+  const user = c.ssh_user || kioskSsh.ssh_user || "stickllm-test";
+  const host = c.ssh_host || kioskSsh.ssh_host || c.ip || "(LAN IP not up yet)";
   box.hidden = false;
-  if (pass) {
-    line.textContent = `${user}@${host}`;
-    if (passRow) passRow.hidden = false;
-    if (hint) hint.hidden = false;
-    if (passShow) passShow.dataset.sshPass = pass; // exact stored form for copy / reveal
-    if (forceReveal) sshPassRevealed = true;
-    setSshPassReveal(sshPassRevealed);
-    if (copyBtn) copyBtn.disabled = false;
-    if (pasteBtn) pasteBtn.disabled = false;
-  } else {
-    line.textContent = `SSH is on (${user}@${host}) — password not ready yet; press F10 or wait a moment.`;
-    if (passRow) passRow.hidden = true;
-    if (hint) hint.hidden = true;
-    if (passShow) { passShow.textContent = ""; delete passShow.dataset.sshPass; passShow.classList.add("is-masked"); }
-    if (viewBtn) { viewBtn.hidden = true; viewBtn.textContent = "View"; viewBtn.setAttribute("aria-pressed", "false"); }
-    sshPassRevealed = false;
-    if (copyBtn) copyBtn.disabled = true;
-    if (pasteBtn) pasteBtn.disabled = true;
+  line.textContent = `${user}@${host}`;
+  if (passRow) passRow.hidden = false;
+  if (hint) {
+    hint.hidden = false;
+    hint.textContent = "Password is shown on the stick OSD only (local screen). It is never copied to the clipboard, browser, or API.";
   }
+  if (passShow) {
+    delete passShow.dataset.sshPass;
+    passShow.textContent = "On this screen only (OSD). Not copied to the clipboard.";
+    passShow.classList.remove("is-masked");
+  }
+  if (viewBtn) viewBtn.hidden = true;
+  sshPassRevealed = false;
+  // Clipboard / auto-paste removed — screen OSD only.
+  if (copyBtn) { copyBtn.hidden = true; copyBtn.disabled = true; }
+  if (pasteBtn) { pasteBtn.hidden = true; pasteBtn.disabled = true; }
 }
 if ($("#sshViewPass")) {
   $("#sshViewPass").onclick = () => {
-    const el = $("#sshPassShow");
-    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
-    if (!pass) { toast("Password not ready yet"); return; }
-    setSshPassReveal(!sshPassRevealed);
+    toast("Password is shown on the stick OSD only (not in the browser or clipboard).");
   };
 }
 if ($("#sshCopyPass")) {
   $("#sshCopyPass").onclick = async () => {
-    const el = $("#sshPassShow");
-    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
-    if (!pass) { toast("Password not ready yet"); return; }
-    const bridged = await bridgeSshPasswordClipboard();
-    const ok = bridged || await copyTextToClipboard(pass);
-    const btn = $("#sshCopyPass");
-    if (ok) {
-      toast("Password copied — Ctrl+Shift+V in Terminal, or use Paste into Terminal");
-      if (btn) {
-        btn.textContent = "Copied";
-        setTimeout(() => { if (btn) btn.textContent = "Copy"; }, 1800);
-      }
-    } else {
-      toast("Could not copy — use View then select the password, or Paste into Terminal");
-    }
+    toast("SSH password is on the stick screen only — not copied to the clipboard.");
   };
 }
 if ($("#sshPastePass")) {
   $("#sshPastePass").onclick = async () => {
-    const el = $("#sshPassShow");
-    const pass = String((el && el.dataset.sshPass) || "").replace(/\s+/g, "").trim();
-    if (!pass) { toast("Password not ready yet"); return; }
-    const btn = $("#sshPastePass");
-    if (btn) btn.disabled = true;
-    try {
-      const r = await control("terminal_ssh_password_paste", {});
-      toast((r && r.message) || "Password pasted into Terminal");
-    } catch (e) {
-      showError(e);
-    } finally {
-      if (btn) btn.disabled = false;
-    }
+    toast("SSH password is on the stick screen only — type it from the OSD.");
   };
 }
 async function issueSshHotkey() {
-  // F10 from any StickLLM screen. The server only returns the password to this UI.
+  // FIX 8 / ISS-267: local kiosk asks control to show the OSD above Chromium.
+  // Response never includes the password. Non-loopback clients only get a toast.
   try {
     const r = await fetch("/api/health", { cache: "no-store", headers: authHeaders() });
     const j = await r.json().catch(() => ({}));
     const c = j.connect || {};
-    paintSshDetails(c, { reveal: true });
-    const pass = String(c.ssh_password || "").trim();
-    const enabled = !!c.ssh_enabled;
-    const user = c.ssh_user || "stickllm";
-    // 0.6.1: real LAN IP only (never 127.0.0.1); say so while the network is not up.
-    const host = c.ssh_host || c.ip || "<LAN IP not up yet - press F10 again in a moment>";
-    if (enabled && pass) {
-      if (detectLocalHost()) toast("SSH details updated under Pair code in Settings — use Hide to conceal");
-      else toast("SSH password is only shown on the stick screen");
-      try { pushSystemMsg(`SSH: ${user}@${host}  password: ${pass}`); } catch (_) {}
-    } else if (enabled) {
-      toast("SSH on — password not available here yet");
-    } else {
-      toast("SSH disabled on this boot (use GRUB Test / Terminal)");
+    paintSshDetails(c, { reveal: false });
+    if (!c.ssh_enabled) {
+      toast("Test mode is off");
+      return;
     }
-  } catch (e) { showError(e); }
+    if (detectLocalHost()) {
+      try {
+        const show = await control("ssh_show_osd", {});
+        if (show && show.ok) {
+          toast("SSH password is on this screen, top-centre (OSD). Esc or wait ~60 s.");
+        } else if (show && (show.message === "Test mode is off" || show.test_mode === false)) {
+          toast("Test mode is off");
+        } else if (show && show.fallback) {
+          toast(String(show.message || "OSD unavailable — run stickllm-ssh-grant on the console."));
+        } else {
+          toast("Could not show the OSD — run stickllm-ssh-grant on the console.");
+        }
+      } catch (ce) {
+        toast("Could not show the OSD — run stickllm-ssh-grant on the console.");
+      }
+      return;
+    }
+    toast("Use physical F10 on the stick (or stickllm-ssh-grant on the console) — password is never in the browser");
+  } catch (e) {
+    toast("StickLLM backend is not responding (is the stick still running?)");
+  }
 }
 $("#remint").onclick = () => { issuePairHotkey(); };
 if ($("#pairQrRefresh")) {
@@ -9547,7 +9601,7 @@ async function showKey(id, row) {
   } catch (e) { toast(e.code === "write_only_remote" ? "Keys can't be read back from this device" : (e.message || "Could not show the key")); }
 }
 
-// ---- 0.5.9: live Settings pages (Network, System) and Settings > Advanced ----
+// ---- 0.5.9: live Settings pages (Network, System, Models GPU card) ----
 function refreshSecLive(sec) {
   if (sec === "network") {
     refreshNetwork().catch(() => {});
@@ -9555,7 +9609,7 @@ function refreshSecLive(sec) {
   }
   if (sec === "keys") loadKeys().catch((e) => toast(e.message || String(e)));
   if (sec === "system" || sec === "about") refreshSystemInfo().catch(() => {});
-  if (sec === "advanced") refreshAdvanced().catch((e) => toast(e.message || String(e)));
+  if (sec === "models") refreshAdvanced().catch((e) => toast(e.message || String(e)));
   if (sec === "experimental") refreshExperimental().catch((e) => toast(e.message || String(e)));
 }
 
@@ -10185,20 +10239,12 @@ async function refreshAdvanced() {
   advState.allowed = Array.isArray(g.allowed) ? g.allowed : [];
   advState.pin = g.pin ?? null;
   renderAdvGpus();
-  if (!lastCatalog || !lastCatalog.length) await refreshModels().catch(() => {});
-  const sel = $("#advModel");
-  const prev = sel.value;
-  const list = (lastCatalog || []).filter((m) => m && m.installed);
-  sel.innerHTML = list.length
-    ? list.map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`).join("")
-    : '<option value="">No models on this stick yet</option>';
-  if (prev && list.some((m) => m.id === prev)) sel.value = prev;
-  await loadAdvModel();
   if ($("#advAppAgent")) $("#advAppAgent").checked = appAgentOn;
 }
 function renderAdvGpus() {
   const box = $("#advGpus");
   const rows = advState.gpus;
+  if (!box) return;
   if (!rows.length) { box.innerHTML = '<div class="row"><small>Power and clock options are for NVIDIA cards. AMD and Intel cards run through Vulkan and need no setup here; they show in the Detected line on the Models page.</small></div>'; }
   else box.innerHTML = rows.map((r) => {
     const idx = Number(r.index);
@@ -10215,44 +10261,239 @@ function renderAdvGpus() {
   const opts = rows.map((r) => `<option value="${Number(r.index)}">GPU${Number(r.index)} · ${esc(r.name || "GPU")}</option>`).join("");
   $("#advPin").innerHTML = '<option value="">Automatic (one card if the model fits, split if it doesn\'t)</option>' + opts;
   $("#advPin").value = advState.pin == null ? "" : String(advState.pin);
-  const mp = $("#advModelPin"); const keep = mp.value;
-  mp.innerHTML = '<option value="">Use the GPU setting above</option>' + opts;
+  mcfgGpuOptions();
+}
+function mcfgGpuOptions() {
+  const mp = $("#mcfgGpuPin");
+  if (!mp) return;
+  const keep = mp.value;
+  mp.innerHTML = '<option value="">Use the GPU setting (Models page)</option>' +
+    advState.gpus.map((r) => `<option value="${Number(r.index)}">GPU${Number(r.index)} · ${esc(r.name || "GPU")}</option>`).join("");
   mp.value = keep;
 }
-async function loadAdvModel() {
-  const id = $("#advModel").value;
-  const j = id ? await control("load_settings_get", { id }) : { settings: {}, cache_types: [] };
+// ISS-269: per-model config card (Models list › Config).
+let mcfgId = "";
+function mcfgNum(v) {
+  const s = String(v ?? "").trim();
+  if (!s) return undefined;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : undefined;
+}
+function mcfgCollect() {
+  const settings = {};
+  const ctxSel = $("#mcfgCtx")?.value || "";
+  if (ctxSel === "custom") {
+    const c = mcfgNum($("#mcfgCtxCustom")?.value);
+    if (c != null) settings.ctx = c;
+  } else if (ctxSel) settings.ctx = Number(ctxSel);
+  const nglMode = $("#mcfgNglMode")?.value || "auto";
+  if (nglMode && nglMode !== "auto") {
+    settings.ngl_mode = nglMode;
+    if (nglMode === "all") settings.ngl = 99;
+    if (nglMode === "number") {
+      const n = mcfgNum($("#mcfgNgl")?.value);
+      if (n != null) settings.ngl = n;
+    }
+  }
+  const ctk = $("#mcfgCtk")?.value || "";
+  const ctv = $("#mcfgCtv")?.value || "";
+  if (ctk) settings.ctk = ctk;
+  if (ctv) settings.ctv = ctv;
+  const vision = $("#mcfgVision")?.value || "";
+  if (vision) settings.vision = vision;
+  const mm = $("#mcfgMmproj")?.value || "";
+  if (mm) settings.mmproj = mm;
+  const spec = $("#mcfgSpec")?.value || "off";
+  if (spec && spec !== "off") settings.spec = spec;
+  else if (spec === "off") settings.spec = "off";
+  const threads = mcfgNum($("#mcfgThreads")?.value);
+  if (threads != null) settings.threads = threads;
+  const par = mcfgNum($("#mcfgPar")?.value);
+  if (par != null) settings.parallel = par;
+  const ot = ($("#mcfgOt")?.value || "").trim();
+  if (ot) settings.override_tensor = ot;
+  const gpuPin = mcfgNum($("#mcfgGpuPin")?.value);
+  if (gpuPin != null) settings.gpu_pin = gpuPin;
+  if ($("#mcfgMmap")?.value === "0") settings.mmap = false;
+  if ($("#mcfgMlock")?.value === "1") settings.mlock = true;
+  const temp = mcfgNum($("#mcfgTemp")?.value);
+  if (temp != null) settings.temp = temp;
+  const topK = mcfgNum($("#mcfgTopK")?.value);
+  if (topK != null) settings.top_k = topK;
+  const topP = mcfgNum($("#mcfgTopP")?.value);
+  if (topP != null) settings.top_p = topP;
+  const minP = mcfgNum($("#mcfgMinP")?.value);
+  if (minP != null) settings.min_p = minP;
+  const presence = mcfgNum($("#mcfgPresence")?.value);
+  if (presence != null) settings.presence_penalty = presence;
+  const think = $("#mcfgThinking")?.value;
+  if (think === "0") settings.thinking = false;
+  if (think === "1") settings.thinking = true;
+  return settings;
+}
+let mcfgSampleDefaults = {};
+let mcfgSampleSource = "";
+function mcfgPaintCtx(cs, st) {
+  // ISS-279: show the context llama.cpp really loaded (--fit can lower it).
+  const el = $("#mcfgCtxLoaded");
+  if (!el) return;
+  const k = (n) => `${Math.round(Number(n) / 1024)}K`;
+  if (!cs.active) {
+    const want = st.ctx ? k(st.ctx) : `Auto (Models page slider, default ${k(cs.default || 65536)})`;
+    el.textContent = `Context: ${want}. Not loaded right now.`;
+  } else if (cs.loaded && cs.requested && cs.loaded < cs.requested) {
+    el.textContent = `Context loaded: ${k(cs.loaded)} (asked for ${k(cs.requested)}). ${cs.note || ""}`.trim();
+  } else if (cs.loaded || cs.requested) {
+    el.textContent = `Context loaded: ${k(cs.loaded || cs.requested)}.`;
+  } else {
+    el.textContent = "Context loaded: unknown (engine not answering).";
+  }
+  el.classList.toggle("warn", !!(cs.active && cs.loaded && cs.requested && cs.loaded < cs.requested));
+  el.hidden = false;
+}
+function mcfgPaintMeasured(st) {
+  const el = $("#mcfgMeasured");
+  if (!el) return;
+  const vram = st.last_vram_mib != null ? `${st.last_vram_mib} MiB VRAM` : null;
+  const tok = st.last_tok_s != null ? `${st.last_tok_s} tok/s` : null;
+  el.textContent = (vram || tok) ? `Last measured: ${[vram, tok].filter(Boolean).join(" · ")}` : "Last measured: —";
+}
+async function openModelConfig(id) {
+  mcfgId = id;
+  const m = findModel(id) || {};
+  if ($("#mcfgTitle")) $("#mcfgTitle").textContent = `Config · ${m.name || id}`;
+  if ($("#mcfgSub")) $("#mcfgSub").textContent = "Per-model settings survive reboot (vault when unlocked). Precedence: this card › override flags (Models page) › planner auto.";
+  const j = await control("load_settings_get", { id });
   const st = j.settings || {};
-  advState.cacheTypes = j.cache_types && j.cache_types.length ? j.cache_types : advState.cacheTypes;
-  const ct = '<option value="">auto</option>' + advState.cacheTypes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
-  $("#advCtk").innerHTML = ct; $("#advCtv").innerHTML = ct;
-  $("#advCtx").value = st.ctx ?? ""; $("#advNgl").value = st.ngl ?? ""; $("#advPar").value = st.parallel ?? "";
-  $("#advCtk").value = st.ctk || ""; $("#advCtv").value = st.ctv || "";
-  $("#advOt").value = st.override_tensor || "";
-  $("#advMmap").checked = st.mmap !== false; $("#advMlock").checked = !!st.mlock;
-  $("#advModelPin").value = st.gpu_pin == null ? "" : String(st.gpu_pin);
-  $("#advLoadMsg").textContent = Object.keys(st).length ? "Custom settings saved for this model." : "Automatic.";
+  mcfgSampleDefaults = (j && typeof j.sample_defaults === "object" && j.sample_defaults) || {};
+  mcfgSampleSource = String((j && j.sample_defaults_source) || "");
+  const presets = [8192, 16384, 32768, 65536, 131072];
+  const ctx = st.ctx != null ? Number(st.ctx) : null;
+  if ($("#mcfgCtx")) {
+    if (ctx && presets.includes(ctx)) $("#mcfgCtx").value = String(ctx);
+    else if (ctx) { $("#mcfgCtx").value = "custom"; if ($("#mcfgCtxCustom")) $("#mcfgCtxCustom").value = String(ctx); }
+    else $("#mcfgCtx").value = "";
+  }
+  if ($("#mcfgCtxCustomWrap")) $("#mcfgCtxCustomWrap").hidden = ($("#mcfgCtx")?.value !== "custom");
+  const nglMode = st.ngl_mode || (st.ngl >= 99 ? "all" : (st.ngl != null ? "number" : "auto"));
+  if ($("#mcfgNglMode")) $("#mcfgNglMode").value = nglMode;
+  if ($("#mcfgNgl")) $("#mcfgNgl").value = st.ngl != null && nglMode === "number" ? String(st.ngl) : "";
+  if ($("#mcfgNglWrap")) $("#mcfgNglWrap").hidden = nglMode !== "number";
+  if ($("#mcfgCtk")) $("#mcfgCtk").value = st.ctk || "";
+  if ($("#mcfgCtv")) $("#mcfgCtv").value = st.ctv || "";
+  if ($("#mcfgVision")) $("#mcfgVision").value = st.vision || "";
+  const mmSel = $("#mcfgMmproj");
+  if (mmSel) {
+    const choices = Array.isArray(j.mmproj_choices) ? j.mmproj_choices : [];
+    mmSel.innerHTML = '<option value="">Auto-pair</option>' + choices.map((p) => {
+      const base = String(p).split(/[/\\]/).pop();
+      return `<option value="${esc(p)}">${esc(base)}</option>`;
+    }).join("");
+    if (st.mmproj) mmSel.value = st.mmproj;
+  }
+  if ($("#mcfgSpec")) $("#mcfgSpec").value = st.spec || "off";
+  if ($("#mcfgThreads")) $("#mcfgThreads").value = st.threads ?? "";
+  if ($("#mcfgPar")) $("#mcfgPar").value = st.parallel ?? "";
+  if ($("#mcfgOt")) $("#mcfgOt").value = st.override_tensor || "";
+  if ($("#mcfgGpuPin")) {
+    if (!advState.gpus.length) {
+      try {
+        const g = await control("gpu_prefs_get");
+        advState.gpus = dedupeGpuIndexRows(Array.isArray(g.inventory) ? g.inventory : []);
+      } catch (_) {}
+    }
+    mcfgGpuOptions();
+    $("#mcfgGpuPin").value = st.gpu_pin == null ? "" : String(st.gpu_pin);
+  }
+  if ($("#mcfgMmap")) $("#mcfgMmap").value = st.mmap === false ? "0" : "";
+  if ($("#mcfgMlock")) $("#mcfgMlock").value = st.mlock ? "1" : "";
+  mcfgPaintCtx(j.ctx_status || {}, st);
+  if ($("#mcfgTemp")) $("#mcfgTemp").value = st.temp ?? "";
+  if ($("#mcfgTopK")) $("#mcfgTopK").value = st.top_k ?? "";
+  if ($("#mcfgTopP")) $("#mcfgTopP").value = st.top_p ?? "";
+  if ($("#mcfgMinP")) $("#mcfgMinP").value = st.min_p ?? "";
+  if ($("#mcfgPresence")) $("#mcfgPresence").value = st.presence_penalty ?? "";
+  if ($("#mcfgThinking")) $("#mcfgThinking").value = st.thinking === false ? "0" : (st.thinking === true ? "1" : "");
+  mcfgPaintMeasured(st);
+  const err = $("#mcfgErr");
+  if (err) {
+    if (st.last_error) { err.hidden = false; err.textContent = st.last_error; }
+    else { err.hidden = true; err.textContent = ""; }
+  }
+  if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "";
+  if ($("#modelCfg")) $("#modelCfg").hidden = false;
 }
-async function saveAdvModel(clear) {
-  const id = $("#advModel").value;
-  if (!id) return toast("Pick a model first");
-  const settings = clear ? {} : {
-    ctx: advNum($("#advCtx").value), ngl: advNum($("#advNgl").value), parallel: advNum($("#advPar").value),
-    ctk: $("#advCtk").value, ctv: $("#advCtv").value, override_tensor: $("#advOt").value.trim(),
-    mlock: $("#advMlock").checked, gpu_pin: advNum($("#advModelPin").value),
-  };
-  if (!clear && !$("#advMmap").checked) settings.mmap = false;
-  try {
-    const j = await control("load_settings_set", { id, settings });
-    if (j && j.ok === false) throw new Error(j.error || "Could not save");
-    toast(clear ? "Back to automatic for this model" : "Saved. Reload the model to use it.");
-    await loadAdvModel();
-  } catch (e) { $("#advLoadMsg").textContent = e.message || String(e); }
+if ($("#modelCfg")) {
+  $("#mcfgClose") && ($("#mcfgClose").onclick = () => { $("#modelCfg").hidden = true; });
+  $("#mcfgCtx") && ($("#mcfgCtx").onchange = () => {
+    if ($("#mcfgCtxCustomWrap")) $("#mcfgCtxCustomWrap").hidden = $("#mcfgCtx").value !== "custom";
+  });
+  $("#mcfgNglMode") && ($("#mcfgNglMode").onchange = () => {
+    if ($("#mcfgNglWrap")) $("#mcfgNglWrap").hidden = $("#mcfgNglMode").value !== "number";
+  });
+  $("#mcfgModelDefaults") && ($("#mcfgModelDefaults").onclick = () => {
+    const d = mcfgSampleDefaults || {};
+    if (!Object.keys(d).length) {
+      toast("This model has no sampling defaults in its file — fields left as they are");
+      return;
+    }
+    const set = (sel, v) => { if ($(sel) && v != null) $(sel).value = String(v); };
+    set("#mcfgTemp", d.temp);
+    set("#mcfgTopP", d.top_p);
+    set("#mcfgTopK", d.top_k);
+    set("#mcfgMinP", d.min_p);
+    set("#mcfgPresence", d.presence_penalty);
+    if (d.thinking === false) set("#mcfgThinking", "0");
+    if (d.thinking === true) set("#mcfgThinking", "1");
+    const from = mcfgSampleSource === "gguf" ? "the model file" : "the Qwen3.5 recommendation";
+    toast(`Sampling filled from ${from} — Save to keep`);
+  });
+  $("#mcfgReset") && ($("#mcfgReset").onclick = async () => {
+    if (!mcfgId) return;
+    try {
+      const j = await control("load_settings_set", { id: mcfgId, settings: {} });
+      if (j && j.ok === false) throw new Error(j.error || "Could not reset");
+      toast("Back to automatic for this model");
+      await openModelConfig(mcfgId);
+    } catch (e) { if ($("#mcfgMsg")) $("#mcfgMsg").textContent = e.message || String(e); }
+  });
+  $("#mcfgSave") && ($("#mcfgSave").onclick = async () => {
+    if (!mcfgId) return;
+    try {
+      const j = await control("load_settings_set", { id: mcfgId, settings: mcfgCollect() });
+      if (j && j.ok === false) throw new Error(j.error || "Could not save");
+      toast(j.note || "Saved. Reload the model to use it.");
+      if ($("#mcfgMsg")) $("#mcfgMsg").textContent = j.note || "Saved.";
+      await openModelConfig(mcfgId);
+    } catch (e) { if ($("#mcfgMsg")) $("#mcfgMsg").textContent = e.message || String(e); }
+  });
+  $("#mcfgTest") && ($("#mcfgTest").onclick = async () => {
+    if (!mcfgId) return;
+    try {
+      if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "Saving and loading…";
+      const settings = mcfgCollect();
+      const j = await control("load_settings_test", { id: mcfgId, settings });
+      if (j && j.ok === false) throw new Error(j.error || j.fit_warn || "Test load failed");
+      const note = j.fit_warn || j.ctx_note || j.note || "Load started";
+      if ($("#mcfgMsg")) $("#mcfgMsg").textContent = note;
+      toast(note);
+      // Persist measured hints when the planner returned estimates.
+      const plan = j.plan || j.offload || {};
+      const patch = { ...settings };
+      if (plan.expected_gpu_mib != null) patch.last_vram_mib = plan.expected_gpu_mib;
+      if (j.tok_s != null) patch.last_tok_s = j.tok_s;
+      else if (plan.tok_s != null) patch.last_tok_s = plan.tok_s;
+      if (patch.last_vram_mib != null || patch.last_tok_s != null) {
+        await control("load_settings_set", { id: mcfgId, settings: patch }).catch(() => {});
+      }
+      await openModelConfig(mcfgId);
+      if (typeof activateModel === "function") { /* already activated via test */ }
+      loadingModelId = mcfgId;
+      renderModelsList();
+    } catch (e) { if ($("#mcfgMsg")) $("#mcfgMsg").textContent = e.message || String(e); showError(e); }
+  });
 }
-if ($("#sec-advanced")) {
-  $("#advModel").onchange = () => loadAdvModel().catch((e) => showError(e));
-  $("#advLoadSave").onclick = () => saveAdvModel(false);
-  $("#advLoadClear").onclick = () => saveAdvModel(true);
+if ($("#modelCardAll")) {
   async function loadAdvOverride() {
     try {
       const res = await control("llama_override_get", {});
@@ -10821,6 +11062,109 @@ async function probeBootVault() {
   return out;
 }
 
+
+/** Remembered vault drive missing: no passcode box. Plug in / create / skip. */
+async function openVaultDriveMissing(opts) {
+  const force = !!(opts && opts.force);
+  if ($("#setupWizard")?.classList.contains("show") && !force) return;
+  const st = (opts && opts.setup) || await refreshSetupState(true);
+  if (st.vault_unlocked || state.vaultOpen) {
+    await enterVaultModeNow();
+    return;
+  }
+  if (!st.drive_missing && (st.blob_exists || st.blob)) {
+    return openVaultUnlockOnly({ force: true, vaultPath: st.vault_path || "" });
+  }
+  let overlay = $("#setupWizard");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "setupWizard";
+    overlay.innerHTML = `
+<div class="setup-card" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+  <h2 id="setupTitle">Vault drive missing</h2>
+  <div id="setupBody"></div>
+  <div class="setup-actions">
+    <button type="button" id="setupBack" class="ghost" hidden>Back</button>
+    <button type="button" id="setupSkip" class="ghost">Skip for now</button>
+    <button type="button" id="setupNext" class="primary">Retry</button>
+  </div>
+  <p id="setupErr" class="err persistent" hidden></p>
+</div>`;
+    document.body.appendChild(overlay);
+  }
+  overlay.classList.add("show");
+  setSetupChrome(true);
+  const body = $("#setupBody");
+  const err = $("#setupErr");
+  const showErr = (m) => { if (!m) { err.hidden = true; err.textContent = ""; return; } err.hidden = false; err.textContent = m; };
+  const label = vaultDriveLabel(st);
+  $("#setupTitle").textContent = "Vault drive not connected";
+  $("#setupBack").hidden = true;
+  $("#setupSkip").hidden = false;
+  $("#setupSkip").textContent = "Skip for now";
+  $("#setupNext").textContent = "I plugged it in — Retry";
+  body.innerHTML = `
+<p>Your vault drive (<b id="wizMissingDrive"></b>) isn't connected.</p>
+<p class="muted">Plug it in and press Retry (auto-detects when the drive appears). Or create a new vault on this stick, forget the remembered location, or skip for now (Ephemeral — pointer kept).</p>
+<div class="actions" style="margin:10px 0;display:flex;flex-wrap:wrap;gap:8px">
+  <button type="button" class="btn primary" id="wizDriveRetry">I plugged it in — Retry</button>
+  <button type="button" class="btn" id="wizDriveCreate">Create a new vault here</button>
+  <button type="button" class="btn ghost" id="wizDriveForget">Forget this vault location</button>
+</div>
+<p class="muted small">Forget clears only the remembered path. Delete vault needs the drive plugged in.</p>`;
+  const lab = $("#wizMissingDrive");
+  if (lab) lab.textContent = label;
+  let pollTimer = null;
+  const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+  const tryResume = async () => {
+    showErr("");
+    clearVaultPresenceCache();
+    const next = await refreshSetupState(true);
+    if (next.vault_unlocked || state.vaultOpen) {
+      stopPoll();
+      overlay.classList.remove("show");
+      setSetupChrome(false);
+      await enterVaultModeNow();
+      return true;
+    }
+    if (!next.drive_missing && (next.blob_exists || next.blob)) {
+      stopPoll();
+      return openVaultUnlockOnly({ force: true, vaultPath: next.vault_path || "", setup: next });
+    }
+    let probe = { found: false };
+    try { probe = await probeBootVault(); } catch (_) {}
+    if (probe.found) {
+      stopPoll();
+      return openVaultUnlockOnly({ force: true, vaultPath: probe.path || "", probe });
+    }
+    return false;
+  };
+  $("#wizDriveRetry").onclick = () => { tryResume().then((ok) => { if (!ok) showErr("Drive still not found. Check the cable, then Retry."); }).catch((e) => showErr(String(e.message || e))); };
+  $("#setupNext").onclick = () => $("#wizDriveRetry").click();
+  $("#wizDriveCreate").onclick = async () => {
+    stopPoll();
+    try { await forgetVaultLocation({ quiet: true }); } catch (_) {}
+    overlay.classList.remove("show");
+    setSetupChrome(false);
+    await openSetupWizard({ force: true });
+  };
+  $("#wizDriveForget").onclick = async () => {
+    showErr("");
+    try {
+      await forgetVaultLocation({});
+      stopPoll();
+      overlay.classList.remove("show");
+      setSetupChrome(false);
+      await openSetupWizard({ force: true });
+    } catch (e) { showErr(String(e.message || e)); }
+  };
+  $("#setupSkip").onclick = () => {
+    stopPoll();
+    skipVaultSetupForNow({ quiet: false }).catch(() => {});
+  };
+  pollTimer = setInterval(() => { tryResume().catch(() => {}); }, 3000);
+}
+
 /** Prior vault found but locked: password only (no Wi‑Fi/storage steps). */
 async function openVaultUnlockOnly(opts) {
   const force = !!(opts && opts.force);
@@ -10832,13 +11176,16 @@ async function openVaultUnlockOnly(opts) {
     try { probe = await probeBootVault(); } catch (_) { probe = { found: false }; }
   }
   const st = await refreshSetupState(true);
+  if (st.drive_missing) {
+    return openVaultDriveMissing({ force: true, setup: st, probe });
+  }
   if (st.vault_unlocked || state.vaultOpen) {
     markSetupDone({ vault_path: st.vault_path || (opts && opts.vaultPath) || "" });
     await enterVaultModeNow();
     return;
   }
   const realPath = (probe && probe.found && (probe.path || ""))
-    || ((st.blob || st.blob_exists) && (st.vault_path || ""))
+    || ((st.blob_exists || st.blob) && (st.vault_path || ""))
     || ((opts && opts.vaultPath) || "");
   if (!(probe && probe.found) && !(st.blob || st.blob_exists) && !st.vault_unlocked) {
     clearVaultPresenceCache();
@@ -10947,10 +11294,12 @@ async function openVaultUnlockOnly(opts) {
       await refreshSetupState(true);
     } catch (e) {
       showVaultCreating(false);
-      wrongPassCount += 1;
-      showErr(String(e.message || e));
-      if (wrongPassCount >= 3) {
-        showErr(String(e.message || e) + " — Use Forgot password? or Delete vault and start fresh.");
+      const msg = String(e.message || e);
+      const kind = vaultUnlockErrorKind(msg);
+      if (kind === "wrong_password") wrongPassCount += 1;
+      showErr(msg);
+      if (kind === "wrong_password" && wrongPassCount >= 3) {
+        showErr(msg + " — Use Forgot password? or Delete vault and start fresh.");
       }
     }
   };
@@ -11322,11 +11671,21 @@ async function openSetupWizard(opts) {
         `<button type="button" class="drive-pick" data-mount="${esc(u.device)}" data-mp="${esc(u.suggested_mount)}">
 Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.suggested_mount)} (never formats)</div></button>`
       ).join("");
+      const sizeDefault = stickVaultDefaultGiB(stickCapacityGiBFromDrive(wiz.drive) || (wiz.drive && wiz.drive.total_gb) || VAULT_STICK_DEFAULT_GIB);
+      if (!wiz.vaultSizeGiB) wiz.vaultSizeGiB = sizeDefault;
       body.innerHTML = `
 <p>Choose where to keep the vault, models, and Agent Zero. Pick any mounted drive, or <b>Mount</b> an internal SSD / USB hard drive first (never formats). Prefers an internal SSD when available; USB disks and the stick work too.</p>
 <div class="drive-list">${rows}${um || (drives.length ? "" : '<p class="muted small">No unmounted disks found. Plug in a USB drive and tap Refresh.</p>')}</div>
 <div class="actions" style="margin:8px 0"><button type="button" class="btn ghost" id="wizRefreshDrives">Refresh drives</button></div>
 <label class="field"><span>Vault folder</span><input id="wizVault"></label>
+<label class="field"><span>Vault size</span>
+  <select id="wizVaultSize">
+    <option value="8">8 GiB</option>
+    <option value="16">16 GiB</option>
+    <option value="32">32 GiB</option>
+  </select>
+  <span class="muted small">Recommended for this stick: ${sizeDefault} GiB</span>
+</label>
 <label class="field"><span>Models / downloads folder</span><input id="wizModels"></label>
 <label class="field"><span>Agent Zero / Docker folder</span><input id="wizDocker"></label>
 <div class="card" id="wizA0Drive" style="margin-top:10px">
@@ -11338,6 +11697,18 @@ Mount ${esc(u.label)}<div class="muted small">${esc(u.device)} → ${esc(u.sugge
       $("#wizVault").value = wiz.vaultPath;
       $("#wizModels").value = wiz.modelsPath;
       $("#wizDocker").value = wiz.dockerPath;
+      const sizeEl = $("#wizVaultSize");
+      if (sizeEl) {
+        const want = String(wiz.vaultSizeGiB || sizeDefault);
+        if (![...sizeEl.options].some((o) => o.value === want)) {
+          // Keep 8/16/32 only; clamp odd values into the nearest option.
+          sizeEl.value = want === "64" || Number(want) > 32 ? "32" : (Number(want) > 8 ? "16" : "8");
+          wiz.vaultSizeGiB = Number(sizeEl.value);
+        } else {
+          sizeEl.value = want;
+        }
+        sizeEl.onchange = () => { wiz.vaultSizeGiB = Number(sizeEl.value) || sizeDefault; };
+      }
       const wizMove = $("#wizMoveA0");
       const wizStick = $("#wizRunStick");
       if (wizMove) wizMove.onclick = () => moveAgentDrive("ssd");
@@ -11559,7 +11930,8 @@ ${wiz.vaultMode === "unlock" ? '<button type="button" class="btn danger" id="wiz
         }
         // Only switch create→unlock UI when idle (not mid-create) and a blob
         // already existed before this session's create attempt.
-        if ((st.blob || st.vault_configured) && wiz.vaultMode !== "unlock" && !wiz.createInFlight && !wiz.needsRecoveryPhrase && !wiz.vaultDone) {
+        if ((st.blob_exists || st.blob) && st.vault_configured && !st.drive_missing
+            && wiz.vaultMode !== "unlock" && !wiz.createInFlight && !wiz.needsRecoveryPhrase && !wiz.vaultDone) {
           wiz.vaultMode = "unlock";
           if (st.vault_path) wiz.vaultPath = st.vault_path;
           render();
@@ -12022,14 +12394,23 @@ async function maybeOfferSetupOrUnlock() {
       if (!state.vaultOpen) setVaultChrome(true);
       return;
     }
-    // ISS-037: Skip / vault_skipped must finish setup without re-entering unlock.
+    // ISS-037 / v0.8.21: local skip flag is a cache of server state only.
+    // If the server has no setup file, clear the flag — never recreate stickllm-setup.json.
     let skippedLocal = false;
     try { skippedLocal = localStorage.getItem("stickllm_vault_skipped") === "1"; } catch (_) {}
+    if (skippedLocal && !(st.setup_complete || st.vault_skipped)) {
+      try { localStorage.removeItem("stickllm_vault_skipped"); } catch (_) {}
+      skippedLocal = false;
+    }
     if (st.vault_skipped || skippedLocal) {
-      if (!st.setup_complete) markSetupDone({ vault_skipped: true, vault_path: st.vault_path || "" });
+      // Do not call markSetupDone here — that was rewriting stickllm-setup.json.
       return;
     }
-    if (probe.found || st.blob || st.blob_exists) {
+    if (st.drive_missing) {
+      await openVaultDriveMissing({ setup: st, probe });
+      return;
+    }
+    if (probe.found || st.blob_exists || (st.blob && st.vault_configured)) {
       await openVaultUnlockOnly({
         vaultPath: probe.path || st.vault_path || "",
         probe,
@@ -12037,7 +12418,7 @@ async function maybeOfferSetupOrUnlock() {
       return;
     }
     // No vault on disk: drop orphan flags and enter full setup.
-    if (st.setup_complete || st.vault_configured || setupDoneLocal()) {
+    if (st.setup_complete || setupDoneLocal()) {
       clearVaultPresenceCache();
       try { await refreshSetupState(true); } catch (_) {}
       await openSetupWizard({ force: true });
@@ -12379,7 +12760,7 @@ $$("#backendSeg button").forEach((b) => {
   b.disabled = true;
   b.onclick = (e) => { e.preventDefault(); toast("Coming soon — backend is auto-selected"); };
 });
-// Advanced: KV type goes to llama-server on the next Load; sampling goes with every Chat message.
+// Model card: KV type goes to llama-server on the next Load; sampling goes with every Chat message.
 $$("#kvSeg button").forEach((b) => (b.onclick = () => {
   setKv(b.dataset.kv || "q8");
   syncPresetHighlight(); saveTune();

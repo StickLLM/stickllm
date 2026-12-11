@@ -74,8 +74,9 @@ PY
 CFG=$(grep -E '^config_digest=' "$PIN" | cut -d= -f2- | tr -d '\r')
 VER=$(grep -E '^version=' "$PIN" | cut -d= -f2- | tr -d '\r')
 CFG="${CFG#sha256:}"
-docker -H "unix://$SOCK" tag "$CFG" "stickllm/agent-zero:${VER}" 2>/dev/null || \
-  docker -H "unix://$SOCK" tag "sha256:$CFG" "stickllm/agent-zero:${VER}" 2>/dev/null || true
+TAG="stickllm/agent-zero:${VER}"
+docker -H "unix://$SOCK" tag "$CFG" "$TAG" 2>/dev/null || \
+  docker -H "unix://$SOCK" tag "sha256:$CFG" "$TAG" 2>/dev/null || true
 docker -H "unix://$SOCK" images
 DRIVER=$(docker -H "unix://$SOCK" info --format '{{.Driver}}' 2>/dev/null || true)
 echo "a0_seed: storage-driver=$DRIVER"
@@ -84,6 +85,22 @@ if [[ "$DRIVER" != "overlay2" ]]; then
   kill "$(cat "$PIDFILE")" 2>/dev/null || true
   exit 1
 fi
+# Bake-time smoke gate: load + /bin/sh must work before the seed is shipped.
+# Catches wrong-arch, truncated, or corrupt layers so they never reach a stick.
+echo "a0_seed: smoke-testing $TAG (/bin/sh + bash + python3)"
+ARCH=$(docker -H "unix://$SOCK" image inspect -f '{{.Architecture}}' "$TAG" 2>/dev/null || true)
+if [[ "$ARCH" != "amd64" ]]; then
+  echo "a0_seed: ERROR image architecture is '${ARCH:-missing}', want amd64" >&2
+  kill "$(cat "$PIDFILE")" 2>/dev/null || true
+  exit 1
+fi
+if ! timeout 120 docker -H "unix://$SOCK" run --rm --entrypoint /bin/sh "$TAG" -c \
+  'test -s /bin/sh && test -s /bin/bash && test -x /bin/bash && test -x /usr/bin/python3 && uname -m | grep -qx x86_64'; then
+  echo "a0_seed: ERROR smoke test failed (exec /bin/sh or missing bash/python3)" >&2
+  kill "$(cat "$PIDFILE")" 2>/dev/null || true
+  exit 1
+fi
+echo "a0_seed: smoke OK (amd64 /bin/sh)"
 # Drop buildx cache only. Do not prune images (would delete the loaded A0 image).
 docker -H "unix://$SOCK" builder prune -af >/dev/null 2>&1 || true
 

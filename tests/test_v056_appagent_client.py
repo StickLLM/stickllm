@@ -51,7 +51,11 @@ def test_notepad_actions_and_undo():
     assert not a.do("undo")[0], "undo is not pushed onto the history"
     a.end_request()
     a.begin_request("save")
-    assert a.do("saveas")[0] and a.actions == [{"save_as": True}]
+    assert a.do("saveas")[0] and a.actions == [{"save_as": "notes.txt"}]
+    a.begin_request("save named")
+    assert a.do('saveas "groceries.txt"')[0] and a.actions == [{"save_as": "groceries.txt"}]
+    a.begin_request("bad")
+    assert not a.do('saveas "../x"')[0]
 
 
 def test_calculator_keys():
@@ -123,7 +127,7 @@ def test_files_lists_roots_and_guards_delete():
     assert a.do('root "data"')[0] and a.actions[-1] == {"root": "data"}
     assert a.do("list")[0] and a.actions[-1] == {"list": True}
     assert a.do('open "models"')[0] and a.actions[-1] == {"open": "models"}
-    assert a.do('delete "notes.txt"')[0] and a.actions[-1] == {"delete": "notes.txt"}
+    assert a.do('delete "notes.txt"')[0] and a.actions[-1] == {"delete": "notes.txt", "confirm": True}
     assert not a.do('delete "stickllm-vault.img"')[0]
     assert not a.do('delete "missing.txt"')[0]
     assert a.do('write "hello.txt" "hi\\nthere"')[0]
@@ -300,7 +304,7 @@ def test_control_user_load_unload_and_shared_model():
     for n in ("onlyoffice", "nodered", "notepad", "calculator", "solitaire", "tetris", "minesweeper", "media", "files", "browser"):
         assert n in w
     hook = HOOK.read_text(encoding="utf-8")
-    assert "systemctl enable stickllm-appagent.service" not in hook
+    assert "systemctl enable stickllm-appagent-llm.service" not in hook  # v0.8.24: only the agent runs at boot
     unit = (UNITS / "stickllm-appagent.service").read_text(encoding="utf-8")
     assert "stickllm-appagent-llm" not in unit.split("[Install]")[0].split("After=")[-1].split("\n")[0]
 

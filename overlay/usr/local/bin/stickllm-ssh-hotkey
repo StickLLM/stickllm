@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Grab physical F10 on the local X display (outside the kiosk browser).
+
+FIX 8 + SSH v5.2 (kept distinct):
+  - stickllm.ssh off  → on-screen "Test mode is off" (no password).
+  - password file set → re-show stickllm-ssh-osd above Chromium (60 s).
+  - otherwise         → stickllm-ssh-grant (v5.2 passcode-gated grant).
+
+Never prints or returns the password. Never serves it over HTTP.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+
+
+PASS_FILE = os.environ.get("STICKLLM_SSH_PASSWORD_FILE", "/run/stickllm/ssh-password.txt")
+OSD = "/usr/local/bin/stickllm-ssh-osd"
+GRANT = "/usr/local/bin/stickllm-ssh-grant"
+
+
+def wait_display(display: str = ":0", timeout: int = 120) -> bool:
+    num = display.lstrip(":")
+    sock = f"/tmp/.X11-unix/X{num}"
+    for _ in range(timeout):
+        if os.path.exists(sock):
+            return True
+        time.sleep(1)
+    return False
+
+
+def test_mode_on() -> bool:
+    if os.path.exists("/etc/stickllm/release-no-maintenance-ssh"):
+        return False
+    try:
+        cmdline = open("/proc/cmdline", encoding="utf-8").read()
+    except OSError:
+        return False
+    return "stickllm.ssh" in cmdline.split()
+
+
+def show_test_mode_off(display: str) -> None:
+    """Local-only notice when F10 is pressed outside test/maintenance boot."""
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    user = os.environ.get("STICKLLM_KIOSK_USER", "stickllm")
+    msg = "Test mode is off"
+    # Prefer yad/zenity on-top; fall back to xmessage.
+    for cmd in (
+        ["yad", "--title=StickLLM", "--text=" + msg, "--button=OK:0", "--on-top", "--center", "--timeout=8"],
+        ["zenity", "--info", "--title=StickLLM", "--text=" + msg, "--timeout=8"],
+        ["xmessage", "-center", "-buttons", "OK:0", "-default", "OK", msg],
+    ):
+        try:
+            subprocess.Popen(
+                ["runuser", "-u", user, "--", "env", f"DISPLAY={display}", *cmd],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        except OSError:
+            continue
+
+
+def on_f10(display: str) -> None:
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    if not test_mode_on():
+        show_test_mode_off(display)
+        return
+    if os.path.isfile(PASS_FILE) and os.path.getsize(PASS_FILE) > 0:
+        env["STICKLLM_SSH_OSD_SECS"] = env.get("STICKLLM_SSH_OSD_SECS") or "60"
+        subprocess.Popen(
+            [OSD],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return
+    # v5.2: no grant yet — passcode-gated password mint (do not weaken).
+    if os.path.isfile(GRANT):
+        subprocess.Popen(
+            [GRANT],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def grab_loop(display: str = ":0") -> int:
+    try:
+        from Xlib import X, display as xdisplay
+        from Xlib.XK import string_to_keysym
+    except ImportError:
+        print("stickllm-ssh-hotkey: python3-xlib missing; use stickllm-ssh-grant on console", file=sys.stderr)
+        while True:
+            time.sleep(3600)
+        return 0
+
+    os.environ["DISPLAY"] = display
+    d = xdisplay.Display(display)
+    root = d.screen().root
+    keysym = string_to_keysym("F10")
+    keycode = d.keysym_to_keycode(keysym)
+    root.grab_key(keycode, X.AnyModifier, True, X.GrabModeAsync, X.GrabModeAsync)
+    d.sync()
+    print("stickllm-ssh-hotkey: F10 grabbed on", display, file=sys.stderr)
+    while True:
+        ev = d.next_event()
+        if ev.type == X.KeyPress and ev.detail == keycode:
+            on_f10(display)
+
+
+def main() -> int:
+    display = os.environ.get("DISPLAY", ":0")
+    # Hotkey daemon can start on any boot; F10 itself decides test-mode vs off.
+    if not wait_display(display):
+        print("stickllm-ssh-hotkey: no X display", file=sys.stderr)
+        return 0
+    return grab_loop(display)
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

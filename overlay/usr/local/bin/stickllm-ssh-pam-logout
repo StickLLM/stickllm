@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""PAM session close: full lock unless Keep SSH open or a newer grant exists.
+
+SSH-ACCESS-PLAN v5.2 §3 / acceptance 8 + 25.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/local/lib")
+import stickllm_ssh_grant as g  # noqa: E402
+
+
+def main() -> int:
+    if g.production_ignores_ssh() or not g.maintenance_boot():
+        return 0
+    pam_type = os.environ.get("PAM_TYPE", "")
+    # pam_exec session close usually sets PAM_TYPE=close_session
+    if pam_type and pam_type not in ("close_session", "session"):
+        return 0
+    user = os.environ.get("PAM_USER", "")
+    if user and user != g.TEST_USER:
+        return 0
+    doc = g.read_grant()
+    if not doc or doc.get("revoked"):
+        # Already locked / no grant — still ensure listener down if no keep window.
+        g.full_lock(reason="logout_no_grant")
+        return 0
+    if doc.get("keep_open"):
+        # Reconnect window still open — leave listener + password.
+        return 0
+    # Default single-use: logout ends the session and stops sshd.
+    g.full_lock(reason="logout")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

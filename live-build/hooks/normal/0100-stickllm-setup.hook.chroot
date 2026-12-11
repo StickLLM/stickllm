@@ -15,6 +15,14 @@ chmod 755 /usr/local/bin/stickllm-status \
           /usr/local/bin/stickllm-pair \
           /usr/local/bin/stickllm-llama-start \
           /usr/local/bin/stickllm-ssh-bootstrap \
+          /usr/local/bin/stickllm-ssh-grant \
+          /usr/local/bin/stickllm-ssh-lock \
+          /usr/local/bin/stickllm-ssh-pam-grant \
+          /usr/local/bin/stickllm-ssh-pam-logout \
+          /usr/local/bin/stickllm-ssh-sessiond \
+          /usr/local/bin/stickllm-ssh-hotkey \
+          /usr/local/bin/stickllm-ssh-render-config \
+          /usr/local/bin/stickllm-show-secrets \
           /usr/local/bin/stickllm-lan-ip \
           /usr/local/bin/stickllm-wifi-apply \
           /usr/local/bin/stickllm-clock-sync \
@@ -26,6 +34,8 @@ chmod 755 /usr/local/bin/stickllm-status \
           /usr/local/bin/stickllm-vault-boot \
           /usr/local/bin/stickllm-agent \
           /usr/local/bin/stickllm-agent-entrypoint \
+          /usr/local/bin/stickllm-ssh-osd \
+          /usr/local/bin/stickllm-xfce-open \
           /usr/local/bin/stickllm-dockerd \
           /usr/local/bin/stickllm-docs \
           /usr/local/bin/stickllm-docs-entrypoint \
@@ -89,14 +99,32 @@ if ! getent passwd stickllm-llama >/dev/null 2>&1; then
 fi
 usermod -aG video,render stickllm-llama 2>/dev/null || true
 
-# Interactive SSH/console user — NOT in sudo group (ISS-007/008)
+# Kiosk / desktop session user — NOT the maintenance SSH account (ISS-007/008).
 if ! getent passwd stickllm >/dev/null 2>&1; then
   useradd -m -s /bin/bash stickllm || true
 fi
 usermod -aG video,render,audio stickllm 2>/dev/null || true
 gpasswd -d stickllm sudo 2>/dev/null || true
-# Password is randomized per SSH boot by stickllm-ssh-bootstrap (not baked).
 passwd -l stickllm 2>/dev/null || true
+
+# Dedicated maintenance SSH test account (SSH-ACCESS-PLAN v5.2). Not kiosk/desktop.
+# Ships locked (`!` in shadow). Grant sets hash only after F10 / stickllm-ssh-grant.
+if ! getent passwd stickllm-test >/dev/null 2>&1; then
+  useradd -m -s /bin/bash --comment "StickLLM maintenance SSH test account" stickllm-test || true
+fi
+gpasswd -d stickllm-test sudo 2>/dev/null || true
+gpasswd -d stickllm-test video 2>/dev/null || true
+gpasswd -d stickllm-test render 2>/dev/null || true
+gpasswd -d stickllm-test audio 2>/dev/null || true
+passwd -l stickllm-test 2>/dev/null || true
+usermod -L stickllm-test 2>/dev/null || true
+
+# Build-time KexAlgorithms from this chroot's `sshd -Q kex` (nothing weaker).
+if [[ -x /usr/local/bin/stickllm-ssh-render-config ]]; then
+  /usr/local/bin/stickllm-ssh-render-config || \
+    echo "STICKLLM WARN: stickllm-ssh-render-config failed in chroot" >&2
+fi
+
 # 0.8.20: PipeWire client + ALSA fallbacks for the kiosk user home.
 if [[ -d /home/stickllm ]]; then
   install -o stickllm -g stickllm -m 644 /usr/local/share/stickllm/home-stickllm/.asoundrc /home/stickllm/.asoundrc 2>/dev/null \
@@ -157,9 +185,15 @@ systemctl enable stickllm-local.service || true
 systemctl enable stickllm-pipewire.service || true
 systemctl enable stickllm-kokoro.service || true
 systemctl enable stickllm-kiosk.service || true
+# SSH-ACCESS-PLAN v5.2: prep/sessiond/hotkey at boot; sshd only after F10 grant.
+systemctl disable stickllm-ssh-osd.service 2>/dev/null || true
+systemctl enable stickllm-ssh-prep.service || true
+systemctl enable stickllm-ssh-sessiond.service || true
+systemctl enable stickllm-ssh-hotkey.service || true
 systemctl enable stickllm-web-mode.service || true
 systemctl enable seatd.service 2>/dev/null || true
-systemctl enable stickllm-ssh.service || true
+# Do not enable stickllm-ssh.service at boot — stickllm-ssh-grant starts it.
+systemctl disable stickllm-ssh.service 2>/dev/null || true
 systemctl enable NetworkManager.service || true
 # NTP: wrong wall clock breaks TLS (StickLink). wait-online is masked — sync on Wi‑Fi up.
 systemctl enable systemd-timesyncd.service || true
@@ -179,9 +213,13 @@ systemctl enable stickllm-files.service || true
 systemctl enable stickllm-journal-persist.service || true
 systemctl enable stickllm-journal-persist.timer || true
 systemctl enable stickllm-gpu-skip.service || true
-# 0.5.6: nothing auto-loads. The app agent and its (shared chat) model are loaded by
-# the user, so neither app agent unit is enabled at boot.
-systemctl disable stickllm-appagent.service 2>/dev/null || true
+# v0.8.24 (item 14): the app agent itself runs from boot (/health on 127.0.0.1:8795; it uses
+# the shared chat llama-server and loads no model). Its separate helper model stays off.
+systemctl enable stickllm-appagent.service
+# v0.8.24 item 15: hidden GRUB self-test (ConditionKernelCommandLine=stickllm.selftest).
+systemctl enable stickllm-selftest-boot.service
+# v0.8.24 item 13: Terminal mode brings up wired / live Wi-Fi itself.
+systemctl enable stickllm-net-up.service
 systemctl disable stickllm-appagent-llm.service 2>/dev/null || true
 # Baked /opt/stickllm must be readable by stickllm-llama (not root).
 # 0.7.8 Lexar / 0.8.0: umask 077 during factory-token bake left GGUFs 600/700 →

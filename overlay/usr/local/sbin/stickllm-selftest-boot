@@ -1,0 +1,61 @@
+#!/bin/bash
+# Hidden GRUB self-test boot (fix-list item 15). Started by stickllm-selftest-boot.service
+# only when the kernel command line has stickllm.selftest (GRUB: c, selftest, Enter).
+# Runs run-selftest.py --local once (non-destructive), shows PASS/FAIL on tty9, saves
+# the JSON report (no secrets), then reboots back to the GRUB menu.
+set -u
+DIR=/usr/local/share/stickllm/selftest
+VT=9
+TTY=/dev/tty$VT
+RUN=/run/stickllm
+DONE=$RUN/selftest-boot.done
+WAIT_S="${STICKLLM_SELFTEST_WAIT_S:-600}"
+SHOW_S="${STICKLLM_SELFTEST_SHOW_S:-300}"
+
+grep -qw stickllm.selftest /proc/cmdline || exit 0
+mkdir -p "$RUN"
+[[ -e "$DONE" ]] && exit 0
+: >"$DONE"
+
+say() { printf '%s\n' "$*" >"$TTY" 2>/dev/null || true; }
+chvt "$VT" 2>/dev/null || true
+printf '\033[2J\033[H' >"$TTY" 2>/dev/null || true
+say "StickLLM self-test (hidden GRUB entry) - waiting for services (up to ${WAIT_S}s)..."
+
+deadline=$((SECONDS + WAIT_S))
+while ((SECONDS < deadline)); do
+  if curl -s --max-time 5 http://127.0.0.1/api/health 2>/dev/null | grep -q '"llama_ok": *true'; then
+    break
+  fi
+  sleep 5
+done
+
+stamp="$(date +%Y%m%d-%H%M%S)"
+out_dir="$RUN"
+if mountpoint -q /mnt/stickllm-data 2>/dev/null; then
+  out_dir=/mnt/stickllm-data/stickllm/selftest
+  mkdir -p "$out_dir" 2>/dev/null || out_dir="$RUN"
+fi
+report="$out_dir/selftest-$stamp.json"
+say "Running $DIR/run-selftest.py --local (non-destructive)..."
+python3 "$DIR/run-selftest.py" --local --yaml "$DIR/NEW-STICK-SELFTEST.yaml" --json "$report" \
+  >"$RUN/selftest-boot.txt" 2>&1
+rc=$?
+
+printf '\033[2J\033[H' >"$TTY" 2>/dev/null || true
+cat "$RUN/selftest-boot.txt" >"$TTY" 2>/dev/null || true
+summary="$(grep -E '^PASS [0-9]+ +FAIL [0-9]+' "$RUN/selftest-boot.txt" | tail -n1)"
+fails="$(sed -n 's/^PASS [0-9]* *FAIL \([0-9]*\).*/\1/p' "$RUN/selftest-boot.txt" | tail -n1)"
+if [[ $rc -eq 0 && "${fails:-1}" == "0" ]]; then
+  verdict="SELF-TEST PASS"
+else
+  verdict="SELF-TEST FAIL"
+fi
+say ""
+say "================  $verdict  ================"
+say "${summary:-runner exit $rc}"
+say "Report: $report"
+say "Press any key to reboot to the GRUB menu (automatic in ${SHOW_S}s)."
+logger -t stickllm-selftest "$verdict ${summary:-rc=$rc} report=$report" 2>/dev/null || true
+read -r -s -n1 -t "$SHOW_S" <"$TTY" 2>/dev/null || true
+systemctl reboot

@@ -167,8 +167,9 @@ cmd_run() {
   lib prepare-vault "$ID"
   "$DOCKERD" ensure "addon-${ID}" 9>&- || { status error "Docker did not start."; exit 1; }
   if ! docker_cli image inspect "$(lib image-ref "$ID")" >/dev/null 2>&1; then
+    # Exit 0 so systemd Restart=on-failure does not loop forever (v0.8.21).
     status error "The ${NAME} image is missing from the host drive. Install it again from Apps."
-    exit 1
+    exit 0
   fi
   ensure_network
   # The firewall goes up before any container is attached to the bridge.

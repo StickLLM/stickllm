@@ -245,10 +245,48 @@ def setup_status() -> dict:
             blob_exists = True
             source = source if source != "none" else "path"
 
-    # vault_skipped: operator finished setup without unlocking; do not treat a
-    # leftover blob as "must unlock" (ISS-037). Still report blob for Delete UI.
+    # Drive identity from the durable location pointer (label/UUID preferred).
+    drive_identity: dict = {}
+    if VAULT_LOCATION_FILE.is_file():
+        try:
+            loc = json.loads(VAULT_LOCATION_FILE.read_text(encoding="utf-8"))
+            if isinstance(loc, dict):
+                for key in (
+                    "label", "fs_uuid", "part_uuid", "disk_model", "fstype",
+                    "part_name", "mount_leaf", "source", "size", "size_bytes",
+                ):
+                    val = loc.get(key)
+                    if val not in (None, "", []):
+                        drive_identity[key] = val
+        except (OSError, ValueError, TypeError):
+            pass
+
+    pointer_present = bool(blob or vault_path) and source in ("location", "meta", "path")
+    if not pointer_present and SETUP_FILE.is_file():
+        try:
+            doc = json.loads(SETUP_FILE.read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and str(doc.get("vault_path") or "").strip():
+                if not vault_path:
+                    vault_path = str(doc.get("vault_path")).strip()
+                pointer_present = True
+                if source == "none":
+                    source = "setup"
+        except (OSError, ValueError, TypeError):
+            pass
+
+    drive_present = True
+    drive_missing = False
+    if pointer_present and not blob_exists and not unlocked:
+        drive_missing = True
+        drive_present = False
+        source = "drive_missing"
+
+    # v0.8.21: marker/skip alone must NOT imply an unlockable vault.
     configured = bool(marker or unlocked or (blob_exists and not vault_skipped))
-    if vault_skipped and marker:
+    if drive_missing:
+        configured = bool(marker or vault_skipped)
+        source = "drive_missing"
+    elif vault_skipped and marker:
         configured = True
         source = "vault_skipped"
     elif marker:
@@ -256,8 +294,8 @@ def setup_status() -> dict:
     elif unlocked and source == "none":
         source = "unlocked"
 
-    # ISS-197: hand the recovery phrase to the UI exactly once if the create
-    # RPC raced ahead of the HTTP response.
+    vault_configured = bool(blob_exists or unlocked)
+
     recovery_once = ""
     try:
         if VAULT_RECOVERY_ONCE_FILE.is_file():
@@ -266,31 +304,46 @@ def setup_status() -> dict:
     except OSError:
         recovery_once = ""
 
+    note = "No prior setup found — first-boot wizard will run."
+    if drive_missing:
+        label = (
+            drive_identity.get("label")
+            or drive_identity.get("fs_uuid")
+            or drive_identity.get("part_uuid")
+            or drive_identity.get("disk_model")
+            or "your vault drive"
+        )
+        note = (
+            f"Vault drive not connected ({label}). Plug it in, create a new vault here, or skip for now."
+        )
+    elif vault_skipped and not unlocked:
+        note = "Setup finished without a vault (Ephemeral). Unlock or create in Settings → Storage."
+    elif configured:
+        note = (
+            "Setup is remembered on STICKLLM-DATA (not the browser). "
+            "Reboot asks for the vault passcode only."
+        )
+
     return {
         "ok": True,
         "setup_complete": configured,
-        "vault_configured": bool(blob_exists or marker or unlocked),
+        "vault_configured": vault_configured,
         "vault_unlocked": unlocked,
         "vault_skipped": vault_skipped,
+        "drive_missing": drive_missing,
+        "drive_present": drive_present,
+        "drive": drive_identity,
         "vault_path": vault_path,
         "vault_setup_progress": setup_prog,
         "recovery_phrase_once": recovery_once,
-        "blob": blob if blob_exists else "",
+        "blob": blob if (blob_exists or drive_missing) else "",
         "blob_exists": blob_exists,
         "data_mounted": _data_mounted(),
         "source": source,
         "updated_utc": marker_ts or None,
-        "note": (
-            "Setup finished without a vault (Ephemeral). Unlock or create in Settings → Storage."
-            if vault_skipped and not unlocked
-            else (
-                "Setup is remembered on STICKLLM-DATA (not the browser). "
-                "Reboot asks for the vault passcode only."
-                if configured
-                else "No prior setup found — first-boot wizard will run."
-            )
-        ),
+        "note": note,
     }
+
 
 
 def setup_mark_complete(params: dict | None = None) -> dict:
@@ -2094,10 +2147,38 @@ def split_first_part(path: str) -> str:
 
 
 SWA_FULL_LAYER_DIVISOR = {"spark2_5": 3}
+# Hybrid (Gated DeltaNet / Mamba-style) models: only every Nth layer keeps a
+# growing KV cache. Used when the GGUF omits full_attention_interval.
+# Measured: Qwen3.5-9B ≈ 1 full-attn layer in 4 (ISS-269 / MODEL-RACE-RX570).
+HYBRID_FULL_ATTENTION_INTERVAL = {
+    "qwen3next": 4,
+    "qwen35": 4,
+    "qwen3_5": 4,
+}
+
+
+def _gguf_array_ints(meta: dict, *keys: str) -> list[int]:
+    """Return a list of ints from a GGUF array key (when read_gguf_meta stored it)."""
+    for k in keys:
+        v = meta.get(k)
+        if isinstance(v, (list, tuple)) and v:
+            out: list[int] = []
+            for x in v:
+                try:
+                    out.append(int(x))
+                except (TypeError, ValueError):
+                    continue
+            if out:
+                return out
+    return []
 
 
 def gguf_arch_dims(meta: dict) -> dict:
-    """Pull architecture dims used for KV-cache sizing from GGUF metadata."""
+    """Pull architecture dims used for KV-cache sizing from GGUF metadata.
+
+    ISS-269: hybrid models only grow KV on full-attention layers; linear /
+    SSM layers hold a fixed recurrent state (charged once, not per token).
+    """
     arch = str(meta.get("general.architecture") or "").strip()
     if not arch:
         return {}
@@ -2122,19 +2203,70 @@ def gguf_arch_dims(meta: dict) -> dict:
     if not n_kv and n_head:
         n_kv = n_head
     n_expert = num(f"{arch}.expert_count")
-    # Hybrid models (Qwen3.5 / Qwen3.8) run full attention every Nth layer.
-    # The other layers are recurrent and do not grow a KV cache with context.
-    interval = num(f"{arch}.full_attention_interval")
+    # Hybrid models (Qwen3.5 / Qwen3next): prefer explicit layer-type arrays,
+    # then full_attention_interval, then known-arch defaults.
+    layer_types = _gguf_array_ints(
+        meta,
+        f"{arch}.attention.layer_types",
+        f"{arch}.block_types",
+        f"{arch}.layer_types",
+    )
     n_kv_layer = n_layer
-    if interval > 1 and n_layer > 0:
-        n_kv_layer = max(1, n_layer // interval)
-    elif n_layer > 0 and num(f"{arch}.attention.sliding_window") > 0:
-        # Sliding-window archs only keep ~window tokens of KV on most layers.
-        # Measured per arch (never guessed): spark2_5 uses ~20.7 KB/token at
-        # q8_0 on 36 layers, about 1 full-KV layer in 3.6; 1 in 3 stays safe.
-        swa_div = SWA_FULL_LAYER_DIVISOR.get(arch, 0)
-        if swa_div > 1:
-            n_kv_layer = max(1, -(-n_layer // swa_div))
+    interval = num(
+        f"{arch}.full_attention_interval",
+        f"{arch}.attention.full_attention_interval",
+        "full_attention_interval",
+    )
+    if layer_types and n_layer > 0:
+        # Convention: 0 / "linear" / non-1 → no growing KV; 1 → full attention.
+        # Some dumps use string labels stored as parallel keys; int arrays use 1=attn.
+        attn = sum(1 for t in layer_types if int(t) == 1)
+        if attn <= 0:
+            attn = sum(1 for t in layer_types if int(t) != 0)
+        if 0 < attn < n_layer:
+            n_kv_layer = attn
+    elif interval > 1 and n_layer > 0:
+        n_kv_layer = max(1, (n_layer + interval - 1) // interval)
+    else:
+        # Known hybrid arch with missing metadata (Unsloth Qwen3.5 often omits interval).
+        arch_l = arch.lower().replace("-", "").replace(".", "")
+        default_iv = HYBRID_FULL_ATTENTION_INTERVAL.get(arch)
+        if default_iv is None:
+            for key, iv in HYBRID_FULL_ATTENTION_INTERVAL.items():
+                if key.replace("_", "") in arch_l or arch_l.startswith(key.replace("_", "")):
+                    default_iv = iv
+                    break
+        # Also detect SSM / gated-delta keys without interval.
+        has_ssm = any(
+            str(k).startswith(f"{arch}.ssm") or ".ssm." in str(k) or "delta_net" in str(k).lower()
+            for k in meta
+        )
+        if default_iv is None and has_ssm and n_layer > 0:
+            default_iv = 4
+        if default_iv and default_iv > 1 and n_layer > 0:
+            interval = default_iv
+            n_kv_layer = max(1, (n_layer + interval - 1) // interval)
+        elif n_layer > 0 and num(f"{arch}.attention.sliding_window") > 0:
+            # Sliding-window archs only keep ~window tokens of KV on most layers.
+            # Measured per arch (never guessed): spark2_5 uses ~20.7 KB/token at
+            # q8_0 on 36 layers, about 1 full-KV layer in 3.6; 1 in 3 stays safe.
+            swa_div = SWA_FULL_LAYER_DIVISOR.get(arch, 0)
+            if swa_div > 1:
+                n_kv_layer = max(1, -(-n_layer // swa_div))
+    # Fixed recurrent / SSM state (once, not per token). Conservative upper bound.
+    n_linear = max(0, n_layer - int(n_kv_layer or 0))
+    d_state = num(f"{arch}.ssm.d_state", f"{arch}.ssm_state_size", f"{arch}.ssm.conv_kernel")
+    d_inner = num(f"{arch}.ssm.d_inner", f"{arch}.ssm.expand", f"{arch}.embedding_length")
+    if n_linear > 0 and d_state > 0:
+        # f16 state ≈ 2 bytes × d_state × d_inner × linear layers (order-of-magnitude).
+        recurrent = int(n_linear * d_state * max(d_inner, n_embd or 0) * 2)
+        # Cap so a missing/huge key cannot dominate the plan.
+        recurrent = min(recurrent, 512 * 1024 * 1024)
+    elif n_linear > 0 and n_embd > 0:
+        # Tiny placeholder when SSM dims are absent (~4 MiB × linear layers, capped).
+        recurrent = min(n_linear * 4 * 1024 * 1024, 256 * 1024 * 1024)
+    else:
+        recurrent = 0
     return {
         "architecture": arch,
         "n_layer": n_layer,
@@ -2145,14 +2277,28 @@ def gguf_arch_dims(meta: dict) -> dict:
         "n_kv_head": n_kv,
         "head_dim": head_dim,
         "n_expert": n_expert,
+        "full_attention_interval": int(interval or 0),
+        "recurrent_state_bytes": int(recurrent),
     }
 
 
 # GPUs smaller than this are display/auxiliary (the 8GB card next to a pair of
 # 3090s). Both 24GB 3090s are included.
 GPU_SUITABLE_MIB = 16000
-# CUDA context + compute buffers held back before layer weights.
-GPU_BUFFER_BYTES = int(1.5 * (1024**3))
+# Base CUDA/Vulkan compute buffer held back before layer weights.
+# ISS-269: was a flat 1.5 GiB (too high; measured ~155 MiB on Spark). Scale with ctx.
+GPU_BUFFER_BASE_BYTES = int(256 * (1024**2))
+GPU_BUFFER_BYTES = GPU_BUFFER_BASE_BYTES  # back-compat alias for callers/tests
+
+
+def compute_buffer_bytes(ctx: int, *, batch: int = 512) -> int:
+    """ISS-269: size the compute buffer from ctx/batch instead of a flat 1.5 GiB."""
+    ctx = max(256, int(ctx or 0))
+    batch = max(64, int(batch or 512))
+    # ~256 MiB base + ~0.5 KiB × ctx (caps at +384 MiB) + small batch term.
+    scaled = min(384 * 1024 * 1024, int(ctx * 512))
+    batch_term = min(64 * 1024 * 1024, int(batch * 64 * 1024))
+    return int(GPU_BUFFER_BASE_BYTES + scaled + batch_term)
 # Product floor for Agent Zero / tools. Never Load below this.
 LLAMA_CTX_FLOOR = 32768
 # Default context when the caller does not choose one (0.8.16, DM1/ISS-177). The planner
@@ -2517,16 +2663,23 @@ def plan_gpu_fit(
     ngl_override: int | None = None,
     extra_gpu_bytes: int = 0,
     kv_type: str = "f16",
+    mmproj_on_gpu: bool = True,
+    honor_saved_ctx: bool = False,
 ) -> dict:
     """Choose -ngl / tensor-split for the GPUs we will actually use.
 
     Preference:
       1. Every suitable GPU (total >= 16 GiB). CUDA_VISIBLE_DEVICES lists them all.
       2. --tensor-split proportional to free VRAM so every card is used.
-      3. Dense -ngl = floor( (free VRAM - KV(ctx) - 1.5 GiB buffers) / per-layer weight ).
+      3. Dense -ngl = floor( (free VRAM - KV(ctx) - compute buffer) / per-layer weight ).
          Cap at n_layer+1 when that is a full offload. Never the sentinel 99.
       4. MoE: always -ngl 99; spill experts with --n-cpu-moe when needed.
          Never shrink context below LLAMA_CTX_FLOOR — Activate refuses instead.
+
+    ISS-269: ``extra_gpu_bytes`` (mmproj) is charged only when ``mmproj_on_gpu``;
+    compute buffer scales with ctx; hybrid KV uses n_kv_layer + fixed recurrent state.
+    When ``honor_saved_ctx`` is set (model config card), do not silently shrink ctx —
+    warn via ``ctx_warn`` / ``fit_warn`` and still try the saved size.
     """
     meta = meta or {}
     dims = gguf_arch_dims(meta)
@@ -2538,8 +2691,10 @@ def plan_gpu_fit(
     kv_bpt = kv_bytes_per_token(dims, n_layer, file_bytes, kv_type=kv_type)
     kv = kv_bpt * ctx
     weights = max(1, int(file_bytes))
-    extra = max(0, int(extra_gpu_bytes or 0))
-    buffer = GPU_BUFFER_BYTES + extra
+    # Charge mmproj only when the projector is offloaded to GPU (ISS-269).
+    extra = max(0, int(extra_gpu_bytes or 0)) if mmproj_on_gpu else 0
+    recurrent = max(0, int(dims.get("recurrent_state_bytes") or 0))
+    buffer = compute_buffer_bytes(ctx) + extra + recurrent
     all_rows = gpus if gpus is not None else nvidia_gpu_rows()
     n_exp = moe_expert_count(meta, dims)
     is_moe = n_exp > 1
@@ -2549,22 +2704,36 @@ def plan_gpu_fit(
     cards = place_cards(cards, place_need, all_rows=all_rows)
     ctx_shrunk_from = 0
     ctx_unfit = False
+    ctx_warn = ""
+    fit_warn = ""
 
     def _free_bytes(cs: list[dict]) -> int:
         return sum(int(g.get("free_mib") or 0) or int(g.get("total_mib") or 0) for g in cs) * 1024 * 1024
 
+    def _buffer_at(c: int) -> int:
+        return compute_buffer_bytes(c) + extra + recurrent
+
     # Dense only: may shrink toward a larger-than-floor ctx, never below floor.
+    # Model config cards (honor_saved_ctx) skip silent shrink — warn and try.
     if (not is_moe and ngl_override is None and cards and kv_bpt > 0
             and weights + kv + buffer > _free_bytes(cards)):
         floor_ctx = LLAMA_CTX_FLOOR
-        small = suitable_gpus(gpus, need_bytes=weights + kv_bpt * floor_ctx + buffer)
-        small = place_cards(small, weights + kv_bpt * floor_ctx + buffer, all_rows=all_rows)
-        room = _free_bytes(small) - weights - buffer if small else 0
+        buf_floor = _buffer_at(floor_ctx)
+        small = suitable_gpus(gpus, need_bytes=weights + kv_bpt * floor_ctx + buf_floor)
+        small = place_cards(small, weights + kv_bpt * floor_ctx + buf_floor, all_rows=all_rows)
+        room = _free_bytes(small) - weights - buf_floor if small else 0
         fit_ctx = (int(room // kv_bpt) // 1024) * 1024 if room > 0 else 0
-        if fit_ctx >= floor_ctx and fit_ctx < ctx:
+        if honor_saved_ctx:
+            fit_warn = (
+                f"Planner predicts this GPU may not fit ctx={ctx} "
+                f"(~{max(0, weights + kv + buffer) / (1024**3):.1f} GiB need); trying saved config anyway."
+            )
+            ctx_warn = fit_warn
+        elif fit_ctx >= floor_ctx and fit_ctx < ctx:
             ctx_shrunk_from = ctx
             ctx = fit_ctx
             kv = kv_bpt * ctx
+            buffer = _buffer_at(ctx)
             cards = small
         elif fit_ctx < floor_ctx:
             # Dense weights exceed VRAM even at the floor context: partial
@@ -2573,6 +2742,7 @@ def plan_gpu_fit(
                 ctx_shrunk_from = ctx
                 ctx = floor_ctx
                 kv = kv_bpt * ctx
+                buffer = _buffer_at(ctx)
 
     gpu_count = len(cards)
     devices = ",".join(str(g.get("device") or g["index"]) for g in cards)
@@ -2586,7 +2756,7 @@ def plan_gpu_fit(
     tensor_split = ",".join(str(s) for s in shares) if gpu_count > 1 else ""
     budget = free_sum * 1024 * 1024
     need = weights + kv + buffer
-    weight_per_layer = weights / n_layer
+    weight_per_layer = weights / n_layer if n_layer else weights
 
     def layers_that_fit(budget_bytes: int) -> int:
         usable = budget_bytes - kv - buffer
@@ -2703,10 +2873,13 @@ def plan_gpu_fit(
             gpu_bytes = int(weights * offload_frac) + kv
         else:
             gpu_bytes = int(weight_per_layer * min(ngl, n_layer)) + kv
+    if fit_warn and not ctx_unfit and "may not fit" not in caption:
+        caption = caption + ("; " if caption else "") + "planner warns saved ctx may be tight"
     return {
         "ok": not ctx_unfit,
         "n_gpu_layers": int(ngl),
         "n_layer": n_layer,
+        "n_kv_layer": int(dims.get("n_kv_layer") or n_layer),
         "layer_source": layer_src,
         "n_cpu_moe": int(n_cpu_moe),
         "fit": fit,
@@ -2717,6 +2890,8 @@ def plan_gpu_fit(
         "caption": caption,
         "ctx_shrunk_from": int(ctx_shrunk_from),
         "ctx_unfit": bool(ctx_unfit),
+        "ctx_warn": ctx_warn,
+        "fit_warn": fit_warn,
         "tok_s": tok_s,
         "ctx": ctx,
         "ctx_max": ctx if ctx_shrunk_from else ctx_max,
@@ -2725,6 +2900,9 @@ def plan_gpu_fit(
         "budget_mib": int(budget / (1024 * 1024)),
         "expected_gpu_mib": int(gpu_bytes / (1024 * 1024)),
         "kv_bytes_per_token": kv_bpt,
+        "recurrent_state_bytes": int(recurrent),
+        "mmproj_on_gpu": bool(mmproj_on_gpu and extra > 0),
+        "compute_buffer_bytes": int(compute_buffer_bytes(ctx)),
     }
 
 
@@ -3227,6 +3405,8 @@ def model_unload() -> dict:
 
 
 LAST_MODEL_NAME = "last-model.json"
+STARTUP_MODEL_NAME = "startup-model.json"
+STARTUP_MODEL_ONCE = RUN / "startup-model.done"
 WARMUP_PATH = RUN / "llama-warmup.json"
 # /run/stickllm is often root:stickllm-llama 775 — stickllm CLI cannot create files
 # there. Keep a /tmp fallback so unlock/Activate warmup state is still visible.
@@ -3492,6 +3672,81 @@ def spawn_llama_warmup(wait: float = 600.0) -> None:
         _write_warmup_state({"status": "error", "error": f"spawn failed: {e}"[:200], "ts": int(time.time())})
 
 
+def _startup_model_paths() -> list[Path]:
+    out: list[Path] = []
+    for base in (SETTINGS_MNT,):
+        try:
+            if os.path.ismount(str(base)):
+                out.append(base / STARTUP_MODEL_NAME)
+        except OSError:
+            pass
+    try:
+        vd = vault_settings_dir()
+        if vd is not None:
+            out.append(vd / STARTUP_MODEL_NAME)
+    except Exception:
+        pass
+    out.append(RUN / STARTUP_MODEL_NAME)
+    seen: set[str] = set()
+    uniq: list[Path] = []
+    for p in out:
+        s = str(p)
+        if s not in seen:
+            seen.add(s)
+            uniq.append(p)
+    return uniq
+
+
+def read_startup_model_settings() -> dict:
+    """ISS-268: Startup model + Load at startup prefs (vault settings, else USB, else /run)."""
+    for path in _startup_model_paths():
+        try:
+            if not path.is_file():
+                continue
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                return doc
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+    # Defaults: existing users with last-model.json → Load=Yes + Last used; fresh → Load=No.
+    has_last = False
+    try:
+        has_last = bool(str(read_last_model().get("id") or "").strip())
+    except Exception:
+        has_last = False
+    return {
+        "model_id": "last",
+        "load_at_startup": bool(has_last),
+        "defaulted": True,
+        "has_last_model": has_last,
+    }
+
+
+def write_startup_model_settings(params: dict | None = None) -> dict:
+    params = dict(params or {})
+    mid = str(params.get("model_id") or params.get("id") or "last").strip() or "last"
+    load = params.get("load_at_startup")
+    if load is None:
+        load = params.get("load")
+    load_b = bool(load) if load is not None else True
+    doc = {
+        "model_id": mid[:200],
+        "load_at_startup": load_b,
+        "updated": time.time(),
+    }
+    written: list[str] = []
+    for path in _startup_model_paths():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+            written.append(str(path))
+        except OSError:
+            continue
+    return {"ok": bool(written), "settings": doc, "written": written}
+
+
 def restore_last_model() -> dict:
     """After vault unlock / setup: reload the last Activated model if none is up.
 
@@ -3538,6 +3793,62 @@ def restore_last_model() -> dict:
     r["from"] = mid
     r["warmup"] = "spawned"
     return r
+
+
+def run_startup_model_once(*, force: bool = False) -> dict:
+    """ISS-268: load startup model once per boot AFTER A0 is running (or errored)."""
+    if not force and STARTUP_MODEL_ONCE.is_file():
+        return {"ok": True, "skipped": True, "note": "already ran this boot"}
+    settings = read_startup_model_settings()
+    if not settings.get("load_at_startup"):
+        try:
+            STARTUP_MODEL_ONCE.parent.mkdir(parents=True, exist_ok=True)
+            STARTUP_MODEL_ONCE.write_text("skipped\n", encoding="utf-8")
+        except OSError:
+            pass
+        return {"ok": True, "skipped": True, "note": "load_at_startup=false"}
+    # Ordering: wait until A0 is running or terminal error/deadline (never parallel with A0 init).
+    deadline = time.time() + 420
+    a0_state = "unknown"
+    while time.time() < deadline:
+        try:
+            st = json.loads(Path("/run/stickllm/agent-status.json").read_text(encoding="utf-8"))
+            a0_state = str(st.get("state") or "")
+        except (OSError, ValueError, json.JSONDecodeError, TypeError):
+            a0_state = "missing"
+        if a0_state in ("running", "error", "stopped", "needs_install", "settings_missing", "no_ssd"):
+            break
+        # No A0 image path: do not block forever.
+        if a0_state in ("", "missing") and not Path("/run/stickllm/agent-status.json").is_file():
+            time.sleep(2)
+            continue
+        time.sleep(2)
+    mid = str(settings.get("model_id") or "last").strip() or "last"
+    if mid == "last":
+        res = restore_last_model()
+    else:
+        try:
+            res = activate_model(mid, None, None)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "restored": False, "error": str(exc)[:200], "id": mid}
+        if not res.get("ok"):
+            msg = str(res.get("error") or "model missing")
+            res = {
+                "ok": False,
+                "restored": False,
+                "error": msg,
+                "message": f"Startup model unavailable: {msg}. Load nothing.",
+                "id": mid,
+            }
+    res = dict(res or {})
+    res["a0_state"] = a0_state
+    res["startup_model_id"] = mid
+    try:
+        STARTUP_MODEL_ONCE.parent.mkdir(parents=True, exist_ok=True)
+        STARTUP_MODEL_ONCE.write_text(json.dumps({"done": True, "result": res.get("ok")}) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return res
 
 
 APPAGENT_UNIT = "stickllm-appagent.service"
@@ -4230,6 +4541,52 @@ def active_ctx_size() -> int | None:
     return None
 
 
+def llama_loaded_ctx() -> int | None:
+    """Context llama-server actually allocated (GET /props n_ctx).
+
+    active_ctx_size() is what was asked for; with --fit on llama.cpp may load
+    less (e.g. 8192) to make the weights fit, and only /props says so.
+    """
+    try:
+        p = subprocess.run(
+            ["curl", "-fsS", "--max-time", "2", "http://127.0.0.1:8080/props"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if p.returncode != 0:
+            return None
+        data = json.loads(p.stdout or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    for src in (data.get("default_generation_settings"), data):
+        if isinstance(src, dict):
+            try:
+                n = int(src.get("n_ctx") or 0)
+            except (TypeError, ValueError):
+                n = 0
+            if n > 0:
+                return n
+    return None
+
+
+def ctx_status_for(mid: str, *, active: bool) -> dict:
+    """Requested vs loaded context for the Config card (ISS-279 CTXSHOW1)."""
+    out: dict = {"active": bool(active), "default": LLAMA_CTX_DEFAULT, "floor": LLAMA_CTX_FLOOR}
+    if not active:
+        return out
+    req = active_ctx_size()
+    loaded = llama_loaded_ctx()
+    out["requested"] = req
+    out["loaded"] = loaded
+    if req and loaded and loaded < req:
+        out["note"] = (
+            f"Asked for {req // 1024}K context; llama.cpp loaded {loaded // 1024}K "
+            "(--fit lowered it so the model fits in GPU memory)."
+        )
+    return out
+
+
 def _strata_live_max_context(
     mid: str = "",
     config_path: str = "",
@@ -4454,6 +4811,40 @@ def find_mmproj(model_path: str) -> str:
     # Do NOT attach an unrelated projector. Wrong mmproj (e.g. VL-3B with VL-4B)
     # fails llama with n_embd mismatch. score()[0] == 0 means match == 0.
     if score(best)[0] == 0:
+        # ISS-269: bare names like mmproj-F16.gguf (Unsloth) — pair when alone, or
+        # when GGUF vision/projector metadata matches the model's architecture.
+        if len(cands) == 1:
+            return str(best)
+        try:
+            model_meta = read_gguf_meta(p)
+        except Exception:
+            model_meta = {}
+        model_arch = str(model_meta.get("general.architecture") or "").lower()
+        for cand in cands:
+            try:
+                mm = read_gguf_meta(cand)
+            except Exception:
+                continue
+            clip_arch = str(
+                mm.get("clip.projector_type")
+                or mm.get("clip.vision.projector_type")
+                or mm.get("general.architecture")
+                or ""
+            ).lower()
+            # Loose family match: qwen3 / qwen2vl / etc. appear in both.
+            if model_arch and clip_arch and (
+                model_arch in clip_arch
+                or clip_arch in model_arch
+                or model_arch.replace("vl", "")[:6] == clip_arch.replace("clip", "")[:6]
+            ):
+                return str(cand)
+            # Projector files often omit LLM arch; accept sole f16/bf16 when
+            # the model looks vision-capable by name.
+            low = cand.name.lower()
+            if ("f16" in low or "bf16" in low) and re.search(
+                r"vl|vision|qwen3\.?5|qwen35", p.name, re.I
+            ):
+                return str(cand)
         return ""
     return str(best)
 
@@ -8863,6 +9254,9 @@ def _build_download_job(params: dict) -> dict:
     if repo or hf_file:
         if not repo or not hf_file:
             return {"ok": False, "error": "repo and file are both required"}
+        # ISS-269: sanitize awkward HF names (trailing space before .gguf, etc.).
+        # Keep remote --file path for HF; sanitize only the local basename we write.
+        safe_base = sanitize_download_filename(Path(hf_file).name)
         low_file = hf_file.lower()
         if (
             not (
@@ -8906,10 +9300,11 @@ def _build_download_job(params: dict) -> dict:
         return {
             "ok": True,
             "verified": bool(pinned),
-            "id": mid or ("hf:" + repo.replace("/", "__") + ":" + Path(hf_file).name),
-            "name": (name or Path(hf_file).name)[:160],
+            "id": mid or ("hf:" + repo.replace("/", "__") + ":" + safe_base),
+            "name": (name or safe_base)[:160],
             "repo": repo,
             "file": hf_file,
+            "local_file": safe_base,
             "sha256": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
             "bytes": nbytes,
             "dest": str(dest),
@@ -10599,6 +10994,46 @@ def enrich_models(vram_gb: float | None = None, extra: list[dict] | None = None)
 # --- 0.5.9: per-model load settings, Advanced GPU (allowed cards / pin) and
 # GPU power presets. Saved in the vault when it is open, else for this boot.
 LOAD_CACHE_TYPES = ("f16", "bf16", "f32", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl")
+LOAD_CTX_PRESETS = (8192, 16384, 32768, 65536, 131072)
+LOAD_VISION_MODES = ("off", "gpu", "cpu")  # cpu = --no-mmproj-offload
+LOAD_NGL_MODES = ("auto", "all", "number")
+LOAD_SPEC_MODES = ("off", "ngram", "draft-mtp")
+# Qwen3.5 recommended non-thinking sampling (ISS-269).
+QWEN35_SAMPLE_DEFAULTS = {
+    "temp": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "presence_penalty": 1.5,
+    "thinking": False,
+}
+GGUF_SAMPLE_KEYS = {
+    "general.sampling.temp": ("temp", float),
+    "general.sampling.top_k": ("top_k", int),
+    "general.sampling.top_p": ("top_p", float),
+    "general.sampling.min_p": ("min_p", float),
+}
+_QWEN35_RE = re.compile(r"qwen[-_ ]?3[._]?5", re.I)
+
+
+def model_sample_defaults(path: str, name: str = "") -> tuple[dict, str]:
+    """Sampling defaults for one model: the GGUF's own general.sampling.* keys,
+    else the Qwen3.5 recommendation for Qwen3.5 files, else nothing."""
+    meta = read_gguf_meta(path) if path else {}
+    out: dict = {}
+    for key, (field, cast) in GGUF_SAMPLE_KEYS.items():
+        if key in meta:
+            try:
+                out[field] = cast(meta[key])
+            except (TypeError, ValueError):
+                continue
+    if out:
+        return out, "gguf"
+    label = " ".join(str(x) for x in (name, Path(path).name if path else "", meta.get("general.name") or ""))
+    if _QWEN35_RE.search(label):
+        return dict(QWEN35_SAMPLE_DEFAULTS), "qwen35"
+    return {}, ""
+
+
 # --override-tensor is a regex=buffer list. It goes to llama-server as one argv
 # item read from a file (never sourced), so shell metacharacters are inert.
 _OT_RE = re.compile(r"^[A-Za-z0-9_.*+?\[\](){}|\\^$=,:-]{3,400}$")
@@ -10635,20 +11070,77 @@ def _opt_int(raw, lo: int, hi: int, name: str):
     return n
 
 
+def _opt_float(raw, lo: float, hi: float, name: str):
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number")
+    if n < lo or n > hi:
+        raise ValueError(f"{name} must be {lo}..{hi}")
+    return n
+
+
 def clean_load_settings(raw: dict) -> dict:
-    """Validated per-model load settings. Raises ValueError on a bad value."""
+    """Validated per-model load / config-card settings. Raises ValueError on a bad value."""
     raw = raw if isinstance(raw, dict) else {}
     out: dict = {}
-    for key, lo, hi in (("ctx", 256, 1048576), ("ngl", 0, 999), ("parallel", 1, 16)):
+    for key, lo, hi in (
+        ("ctx", 256, 1048576),
+        ("ngl", 0, 999),
+        ("parallel", 1, 16),
+        ("threads", 1, 256),
+        ("top_k", 0, 1000),
+        ("file_size", 0, 10**15),
+    ):
         n = _opt_int(raw.get(key), lo, hi, key)
         if n is not None:
             out[key] = n
+    for key, lo, hi in (
+        ("temp", 0.0, 2.0),
+        ("top_p", 0.0, 1.0),
+        ("min_p", 0.0, 1.0),
+        ("presence_penalty", -2.0, 2.0),
+        ("last_tok_s", 0.0, 1e6),
+    ):
+        n = _opt_float(raw.get(key), lo, hi, key)
+        if n is not None:
+            out[key] = n
+    last_vram = _opt_int(raw.get("last_vram_mib"), 0, 10**9, "last_vram_mib")
+    if last_vram is not None:
+        out["last_vram_mib"] = last_vram
     for key in ("ctk", "ctv"):
         v = str(raw.get(key) or "").strip().lower()
         if v:
             if v not in LOAD_CACHE_TYPES:
                 raise ValueError(f"{key} must be one of {', '.join(LOAD_CACHE_TYPES)}")
             out[key] = v
+    ngl_mode = str(raw.get("ngl_mode") or "").strip().lower()
+    if ngl_mode:
+        if ngl_mode not in LOAD_NGL_MODES:
+            raise ValueError("ngl_mode must be auto, all, or number")
+        out["ngl_mode"] = ngl_mode
+        if ngl_mode == "all":
+            out["ngl"] = int(out.get("ngl") or 99)
+    vision = str(raw.get("vision") or "").strip().lower()
+    if vision:
+        if vision not in LOAD_VISION_MODES:
+            raise ValueError("vision must be off, gpu, or cpu")
+        out["vision"] = vision
+    spec = str(raw.get("spec") or "").strip().lower()
+    if spec:
+        if spec not in LOAD_SPEC_MODES:
+            raise ValueError("spec must be off, ngram, or draft-mtp")
+        out["spec"] = spec
+    mmproj = str(raw.get("mmproj") or "").strip()
+    if mmproj:
+        # Basename or absolute path under a models dir — no shell / host tricks.
+        if any(bad in mmproj for bad in (";", "|", "&", "`", "$(", "\n", "://")):
+            raise ValueError("mmproj path rejected")
+        if ".." in Path(mmproj).parts:
+            raise ValueError("mmproj path rejected")
+        out["mmproj"] = mmproj
     ot = str(raw.get("override_tensor") or "").strip()
     if ot:
         if "=" not in ot or not _OT_RE.match(ot):
@@ -10658,10 +11150,70 @@ def clean_load_settings(raw: dict) -> dict:
         out["mmap"] = bool(raw.get("mmap"))
     if raw.get("mlock"):
         out["mlock"] = True
+    if "thinking" in raw and raw.get("thinking") is not None:
+        out["thinking"] = bool(raw.get("thinking"))
     pin = _opt_int(raw.get("gpu_pin"), 0, 63, "gpu_pin")
     if pin is not None:
         out["gpu_pin"] = pin
+    sha = str(raw.get("file_sha") or raw.get("sha256") or "").strip().lower()
+    if sha:
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError("file_sha must be a 64-char hex digest")
+        out["file_sha"] = sha
+    err = str(raw.get("last_error") or "").strip()
+    if err:
+        out["last_error"] = err[:400]
     return out
+
+
+def model_card_argv(settings: dict) -> list[str]:
+    """Allowlisted argv fragments from a model config card (appended last)."""
+    s = settings if isinstance(settings, dict) else {}
+    argv: list[str] = []
+    if s.get("ngl_mode") == "all" or int(s.get("ngl") or 0) >= 99:
+        argv.extend(["-ngl", "99", "--fit", "off"])
+    elif s.get("ngl_mode") == "number" and "ngl" in s:
+        argv.extend(["-ngl", str(int(s["ngl"])), "--fit", "off"])
+    if s.get("threads"):
+        argv.extend(["-t", str(int(s["threads"]))])
+    if s.get("temp") is not None:
+        argv.extend(["--temp", str(float(s["temp"]))])
+    if s.get("top_k") is not None:
+        argv.extend(["--top-k", str(int(s["top_k"]))])
+    if s.get("top_p") is not None:
+        argv.extend(["--top-p", str(float(s["top_p"]))])
+    if s.get("min_p") is not None:
+        argv.extend(["--min-p", str(float(s["min_p"]))])
+    if s.get("presence_penalty") is not None:
+        argv.extend(["--presence-penalty", str(float(s["presence_penalty"]))])
+    # Thinking off → reasoning-budget 0; on leaves default template.
+    if "thinking" in s and not s.get("thinking"):
+        argv.extend(["--reasoning-budget", "0"])
+        argv.extend(["--chat-template-kwargs", '{"enable_thinking":false}'])
+    spec = str(s.get("spec") or "off")
+    if spec == "ngram":
+        argv.extend(["--spec-type", "ngram-mod"])
+    elif spec == "draft-mtp":
+        argv.extend(["--spec-type", "draft-mtp"])
+    # Default OFF — do not add speculative flags when off.
+    return argv
+
+
+def sanitize_download_filename(name: str) -> str:
+    """Strip unsafe / awkward characters from a downloaded GGUF basename (ISS-269)."""
+    base = Path(str(name or "")).name
+    # Collapse whitespace (e.g. "Wrench-9B-Q4_K_M-GGUF .gguf").
+    base = re.sub(r"\s+", "", base)
+    base = base.replace("\x00", "")
+    # Keep letters, digits, and common GGUF punctuation.
+    base = re.sub(r"[^A-Za-z0-9._+\-]", "_", base)
+    base = re.sub(r"_+", "_", base).strip("._")
+    if not base.lower().endswith((".gguf", ".ninfer", ".strata")):
+        if "." not in base:
+            base = base + ".gguf"
+    if not base or base in (".", ".."):
+        base = "model.gguf"
+    return base
 
 
 def _override_prefs_path() -> Path:
@@ -10745,11 +11297,26 @@ def load_settings_all() -> dict:
     return models if isinstance(models, dict) else {}
 
 
+def _model_card_failed_note(model_id: str) -> str:
+    doc = read_json(RUN / "model-card-failed.json")
+    if not doc:
+        return ""
+    if str(doc.get("id") or "") and str(doc.get("id")) != str(model_id or ""):
+        return ""
+    fail = str(doc.get("fail") or doc.get("reason") or "").strip()
+    return fail[:400]
+
+
 def load_settings_for(model_id: str) -> dict:
     try:
-        return clean_load_settings(load_settings_all().get(str(model_id or "")) or {})
+        out = clean_load_settings(load_settings_all().get(str(model_id or "")) or {})
     except ValueError:
-        return {}
+        out = {}
+    note = _model_card_failed_note(model_id)
+    if note and not out.get("last_error"):
+        out = dict(out)
+        out["last_error"] = f"Saved config failed to load: {note}"
+    return out
 
 
 def save_load_settings(model_id: str, raw: dict) -> dict:
@@ -10760,6 +11327,15 @@ def save_load_settings(model_id: str, raw: dict) -> dict:
         clean = clean_load_settings(raw)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
+    # Saving a new card clears a previous failure banner (keep last measured stats if sent).
+    if "last_error" not in (raw or {}):
+        clean.pop("last_error", None)
+        try:
+            fail = read_json(RUN / "model-card-failed.json")
+            if str(fail.get("id") or "") == model_id:
+                (RUN / "model-card-failed.json").unlink(missing_ok=True)
+        except OSError:
+            pass
     models = load_settings_all()
     if clean:
         models[model_id] = clean
@@ -10767,6 +11343,7 @@ def save_load_settings(model_id: str, raw: dict) -> dict:
         models.pop(model_id, None)
     path = _prefs_dir() / "load-settings.json"
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"models": models}, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, path)
@@ -10774,7 +11351,11 @@ def save_load_settings(model_id: str, raw: dict) -> dict:
         return {"ok": False, "error": f"could not save: {e}"}
     return {"ok": True, "id": model_id, "settings": clean,
             "saved_in": "vault" if vault_settings_dir() is not None else "session",
-            "note": "Used the next time this model loads."}
+            "note": "Used the next time this model loads.",
+            "ctx_presets": list(LOAD_CTX_PRESETS),
+            "vision_modes": list(LOAD_VISION_MODES),
+            "ngl_modes": list(LOAD_NGL_MODES),
+            "spec_modes": list(LOAD_SPEC_MODES)}
 
 
 def gpu_prefs() -> dict:
@@ -11052,8 +11633,17 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         except (TypeError, ValueError):
             return {"ok": False, "error": "ctx_size must be an integer"}
     load = load_settings_for(model_id)
+    # Strip ephemeral failure banner from the working copy used for launch.
+    card_has = bool(load) and any(
+        k in load
+        for k in (
+            "ctx", "ngl", "ngl_mode", "ctk", "ctv", "vision", "spec",
+            "temp", "top_k", "top_p", "min_p", "presence_penalty", "thinking",
+            "threads", "mmproj",
+        )
+    )
     if load.get("ctx"):
-        ctx = int(load["ctx"])  # Settings > Advanced per-model ctx wins
+        ctx = int(load["ctx"])  # Model config card / Advanced per-model ctx wins
     # Hard floor: never start below 32K (raise requests; refuse if unfit below).
     if ctx < LLAMA_CTX_FLOOR:
         ctx = LLAMA_CTX_FLOOR
@@ -11066,10 +11656,21 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
             ),
         }
     ctx_asked = ctx
-    if ctx_hi >= LLAMA_CTX_FLOOR:
+    if ctx_hi >= LLAMA_CTX_FLOOR and not (card_has and load.get("ctx")):
         ctx = min(ctx, ctx_hi)
+    elif ctx_hi >= LLAMA_CTX_FLOOR and card_has and load.get("ctx"):
+        # Card may request above slider max; still clamp to native train max.
+        train_cap = int(m.get("max_context") or m.get("ctx_model_max") or 0) or ctx_hi
+        if train_cap > 0:
+            ctx = min(ctx, train_cap)
     # Product default is q8_0 (Minimum preset) — smaller KV helps hit the 32K floor.
-    kv = KV_TYPES.get(str(kv_type if kv_type is not None else "q8_0").strip().lower())
+    # Card ctk/ctv override the Activate kv_type when set.
+    kv_default = str(kv_type if kv_type is not None else "q8_0").strip().lower()
+    if load.get("ctk") in KV_TYPES:
+        kv_default = str(load["ctk"])
+    elif load.get("ctv") in KV_TYPES:
+        kv_default = str(load["ctv"])
+    kv = KV_TYPES.get(kv_default)
     if kv is None:
         return {"ok": False, "error": "kv_type must be f16, q8_0 or q4_0"}
     # Planner gate: refuse rather than silently drop below 32K.
@@ -11082,18 +11683,40 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         meta = read_gguf_meta(path)
     except Exception:
         meta = {}
+    vision_mode = str(load.get("vision") or "").strip().lower()
     mm_extra = 0
-    mm_guess = str(m.get("mmproj") or find_mmproj(path) or "")
+    mm_guess = ""
+    if vision_mode != "off":
+        if load.get("mmproj"):
+            cand = Path(str(load["mmproj"]))
+            if not cand.is_file():
+                cand = Path(path).parent / Path(str(load["mmproj"])).name
+            if cand.is_file():
+                mm_guess = str(cand.resolve())
+        if not mm_guess:
+            mm_guess = str(m.get("mmproj") or find_mmproj(path) or "")
+    if vision_mode == "off":
+        mm_guess = ""
     if mm_guess and Path(mm_guess).is_file():
         try:
             mm_extra = int(Path(mm_guess).stat().st_size)
         except OSError:
             mm_extra = 0
+    mmproj_on_gpu = bool(mm_guess) and vision_mode != "cpu"
+    # When vision unset on a card-less load, keep legacy behaviour (mmproj on GPU).
+    if not vision_mode and mm_guess:
+        mmproj_on_gpu = True
     # Plan against card capacity (total), not current free — the outgoing model
     # still holds VRAM until restart, which would false-refuse a valid 32K load.
     fit_gpus: list[dict] = []
     if m.get("backend") != "cpu":
         fit_gpus = planning_gpu_rows()
+    ngl_override = None
+    if load.get("ngl_mode") == "all" or int(load.get("ngl") or 0) >= 99:
+        ngl_override = 99
+    elif load.get("ngl_mode") == "number" and "ngl" in load:
+        ngl_override = int(load["ngl"])
+    honor_ctx = bool(card_has and load.get("ctx"))
     plan = plan_gpu_fit(
         file_bytes=nbytes,
         ctx=ctx,
@@ -11101,8 +11724,14 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         extra_gpu_bytes=mm_extra,
         kv_type=kv,
         gpus=fit_gpus,
+        mmproj_on_gpu=mmproj_on_gpu,
+        honor_saved_ctx=honor_ctx,
+        ngl_override=ngl_override,
     )
-    if m.get("backend") != "cpu" and (plan.get("ctx_unfit") or not plan.get("ok", True) or int(plan.get("ctx") or 0) < LLAMA_CTX_FLOOR):
+    plan_warn = str(plan.get("fit_warn") or plan.get("ctx_warn") or "")
+    if m.get("backend") != "cpu" and not honor_ctx and (
+        plan.get("ctx_unfit") or not plan.get("ok", True) or int(plan.get("ctx") or 0) < LLAMA_CTX_FLOOR
+    ):
         return {
             "ok": False,
             "error": (
@@ -11115,9 +11744,9 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
             "ctx_size": ctx,
             "plan": {k: plan.get(k) for k in ("fit", "n_cpu_moe", "expected_gpu_mib", "ctx", "caption")},
         }
-    if m.get("backend") != "cpu" and plan.get("fit") == "partial" and m.get("ram_warning"):
+    if m.get("backend") != "cpu" and plan.get("fit") == "partial" and m.get("ram_warning") and not honor_ctx:
         return {"ok": False, "error": str(m.get("ram_warning")), "ctx_size": ctx}
-    if plan.get("ctx") and int(plan["ctx"]) >= LLAMA_CTX_FLOOR:
+    if not honor_ctx and plan.get("ctx") and int(plan["ctx"]) >= LLAMA_CTX_FLOOR:
         ctx = int(plan["ctx"])
     RUN.mkdir(parents=True, exist_ok=True)
     # A normal Load uses the VRAM fit. "Fewer GPU layers" is a separate override.
@@ -11125,7 +11754,9 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         (RUN / "ngl.env").unlink(missing_ok=True)
     except Exception:
         pass
-    mmproj = "" if m.get("backend") == "cpu" else str(m.get("mmproj") or find_mmproj(path) or "")
+    mmproj = ""
+    if m.get("backend") != "cpu" and vision_mode != "off":
+        mmproj = mm_guess or str(m.get("mmproj") or find_mmproj(path) or "")
     env_txt = (
         f"STICKLLM_MODEL={path}\n"
         f"STICKLLM_MODEL_ID={model_id}\n"
@@ -11135,6 +11766,8 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     )
     if mmproj and Path(mmproj).is_file():
         env_txt += f"STICKLLM_MMPROJ={mmproj}\n"
+        if vision_mode == "cpu":
+            env_txt += "STICKLLM_NO_MMPROJ_OFFLOAD=1\n"
     # 0.5.9 per-model load settings + Advanced GPU. Every value is validated
     # (numbers / fixed words), so model.env stays safe to source.
     gp = gpu_prefs()
@@ -11143,8 +11776,12 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         env_txt += f"STICKLLM_GPU_PIN={int(pin)}\n"
     if gp.get("allowed"):
         env_txt += "STICKLLM_GPU_ALLOWED=" + ",".join(str(i) for i in gp["allowed"]) + "\n"
-    if "ngl" in load:
+    if load.get("ngl_mode") == "all" or int(load.get("ngl") or 0) >= 99:
+        env_txt += "STICKLLM_NGL_USER=99\n"
+        env_txt += "STICKLLM_FIT_OFF=1\n"
+    elif "ngl" in load and load.get("ngl_mode") != "auto":
         env_txt += f"STICKLLM_NGL_USER={int(load['ngl'])}\n"
+        env_txt += "STICKLLM_FIT_OFF=1\n"
     if load.get("parallel"):
         env_txt += f"STICKLLM_PARALLEL={int(load['parallel'])}\n"
     for key in ("ctk", "ctv"):
@@ -11154,6 +11791,8 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
         env_txt += "STICKLLM_NO_MMAP=1\n"
     if load.get("mlock"):
         env_txt += "STICKLLM_MLOCK=1\n"
+    if load.get("threads"):
+        env_txt += f"STICKLLM_THREADS={int(load['threads'])}\n"
     # Attach PLE path when present so model.env / health show the real pairing.
     try:
         if "/usr/local/lib" not in sys.path:
@@ -11165,9 +11804,16 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     except Exception:
         ple_path = ""
     # Global Advanced override (allowlisted flags only). Auto-dropped on load fail.
+    # Precedence: model card > global override > planner (card argv appended last).
     ov = llama_override_get()
     if ov.get("raw"):
         env_txt += f"STICKLLM_LLAMA_OVERRIDE={ov['raw']}\n"
+    card_argv = model_card_argv(load) if card_has else []
+    if card_has:
+        env_txt += "STICKLLM_MODEL_CARD=1\n"
+        if card_argv:
+            # Shell-safe: flags are allowlisted tokens only (no spaces in values except kwargs).
+            env_txt += "STICKLLM_MODEL_CARD_ARGS=" + " ".join(card_argv) + "\n"
     ot_file = RUN / "override-tensor.txt"
     try:
         if load.get("override_tensor"):
@@ -11229,13 +11875,20 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     r["ctx_size"] = ctx
     r["ctx_requested"] = ctx_asked
     r["ctx_applied"] = ctx
-    if ctx != ctx_asked:
+    if ctx != ctx_asked and not honor_ctx:
         r["ctx_note"] = (
             f"Context reduced from {ctx_asked // 1024}K to {ctx // 1024}K "
             "to fit this GPU's memory"
         )
+    if plan_warn:
+        r["fit_warn"] = plan_warn
+        prev_note = str(r.get("ctx_note") or "").strip()
+        r["ctx_note"] = f"{prev_note} · {plan_warn}" if prev_note else plan_warn
     r["kv_type"] = kv
-    r["load_settings"] = load
+    r["load_settings"] = {k: v for k, v in load.items() if k != "last_error"}
+    r["model_card"] = bool(card_has)
+    r["vision"] = vision_mode or ("gpu" if mmproj else "off")
+    r["mmproj_on_gpu"] = bool(mmproj_on_gpu and mmproj)
     r["running"] = healthy
     r["health"] = health_msg
     r["load_state"] = "running" if healthy else "loading"
@@ -12078,14 +12731,6 @@ def terminal_yield(params: dict | None = None) -> dict:
     return {"ok": True, "minimised": done, "errors": errors, "count": len(done)}
 
 
-def _ssh_password_local() -> str:
-    """Per-boot SSH password from ssh-bootstrap. Never log or return this."""
-    try:
-        return (RUN / "ssh-password.txt").read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
-
-
 def _terminal_x11_window_id(tid: str) -> int | None:
     """Numeric X window id for a StickLLM Terminal (tracked or orphan)."""
     for row in _list_x11_terminals():
@@ -12246,157 +12891,98 @@ def clipboard_set_x11(text: str) -> dict:
     return {"ok": True, "clipboard": "clipboard" in selections, "primary": "primary" in selections}
 
 
-def terminal_ssh_password_clipboard(params: dict | None = None) -> dict:
-    """Loopback-only: copy the SSH password onto the stick X11 clipboard (no echo)."""
-    del params  # unused; gateway already gated terminal_* to loopback UI
-    pw = _ssh_password_local()
-    if not pw:
+def ssh_show_osd(params: dict | None = None) -> dict:
+    """ISS-267: ask the stick to show the SSH OSD locally. Never returns a secret.
+
+    Control already binds 127.0.0.1 only. Triggers grant GUI (passcode on screen)
+    or re-shows OSD when a tmpfs password file already exists.
+    """
+    del params
+    try:
+        cmdline = Path("/proc/cmdline").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        cmdline = ""
+    if "stickllm.ssh" not in cmdline.split():
         return {
             "ok": False,
-            "code": 404,
-            "error": "no_password",
-            "message": "SSH password not ready yet (GRUB Test/Terminal boot, then F10).",
+            "fallback": True,
+            "test_mode": False,
+            "message": "Test mode is off",
         }
-    r = clipboard_set_x11(pw)
-    if not r.get("ok"):
-        return r
+    if Path("/etc/stickllm/release-no-maintenance-ssh").is_file():
+        return {
+            "ok": False,
+            "fallback": True,
+            "message": "Maintenance SSH is disabled on this image.",
+        }
+    pass_file = Path(os.environ.get("STICKLLM_SSH_PASSWORD_FILE", "/run/stickllm/ssh-password.txt"))
+    env = os.environ.copy()
+    env["DISPLAY"] = env.get("DISPLAY") or ":0"
+    # FIX 8: F10 re-show stays up for 60 s (boot OSD path may use its own default).
+    env["STICKLLM_SSH_OSD_SECS"] = env.get("STICKLLM_SSH_OSD_SECS") or "60"
+    try:
+        if pass_file.is_file() and pass_file.stat().st_size > 0:
+            subprocess.Popen(
+                ["/usr/local/bin/stickllm-ssh-osd"],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return {
+                "ok": True,
+                "shown": True,
+                "message": "SSH password is on this screen, top-centre (auto-hides in 60 s).",
+            }
+        # No password yet: physical grant path (passcode prompt on the stick).
+        grant = Path("/usr/local/bin/stickllm-ssh-grant")
+        if grant.is_file():
+            subprocess.Popen(
+                [str(grant)],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return {
+                "ok": True,
+                "shown": True,
+                "started_grant": True,
+                "message": "SSH grant started on this screen, top-centre. Enter the vault passcode when prompted.",
+            }
+        return {
+            "ok": False,
+            "fallback": True,
+            "message": "OSD unavailable — run stickllm-ssh-grant on the console.",
+        }
+    except OSError as exc:
+        return {
+            "ok": False,
+            "fallback": True,
+            "message": "OSD unavailable — run stickllm-ssh-grant on the console.",
+            "error": str(exc)[:120],
+        }
+
+
+def terminal_ssh_password_clipboard(params: dict | None = None) -> dict:
+    """Refused: SSH password is screen-OSD only (never clipboard)."""
+    del params
     return {
-        "ok": True,
-        "clipboard": bool(r.get("clipboard")),
-        "primary": bool(r.get("primary")),
-        "hint": "ctrl_shift_v",
-        "message": "Password on clipboard — in Terminal press Ctrl+Shift+V (not Ctrl+V).",
+        "ok": False,
+        "code": 403,
+        "error": "clipboard_disabled",
+        "message": "SSH password is shown on the stick screen only — not copied to the clipboard.",
     }
 
 
 def terminal_ssh_password_paste(params: dict | None = None) -> dict:
-    """Loopback-only: copy SSH password to X11, focus Terminal, Ctrl+Shift+V, Enter.
-
-    Same path as a successful manual paste: CLIPBOARD/PRIMARY + Ctrl+Shift+V.
-    Browser click steals focus — re-activate Terminal (XTEST keys, not type
-    --window / XSendEvent) before paste. Does not return or log the password.
-
-    Prefer an existing StickLLM Terminal (including orphans after control
-    restart) so we do not paste into a brand-new shell while sudo waits elsewhere.
-    """
-    params = params or {}
-    pw = _ssh_password_local()
-    if not pw:
-        return {
-            "ok": False,
-            "code": 404,
-            "error": "no_password",
-            "message": "SSH password not ready yet (GRUB Test/Terminal boot, then F10).",
-        }
-    clip = clipboard_set_x11(pw)
-    if not clip.get("ok"):
-        return {
-            "ok": False,
-            "code": int(clip.get("code") or 503),
-            "error": clip.get("error") or "no_clipboard",
-            "message": str(clip.get("message") or "Could not put password on the stick clipboard."),
-        }
-    if not clip.get("clipboard") and not clip.get("primary"):
-        return {
-            "ok": False,
-            "code": 503,
-            "error": "no_clipboard",
-            "message": "Clipboard bridge did not verify. Try Copy, then Ctrl+Shift+V in Terminal.",
-        }
-    tid, opened = _pick_terminal_for_paste()
-    if not tid:
-        opened_res = terminal_open(params)
-        if not opened_res.get("ok"):
-            return opened_res
-        tid = str(opened_res["id"])
-        opened = True
-        time.sleep(0.7)
-    focus = terminal_window({"id": tid, "op": "focus", "taskbar": params.get("taskbar")})
-    # Restore if yield/minimise left it hidden.
-    if focus.get("ok") is False or (isinstance(focus.get("window"), dict) and focus["window"].get("minimised")):
-        terminal_window({"id": tid, "op": "restore", "taskbar": params.get("taskbar")})
-        focus = terminal_window({"id": tid, "op": "focus", "taskbar": params.get("taskbar")})
-    wid = _terminal_x11_window_id(tid)
-    # Re-focus after the desk UI click; do not use type --window (XSendEvent —
-    # VTE ignores it). Activate, settle, then XTEST Ctrl+Shift+V and Enter.
-    focused_ok = False
-    if wid is not None:
-        for _ in range(2):
-            _x11_run(["xdotool", "windowactivate", "--sync", str(wid)], timeout=3.0)
-            _x11_run(["xdotool", "windowfocus", "--sync", str(wid)], timeout=3.0)
-            time.sleep(0.25)
-            act = _x11_run(["xdotool", "getactivewindow"], timeout=2.0)
-            active = (act.stdout or b"").decode("utf-8", "replace").strip()
-            if active == str(wid):
-                focused_ok = True
-                break
-    else:
-        time.sleep(0.35)
-    if wid is not None and not focused_ok:
-        return {
-            "ok": False,
-            "code": 503,
-            "error": "focus_failed",
-            "message": (
-                "Could not focus Terminal. Click the Terminal window (at the sudo "
-                "prompt), then try Paste into Terminal again."
-            ),
-            "id": tid,
-            "opened": opened,
-            "clipboard": True,
-            "window": wid,
-            "focused": False,
-        }
-    time.sleep(0.15)
-    pasted = _x11_run(
-        ["xdotool", "key", "--clearmodifiers", "ctrl+shift+v"],
-        timeout=3.0,
-    )
-    if pasted.returncode != 0:
-        return {
-            "ok": False,
-            "code": 503,
-            "error": "paste_failed",
-            "message": (
-                "Could not paste into Terminal. Click the Terminal window, then try "
-                "Paste into Terminal again."
-            ),
-            "id": tid,
-            "opened": opened,
-            "clipboard": True,
-            "window": wid,
-            "focused": focused_ok or bool(focus.get("ok")),
-        }
-    time.sleep(0.12)
-    entered = _x11_run(
-        ["xdotool", "key", "--clearmodifiers", "Return"],
-        timeout=3.0,
-    )
-    if entered.returncode != 0:
-        return {
-            "ok": False,
-            "code": 503,
-            "error": "enter_failed",
-            "message": (
-                "Password pasted — press Enter in Terminal to confirm "
-                "(auto-Enter failed)."
-            ),
-            "id": tid,
-            "opened": opened,
-            "clipboard": True,
-            "window": wid,
-            "focused": focused_ok or bool(focus.get("ok")),
-            "method": "ctrl_shift_v",
-        }
+    """Refused: SSH password is screen-OSD only (never clipboard / auto-paste)."""
+    del params
     return {
-        "ok": True,
-        "id": tid,
-        "opened": opened,
-        "method": "ctrl_shift_v",
-        "clipboard": True,
-        "focused": focused_ok or bool(focus.get("ok")),
-        "window": wid,
-        "message": "Password pasted into Terminal and Enter sent.",
+        "ok": False,
+        "code": 403,
+        "error": "clipboard_disabled",
+        "message": "SSH password is shown on the stick screen only — type it from the OSD.",
     }
 
 
@@ -12631,7 +13217,7 @@ def browser_focus(params: dict) -> dict:
 _GGUF_INVALIDATE_ACTIONS = {
     "model_delete", "set_models_dir", "set_session_mode", "vault_unlock", "vault_lock",
     "vault_use", "vault_attach", "vault_setup", "vault_move_model", "vault_find_models",
-    "vault_delete", "vault_destroy", "vault_erase_setup", "vault_migrate_start",
+    "vault_delete", "vault_destroy", "vault_erase_setup", "vault_forget_location", "vault_migrate_start",
     "model_download", "mmproj_download", "ple_download",
     "vault_mount", "mount_host_partition",
     "data_location_delete",
@@ -13104,6 +13690,28 @@ def audio_status() -> dict:
     }
 
 
+def _wpctl_node_name(kind: str, node_id: object) -> str:
+    """Resolve a wpctl numeric id to node.name for durable audio prefs."""
+    try:
+        nid = int(node_id)
+    except (TypeError, ValueError):
+        return ""
+    st = _wpctl(["status"])
+    parsed = _parse_wpctl_status(st.get("stdout") or "")
+    key = "sinks" if kind == "sink" else "sources"
+    for row in parsed.get(key) or []:
+        if int(row.get("id") or -1) == nid:
+            return str(row.get("name") or "").strip()
+    return ""
+
+
+def _wpctl_set_default_by_name(name: str) -> dict:
+    target = str(name or "").strip()
+    if not target:
+        return {"ok": False, "error": "bad_name"}
+    return _wpctl(["set-default", target])
+
+
 def audio_set(params: dict) -> dict:
     out = {"ok": True}
     if "volume" in params:
@@ -13115,26 +13723,47 @@ def audio_set(params: dict) -> dict:
         if not r.get("ok"):
             return {"ok": False, "error": "volume_failed", "detail": (r.get("stderr") or "")[-200:]}
         out["volume"] = v
-    if "mute" in params:
-        want = bool(params.get("mute"))
+    mute_val = params.get("mute") if "mute" in params else params.get("muted")
+    if mute_val is not None:
+        want = bool(mute_val)
         r = _wpctl(["set-mute", "@DEFAULT_AUDIO_SINK@", "1" if want else "0"])
         if not r.get("ok"):
             return {"ok": False, "error": "mute_failed"}
         out["muted"] = want
-    if params.get("sink_id") not in (None, ""):
-        r = _wpctl(["set-default", str(int(params.get("sink_id")))])
+    sink_name = str(params.get("sink_name") or "").strip()
+    if sink_name:
+        r = _wpctl_set_default_by_name(sink_name)
         if not r.get("ok"):
             return {"ok": False, "error": "sink_failed"}
-        out["sink_id"] = int(params.get("sink_id"))
-    if params.get("source_id") not in (None, ""):
-        r = _wpctl(["set-default", str(int(params.get("source_id")))])
+        out["sink_name"] = sink_name
+    elif params.get("sink_id") not in (None, ""):
+        sink_name = _wpctl_node_name("sink", params.get("sink_id"))
+        target = sink_name or str(int(params.get("sink_id")))
+        r = _wpctl(["set-default", target])
+        if not r.get("ok"):
+            return {"ok": False, "error": "sink_failed"}
+        if sink_name:
+            out["sink_name"] = sink_name
+    source_name = str(params.get("source_name") or "").strip()
+    if source_name:
+        r = _wpctl_set_default_by_name(source_name)
         if not r.get("ok"):
             return {"ok": False, "error": "source_failed"}
-        out["source_id"] = int(params.get("source_id"))
+        out["source_name"] = source_name
+    elif params.get("source_id") not in (None, ""):
+        source_name = _wpctl_node_name("source", params.get("source_id"))
+        target = source_name or str(int(params.get("source_id")))
+        r = _wpctl(["set-default", target])
+        if not r.get("ok"):
+            return {"ok": False, "error": "source_failed"}
+        if source_name:
+            out["source_name"] = source_name
     prefs = audio_prefs_load()
-    for k in ("volume", "muted", "sink_id", "source_id"):
+    for k in ("volume", "muted", "sink_name", "source_name"):
         if k in out:
             prefs[k] = out[k]
+    for k in ("sink_id", "source_id"):
+        prefs.pop(k, None)
     audio_prefs_save(prefs)
     out["status"] = audio_status()
     return out
@@ -13144,7 +13773,69 @@ def audio_apply_prefs() -> dict:
     prefs = audio_prefs_load()
     if not prefs:
         return {"ok": True, "applied": False}
-    return audio_set(prefs)
+    # Migrate legacy numeric PipeWire ids to node.name when possible.
+    clean = dict(prefs)
+    if clean.get("sink_id") not in (None, "") and not clean.get("sink_name"):
+        nm = _wpctl_node_name("sink", clean.get("sink_id"))
+        if nm:
+            clean["sink_name"] = nm
+    if clean.get("source_id") not in (None, "") and not clean.get("source_name"):
+        nm = _wpctl_node_name("source", clean.get("source_id"))
+        if nm:
+            clean["source_name"] = nm
+    return audio_set(clean)
+
+
+def usb_settings_rekey_vault_pass(params: dict) -> dict:
+    """Add the vault passcode as a LUKS key on the USB settings partition."""
+    script = Path("/usr/local/bin/stickllm-usb-settings")
+    if not script.is_file():
+        return {"ok": False, "error": "usb_settings_missing"}
+    passcode = str(params.get("passcode") or os.environ.get("STICKLLM_VAULT_PASS") or "")
+    if len(passcode) < 8:
+        return {"ok": False, "error": "passcode must be at least 8 characters"}
+    env = os.environ.copy()
+    env["STICKLLM_VAULT_PASS"] = passcode
+    try:
+        p = subprocess.run(
+            [str(script), "rekey-vault-pass"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            env=env,
+        )
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    out = (p.stdout or "").strip()
+    err = (p.stderr or "").strip()
+    if p.returncode != 0:
+        return {
+            "ok": False,
+            "code": p.returncode,
+            "error": err.splitlines()[-1] if err else out or "rekey failed",
+        }
+    return {"ok": True, "message": out or "USB settings re-keyed with vault passcode"}
+
+
+def _usb_settings_partition_present() -> bool:
+    helper = Path("/usr/local/bin/stickllm-usb-settings")
+    if not helper.is_file():
+        return False
+    try:
+        p = subprocess.run(
+            [str(helper), "status"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if p.returncode != 0:
+            return False
+        doc = json.loads(p.stdout or "{}")
+        return str(doc.get("usb_settings") or "") in ("locked", "unlocked")
+    except Exception:
+        return False
 
 
 def audio_test_sound() -> dict:
@@ -13156,7 +13847,7 @@ def audio_test_sound() -> dict:
         "if command -v pw-play >/dev/null 2>&1 && command -v ffmpeg >/dev/null 2>&1; then "
         "ffmpeg -f lavfi -i sine=frequency=880:duration=0.35 -f wav - 2>/dev/null | pw-play -; "
         "elif command -v speaker-test >/dev/null 2>&1; then "
-        "timeout 1 speaker-test -t sine -f 880 -l 1 >/dev/null 2>&1; "
+        "timeout 3 speaker-test -t sine -f 880 -l 1 >/dev/null 2>&1; "
         "else exit 2; fi"
     )
     cmd = ["bash", "-lc", script]
@@ -13194,6 +13885,8 @@ def _handle_action(action: str, params: dict) -> dict:
         return audio_apply_prefs()
     if action == "audio_test":
         return audio_test_sound()
+    if action == "usb_settings_rekey_vault_pass":
+        return usb_settings_rekey_vault_pass(params)
     if action == "status_light":
         params = dict(params)
         params["light"] = True
@@ -13204,7 +13897,8 @@ def _handle_action(action: str, params: dict) -> dict:
         inv = gpu_inventory()
         vram = float(inv.get("vram_gb") or 0)
         ram = detect_ram_gb()
-        watchdog = pump_download_queue() if not light else {"ok": True, "skipped": True}
+        # ISS-269: always auto-advance the download queue (light polls used to skip).
+        watchdog = pump_download_queue()
         dl_prog_pre = download_progress()
         dl_finished_now = _invalidate_on_new_terminal_download(dl_prog_pre)
         if force_refresh:
@@ -13616,10 +14310,57 @@ def _handle_action(action: str, params: dict) -> dict:
         return restore_last_model()
     if action == "load_settings_get":
         mid = str(params.get("id") or "").strip()
-        return {"ok": True, "id": mid, "settings": load_settings_for(mid),
-                "cache_types": list(LOAD_CACHE_TYPES), "gpu": gpu_prefs()}
+        st = load_settings_for(mid)
+        mm_list: list[str] = []
+        sample_defaults: dict = {}
+        sample_source = ""
+        ctx_status: dict = {"active": False, "default": LLAMA_CTX_DEFAULT, "floor": LLAMA_CTX_FLOOR}
+        try:
+            row = next((x for x in enrich_models() if x.get("id") == mid), None)
+            ctx_status = ctx_status_for(mid, active=bool((row or {}).get("active")))
+            p = split_first_part((row or {}).get("path") or (row or {}).get("local_path") or "")
+            sample_defaults, sample_source = model_sample_defaults(
+                p if p and Path(p).is_file() else "", str((row or {}).get("name") or mid)
+            )
+            if p and Path(p).is_file():
+                parent = Path(p).parent
+                for f in sorted(parent.glob("mmproj*.gguf")):
+                    mm_list.append(str(f))
+                found = find_mmproj(p)
+                if found and found not in mm_list:
+                    mm_list.insert(0, found)
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "id": mid,
+            "settings": st,
+            "cache_types": list(LOAD_CACHE_TYPES),
+            "ctx_presets": list(LOAD_CTX_PRESETS),
+            "vision_modes": list(LOAD_VISION_MODES),
+            "ngl_modes": list(LOAD_NGL_MODES),
+            "spec_modes": list(LOAD_SPEC_MODES),
+            "mmproj_choices": mm_list,
+            "sample_defaults_qwen35": dict(QWEN35_SAMPLE_DEFAULTS),
+            "sample_defaults": sample_defaults,
+            "sample_defaults_source": sample_source,
+            "gpu": gpu_prefs(),
+            "ctx_status": ctx_status,
+        }
     if action == "load_settings_set":
         return save_load_settings(str(params.get("id") or ""), params.get("settings") or {})
+    if action == "load_settings_test":
+        # Save (optional) then Activate — UI shows measured VRAM / tok/s after.
+        mid = str(params.get("id") or "").strip()
+        if params.get("settings") is not None:
+            saved = save_load_settings(mid, params.get("settings") or {})
+            if not saved.get("ok"):
+                return saved
+        raw_ctx = (params.get("settings") or {}).get("ctx") if isinstance(params.get("settings"), dict) else None
+        kv = None
+        if isinstance(params.get("settings"), dict):
+            kv = params["settings"].get("ctk") or params["settings"].get("ctv")
+        return activate_model(mid, int(raw_ctx) if raw_ctx else None, kv)
     if action == "ram_stage_prefs_get":
         return ram_stage_prefs_get()
     if action == "ram_stage_prefs_set":
@@ -13803,11 +14544,32 @@ def _handle_action(action: str, params: dict) -> dict:
         res = vault_action("lock", params)
         if res.get("ok"):
             _sync_filebrowser_sources()
+            # stickllm-vault cmd_lock already runs stickllm-ssh-lock (v5.2 §8).
         return res
+    if action == "ssh_lock_now":
+        # Explicit "Lock now" control — same full lock as vault lock / deadlines.
+        try:
+            import subprocess as _sp
+
+            _sp.run(["/usr/local/bin/stickllm-ssh-lock", "lock_now"], check=False, timeout=60)
+            return {"ok": True, "locked": True}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:160]}
+    if action == "ssh_show_osd":
+        # ISS-267: localhost control only says "show" — never returns the password.
+        return ssh_show_osd(params)
+    if action == "startup_model_get":
+        return {"ok": True, "settings": read_startup_model_settings()}
+    if action == "startup_model_set":
+        return write_startup_model_settings(params)
+    if action == "startup_model_run":
+        return run_startup_model_once(force=bool((params or {}).get("force")))
     if action == "vault_delete" or action == "vault_destroy":
         return vault_action("destroy", params)
     if action == "vault_erase_setup":
         return vault_action("erase-setup", params)
+    if action == "vault_forget_location":
+        return vault_action("forget-location", params)
     if action == "vault_move_model":
         return vault_action("move-model", params)
     if action == "vault_list_movable":
@@ -14009,6 +14771,10 @@ def vault_action(cmd: str, params: dict) -> dict:
         r.update(st)
         r["ok"] = True
         return r
+    if cmd == "forget-location":
+        # Clear pointers only; never touch a vault blob (v0.8.21).
+        r = sh([script, "forget-location"], timeout=30)
+        return merge_vault_run(r)
     if cmd == "list-disks":
         # Read-only probe only (mounted folders + informational disk list).
         data = parse_vault_json(
@@ -14484,6 +15250,8 @@ def vault_action(cmd: str, params: dict) -> dict:
             if p.returncode != 0:
                 err_txt = (p.stderr or "").strip().splitlines()
                 r["error"] = err_txt[-1] if err_txt else f"vault setup failed (exit {p.returncode})"
+            if p.returncode == 0:
+                r["usb_settings_rekey_offer"] = _usb_settings_partition_present()
         except Exception as e:
             r = {"ok": False, "error": str(e)}
         return merge_vault_run(r)
@@ -14651,6 +15419,10 @@ def main() -> int:
         return 0 if out.get("ok") else 1
     if len(sys.argv) > 1 and sys.argv[1] == "--restore-last-model":
         out = restore_last_model()
+        print(json.dumps(out), flush=True)
+        return 0 if out.get("ok", True) else 1
+    if len(sys.argv) > 1 and sys.argv[1] == "--run-startup-model":
+        out = run_startup_model_once(force="--force" in sys.argv[2:])
         print(json.dumps(out), flush=True)
         return 0 if out.get("ok", True) else 1
     RUN.mkdir(parents=True, exist_ok=True)

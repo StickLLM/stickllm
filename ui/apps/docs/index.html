@@ -20,7 +20,12 @@
   #msg{min-height:1.2em}
   #editorWrap{flex:1;display:none;min-height:0}
   body.editing main{display:none}
-  body.editing #editorWrap{display:block}
+  body.editing #editorWrap{display:block;flex:1;min-height:0}
+  body.editing header{
+    flex-shrink:0;position:sticky;top:0;z-index:1000;
+    background:#0e1214;box-shadow:0 2px 8px rgba(0,0,0,.35);
+  }
+  body.editing #close{display:inline-block}
   #editor{width:100%;height:100%}
   dialog{background:#141b1e;color:#e4ecee;border:1px solid #2bb5a8;border-radius:12px;padding:18px 20px;min-width:360px}
   dialog::backdrop{background:rgba(0,0,0,.55)}

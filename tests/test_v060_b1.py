@@ -3,11 +3,23 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "overlay/usr/local/bin"
 
 
+def _bash_usable() -> bool:
+    try:
+        r = subprocess.run(["bash", "-c", "echo ok"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and "ok" in r.stdout
+
+
 def _run_issue(tmp_path, ip, password):
+    if not _bash_usable():
+        pytest.skip("bash unavailable on this host")
     run = tmp_path / "run"
     run.mkdir(exist_ok=True)
     if password:
@@ -22,23 +34,33 @@ def _run_issue(tmp_path, ip, password):
     return issue
 
 
+def test_term_issue_source_uses_stickllm_test_and_no_boot_password():
+    text = (BIN / "stickllm-term-issue").read_text(encoding="utf-8")
+    assert "ssh stickllm-test@" in text
+    assert "user:      stickllm-test" in text
+    assert "stickllm-ssh-grant" in text
+    assert "F10" in text
+    assert "being set (stickllm-ssh.service)" not in text
+
+
 def test_issue_has_literal_lan_ip_and_no_agetty_escape(tmp_path):
     issue = _run_issue(tmp_path, "192.168.1.42", "s3cret-pass")
     text = issue.read_text()
-    assert "LAN IP:    192.168.1.42" in text and "ssh stickllm@192.168.1.42" in text
+    assert "LAN IP:    192.168.1.42" in text and "ssh stickllm-test@192.168.1.42" in text
     assert "\\4" not in text and "127.0.0.1" not in text
-    # 0.6.1: password never on the console banner (F10 shows it).
+    # v5.2: password never on the console banner (F10 / stickllm-ssh-grant).
     assert "s3cret-pass" not in text and "F10" in text and oct(issue.stat().st_mode & 0o777) == "0o600"
 
 
 def test_issue_without_network_never_claims_loopback(tmp_path):
     issue = _run_issue(tmp_path, "127.0.0.1", "")
     text = issue.read_text()
-    assert "127.0.0.1" not in text and "waiting for the network" in text and "being set" in text
+    assert "127.0.0.1" not in text and "waiting for the network" in text
+    assert "stickllm-ssh-grant" in text or "none at boot" in text
 
 
 def test_terminal_fast_path_masks_desktop_and_does_not_wait():
-    src = (BIN / "stickllm-bootstatus").read_text()
+    src = (BIN / "stickllm-bootstatus").read_text(encoding="utf-8")
     body = src.split("term_fast_path() {", 1)[1].split("\n}\n", 1)[0]
     assert "mask --runtime stickllm-kiosk.service stickllm-local.service" in body
     assert "allow-local-chat" in body and "sleep" not in body and "seq 1 30" not in body

@@ -237,10 +237,17 @@ for p in "$A0B" "$A0E" "$A0D"; do
   [[ -x "$p" ]] && pass "$(basename "$p") present +x" || bad "$(basename "$p") missing or not +x"
 done
 if [[ -f "$A0B" ]]; then
-  if awk '/start_step health 6/,/\) 9>&- &/' "$A0B" | grep -Eq '^[[:space:]]*local[[:space:]]'; then
-    bad "stickllm-agent health subshell uses forbidden local (ISS-099)"
+  # ISS-099: only the background health subshell forbids `local`. ISS-261 removed
+  # that subshell; without ") 9>&- &" after health 6, awk-to-EOF was a false positive.
+  health_sub="$(awk '/start_step health 6/{p=1} p{print} p && /\) 9>&- &/{exit}' "$A0B")"
+  if printf '%s\n' "$health_sub" | grep -q ') 9>&- &'; then
+    if printf '%s\n' "$health_sub" | grep -Eq '^[[:space:]]*local[[:space:]]'; then
+      bad "stickllm-agent health subshell uses forbidden local (ISS-099)"
+    else
+      pass "stickllm-agent health subshell has no local (ISS-099)"
+    fi
   else
-    pass "stickllm-agent health subshell has no local (ISS-099)"
+    pass "stickllm-agent health not in background subshell (ISS-099/ISS-261)"
   fi
 fi
 if [[ -f "$A0U" ]]; then

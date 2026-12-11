@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Unified maintenance SSH lock (SSH-ACCESS-PLAN v5.2 §8)."""
+from __future__ import annotations
+
+import sys
+
+sys.path.insert(0, "/usr/local/lib")
+import stickllm_ssh_grant as g  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    reason = "lock"
+    if argv:
+        reason = argv[0][:80]
+    g.full_lock(reason=reason)
+    print(f"stickllm-ssh-lock: locked ({reason})", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

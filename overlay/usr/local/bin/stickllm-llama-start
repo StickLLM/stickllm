@@ -254,6 +254,14 @@ fi
 mm_extra=()
 if [[ -n "${STICKLLM_MMPROJ:-}" && -f "${STICKLLM_MMPROJ}" ]]; then
   mm_extra+=(--mmproj "$STICKLLM_MMPROJ")
+  # ISS-269: Vision On (CPU encoder) — keep weights on GPU, projector on CPU.
+  if [[ "${STICKLLM_NO_MMPROJ_OFFLOAD:-}" == "1" ]]; then
+    mm_extra+=(--no-mmproj-offload)
+  fi
+fi
+# Model config card "GPU layers = All" forces planner off (--fit off / -ngl 99).
+if [[ "${STICKLLM_FIT_OFF:-}" == "1" ]]; then
+  export STICKLLM_FIT_OFF=1
 fi
 
 # Shared launcher: --fit on when supported; in-process retry ladder on load fail.

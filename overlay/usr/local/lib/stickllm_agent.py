@@ -777,9 +777,15 @@ def repair_reference_store(seed_image: Path, root_image: Path) -> list[str]:
 
 
 def _layer_file_executable(path: Path) -> bool:
-    """True when any owner/group/other execute bit is set (Linux seed chmod)."""
+    """True when execute bits are set and the file has content.
+
+    A power-cut mid-``docker load`` can leave 0-byte layer files with the
+    original mode/mtime (ext4 journalled metadata only). Those look
+    \"executable\" by mode but give ``exec format error`` at ``docker run``.
+    """
     try:
-        return bool(path.stat().st_mode & 0o111)
+        st = path.stat()
+        return bool(st.st_mode & 0o111) and st.st_size > 0
     except OSError:
         return False
 
@@ -799,11 +805,31 @@ def _overlay_layer_dirs(overlay: Path) -> list[Path]:
     return out
 
 
-def overlay_bash_state(root: Path | None = None) -> str:
-    """Bash presence under ``root/overlay2/*/diff``.
+# Critical runtime files: a 0-byte copy in ANY layer means the graph is poison
+# (power-cut mid-load). A later layer with a good bash must not hide this.
+_OVERLAY_CRITICAL_RELS = (
+    "diff/usr/bin/bash",
+    "diff/bin/bash",
+    "diff/usr/bin/dash",
+    "diff/usr/bin/sh",
+    "diff/bin/sh",
+    "diff/lib64/ld-linux-x86-64.so.2",
+    "diff/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    "diff/usr/lib64/ld-linux-x86-64.so.2",
+    "diff/usr/lib/x86_64-linux-gnu/libc.so.6",
+    "diff/lib/x86_64-linux-gnu/libc.so.6",
+    "diff/lib64/libc.so.6",
+)
 
-    Returns ``ok``, ``not_exec``, ``missing`` (layers present, no bash),
-    or ``no_overlay``.
+
+def overlay_bash_state(root: Path | None = None) -> str:
+    """Bash/sh/libc/ld presence under ``root/overlay2/*/diff``.
+
+    Returns ``ok``, ``not_exec`` (mode or empty), ``missing`` (layers present,
+    no bash), or ``no_overlay``.
+
+    Any 0-byte critical file in any layer → ``not_exec`` immediately (even if
+    another layer has a usable bash).
     """
     root = root or SEED_DIR
     overlay = Path(root) / "overlay2"
@@ -813,15 +839,27 @@ def overlay_bash_state(root: Path | None = None) -> str:
     bash_ok: bool | None = None
     try:
         for ent in layers:
-            for rel in ("diff/usr/bin/bash", "diff/bin/bash"):
-                bash = ent / rel
-                if bash.is_file():
-                    bash_ok = _layer_file_executable(bash) or bool(bash_ok)
+            for rel in _OVERLAY_CRITICAL_RELS:
+                path = ent / rel
+                if path.is_symlink():
+                    continue
+                if not path.is_file():
+                    continue
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                if st.st_size <= 0:
+                    return "not_exec"
+                if rel.endswith(("/bash", "/dash", "/sh")):
+                    bash_ok = _layer_file_executable(path) or bool(bash_ok)
     except OSError:
         return "missing"
+    if bash_ok:
+        return "ok"
     if bash_ok is None:
         return "missing"
-    return "ok" if bash_ok else "not_exec"
+    return "not_exec"
 
 
 def overlay_link_farm_broken(root: Path | None = None) -> bool:
@@ -908,6 +946,8 @@ def seed_layers_executable(seed: Path | None = None) -> bool:
 # docker run / runc failures that mean the writable DATA graph is unusable.
 _CORRUPT_GRAPH_ERR = re.compile(
     r"stat /bin/(?:ba)?sh: no such file"
+    r"|exec /bin/(?:ba)?sh: exec format error"
+    r"|exec format error"
     r"|error creating overlay mount"
     r"|error mounting.*overlay"
     r"|failed to create shim"
@@ -1089,6 +1129,887 @@ def reseed_corrupt_graph(root: Path | None = None, *, reason: str = "") -> dict:
         out["error"] = out.get("error") or why
         out["still_corrupt"] = why
     return out
+
+
+LOAD_INCOMPLETE_NAME = "a0-load.inprogress"
+SMOKE_PENDING_NAME = "a0-smoke.pending"
+
+
+def load_incomplete_marker(data_mnt: Path | None = None) -> Path:
+    base = Path(data_mnt) if data_mnt is not None else DATA_MNT
+    return base / "stickllm" / LOAD_INCOMPLETE_NAME
+
+
+def smoke_pending_marker(data_mnt: Path | None = None) -> Path:
+    base = Path(data_mnt) if data_mnt is not None else DATA_MNT
+    return base / "stickllm" / SMOKE_PENDING_NAME
+
+
+def mark_load_incomplete() -> None:
+    """Write DATA marker before docker load; cleared after sync → smoke-pending."""
+    path = load_incomplete_marker()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    # Mid-load is not a smoke-pending state.
+    try:
+        smoke_pending_marker().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def mark_smoke_pending() -> None:
+    """After load+sync succeed: replace in-progress with smoke-only pending.
+
+    Next start/install with this marker must smoke-only — never wipe the graph
+    (a smoke timeout must not destroy a healthy image on the next run).
+    """
+    path = smoke_pending_marker()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"pending": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    try:
+        load_incomplete_marker().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def clear_load_incomplete() -> None:
+    try:
+        load_incomplete_marker().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def clear_smoke_pending() -> None:
+    try:
+        smoke_pending_marker().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def clear_load_and_smoke_markers() -> None:
+    clear_load_incomplete()
+    clear_smoke_pending()
+
+
+def load_was_interrupted() -> bool:
+    return load_incomplete_marker().is_file()
+
+
+def smoke_is_pending() -> bool:
+    return smoke_pending_marker().is_file()
+
+
+def _delete_broken_docker_roots(parent: Path) -> int:
+    """Delete every ``stickllm-docker.broken.*`` sibling (do not keep 8 GB copies)."""
+    deleted = 0
+    try:
+        broken = [
+            p for p in parent.iterdir() if p.name.startswith(f"{DOCKER_DIR_NAME}.broken.")
+        ]
+    except OSError:
+        return 0
+    for path in broken:
+        try:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+            deleted += 1
+        except OSError:
+            continue
+    return deleted
+
+
+def _is_a0_repo_name(name: str) -> bool:
+    low = str(name or "").lower()
+    return (
+        "agent-zero" in low
+        or low.startswith("stickllm/agent-zero")
+        or "agent0ai/agent-zero" in low
+    )
+
+
+def _repositories_map(doc: object) -> dict | None:
+    """Docker's real shape is ``{\"Repositories\": {repo: {ref: id}}}``."""
+    if not isinstance(doc, dict):
+        return None
+    repos = doc.get("Repositories")
+    if isinstance(repos, dict):
+        return repos
+    return None
+
+
+def _read_repositories_file(path: Path) -> dict | None:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return None
+    return _repositories_map(doc)
+
+
+def _write_repositories_file(path: Path, repos: dict) -> None:
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"Repositories": repos}), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _chain_ids_from_diff_ids(diff_ids: list[str]) -> list[str]:
+    """Docker overlay2 chain-ID derivation from RootFS.diff_ids."""
+    out: list[str] = []
+    parent = ""
+    for raw in diff_ids:
+        d = str(raw or "").strip()
+        if not d.startswith("sha256:") or len(d) != 71:
+            continue
+        if not parent:
+            cid = d
+        else:
+            cid = "sha256:" + hashlib.sha256(f"{parent} {d}".encode("utf-8")).hexdigest()
+        out.append(cid)
+        parent = cid
+    return out
+
+
+def _bundle_diff_ids() -> list[str]:
+    """Prefer ``diff_ids`` from the on-stick bundle manifest when present."""
+    info = bundle_info()
+    if not info:
+        return []
+    raw = info.get("diff_ids") or info.get("DiffIDs") or []
+    if not isinstance(raw, list):
+        return []
+    return [str(x) for x in raw if isinstance(x, str) and x.startswith("sha256:")]
+
+
+def _is_sha256_id(value: object) -> bool:
+    if not isinstance(value, str) or not value.startswith("sha256:") or len(value) != 71:
+        return False
+    hexpart = value[7:]
+    return all(c in "0123456789abcdef" for c in hexpart.lower())
+
+
+def _imagedb_config_diff_ids(
+    image_driver: Path, image_id: str
+) -> tuple[list[str] | None, str | None]:
+    """Read RootFS.diff_ids from ``imagedb/content/sha256/<id>``.
+
+    Returns ``(diff_ids, error)``. ``error`` is ``missing`` / ``unreadable`` /
+    ``invalid`` when the config cannot be trusted; callers must not orphan-sweep
+    or full-wipe when a non-A0 config fails.
+    """
+    hex_id = image_id[7:] if image_id.startswith("sha256:") else image_id
+    if len(hex_id) != 64 or not all(c in "0123456789abcdef" for c in hex_id.lower()):
+        return None, "invalid"
+    cfg_path = image_driver / "imagedb" / "content" / "sha256" / hex_id
+    if not cfg_path.is_file():
+        return None, "missing"
+    try:
+        raw = cfg_path.read_text(encoding="utf-8")
+        if not raw.strip():
+            return None, "unreadable"
+        doc = json.loads(raw)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return None, "unreadable"
+    if not isinstance(doc, dict):
+        return None, "invalid"
+    if "rootfs" not in doc and "RootFS" not in doc:
+        return None, "invalid"
+    rootfs = doc.get("rootfs") if "rootfs" in doc else doc.get("RootFS")
+    if not isinstance(rootfs, dict):
+        return None, "invalid"
+    if "diff_ids" not in rootfs and "DiffIDs" not in rootfs:
+        return None, "invalid"
+    diffs = rootfs.get("diff_ids") if "diff_ids" in rootfs else rootfs.get("DiffIDs")
+    if not isinstance(diffs, list):
+        return None, "invalid"
+    if not diffs:
+        return None, "invalid"
+    out: list[str] = []
+    for x in diffs:
+        if not _is_sha256_id(x):
+            return None, "invalid"
+        out.append(str(x))
+    return out, None
+
+
+def _layerdb_dir(image_driver: Path) -> Path:
+    return image_driver / "layerdb" / "sha256"
+
+
+def _imagedb_ids(image_driver: Path) -> set[str]:
+    cfg_dir = image_driver / "imagedb" / "content" / "sha256"
+    if not cfg_dir.is_dir():
+        return set()
+    out: set[str] = set()
+    try:
+        for ent in cfg_dir.iterdir():
+            if ent.is_file() and len(ent.name) == 64:
+                out.add("sha256:" + ent.name)
+    except OSError:
+        return set()
+    return out
+
+
+def _layerdb_chain_ids(layerdb: Path) -> set[str]:
+    if not layerdb.is_dir():
+        return set()
+    out: set[str] = set()
+    try:
+        for ent in layerdb.iterdir():
+            if ent.is_dir() and len(ent.name) == 64:
+                out.add("sha256:" + ent.name)
+    except OSError:
+        return set()
+    return out
+
+
+def _driver_has_graph_entries(image_driver: Path) -> bool:
+    return bool(_imagedb_ids(image_driver) or _layerdb_chain_ids(_layerdb_dir(image_driver)))
+
+
+def _image_dir_drivers(image_dir: Path) -> set[Path]:
+    if not image_dir.is_dir():
+        return set()
+    try:
+        return {p for p in image_dir.iterdir() if p.is_dir()}
+    except OSError:
+        return set()
+
+
+def _known_a0_image_ids(a0_ids: set[str]) -> set[str]:
+    known = set(a0_ids)
+    try:
+        cfg = config_digest()
+    except Exception:
+        cfg = ""
+    if cfg:
+        known.add(cfg)
+    return known
+
+
+def _driver_foreign_imagedb(image_driver: Path, a0_ids: set[str]) -> bool:
+    """True when imagedb has any config id outside the known A0 set."""
+    known = _known_a0_image_ids(a0_ids)
+    return bool(_imagedb_ids(image_driver) - known)
+
+
+def _driver_foreign_layerdb(image_driver: Path, a0_ids: set[str]) -> bool:
+    """True when layerdb has chains we cannot positively attribute to A0."""
+    known = _known_a0_image_ids(a0_ids)
+    a0_chains = _positive_a0_chains(image_driver, known)
+    return bool(_layerdb_chain_ids(_layerdb_dir(image_driver)) - a0_chains)
+
+
+def _driver_only_a0(image_driver: Path, a0_ids: set[str], *, require_layer_attr: bool) -> bool:
+    """True when the driver holds no foreign (non-A0) content.
+
+    ``require_layer_attr``: for empty/missing repos, unattributable layerdb
+    chains are treated as foreign. For trusted A0-named repos, mid-load orphan
+    layers (config absent) are still wiped via full engine wipe.
+    """
+    if _driver_foreign_imagedb(image_driver, a0_ids):
+        return False
+    if require_layer_attr and _driver_foreign_layerdb(image_driver, a0_ids):
+        return False
+    return True
+
+
+def _cache_id_for_chain(layerdb: Path, chain_id: str) -> str:
+    hex_id = chain_id[7:] if chain_id.startswith("sha256:") else chain_id
+    path = layerdb / hex_id / "cache-id"
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _normalize_chain_id(raw: str) -> str:
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    if value.startswith("sha256:"):
+        return value if _is_sha256_id(value) else ""
+    if len(value) == 64 and all(c in "0123456789abcdef" for c in value.lower()):
+        return "sha256:" + value
+    return ""
+
+
+def _layerdb_parent(layerdb: Path, chain_id: str) -> str:
+    """Best-effort parent chain id (empty when absent/unreadable)."""
+    parent, _err = _layerdb_parent_status(layerdb, chain_id)
+    return parent or ""
+
+
+def _layerdb_parent_status(
+    layerdb: Path, chain_id: str
+) -> tuple[str | None, str | None]:
+    """Return ``(parent_id, error)`` for a layerdb entry's ``parent`` file.
+
+    ``error`` is ``missing`` / ``empty`` / ``unreadable`` when the parent link
+    cannot be trusted. A successful empty-base parent is ``("", None)``.
+    """
+    hex_id = chain_id[7:] if chain_id.startswith("sha256:") else chain_id
+    path = layerdb / hex_id / "parent"
+    if not path.exists():
+        return None, "missing"
+    try:
+        if path.stat().st_size <= 0:
+            return None, "empty"
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return None, "unreadable"
+    if not raw.strip():
+        return None, "empty"
+    parent = _normalize_chain_id(raw)
+    if not parent:
+        return None, "unreadable"
+    return parent, None
+
+
+def _known_non_a0_base_chains(image_driver: Path, a0_ids: set[str]) -> set[str]:
+    """First chain-id of every readable non-A0 image config (true base layers)."""
+    known_a0 = _known_a0_image_ids(a0_ids)
+    bases: set[str] = set()
+    for iid in _imagedb_ids(image_driver):
+        if iid in known_a0:
+            continue
+        diffs, err = _imagedb_config_diff_ids(image_driver, iid)
+        if err or not diffs:
+            continue
+        chains = _chain_ids_from_diff_ids(diffs)
+        if chains:
+            bases.add(chains[0])
+    return bases
+
+
+def _foreign_layer_parent_unreadable(
+    layerdb: Path,
+    a0_chains: set[str],
+    *,
+    known_base_chains: set[str] | None = None,
+    scan_all_when_no_a0: bool = False,
+) -> str | None:
+    """Return ``layer_parent_unreadable`` if a non-A0 / foreign parent link is bad.
+
+    True base layers (diff_ids index 0) may lack a parent file. Everything else
+    with missing / empty / unreadable ``parent`` fails closed. When
+    ``a0_chains`` is empty, only scan when ``scan_all_when_no_a0`` is set (known
+    non-A0 content); otherwise leave A0-only mid-load orphans alone.
+    """
+    if not layerdb.is_dir():
+        return None
+    bases = known_base_chains or set()
+    try:
+        entries = list(layerdb.iterdir())
+    except OSError:
+        return "layer_parent_unreadable"
+    if not a0_chains and not scan_all_when_no_a0:
+        return None
+    for ent in entries:
+        if not ent.is_dir() or len(ent.name) != 64:
+            continue
+        cid = "sha256:" + ent.name
+        if a0_chains and cid in a0_chains:
+            continue
+        _parent, perr = _layerdb_parent_status(layerdb, cid)
+        if perr:
+            if cid in bases and perr in ("missing", "empty"):
+                continue
+            return "layer_parent_unreadable"
+    return None
+
+
+def _drivers_parent_unreadable(
+    drivers: set[Path],
+    a0_ids: set[str],
+    *,
+    non_a0_ids: set[str] | None = None,
+) -> str | None:
+    """Parent-file gate before any wipe decision (selective or full)."""
+    non_a0 = non_a0_ids or set()
+    for driver in drivers:
+        layerdb = _layerdb_dir(driver)
+        known_a0 = _known_a0_image_ids(a0_ids)
+        a0_chains = _positive_a0_chains(driver, known_a0)
+        bases = _known_non_a0_base_chains(driver, a0_ids)
+        scan_all = bool(non_a0) or _driver_foreign_imagedb(driver, a0_ids)
+        err = _foreign_layer_parent_unreadable(
+            layerdb,
+            a0_chains,
+            known_base_chains=bases,
+            scan_all_when_no_a0=scan_all,
+        )
+        if err:
+            return err
+    return None
+
+
+def _a0_chains_safe_to_delete(
+    layerdb: Path,
+    a0_chains: set[str],
+    *,
+    known_base_chains: set[str] | None = None,
+) -> tuple[set[str], str | None]:
+    """Fail-safe: A0 chains safe to delete, or error if parent links are untrusted.
+
+    Keeps A0 ancestors of any non-A0 layerdb entry (transitive). If any non-A0
+    entry that is not a proven true base (diff_ids index 0) has a missing,
+    empty, or unreadable ``parent`` file, delete nothing and return
+    ``layer_parent_unreadable`` — never fail open.
+    """
+    if not a0_chains or not layerdb.is_dir():
+        return set(a0_chains), None
+    bases = known_base_chains or set()
+    parent_err = _foreign_layer_parent_unreadable(
+        layerdb, a0_chains, known_base_chains=bases, scan_all_when_no_a0=False
+    )
+    if parent_err:
+        return set(), parent_err
+    shared: set[str] = set()
+    try:
+        entries = list(layerdb.iterdir())
+    except OSError:
+        return set(), "layer_parent_unreadable"
+    for ent in entries:
+        if not ent.is_dir() or len(ent.name) != 64:
+            continue
+        cid = "sha256:" + ent.name
+        if cid in a0_chains:
+            continue
+        parent, perr = _layerdb_parent_status(layerdb, cid)
+        if perr:
+            continue  # already gated above
+        if parent in a0_chains:
+            shared.add(parent)
+    # Transitive: walk each shared chain's parent while still inside the A0 set.
+    keep = set(shared)
+    for start in list(shared):
+        cur = start
+        seen: set[str] = set()
+        while cur in a0_chains and cur not in seen:
+            keep.add(cur)
+            seen.add(cur)
+            parent = _layerdb_parent(layerdb, cur)
+            if not parent or parent not in a0_chains:
+                break
+            cur = parent
+    return a0_chains - keep, None
+
+
+def _all_layer_refs_for_image_ids(
+    image_driver: Path, image_ids: set[str]
+) -> tuple[set[str], set[str], str | None]:
+    """Return (chain_ids, cache_ids, error) for the given image config digests.
+
+    ``error`` is set when any image config cannot be read — caller must not
+    orphan-sweep using a partial keep-set.
+    """
+    chains: set[str] = set()
+    caches: set[str] = set()
+    layerdb = _layerdb_dir(image_driver)
+    for iid in image_ids:
+        diffs, err = _imagedb_config_diff_ids(image_driver, iid)
+        if err or diffs is None:
+            return set(), set(), f"non_a0_config_{err or 'unreadable'}"
+        for cid in _chain_ids_from_diff_ids(diffs):
+            chains.add(cid)
+            cache = _cache_id_for_chain(layerdb, cid)
+            if cache:
+                caches.add(cache)
+    return chains, caches, None
+
+
+def _surface_reflash_status(out: dict) -> None:
+    """Publish wipe fail-safe to status.json (not only /tmp wipe JSON)."""
+    err = out.get("error")
+    if not isinstance(err, str) or not err.startswith("reflash_required"):
+        return
+    try:
+        write_status(
+            "error",
+            image_present=True,
+            message=f"Agent image on DATA is damaged ({err}). Retry after free space, or reflash.",
+            wipe_error=err,
+            wipe_reason=str(out.get("reason") or "")[:200],
+        )
+    except Exception:
+        pass
+
+
+def _remove_overlay_cache(root: Path, cache_id: str) -> bool:
+    if not cache_id or cache_id in (".", "..") or "/" in cache_id or "\\" in cache_id:
+        return False
+    path = root / "overlay2" / cache_id
+    if not path.exists():
+        return False
+    try:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _remove_layerdb_chain(layerdb: Path, chain_id: str) -> bool:
+    hex_id = chain_id[7:] if chain_id.startswith("sha256:") else chain_id
+    path = layerdb / hex_id
+    if not path.exists():
+        return False
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+        return True
+    except OSError:
+        return False
+
+
+def _full_docker_graph_wipe(root: Path) -> dict:
+    """Wipe docker engine state for an A0-only graph — never user volumes/plugins."""
+    unmount_overlay_binds(root)
+    removed: list[str] = []
+    # Match the historical wipe surface. Do NOT touch volumes / plugins / swarm /
+    # trust / buildkit — those can hold user or add-on data.
+    for name in (
+        "overlay2",
+        "image",
+        "containers",
+        "tmp",
+        "network",
+        "containerd",
+        "runtimes",
+    ):
+        path = root / name
+        if not path.exists():
+            continue
+        try:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+            removed.append(name)
+        except OSError:
+            continue
+    root.mkdir(parents=True, exist_ok=True)
+    return {"full_wipe": True, "removed": removed}
+
+
+def _positive_a0_chains(driver: Path, a0_ids: set[str]) -> set[str]:
+    """Chain-IDs we can positively attribute to A0 (bundle + readable A0 configs)."""
+    a0_diff_ids = list(_bundle_diff_ids())
+    for iid in a0_ids:
+        diffs, err = _imagedb_config_diff_ids(driver, iid)
+        if err or diffs is None:
+            continue
+        a0_diff_ids.extend(diffs)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for d in a0_diff_ids:
+        if d not in seen:
+            seen.add(d)
+            ordered.append(d)
+    return set(_chain_ids_from_diff_ids(ordered))
+
+
+def _remove_chain_set(
+    root: Path,
+    layerdb: Path,
+    chains: set[str],
+    *,
+    keep_chains: set[str],
+    keep_caches: set[str],
+) -> tuple[int, int]:
+    layers_removed = 0
+    caches_removed = 0
+    for cid in list(chains):
+        if cid in keep_chains:
+            continue
+        cache = _cache_id_for_chain(layerdb, cid)
+        if _remove_layerdb_chain(layerdb, cid):
+            layers_removed += 1
+        if cache and cache not in keep_caches and _remove_overlay_cache(root, cache):
+            caches_removed += 1
+    return layers_removed, caches_removed
+
+
+def wipe_a0_image(root: Path | None = None, *, reason: str = "") -> dict:
+    """Remove Agent Zero image/layers from the shared docker root (dockerd stopped).
+
+    Mid-load power-cuts leave 0-byte files in overlay2/layerdb with the image
+    config absent, so ``docker rmi <tag>`` is a no-op. Rules:
+
+    * Full engine wipe (not volumes/plugins) only when inventory is trusted and
+      imagedb/layerdb hold nothing but positively attributed A0.
+    * Bad/missing repos, empty repos with foreign content, malformed non-A0 refs,
+      or unreadable/invalid non-A0 configs: fail-safe — never full-wipe or
+      orphan-sweep; only delete positively attributed A0 chains that are not
+      parents of non-A0 layerdb entries; return ``ok=False`` / ``reflash_required``.
+    * Trusted shared root: remove A0 chains (excluding non-A0 keep-set) and
+      orphan-sweep only when non-A0 configs are fully readable.
+    """
+    out: dict = {
+        "ok": False,
+        "reason": (reason or "")[:200],
+        "root": "",
+        "kept_marker": True,
+        "full_wipe": False,
+    }
+    if root is None:
+        root = choose_docker_root()
+    if root is None:
+        out["error"] = "no_docker_root"
+        return out
+    root = Path(root)
+    out["root"] = str(root)
+    out["broken_deleted"] = _delete_broken_docker_roots(root.parent)
+
+    image_dir = root / "image"
+    repos_paths = sorted(image_dir.glob("*/repositories.json")) if image_dir.is_dir() else []
+    non_a0_ids: set[str] = set()
+    a0_ids: set[str] = set()
+    repos_unsafe = False
+    repos_why = ""
+    for repos_path in repos_paths:
+        try:
+            if repos_path.stat().st_size <= 0:
+                repos_unsafe = True
+                repos_why = repos_why or "repositories_unreadable"
+                continue
+        except OSError:
+            repos_unsafe = True
+            repos_why = repos_why or "repositories_unreadable"
+            continue
+        repos = _read_repositories_file(repos_path)
+        if repos is None:
+            repos_unsafe = True
+            repos_why = repos_why or "repositories_unreadable"
+            continue
+        for repo, refs in repos.items():
+            is_a0 = _is_a0_repo_name(str(repo))
+            if not isinstance(refs, dict):
+                # L3: malformed non-A0 refs → fail-safe (never skip silently).
+                if not is_a0:
+                    repos_unsafe = True
+                    repos_why = repos_why or "repositories_malformed_refs"
+                continue
+            target = a0_ids if is_a0 else non_a0_ids
+            for _ref, iid in refs.items():
+                if _is_sha256_id(iid):
+                    target.add(str(iid))
+                elif not is_a0:
+                    repos_unsafe = True
+                    repos_why = repos_why or "repositories_malformed_id"
+
+    drivers = {p.parent for p in repos_paths} | _image_dir_drivers(image_dir)
+    if not drivers:
+        drivers = {image_dir / "overlay2"} if (image_dir / "overlay2").is_dir() else set()
+
+    def _abort_parent_unreadable(why: str = "layer_parent_unreadable") -> dict:
+        out["ok"] = False
+        out["keep_error"] = why
+        out["error"] = f"reflash_required:{why}"
+        out["layers_removed"] = 0
+        out["caches_removed"] = 0
+        out["repos_keys_removed"] = 0
+        out["full_wipe"] = False
+        if not load_was_interrupted():
+            mark_load_incomplete()
+        clear_smoke_pending()
+        out["marker"] = str(load_incomplete_marker())
+        _surface_reflash_status(out)
+        return out
+
+    # Parent-file status first — before any wipe decision (incl. early full wipe).
+    check_drivers = drivers or _image_dir_drivers(image_dir)
+    parent_gate = _drivers_parent_unreadable(
+        check_drivers, a0_ids, non_a0_ids=non_a0_ids
+    )
+    if parent_gate:
+        return _abort_parent_unreadable(parent_gate)
+
+    # L1: repositories.json missing while imagedb/layerdb still has entries.
+    if not repos_paths:
+        if any(_driver_has_graph_entries(d) for d in drivers) or (
+            image_dir.is_dir() and any(_driver_has_graph_entries(d) for d in _image_dir_drivers(image_dir))
+        ):
+            repos_unsafe = True
+            repos_why = repos_why or "repositories_missing"
+        elif not (image_dir.is_dir() and any(image_dir.iterdir())):
+            # Re-check parents on the (possibly empty) driver set before full wipe.
+            if _drivers_parent_unreadable(check_drivers, a0_ids, non_a0_ids=non_a0_ids):
+                return _abort_parent_unreadable()
+            details = _full_docker_graph_wipe(root)
+            out.update(details)
+            if not load_was_interrupted():
+                mark_load_incomplete()
+            clear_smoke_pending()
+            out["ok"] = True
+            out["marker"] = str(load_incomplete_marker())
+            return out
+
+    # L2: empty repos may hide foreign imagedb/layerdb; A0-named repos still
+    # full-wipe mid-load orphans, but never when imagedb has a non-A0 config.
+    if not non_a0_ids and not repos_unsafe:
+        repos_empty = True
+        for repos_path in repos_paths:
+            repos = _read_repositories_file(repos_path)
+            if repos:
+                repos_empty = False
+                break
+        foreign = False
+        for driver in check_drivers:
+            if not _driver_only_a0(
+                driver, a0_ids, require_layer_attr=repos_empty or not a0_ids
+            ):
+                foreign = True
+                break
+        if foreign:
+            repos_unsafe = True
+            repos_why = repos_why or (
+                "repositories_empty_foreign_graph" if repos_empty or not a0_ids else "imagedb_foreign_config"
+            )
+        else:
+            # Foreign layerdb with bad parents (require_layer_attr=False path).
+            if _drivers_parent_unreadable(check_drivers, a0_ids, non_a0_ids=non_a0_ids):
+                return _abort_parent_unreadable()
+            # Also block when positive A0 chains exist beside unreadable foreign parents.
+            for driver in check_drivers:
+                known_a0 = _known_a0_image_ids(a0_ids)
+                a0_chains = _positive_a0_chains(driver, known_a0)
+                bases = _known_non_a0_base_chains(driver, a0_ids)
+                err = _foreign_layer_parent_unreadable(
+                    _layerdb_dir(driver),
+                    a0_chains,
+                    known_base_chains=bases,
+                    scan_all_when_no_a0=False,
+                )
+                if err:
+                    return _abort_parent_unreadable(err)
+            details = _full_docker_graph_wipe(root)
+            out.update(details)
+            if not load_was_interrupted():
+                mark_load_incomplete()
+            clear_smoke_pending()
+            out["ok"] = True
+            out["marker"] = str(load_incomplete_marker())
+            return out
+
+    # Selective / fail-safe path. Parent check every driver before any deletion.
+    per_driver: list[tuple[Path, set[str], set[str], set[str], bool]] = []
+    fail_safe_any = False
+    for driver in drivers:
+        keep_chains: set[str] = set()
+        keep_caches: set[str] = set()
+        keep_err: str | None = None
+        if non_a0_ids and not repos_unsafe:
+            keep_chains, keep_caches, keep_err = _all_layer_refs_for_image_ids(driver, non_a0_ids)
+        fail_safe = repos_unsafe or bool(keep_err)
+        if fail_safe:
+            fail_safe_any = True
+        if keep_err:
+            out["keep_error"] = keep_err
+        if repos_unsafe:
+            out["repos_error"] = repos_why or "repositories_unreadable"
+
+        known_a0 = _known_a0_image_ids(a0_ids)
+        a0_chains = _positive_a0_chains(driver, known_a0)
+        layerdb = _layerdb_dir(driver)
+        bases = _known_non_a0_base_chains(driver, a0_ids)
+        # Always gate on parent links (readable repositories.json included).
+        a0_chains, parent_err = _a0_chains_safe_to_delete(
+            layerdb, a0_chains, known_base_chains=bases
+        )
+        if parent_err:
+            return _abort_parent_unreadable(parent_err)
+        per_driver.append((driver, a0_chains, keep_chains, keep_caches, fail_safe))
+
+    unmount_overlay_binds(root)
+    layers_removed = 0
+    caches_removed = 0
+    for driver, a0_chains, keep_chains, keep_caches, fail_safe in per_driver:
+        layerdb = _layerdb_dir(driver)
+        known_a0 = _known_a0_image_ids(a0_ids)
+        lr, cr = _remove_chain_set(
+            root, layerdb, a0_chains, keep_chains=keep_chains, keep_caches=keep_caches
+        )
+        layers_removed += lr
+        caches_removed += cr
+
+        if not fail_safe and layerdb.is_dir():
+            orphans = {
+                "sha256:" + ent.name
+                for ent in layerdb.iterdir()
+                if ent.is_dir() and ("sha256:" + ent.name) not in keep_chains
+            }
+            lr, cr = _remove_chain_set(
+                root, layerdb, orphans, keep_chains=keep_chains, keep_caches=keep_caches
+            )
+            layers_removed += lr
+            caches_removed += cr
+
+        for iid in list(known_a0):
+            hex_id = iid[7:]
+            cfg = driver / "imagedb" / "content" / "sha256" / hex_id
+            try:
+                cfg.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    removed_keys = 0
+    for repos_path in repos_paths:
+        repos = _read_repositories_file(repos_path)
+        if repos is None:
+            continue
+        changed = False
+        for key in list(repos.keys()):
+            if _is_a0_repo_name(str(key)):
+                repos.pop(key, None)
+                removed_keys += 1
+                changed = True
+        if changed:
+            try:
+                _write_repositories_file(repos_path, repos)
+            except OSError:
+                continue
+
+    out["repos_keys_removed"] = removed_keys
+    out["layers_removed"] = layers_removed
+    out["caches_removed"] = caches_removed
+    if not load_was_interrupted():
+        mark_load_incomplete()
+    clear_smoke_pending()
+    out["marker"] = str(load_incomplete_marker())
+
+    if fail_safe_any:
+        if out.get("keep_error"):
+            out["error"] = f"reflash_required:{out['keep_error']}"
+        elif repos_unsafe:
+            out["error"] = f"reflash_required:{repos_why or 'repositories_unreadable'}"
+        else:
+            out["error"] = "reflash_required:fail_safe"
+        out["ok"] = False
+        _surface_reflash_status(out)
+        return out
+
+    out["ok"] = True
+    return out
+
+
+def wipe_docker_graph(root: Path | None = None, *, reason: str = "") -> dict:
+    """Compat wrapper: scoped A0 wipe (full wipe only when no non-A0 images)."""
+    return wipe_a0_image(root, reason=reason)
 
 
 def chmod_overlay_exec(overlay: Path) -> int:
@@ -3123,8 +4044,7 @@ def apps_prompt_text() -> str:
 
 APP_PLAY_RULE = (
     "Use open_app / app_state / app_act for StickLLM apps. "
-    "Never use your own browser or external sites for them. "
-    "At most 30 actions, then summarise."
+    "Never use your own browser or external sites for them."
 )
 APP_ACTIONS_TEXT = (
     "Minesweeper: {\"reveal\":[row,col]} or {\"flag\":[row,col]}.\n"
@@ -3157,6 +4077,13 @@ BAKED_APPS_SKILL = Path(
 BAKED_APP_ACT_PROMPT = Path(
     "/usr/local/share/stickllm/agent-zero-skills/stickllm-apps/prompts/agent.system.tool.app_act.md"
 )
+BAKED_APPS_SKILL_VERSION = Path(
+    "/usr/local/share/stickllm/agent-zero-skills/stickllm-apps/SEED_VERSION"
+)
+BAKED_A0_KOKORO_CFG = Path(
+    "/usr/local/share/stickllm/agent-zero-seed/_kokoro_tts-stickllm.json"
+)
+KOKORO_ONNX = Path("/opt/stickllm/speech/kokoro/onnx/model_quantized.onnx")
 BAKED_A0_MANUALS = Path("/usr/local/share/stickllm/agent-zero-manuals")
 
 
@@ -3203,33 +4130,29 @@ def _read_baked_text(path: Path) -> str:
     # Host/tests: resolve relative to the overlay share next to this file.
     alt = Path(__file__).resolve().parents[2] / "share" / "stickllm" / path.name
     if "agent-zero-skills" in str(path):
-        alt = (
+        base = (
             Path(__file__).resolve().parents[2]
             / "share"
             / "stickllm"
             / "agent-zero-skills"
             / "stickllm-apps"
-            / ("prompts/" + path.name if path.name.startswith("agent.system") else path.name)
         )
         if path.name == "SKILL.md":
-            alt = (
-                Path(__file__).resolve().parents[2]
-                / "share"
-                / "stickllm"
-                / "agent-zero-skills"
-                / "stickllm-apps"
-                / "SKILL.md"
-            )
-        if path.name == "agent.system.tool.app_act.md":
-            alt = (
-                Path(__file__).resolve().parents[2]
-                / "share"
-                / "stickllm"
-                / "agent-zero-skills"
-                / "stickllm-apps"
-                / "prompts"
-                / "agent.system.tool.app_act.md"
-            )
+            alt = base / "SKILL.md"
+        elif path.name == "agent.system.tool.app_act.md":
+            alt = base / "prompts" / "agent.system.tool.app_act.md"
+        elif path.name == "SEED_VERSION":
+            alt = base / "SEED_VERSION"
+        else:
+            alt = base / path.name
+    elif "agent-zero-seed" in str(path):
+        alt = (
+            Path(__file__).resolve().parents[2]
+            / "share"
+            / "stickllm"
+            / "agent-zero-seed"
+            / path.name
+        )
     try:
         if alt.is_file():
             return alt.read_text(encoding="utf-8")
@@ -3881,6 +4804,93 @@ def ensure_open_app_plugin(root: Path | None = None) -> None:
                 pass
 
 
+def _baked_apps_seed_version() -> str:
+    baked = _read_baked_text(BAKED_APPS_SKILL_VERSION).strip()
+    if baked:
+        return baked.splitlines()[0].strip()
+    return "v0.8.21-1"
+
+
+def _apps_seed_version_path(root: Path) -> Path:
+    return root / "skills" / "stickllm-apps" / "SEED_VERSION"
+
+
+def sync_baked_apps_seed(root: Path | None = None) -> bool:
+    """Re-copy baked stickllm-apps skill + prompts when SEED_VERSION differs."""
+    if root is None:
+        if not settings_mounted():
+            return False
+        root = portable_root(settings_open=True)
+    skill_dir = root / "skills" / "stickllm-apps"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    want = _baked_apps_seed_version()
+    ver_path = _apps_seed_version_path(root)
+    have = ""
+    try:
+        if ver_path.is_file():
+            have = ver_path.read_text(encoding="utf-8").strip().splitlines()[0].strip()
+    except OSError:
+        have = ""
+    if have == want and (skill_dir / "SKILL.md").is_file() and (
+        skill_dir / "prompts" / "agent.system.tool.app_act.md"
+    ).is_file():
+        return False
+    baked_skill = _read_baked_text(BAKED_APPS_SKILL)
+    baked_act = _read_baked_text(BAKED_APP_ACT_PROMPT)
+    if baked_skill:
+        (skill_dir / "SKILL.md").write_text(baked_skill, encoding="utf-8")
+    if baked_act:
+        (skill_dir / "prompts").mkdir(parents=True, exist_ok=True)
+        (skill_dir / "prompts" / "agent.system.tool.app_act.md").write_text(
+            baked_act, encoding="utf-8"
+        )
+    ver_path.write_text(want + "\n", encoding="utf-8")
+    try:
+        os.chmod(ver_path, 0o644)
+    except OSError:
+        pass
+    return True
+
+
+def seed_a0_kokoro_offline(root: Path | None = None) -> None:
+    """StickLLM Kokoro on loopback for A0, or hide paradee-without-model."""
+    if root is None:
+        if not settings_mounted():
+            return
+        root = portable_root(settings_open=True)
+    dest = root / "plugin-data" / "_kokoro_tts"
+    dest.mkdir(parents=True, exist_ok=True)
+    cfg_path = dest / "stickllm-kokoro.json"
+    baked = _read_baked_text(BAKED_A0_KOKORO_CFG).strip()
+    if KOKORO_ONNX.is_file():
+        doc = {
+            "enabled": True,
+            "provider": "stickllm",
+            "api_base": "http://127.0.0.1:8179/v1/audio/speech",
+            "voice": "am_adam",
+            "offline": True,
+            "hide_paradee_without_model": True,
+        }
+    elif baked:
+        try:
+            doc = json.loads(baked)
+        except (ValueError, TypeError):
+            doc = {"enabled": False, "hide_paradee_without_model": True}
+    else:
+        doc = {"enabled": False, "hide_paradee_without_model": True}
+    try:
+        current = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+    except (OSError, ValueError, TypeError):
+        current = {}
+    if isinstance(current, dict) and current == doc:
+        return
+    cfg_path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    try:
+        os.chmod(cfg_path, 0o644)
+    except OSError:
+        pass
+
+
 def ensure_apps_instructions() -> None:
     """Write the apps note onto mounts the container already has.
 
@@ -3890,6 +4900,8 @@ def ensure_apps_instructions() -> None:
     /git/agent-zero/usr/skills (A0's files.get_abs_path base). A baked copy
     ships in the ISO so the skill exists before the first agent start.
     """
+    sync_baked_apps_seed()
+    seed_a0_kokoro_offline()
     prompt_dir = addon_root() / "state" / "agents" / "agent0" / "prompts"
     prompt_dir.mkdir(parents=True, exist_ok=True)
     prompt_path = prompt_dir / "agent.system.main.specifics.md"
@@ -4140,8 +5152,7 @@ def app_act_tool_prompt() -> str:
         + APPS_PLAYABLE_NOTE
         + "\n"
         + APP_ACTIONS_TEXT
-        + "At most 30 actions, then summarise.\n"
-        'Example: {"tool_name":"app_act","tool_args":{"id":"minesweeper","action":{"reveal":[0,0]}}}\n'
+        + 'Example: {"tool_name":"app_act","tool_args":{"id":"minesweeper","action":{"reveal":[0,0]}}}\n'
     )
 
 
@@ -4769,7 +5780,7 @@ def status_document(
         state = "stopped"
         needs_install = False
         image_present = True
-    return {
+    doc = {
         "ok": True,
         "state": state,
         "vault_unlocked": vault_open,
@@ -4797,7 +5808,32 @@ def status_document(
         "gateway_port": AGENT_TLS_PORT,
         "drive": drive_status(),
         "preinstalled": bool(image_present) or seed_ready(),
+        "poller_ts": saved.get("poller_ts"),
+        "poller_pid": saved.get("poller_pid"),
+        "start_attempt": saved.get("start_attempt"),
+        "start_attempts": saved.get("start_attempts"),
+        "start_count_this_boot": saved.get("start_count_this_boot"),
+        "start_reason": saved.get("start_reason"),
+        "gateway_alive": True,
     }
+    # ISS-261: dead step-6 poller must surface as a visible error, not freeze forever.
+    try:
+        from stickllm_a0_readiness import apply_stale_poller_to_status_doc
+
+        doc = apply_stale_poller_to_status_doc(doc, saved if isinstance(saved, dict) else None)
+    except Exception:
+        try:
+            import importlib.util
+
+            ready_path = Path(__file__).resolve().with_name("stickllm_a0_readiness.py")
+            spec = importlib.util.spec_from_file_location("stickllm_a0_readiness", ready_path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                doc = mod.apply_stale_poller_to_status_doc(doc, saved if isinstance(saved, dict) else None)
+        except Exception:
+            pass
+    return doc
 
 
 def host_from_header(host_header: str) -> str:
@@ -5184,6 +6220,10 @@ def embedding_cache_root() -> Path:
     override = os.environ.get("STICKLLM_EMBED_CACHE", "").strip()
     if override:
         return Path(override)
+    # ISS-264: prefer cache outside /a0/usr (watchdog-safe); fall back to legacy.
+    modern = addon_root() / "cache" / "st"
+    if modern.is_dir():
+        return modern
     return addon_root() / "state" / ".cache" / "sentence-transformers"
 
 
@@ -5540,6 +6580,8 @@ def prepare_portable(model_name: str | None = None) -> None:
         except OSError:
             pass
     ensure_apps_instructions()
+    sync_baked_apps_seed(root)
+    seed_a0_kokoro_offline(root)
     preset = root / "model-config" / "presets.yaml"
     preset.write_text(preset_text(model), encoding="utf-8")
     os.chmod(preset, 0o600)
@@ -6302,6 +7344,91 @@ def agent_request_denied(method: str, path: str, body: bytes | None = None) -> s
     return ""
 
 
+def a0_prestart_scan(addon: Path | None = None, *, stop_mtime: float | None = None) -> dict:
+    """ISS-266: read-only scan of bind-mounted add-on state; quarantine bad chat.json only."""
+    root = addon or addon_root()
+    init_log = Path(os.environ.get("STICKLLM_A0_INIT_LOG", "/run/stickllm/a0-init.log"))
+    findings: list[str] = []
+    quarantined: list[str] = []
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for sub in ("chats", "memory", "logs", "state"):
+        base = root / sub if sub != "chats" else root / "state" / "chats"
+        # Also scan shared chats mount sibling when present under state.
+        candidates = [root / "state" / "chats", root / "chats", root / "memory", root / "logs"]
+        break
+    candidates = [root / "state" / "chats", root / "chats", root / "memory", root / "logs"]
+    seen: set[Path] = set()
+    for base in candidates:
+        try:
+            if not base.is_dir() or base in seen:
+                continue
+            seen.add(base)
+            for path in base.rglob("*"):
+                try:
+                    if not path.is_file():
+                        continue
+                    name = path.name
+                    st = path.stat()
+                    flag = ""
+                    if st.st_size == 0:
+                        flag = "zero-byte"
+                    elif name.endswith((".lock", ".tmp")):
+                        flag = name.rsplit(".", 1)[-1]
+                    elif stop_mtime is not None and st.st_mtime > stop_mtime:
+                        flag = "newer-than-stop"
+                    if flag:
+                        line = f"prestart {flag}: {path}"
+                        findings.append(line)
+                    if name == "chat.json":
+                        try:
+                            json.loads(path.read_text(encoding="utf-8"))
+                        except (OSError, ValueError, json.JSONDecodeError):
+                            qdir = root / "quarantine" / stamp / "chats"
+                            qdir.mkdir(parents=True, exist_ok=True)
+                            dest = qdir / f"{path.parent.name}-chat.json"
+                            try:
+                                path.replace(dest)
+                                quarantined.append(str(dest))
+                                findings.append(f"quarantined bad chat.json -> {dest}")
+                            except OSError as exc:
+                                findings.append(f"quarantine failed {path}: {exc}")
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    try:
+        init_log.parent.mkdir(parents=True, exist_ok=True)
+        with init_log.open("a", encoding="utf-8") as fh:
+            fh.write(f"# a0-prestart-scan {stamp} findings={len(findings)} quarantined={len(quarantined)}\n")
+            for line in findings[:200]:
+                fh.write(line + "\n")
+    except OSError:
+        pass
+    return {"ok": True, "findings": findings[:200], "quarantined": quarantined}
+
+
+def a0_record_start(*, reason: str = "ephemeral") -> dict:
+    """Record start_count_this_boot + reason in agent-status.json (ISS-266)."""
+    saved = read_status() or {}
+    try:
+        count = int(saved.get("start_count_this_boot") or 0) + 1
+    except (TypeError, ValueError):
+        count = 1
+    reasons = saved.get("start_reasons") if isinstance(saved.get("start_reasons"), list) else []
+    reasons = list(reasons) + [str(reason)[:40]]
+    reasons = reasons[-8:]
+    doc = write_status(
+        str(saved.get("state") or "starting"),
+        **{
+            **{k: v for k, v in saved.items() if k != "state"},
+            "start_count_this_boot": count,
+            "start_reason": str(reason)[:40],
+            "start_reasons": reasons,
+        },
+    )
+    return {"ok": True, "start_count_this_boot": count, "start_reason": reason, "status": doc.get("state")}
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "docker-may-start":
@@ -6382,6 +7509,40 @@ def main(argv: list[str]) -> int:
             print(why)
             return 1
         return 0
+    if cmd == "mark-load-incomplete":
+        mark_load_incomplete()
+        print(json.dumps({"ok": True, "path": str(load_incomplete_marker())}))
+        return 0
+    if cmd == "mark-smoke-pending":
+        mark_smoke_pending()
+        print(json.dumps({"ok": True, "path": str(smoke_pending_marker())}))
+        return 0
+    if cmd == "clear-load-incomplete":
+        clear_load_and_smoke_markers()
+        print(json.dumps({"ok": True}))
+        return 0
+    if cmd == "clear-smoke-pending":
+        clear_smoke_pending()
+        print(json.dumps({"ok": True}))
+        return 0
+    if cmd == "load-was-interrupted":
+        hit = load_was_interrupted()
+        print("1" if hit else "0")
+        return 0 if not hit else 1
+    if cmd == "smoke-is-pending":
+        hit = smoke_is_pending()
+        print("1" if hit else "0")
+        return 0 if not hit else 1
+    if cmd in ("wipe-docker-graph", "wipe-a0-image"):
+        reason = ""
+        args = sys.argv[2:]
+        if "--reason" in args:
+            i = args.index("--reason")
+            if i + 1 < len(args):
+                reason = args[i + 1]
+        res = wipe_a0_image(reason=reason)
+        print(json.dumps(res))
+        return 0 if res.get("ok") else 3
     if cmd == "reseed-corrupt-graph":
         reason = ""
         args = argv[2:]
@@ -6503,6 +7664,64 @@ def main(argv: list[str]) -> int:
                 continue
             i += 1
         write_status(state, **extra)
+        return 0
+    if cmd == "a0-readiness":
+        # ISS-261: Python poller that never dies on empty a0-init.log.
+        try:
+            from stickllm_a0_readiness import cli_a0_readiness
+        except ImportError:
+            import importlib.util
+
+            ready_path = Path(__file__).resolve().with_name("stickllm_a0_readiness.py")
+            spec = importlib.util.spec_from_file_location("stickllm_a0_readiness", ready_path)
+            if not spec or not spec.loader:
+                print("a0-readiness module missing", file=sys.stderr)
+                return 1
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            cli_a0_readiness = mod.cli_a0_readiness
+        return int(cli_a0_readiness(argv[2:]))
+    if cmd in ("a0-watchdog", "a0-hang-capture"):
+        try:
+            from stickllm_a0_hang import cli_a0_hang_capture, cli_a0_watchdog
+        except ImportError:
+            import importlib.util
+
+            hang_path = Path(__file__).resolve().with_name("stickllm_a0_hang.py")
+            spec = importlib.util.spec_from_file_location("stickllm_a0_hang", hang_path)
+            if not spec or not spec.loader:
+                print("a0-hang module missing", file=sys.stderr)
+                return 1
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            cli_a0_hang_capture = mod.cli_a0_hang_capture
+            cli_a0_watchdog = mod.cli_a0_watchdog
+        if cmd == "a0-hang-capture":
+            return int(cli_a0_hang_capture(argv[2:]))
+        return int(cli_a0_watchdog(argv[2:]))
+    if cmd == "a0-prestart-scan":
+        addon = ""
+        args = argv[2:]
+        i = 0
+        while i < len(args):
+            if args[i] == "--addon" and i + 1 < len(args):
+                addon = args[i + 1]
+                i += 2
+                continue
+            i += 1
+        print(json.dumps(a0_prestart_scan(Path(addon) if addon else None)))
+        return 0
+    if cmd == "a0-record-start":
+        reason = "ephemeral"
+        args = argv[2:]
+        i = 0
+        while i < len(args):
+            if args[i] == "--reason" and i + 1 < len(args):
+                reason = args[i + 1]
+                i += 2
+                continue
+            i += 1
+        print(json.dumps(a0_record_start(reason=reason)))
         return 0
     if cmd == "status":
         doc = status_document(

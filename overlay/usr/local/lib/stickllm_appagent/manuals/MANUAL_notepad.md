@@ -11,7 +11,8 @@ STATE shows the whole document text (long documents are shortened in the middle)
 | replace / change A to B, fix the spelling of A | `replace "A" "B"` |
 | replace every comma / dash / symbol with another | `replace "," ";"` (each text in its own quotes, even one character) |
 | clear it, start over, delete everything | `clear` |
-| save, save as, save it to a file | `saveas` (the user picks the name in the dialog) |
+| save, save as, save it to a file | `saveas` (writes Home as notes.txt — never a dialog) |
+| save as NAME, save as NAME.txt | `saveas "NAME.txt"` |
 | number / sort / reorder the lines, add a heading at the top, remove blank lines, reformat | ONE `settext "..."` with the whole new document (copy every other line from STATE unchanged) |
 | delete / remove a line or item | `replace "LINE\n" ""` with the exact line from STATE, or one `settext` without that line |
 | a question about the text (how many, what time, what does it say) | answer it in "understanding"; plan `[]` (do not change the document) |
@@ -25,8 +26,11 @@ STATE shows the whole document text (long documents are shortened in the middle)
 - Send exactly ONE action per reply, copied from the plan.
 - `replace` needs OLD text that is in STATE exactly (same case and spaces).
 - One action per plan item. Never join actions with ";" in one item.
-- "save as NAME": still just `saveas`; the user types the name.
+- Never ask the user to pick the name in a dialog. `saveas` / `saveas "NAME.txt"` writes through Files to Home (or unlocked vault). Default name is notes.txt.
 
 ## Example plan
 Request "write a shopping list with eggs, milk and bread":
 {"understanding": "new document: a three-item shopping list", "plan": ["settext \"Shopping list\\n- eggs\\n- milk\\n- bread\""]}
+
+Request "save as groceries.txt":
+{"understanding": "save the document as groceries.txt in Home", "plan": ["saveas \"groceries.txt\""]}

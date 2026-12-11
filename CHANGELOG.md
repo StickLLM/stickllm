@@ -1,3 +1,50 @@
+## Unreleased (→ v0.8.24)
+
+Lab test bake on Nink's go (PR #26 branch; not main). From the v0.8.23 stick tests and Nink's v0.8.24 fix list.
+
+- **Test-mode sudo for the SSH user (ISS-272 / SUDO9, FIX 9).** Narrow NOPASSWD (systemctl restart/status `stickllm-*`, `stickllm-livepatch`) moves from kiosk `stickllm` to `stickllm-test` in `/etc/sudoers.d/stickllm-testmode` (sorts after `stickllm-ssh`); livepatch archives in `/home/stickllm-test/livepatch` (0700), opened without following symlinks.
+- **F10 single dialog, no orphans (ISS-273 / F10LOCK, FIX 10).** Grant holds a non-blocking flock (second F10 focuses the open dialog); dialogs run in their own process group, killed on timeout/exit; `zenity --timeout=60`; desktop reload closes stray SSH dialogs.
+- **F10 wording (ISS-274 / F10TXT, FIX 11).** Prompt field "Enter vault password"; result screen shows only the password, "Use within 5 minutes" and "SSH stays open 59 minutes".
+- **A0 progress, not a false error (ISS-275 / A0PROG1, FIX 12).** "Status monitor stopped" only for a dead step-6 poller, never while an Agent Zero unit is activating; kiosk shows "Agent Zero installing…/starting… (step N of 6: name NN%)".
+- **App agent on at boot (ISS-276 / AAGENT1, item 14; supersedes FIX 13).** Enabled by the bake hook; chat toggle still turns it off/on.
+- **Measured speed in the health caption (ISS-277 / TOKS1, FIX 14).** "Prompt: ~X tok/s · Generation: ~Y tok/s" from the last real chat reply; the planner's "about N tok/s" guess is no longer shown there.
+- **"Model defaults" button (ISS-278 / MDEF1).** Replaces "Qwen3.5 defaults"; fills sampling from the model file's own `general.sampling.*` values (Qwen3.5 recommendation for Qwen3.5 files without them; otherwise leaves the fields alone).
+- **Loaded context on the Config card (ISS-279 / CTXSHOW1, item 12).** Requested vs loaded `n_ctx` from llama `/props`; `--fit` drop stated; `profile.toml` `ctx_size = 65536`.
+- **Advanced panel merged (ISS-280 / ADVMERGE1, item 10).** Settings → Advanced removed; every setting on the Models page Model / GPUs / Config cards.
+- **Sudoers hardening (ISS-281 / SUDOX1, security review).** Explicit unit list, no wildcards; kiosk `stickllm-hotfix` NOPASSWD removed.
+- **Terminal-mode F10 + network (ISS-282 / TERMF10, item 13).** Line-mode TTY prompt under `bind -x`; `ssh stickllm-test@<LAN IP>` hint; `stickllm-net-up.service`.
+- **Hidden GRUB self-test (ISS-283 / SELFTEST1, item 15).** GRUB `c` → `selftest`; baked `tools/selftest`; PASS/FAIL on screen, report on Data.
+- **Safe mode removed (ISS-284 / NOSAFE1, item 16).**
+- **Kernel parameters (ISS-285 / KPARAM1, items 17–18)** and **boot-time ttm sizing on AMD APUs (ISS-286 / TTM1).**
+- **Livepatch integrity (ISS-287 / LPATCH2, items 2, 19–23).** sha256 + Ed25519 signature required; validate-first; create-only rollback; no stray backups; updater non-root error.
+
+## Unreleased (→ v0.8.23 lab test bake)
+
+Lab bake tip on `cursor/app-patches-dec8-gaps-982b` (Nink go 2026-12-10). `STICKLLM_BUILD_KIND=lab` — maintenance SSH / test-mode kept. Not a customer release image.
+
+- **Dec 8 app-patch gaps (ISS-270 / APPATCH1).** Files delete `confirm:true`; Notepad `save_as` name string; Solitaire `none, so draw` + v8 new_game noop/`stuck`/worked example; CI `check_manual_refs` + `APP-PATCH-MANIFEST` bake gate; files-legacy adapter sync (no `window.confirm`); test-mode narrow NOPASSWD + `stickllm-livepatch` (`--list`/`--rollback`; Nink security sign-off 2026-12-10); F10 re-shows SSH password OSD above kiosk (60 s, never in API/logs).
+- **ISS-099 gate false-positive after ISS-261 (ISS-271 / A0GATE1).** Pre-bake/smoke only forbid `local` inside the old background health subshell; no EOF scan when that subshell is gone.
+- **Per-model config cards + hybrid KV planner (ISS-269 / MC1).** Hybrid attention KV + ctx-scaled buffer; mmproj VRAM only when GPU-offloaded. Models › Config: ctx/layers/KV/vision(CPU|GPU)/spec/sampling; persists in vault/USB `load-settings.json`; card › Advanced override › planner. Allowlist `--no-mmproj-offload` / sampling / ngram-mod; queue auto-advance; mmproj-F16 pairing; download name sanitize.
+- **A0 startup hang failsafe (ISS-261–266).** Python readiness poller + ready unit (ISS-261 / closes root cause of ISS-199); watchdog retries (ISS-262); hang diagnostics + sitecustomize + local log-driver (ISS-263); offline HF env + cache mounts outside `/a0/usr` (ISS-264); F10/journal fixes (ISS-265); single clean start + prestart scan (ISS-266). Related: ISS-088, ISS-099.
+- **F10 OSD via control API (ISS-267) + FIX 8 re-show.** Local `ssh_show_osd` (no secret in JSON); F10 / control re-shows above Chromium ~60 s; boot OSD kept.
+- **Startup model after A0 (ISS-268).** Advanced Startup model + Load at startup; once per boot after A0 running.
+
+## Unreleased (→ v0.8.22)
+
+- **Maintenance SSH v5.2 follow-up (ISS-260).** Dedicated `stickllm-test` account; KexAlgorithms from `sshd -Q kex` (sntrup761 first on bookworm); PerSourceMaxStartups/NetBlockSize on; PerSourcePenalties if accepted.
+- **Maintenance SSH v5.2 (ISS-260 / SSHv52).** No boot password; F10/console grant after vault passcode; EFF 5-word single-use grant; unified lock; release ignores stickllm.ssh. Acceptance matrix pending-on-stick.
+
+- **A0 wipe parent gate first (ISS-259 / A0P1).** Parent-file status before any wipe; readable repos included; early full-wipe blocked; delete nothing on layer_parent_unreadable. Unit tests i–iii.
+
+- **Lab bake+flash v0.8.22 (2026-12-09 America/Toronto).** Tip `79623f6` → ISO `89bcc16d…7508` / img `e907eb42…a353`; Lexar `21c4:0cd1` Disk 1 full readback OK. A/B stage hit transient Debian mirror timeout after green ISO; proved with `APT_MIRROR_OK` then finished A/B+CRED1 (no full bake 2). Stick software proof still pending.
+- **Review of dda4346 (Grok).** L5-R: missing/empty/unreadable non-A0 layerdb `parent` → delete no A0 chains + `reflash_required:layer_parent_unreadable` (never fail open). No bake/flash/SSH redesign.
+- **Review of 19bf111 (Grok).** L5 wipe keep is transitive (A0 ancestors of shared parents); clamp `0`→default 4096; Continue last-assistant proven under node. No bake/flash/SSH redesign.
+- **Review of 2bf77b9 (Grok).** Wipe fail-safe L1–L5 (missing/empty/malformed repos, invalid non-A0 config/diff_ids, shared-parent keep); `reflash_required` via write-status; BUILD-RUNBOOK stale “proven” rows corrected; gateway `clamp_chat_max_tokens` shipped fn; Continue notice only on last assistant. No bake/flash/SSH redesign.
+- **Review of 59f0301 (Grok).** Full A0 wipe keeps volumes/plugins; fail-safe wipe when repos/non-A0 config unreadable; bundle emits `diff_ids`; stick-proof plan in BUILD-RUNBOOK §12b (unit-proven, stick-unproven); chat default 4096 / clamp 8192 + `finish_reason=length` Continue notice. No bake/flash/SSH redesign.
+- **Review of 51d6f65 (Grok).** SSH OSD stdin-only (no `/run/.../ssh-osd.msg`); install-lock before wipe on start/run; smoke-pending after load+sync (timeout never wipes next run); A0 wipe removes poisoned layerdb/overlay2 (full wipe if no non-A0); `Repositories` shape scrub; ui-boot.ready readiness F5; `a0_wipe_graph` releases dockerd holders (no `ensure_dockerd` in `||`); nits (dead `_ssh_password_local`, hide Copy/Paste, SHOWN only when dialog ran, `docker rm -f` between smoke retries). Behavioural tests; no bake/flash/SSH redesign.
+- **Review of 7bafbb8 (Grok / TEST-RESULTS).** Keep A0 load marker through wipe+reload; check marker on `cmd_start`/`run`; fail overlay if any layer has 0-byte sh/bash/libc/ld; smoke uses `timeout env DOCKER_HOST="$(docker_bin)"` (not bash function); timeout retries without wipe; wipe A0 image only (not shared docker root / no `.broken` keep); restore dirty-page caps; on-screen do-not-unplug; F5 only if blank (never setup); SSH OSD via `--filename=` (no argv/env password), chmod 755, one launcher; strip Quantum unit BOM; disable SSH clipboard (screen only). Behavioural tests; no bake/flash.
+- **v0.8.21 stick-test bugs (ISS-254–258 / A0L1, KIOSK1, SSHPW1, FBCH1, WIFI1).** A0 incomplete-load marker + graph wipe on interrupt/corrupt/smoke-fail, post-load `sync`/dirty_bytes, bake `a0_seed` nonempty `/bin/sh` gate; kiosk gateway wait + Chromium stderr log; SSH password removed from HTML/API inject (local OSD); FileBrowser Quantum no early `WorkingDirectory`; Wi-Fi psk confirmed vault + live NM only. Source only — no bake/flash.
+
 ## Unreleased (→ v0.8.20)
 
 - **Remaining CHANGES (Nink 2026-12-08, America/Toronto).** StickLLM-owned Kokoro TTS on `127.0.0.1:8179` (ONNX, CPU; A0 Kokoro then Kitten as fallbacks); conversation/Talk mode re-arms mic after TTS; bottom-bar speaker picker (`wpctl` + settings persist); Quantum Files view-follow after agent acts; appagent bugs A–G (card repair, foundation/waste legality, multi-step refresh, empty refusal, last-result feedback); A0 pause cancels llama relay; vault/Documents mounted into A0; ONLYOFFICE `/oo/poll` bound to doc key. Aborted early bake-1 does **not** count toward the 2-bake budget.

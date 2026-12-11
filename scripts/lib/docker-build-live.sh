@@ -111,7 +111,16 @@ rsync -a /stickllm/overlay/ config/includes.chroot/
 # Drop-ins (*.conf), timers and sockets too: systemd warns "marked executable".
 find config/includes.chroot/etc/systemd -type f \( -name '*.service' -o -name '*.conf' -o -name '*.timer' -o -name '*.socket' -o -name '*.target' \) -exec chmod 644 {} +
 find config/includes.chroot/usr/local/bin -type f -exec chmod 755 {} +
+find config/includes.chroot/usr/local/sbin -type f -exec chmod 755 {} +
+chmod 755 config/includes.chroot/etc/initramfs-tools/hooks/* 2>/dev/null || true
 find config/includes.chroot/etc/sudoers.d -type f -exec chmod 440 {} +
+# v0.8.24 item 15: the self-test (runner, YAML reader, suite, 106-check YAML) baked in
+# for the hidden GRUB self-test boot (stickllm-selftest-boot.service).
+mkdir -p config/includes.chroot/usr/local/share/stickllm/selftest
+install -m 755 /stickllm/tools/selftest/run-selftest.py config/includes.chroot/usr/local/share/stickllm/selftest/run-selftest.py
+install -m 644 /stickllm/tools/selftest/yamlite.py config/includes.chroot/usr/local/share/stickllm/selftest/yamlite.py
+install -m 644 /stickllm/tools/selftest/patch_suite.sh config/includes.chroot/usr/local/share/stickllm/selftest/patch_suite.sh
+tr -d '\r' < /stickllm/docs/NEW-STICK-SELFTEST.yaml > config/includes.chroot/usr/local/share/stickllm/selftest/NEW-STICK-SELFTEST.yaml
 
 # Chroot hooks (0120/0130) run *inside* the lb chroot — /stickllm is not mounted
 # there. Stage pin files + NVIDIA bake-gate script into includes.chroot so the
@@ -137,6 +146,25 @@ if [[ -n "$NV_VER" && -f "/stickllm-out/cache/${NV_RUN}" ]]; then
   echo "[stickllm] staged cached ${NV_RUN} into chroot for 0120 hook"
 fi
 echo "[stickllm] staged nvidia-driver.pin + filebrowser-quantum.pin + nvidia_bake_gate.py + nvidia-run-pin-install.sh for chroot hooks"
+
+# App-patch / manual-refs gate (FIX 5): manuals and Dec 8 artifacts must match adapters.
+if [[ ! -f /stickllm/scripts/lib/check_manual_refs.py ]]; then
+  echo "[stickllm] ERROR: scripts/lib/check_manual_refs.py missing from bake mount" >&2
+  exit 1
+fi
+if [[ ! -f /stickllm/docs/APP-PATCH-MANIFEST.json ]]; then
+  echo "[stickllm] ERROR: docs/APP-PATCH-MANIFEST.json missing from bake mount" >&2
+  exit 1
+fi
+if ! python3 /stickllm/scripts/lib/check_manual_refs.py \
+    --root /stickllm \
+    --appagent /stickllm/overlay/usr/local/lib/stickllm_appagent \
+    --apps /stickllm/ui/apps \
+    --manifest /stickllm/docs/APP-PATCH-MANIFEST.json; then
+  echo "[stickllm] ERROR: manual refs / APP-PATCH-MANIFEST gate failed" >&2
+  exit 1
+fi
+echo "[stickllm] manual refs + APP-PATCH-MANIFEST gate: OK"
 
 # ISS-099 build gate: strip UTF-8 BOM and CRLF from all overlay scripts/units/libs
 # and fail the build loudly on any broken shebang, bash syntax error, Python syntax
@@ -223,11 +251,18 @@ a0_text = a0_bin.read_text(encoding="utf-8")
 if not a0_bin.read_bytes().startswith(b"#!/bin/bash\n"):
     errors.append("stickllm-agent: must start with exact LF #!/bin/bash at byte 0")
 marker = "start_step health 6"
+close = ") 9>&- &"
 if marker in a0_text:
-    sub = a0_text.split(marker, 1)[1].split(") 9>&- &", 1)[0]
-    for line in sub.splitlines():
-        if line.lstrip().startswith("local "):
-            errors.append(f"stickllm-agent: forbidden `local` in health subshell: {line.strip()}")
+    # ISS-099: `local` is illegal only inside the background health subshell
+    # that used to end at ") 9>&- &". ISS-261 replaced that subshell with the
+    # stickllm-agent-ready unit; when the close marker is absent after health 6,
+    # do not scan to EOF (false positives on later function `local`s).
+    after = a0_text.split(marker, 1)[1]
+    if close in after:
+        sub = after.split(close, 1)[0]
+        for line in sub.splitlines():
+            if line.lstrip().startswith("local "):
+                errors.append(f"stickllm-agent: forbidden `local` in health subshell: {line.strip()}")
 
 a0_unit = (root / "etc/systemd/system/stickllm-agent.service").read_text(encoding="utf-8")
 if "ExecCondition=/usr/local/bin/stickllm-agent image-ready" not in a0_unit:
@@ -290,6 +325,14 @@ mkdir -p config/includes.chroot/opt/stickllm/models
 mkdir -p config/includes.chroot/etc/stickllm config/includes.chroot/etc/stickllm/models
 cp /stickllm/config/profiles/amd-rtx3090.toml config/includes.chroot/etc/stickllm/profile.toml
 cp /stickllm/config/models/catalog.toml config/includes.chroot/etc/stickllm/models/catalog.toml
+# SSH-ACCESS-PLAN v5.2: release images ignore stickllm.ssh / have no maintenance sshd path.
+KIND="${STICKLLM_BUILD_KIND:-lab}"
+printf '%s\n' "$KIND" > config/includes.chroot/etc/stickllm/build-kind
+if [[ "$KIND" == "release" ]]; then
+  : > config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
+else
+  rm -f config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
+fi
 
 # ISS-135 / EN1: no StickLink credential is baked into the image. First boot enrolls with an
 # owner-supplied one-time code (stickllm-sticklink-ensure-identity). Fail now if one slipped in.

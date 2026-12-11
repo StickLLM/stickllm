@@ -1,0 +1,4 @@
+# Included from /etc/pam.d/sshd for maintenance grant consume (v5.2).
+# Fail closed: missing helper or grant → deny. No expose_authtok (password never to helper).
+auth	required	pam_exec.so /usr/local/bin/stickllm-ssh-pam-grant
+session	optional	pam_exec.so /usr/local/bin/stickllm-ssh-pam-logout
