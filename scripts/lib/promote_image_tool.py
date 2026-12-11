@@ -343,7 +343,12 @@ _LLN = re.compile(r"^[-dlcbps][rwxsStT-]{9}\s")
 
 
 def parse_lln(text: str) -> dict[str, str]:
-    """`unsquashfs -lln` listing -> {path: metadata line without the path} (archive-level evidence)."""
+    """`unsquashfs -lln` listing -> {path: metadata line without the path} (archive-level evidence).
+
+    A directory's listed size is the size of its squashfs directory table, which shifts whenever
+    an added inode moves directory headers, so it is left out; the strict content manifest still
+    holds every directory's entries, mode, owner and mtime.
+    """
     out = {}
     for line in text.splitlines():
         if not _LLN.match(line):
@@ -353,7 +358,7 @@ def parse_lln(text: str) -> dict[str, str]:
         if len(parts) <= n:
             continue
         name = parts[n]
-        meta = " ".join(parts[:n])
+        meta = " ".join(parts[:2] + parts[3:n] if line[0] == "d" else parts[:n])
         if line[0] == "l" and " -> " in name:
             name, target = name.split(" -> ", 1)
             meta += " -> " + target
@@ -369,13 +374,8 @@ def listing_diffs(lab_text: str, new_text: str) -> list[dict]:
 
 
 def listing_rules(allowed: dict) -> dict:
-    """Listing gate rules; a directory that gains a file shows a new size in the listing, nothing else
-    (its mode, owner and mtime are still held by the strict content-manifest gate)."""
-    rules = {p: (kind, frozenset({"listing"})) for p, (kind, _f) in allowed.items()}
-    for p, (kind, _f) in allowed.items():
-        if kind == "added":
-            rules.setdefault(p.rsplit("/", 1)[0] if "/" in p else ".", ("changed", frozenset({"listing"})))
-    return rules
+    """Listing gate rules: exactly the allowed squashfs paths (directory sizes are not compared)."""
+    return {p: (kind, frozenset({"listing"})) for p, (kind, _f) in allowed.items()}
 
 
 # --------------------------------------------------------------------------- disk images

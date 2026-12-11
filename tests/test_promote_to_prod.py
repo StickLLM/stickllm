@@ -358,6 +358,23 @@ def test_lln_listing_gate():
     assert P.gate(P.listing_diffs(lab, evil), rules, "listing")
 
 
+def test_lln_listing_ignores_directory_sizes_only():
+    """v0.8.26 real run: adding the marker inode grew 39 unrelated directory tables by 12 bytes."""
+    lab = ("drwxr-xr-x 0/0               172 2026-12-11 07:39 squashfs-root/etc/stickllm\n"
+           "drwxr-xr-x 0/0               104 2026-12-11 07:39 squashfs-root/usr/lib/dkms\n"
+           "-rw-r--r-- 0/0                 4 2026-12-11 07:39 squashfs-root/usr/lib/dkms/x.conf\n")
+    rules = P.listing_rules(P.allowed_squash("lab"))
+    grown = lab.replace(" 172 ", " 206 ").replace(" 104 ", " 116 ")
+    assert P.listing_diffs(lab, grown) == []
+    assert P.parse_lln(lab)["usr/lib/dkms"] == "drwxr-xr-x 0/0 2026-12-11 07:39"
+    for evil in (lab.replace("drwxr-xr-x 0/0               104", "drwxrwxrwx 0/0               104"),
+                 lab.replace("0/0               104 2026-12-11 07:39", "0/1               104 2026-12-11 07:39"),
+                 lab.replace("104 2026-12-11 07:39", "104 2026-12-11 08:14"),
+                 lab.replace(" 4 2026-12-11 07:39", " 5 2026-12-11 07:39")):
+        diffs = P.listing_diffs(lab, evil)
+        assert diffs and any("unexpected changed" in p for p in P.gate(diffs, rules, "listing"))
+
+
 # ----------------------------------------------------------------------------- IMG layout
 
 def gpt_blob(labels: list[str], tail: int = 4096) -> bytes:
