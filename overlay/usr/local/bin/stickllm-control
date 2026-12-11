@@ -3417,6 +3417,20 @@ WARMUP_PATH = RUN / "llama-warmup.json"
 WARMUP_PATH_FALLBACK = Path("/tmp/stickllm-llama-warmup.json")
 WARMUP_LOG = RUN / "warmup.log"
 WARMUP_LOG_FALLBACK = Path("/tmp/stickllm-warmup.log")
+LLAMA_BASE = os.environ.get("STICKLLM_LLAMA_BASE", "http://127.0.0.1:8080").rstrip("/")
+
+
+def _warmup_health_timeout_default() -> float:
+    try:
+        v = float(os.environ.get("STICKLLM_WARMUP_HEALTH_TIMEOUT", "180") or 180)
+    except ValueError:
+        v = 180.0
+    return v if v > 0 else 180.0
+
+
+# ITEM 38 / ISS-308: how long warmup waits for llama /health before it writes
+# status=error (never a silent "waiting" forever).
+WARMUP_HEALTH_TIMEOUT_S = _warmup_health_timeout_default()
 
 
 def _warmup_paths() -> list[Path]:
@@ -3542,7 +3556,7 @@ def _write_warmup_state(doc: dict) -> None:
     """
     text = json.dumps(doc) + "\n"
     wrote = False
-    if os.geteuid() == 0:
+    if getattr(os, "geteuid", lambda: -1)() == 0:
         try:
             RUN.mkdir(parents=True, exist_ok=True)
             # Keep group write for stickllm-llama; world-write the status file only.
@@ -3589,21 +3603,37 @@ def llama_warmup_state() -> dict:
     return {"status": "idle"}
 
 
-def llama_warmup(wait: float = 600.0, poll: float = 1.0) -> dict:
+def llama_warmup(wait: float | None = None, poll: float = 1.0) -> dict:
     """Tiny completion after /health is OK — pays CUDA/KV first-token cost off the
-    user's first Agent Zero message. Does not restart llama."""
-    _write_warmup_state({"status": "waiting", "ts": int(time.time())})
-    deadline = time.time() + max(0.0, wait)
+    user's first Agent Zero message. Does not restart llama.
+
+    Polls /health (connection refused / 503 while loading) until it answers or
+    ``wait`` seconds pass; on timeout the state file says status=error with the
+    reason, never a stale "waiting"."""
+    wait = WARMUP_HEALTH_TIMEOUT_S if wait is None else max(0.0, float(wait))
+    started = time.time()
+    deadline = started + wait
+    base = {"pid": os.getpid(), "timeout_s": int(wait), "deadline": int(deadline)}
+    _write_warmup_state({"status": "waiting", "ts": int(started), **base})
+    msg = ""
     while True:
         ok, msg = llama_health_ok()
         if ok:
             break
         if time.time() >= deadline:
-            out = {"ok": False, "status": "timeout", "error": msg or "llama not healthy", "ts": int(time.time())}
+            out = {
+                "ok": False,
+                "ready": False,
+                "status": "error",
+                "reason": "health_timeout",
+                "error": f"llama /health not ready after {int(wait)} s: {msg or 'no answer'}"[:200],
+                "seconds": round(time.time() - started, 2),
+                "ts": int(time.time()),
+            }
             _write_warmup_state(out)
             return out
-        time.sleep(max(0.2, poll))
-    _write_warmup_state({"status": "running", "ts": int(time.time())})
+        time.sleep(max(0.05, poll))
+    _write_warmup_state({"status": "running", "ts": int(time.time()), **base})
     # Short non-empty prompt + 8 tokens: enough to force CUDA graph / KV alloc
     # without a long generation. max_tokens=1 can return too fast to warm some builds.
     body = json.dumps({
@@ -3617,7 +3647,7 @@ def llama_warmup(wait: float = 600.0, poll: float = 1.0) -> dict:
         "stream": False,
     }).encode("utf-8")
     req = urllib.request.Request(
-        "http://127.0.0.1:8080/v1/chat/completions",
+        LLAMA_BASE + "/v1/chat/completions",
         data=body,
         headers={"Content-Type": "application/json", "X-StickLLM-Client": "warmup"},
         method="POST",
@@ -3656,13 +3686,43 @@ def llama_warmup(wait: float = 600.0, poll: float = 1.0) -> dict:
         return out
 
 
-def spawn_llama_warmup(wait: float = 600.0) -> None:
-    """Fire-and-forget warmup so Activate / restore stay non-blocking."""
+def _spawn_warmup_unit(cmd: list[str]) -> bool:
+    """Run warmup as its own transient unit. A plain child of the oneshot
+    stickllm-startup-model.service dies with that unit's cgroup as soon as
+    autoload returns, leaving llama-warmup.json at "waiting" forever."""
+    if getattr(os, "geteuid", lambda: -1)() != 0 or not shutil.which("systemd-run"):
+        return False
+    unit = f"stickllm-llama-warmup-{int(time.time() * 1000)}"
     try:
-        _write_warmup_state({"status": "queued", "ts": int(time.time())})
+        p = subprocess.run(
+            [
+                "systemd-run", "--quiet", "--collect", "--no-block",
+                f"--unit={unit}",
+                f"--property=StandardOutput=append:{WARMUP_LOG}",
+                f"--property=StandardError=append:{WARMUP_LOG}",
+                *cmd,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
+def spawn_llama_warmup(wait: float | None = None) -> None:
+    """Fire-and-forget warmup so Activate / restore stay non-blocking."""
+    w = int(WARMUP_HEALTH_TIMEOUT_S if wait is None else wait)
+    cmd = [sys.executable, "/usr/local/bin/stickllm-control", "--warmup", str(w)]
+    try:
+        _write_warmup_state({"status": "queued", "ts": int(time.time()), "timeout_s": w})
+        if _spawn_warmup_unit(cmd):
+            return
         logf = _open_warmup_log()
         subprocess.Popen(
-            [sys.executable, "/usr/local/bin/stickllm-control", "--warmup", str(int(wait))],
+            cmd,
             stdout=logf,
             stderr=logf,
             start_new_session=True,
@@ -3765,7 +3825,7 @@ def restore_last_model() -> dict:
         # model.env present but server down or still starting — kick the unit, then warm.
         sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
         sh(["systemctl", "start", "stickllm-llama.service"], timeout=60)
-        spawn_llama_warmup(600)
+        spawn_llama_warmup()
         return {"ok": True, "restored": False, "running": False, "note": "restarted", "warmup": "spawned"}
     last = read_last_model()
     mid = str(last.get("id") or "").strip()
@@ -4440,7 +4500,7 @@ def detect_backend() -> str:
 def llama_health_ok() -> tuple[bool, str]:
     try:
         p = subprocess.run(
-            ["curl", "-fsS", "--max-time", "2", "http://127.0.0.1:8080/health"],
+            ["curl", "-fsS", "--max-time", "2", LLAMA_BASE + "/health"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -12008,7 +12068,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     except OSError:
         pass
     # Pay first-token CUDA/KV cost before the user's first A0 chat (no llama restart).
-    spawn_llama_warmup(600)
+    spawn_llama_warmup()
     # Brief health peek only — large GGUFs take minutes; UI polls Loading → Running.
     # (Previously waited ~20s and blocked the Activate response / Loading paint.)
     healthy = False
@@ -14451,11 +14511,11 @@ def _handle_action(action: str, params: dict) -> dict:
                 return {"ok": False, "error": "ctx_size must be an integer"}
         return activate_model(mid, ctx_arg, params.get("kv_type"))
     if action == "llama_warmup":
-        wait = params.get("wait", 600)
+        wait = params.get("wait", WARMUP_HEALTH_TIMEOUT_S)
         try:
             wait_f = float(wait)
         except (TypeError, ValueError):
-            wait_f = 600.0
+            wait_f = WARMUP_HEALTH_TIMEOUT_S
         return llama_warmup(wait_f)
     if action == "restore_last_model":
         return restore_last_model()
@@ -15799,12 +15859,12 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--plan-offload":
         return emit_offload_plan()
     if len(sys.argv) > 1 and sys.argv[1] == "--warmup":
-        wait = 600.0
+        wait = WARMUP_HEALTH_TIMEOUT_S
         if len(sys.argv) > 2:
             try:
                 wait = float(sys.argv[2])
             except ValueError:
-                wait = 600.0
+                wait = WARMUP_HEALTH_TIMEOUT_S
         out = llama_warmup(wait)
         print(json.dumps(out), flush=True)
         return 0 if out.get("ok") else 1
