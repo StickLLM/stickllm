@@ -116,11 +116,49 @@ sudo stickllm-vault attach /mnt/stickllm-host/<ssd-mount>/models
 # (aliases: use | setup --existing)
 sudo stickllm-vault unlock
 sudo stickllm-vault lock
-# Destroy ONE blob file (never formats disks). Env confirm + passcode; no TTY secrets in logs:
-# STICKLLM_VAULT_CONFIRM=DELETE_VAULT STICKLLM_VAULT_PASS='…' sudo -E stickllm-vault destroy [/path/to/dir|stickllm-vault.img]
+# Destroy ONE blob file (never formats disks). Passcode on stdin (v0.8.25+), never env/argv:
+# STICKLLM_VAULT_CONFIRM=DELETE_VAULT sudo -E stickllm-vault destroy [/path/to/dir|stickllm-vault.img]
 sudo stickllm-vault grow 16
 sudo stickllm-vault move-model /path/model.gguf
 ```
+
+## Several vaults, one passcode (v0.8.25)
+
+Settings → Storage & Vault lists every vault: location, size, role, state
+(unlocked / locked / missing / wiped). The first vault is the **primary**
+(`stickllm-vault.img`, recovery phrase lives here). **Add vault** creates
+`stickllm-vault-<id>.img` as a LUKS2 + ext4 *file* in a folder on an already
+mounted drive you pick, after you type `ADD-VAULT` and the main passcode.
+Nothing is partitioned or formatted on the drive. Size is capped by the drive's
+free space minus a reserve (FAT32: 3 GiB per file; exFAT starts at 4 GiB and
+grows). A 20 TB drive can hold a vault of almost its whole free space.
+
+- **Unlock / lock** opens or closes every vault together. A vault on an unplugged
+  drive shows **missing** and does not block the others.
+- **Wrong passcode** counts per vault; the wipe limit erases only that vault's header.
+- **Change passcode** updates every vault and the USB settings partition, or none:
+  if any step fails, new key slots are removed and the old passcode keeps working.
+- Extra vaults have **no recovery-phrase slot**; only the primary's phrase exists.
+- **Downloads and imports** can target an unlocked vault: the file is written as
+  `.partial` inside the vault, then renamed. Locked vault = refusal; full vault =
+  a grow offer.
+
+CLI (root; passcode lines on stdin, prints one JSON line):
+
+```bash
+sudo stickllm-vaults list
+sudo stickllm-vaults unlock-all    # reads one passcode line from stdin
+sudo stickllm-vaults rekey         # old passcode line, then new passcode line
+```
+
+Passcodes never travel in the environment, argv, files or logs: stdin, or a pipe
+file descriptor to `cryptsetup`. `STICKLLM_VAULT_PASS_STDIN=1` is only a marker.
+
+## Big boot drive (v0.8.25)
+
+On the A/B image, first boot grows **STICKLLM-DATA** once to the end of the disk it
+booted from (1 TB SSD → ~1 TB DATA). Only the DATA partition on the boot disk is
+touched; a DATA partition on any other disk is never grown.
 
 ### Reflash / “no vault configured”
 

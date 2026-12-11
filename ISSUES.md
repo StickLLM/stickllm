@@ -15,6 +15,87 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-296 — Self-test gaps (item 32)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.25 |
+| **Short id** | SELFTEST2 |
+| **Fix (in tree)** | SUDO-06 allow-list judge, SUDO-09 via `sudo -l`, BOOT-03 reads the baked version; new BOOT-07 (ordering cycles), BOOT-08 (boot-to-UI), KIOSK-07 (white page), UI-01/02, VAULT-01..03, DATA-01. Tests: `tests/test_v0825_selftest_judges.py`. |
+
+### ISS-295 — Blanket sudo for stickllm-test / stickllm (item 31)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.25 |
+| **Short id** | SUDO10 |
+| **Fix (in tree)** | No `(ALL:ALL) ALL` for either user; journal/adm log groups on test boots only. |
+
+### ISS-294 — timesyncd ordering cycle (item 30)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.25 |
+| **Short id** | TSYNC1 |
+| **Fix (in tree)** | Dropped the `After=network.target` drop-in that formed the cycle; oneshot kick after network. |
+
+### ISS-293 — Boot regression: slow GRUB → UI, white page (item 29)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.25 (boot timing unverified until Nink boots the stick) |
+| **Short id** | BOOTREG1 |
+| **Fix (in tree)** | Non-blocking close-dialogs, KMS bind wait, software GL fallback, first-paint mark + splash; `iommu=pt` / `amd_pstate=active` moved to the `tunetest` entry; Agent Zero after the desktop at idle I/O. |
+
+### ISS-292 — Model config card layout (item 28)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.25 |
+| **Short id** | MCFG2 |
+| **Fix (in tree)** | Column layout, max 90vh, scrolling body, pinned Save/Test/Reset. |
+
+### ISS-291 — MoE expert cache flags + per-GPU defaults (item 27)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.25 |
+| **Short id** | MOE1 |
+| **Fix (in tree)** | Expert-cache section on the card; per-GPU `model-defaults.toml`. |
+
+### ISS-290 — Big drives: vault cap and DATA grow (item 26)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.25 |
+| **Short id** | BIGDRV1 |
+| **Fix (in tree)** | Vault create/grow capped by host free space minus reserve (was 2000/500 GiB). A/B first-boot grow only touches the STICKLLM-DATA partition on the disk holding the live medium. `stickllm-usb-claim` accepts a >512 GiB boot disk when the live medium names it (guessed disks keep the cap). Tests: `tests/test_v0825_big_drives.py`, `tests/test_v0825_vault_bigblob_real.py` (real LUKS, 2.55 TiB sparse on ext4/NTFS). |
+
+### ISS-289 — Download / import into a vault (item 25)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.25 |
+| **Short id** | VDL1 |
+| **Fix (in tree)** | Destination picker; `.partial` inside the vault then rename (no RAM stage, no mirror); locked = refusal, full = grow offer; GGUF import with sha256; move-to-vault lists SSD/host models and no longer copies back to the clear host folder. Tests: `tests/test_v0825_vault_downloads.py`. |
+
+### ISS-288 — Several vaults, one passcode (item 24)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.25 |
+| **Short id** | MVAULT1 |
+| **Fix (in tree)** | `stickllm-vaults` registry (primary = existing vault); unlock/lock all; per-vault wrong-passcode wipe; add/grow/move/delete with typed words; re-key all vaults + USB settings, rolled back on failure. Passcodes on stdin / pipe fd only (env var and temp file removed). Extra vaults have no recovery-phrase slot. Tests: `tests/test_v0825_multi_vault.py`, real LUKS re-key in `tests/test_v0825_vault_bigblob_real.py`. |
+
 ### ISS-287 — Livepatch integrity and rollback gaps (items 2, 19–23)
 
 | | |
