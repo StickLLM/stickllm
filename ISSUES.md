@@ -15,6 +15,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-315 — Promote's ISO repack silently degrades the ISO structure; first real run needed gate fixes (item 36 follow-up)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | Open: gates in tree → bake v0.8.27 (maintainer tool + docs; no image change; branch `cursor/promote-run-0.8.27`). ISO rebuild fix not done; promote must not be used for stable |
+| **Short id** | PROMO2 |
+| **Mode** | maintainer tooling (`scripts/promote-to-prod.py`) |
+| **Problem** | First real container run of ISS-312 (v0.8.26 lab twin, trial harness because that twin already trusts `prod-2026-12`; the v0.8.25 lab-key bake no longer exists). Squashfs and IMG OS-A were correct, but: (1) the `unsquashfs -lln` gate refused 39 directories whose listed size grew 12 bytes (added inode shifts directory tables); (2) the ISO gate refused `isolinux/boot.cat` and `isolinux/isolinux.bin`, which xorriso replay always rewrites (LBA fields only); (3) the xorriso replay repack dropped Joliet, moved the session start LBA 0 → 48, randomized the GPT GUIDs and moved the EFI partition LBA 820 → 752, and no gate saw it. Boot of a promoted image unproven. |
+| **Fix** | (1) listing gate ignores directory sizes (strict manifest still covers dirs); (2) boot files allowed to change only in their LBA fields, byte-checked from `proof/iso-boot/` copies; (3) fail-safe ISO structure gate on xorriso's El Torito / system-area / TOC reports (refuses Joliet loss, session move, partition-offset / GPT GUID change, EFI LBA move, unreadable report), so replay output is always REFUSED. `docs/UPDATE-SIGNING-KEY.md` section 8 marks the ISO path known-degraded and UNPROVEN, not for stable. **Follow-up:** rebuild the ISO from the bake's recorded `.disk/mkisofs` command with `SOURCE_DATE_EPOCH` + restored hard links + kept mtimes (partial trial matched size and MBR/GPT), then a boot test of a promoted image, and a real lab-key input. Tests: `tests/test_promote_to_prod.py` (73). |
+
 ### ISS-314 — vault.key and recovery.sha256 on STICKLLM-DATA open vaults without the passcode
 
 | | |

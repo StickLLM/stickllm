@@ -343,7 +343,12 @@ _LLN = re.compile(r"^[-dlcbps][rwxsStT-]{9}\s")
 
 
 def parse_lln(text: str) -> dict[str, str]:
-    """`unsquashfs -lln` listing -> {path: metadata line without the path} (archive-level evidence)."""
+    """`unsquashfs -lln` listing -> {path: metadata line without the path} (archive-level evidence).
+
+    A directory's listed size is the size of its squashfs directory table, which shifts whenever
+    an added inode moves directory headers, so it is left out; the strict content manifest still
+    holds every directory's entries, mode, owner and mtime.
+    """
     out = {}
     for line in text.splitlines():
         if not _LLN.match(line):
@@ -353,7 +358,7 @@ def parse_lln(text: str) -> dict[str, str]:
         if len(parts) <= n:
             continue
         name = parts[n]
-        meta = " ".join(parts[:n])
+        meta = " ".join(parts[:2] + parts[3:n] if line[0] == "d" else parts[:n])
         if line[0] == "l" and " -> " in name:
             name, target = name.split(" -> ", 1)
             meta += " -> " + target
@@ -369,13 +374,8 @@ def listing_diffs(lab_text: str, new_text: str) -> list[dict]:
 
 
 def listing_rules(allowed: dict) -> dict:
-    """Listing gate rules; a directory that gains a file shows a new size in the listing, nothing else
-    (its mode, owner and mtime are still held by the strict content-manifest gate)."""
-    rules = {p: (kind, frozenset({"listing"})) for p, (kind, _f) in allowed.items()}
-    for p, (kind, _f) in allowed.items():
-        if kind == "added":
-            rules.setdefault(p.rsplit("/", 1)[0] if "/" in p else ".", ("changed", frozenset({"listing"})))
-    return rules
+    """Listing gate rules: exactly the allowed squashfs paths (directory sizes are not compared)."""
+    return {p: (kind, frozenset({"listing"})) for p, (kind, _f) in allowed.items()}
 
 
 # --------------------------------------------------------------------------- disk images
@@ -479,6 +479,104 @@ def checksum_list_problems(old: str, new: str, rel: str, name: str) -> list[str]
         len(x.split(None, 1)) == 2 and _list_path(x.split(None, 1)[1].strip()) == rel
         and x.split(None, 1)[1] == y.split(None, 1)[1])]
     return [f"{name}: line changed that is not {rel}: {bad[0][:120]}"] if bad else []
+
+
+# --------------------------------------------------------------------------- El Torito boot files
+
+# xorriso rewrites these when the ISO layout moves: isolinux.bin's boot-info table (bytes 8-15:
+# PVD LBA and file LBA) and the boot catalog's load RBA of each boot entry. Nothing else may change.
+ISO_BOOT_FILES = ("isolinux/isolinux.bin", "isolinux/boot.cat")
+
+
+def _changed_offsets(old: bytes, new: bytes) -> list[int]:
+    return [i for i in range(len(old)) if old[i] != new[i]]
+
+
+def boot_file_problems(rel: str, old: bytes, new: bytes) -> list[str]:
+    if len(old) != len(new):
+        return [f"ISO: {rel} size changed ({len(old)} -> {len(new)})"]
+    changed = _changed_offsets(old, new)
+    if rel == "isolinux/isolinux.bin":
+        allowed = set(range(8, 16))
+    elif rel == "isolinux/boot.cat":
+        allowed = set()
+        for i in range(1, len(old) // 32):
+            rec = old[i * 32 : (i + 1) * 32]
+            if rec[0] in (0x88, 0x00) and any(rec):
+                allowed.update(range(i * 32 + 8, i * 32 + 12))
+    else:
+        return [f"ISO: {rel} is not a known boot file"]
+    bad = [i for i in changed if i not in allowed]
+    return [f"ISO: {rel} changed outside the LBA fields at byte {bad[0]}"] if bad else []
+
+
+# --------------------------------------------------------------------------- ISO structure (fail safe)
+
+EFI_IMG = "/boot/grub/efi.img"
+
+
+def parse_iso_structure(text: str) -> dict:
+    """`xorriso -report_el_torito as_mkisofs -report_system_area plain -toc` -> the structure facts
+    the file-level gates cannot see (Joliet, session start, partition offset, GPT GUIDs, EFI LBA)."""
+    s: dict = {"offers": None, "sessions": [], "partition_offset": None, "system_area": None,
+               "boot_record": None, "gpt_disk_guid": None, "gpt_part_guids": {}, "efi_start": {}}
+    starts: dict = {"MBR": {}, "GPT": {}, "APM": {}}
+    paths: dict = {"MBR": {}, "GPT": {}, "APM": {}}
+    for line in text.splitlines():
+        key, sep, val = line.partition(":")
+        if not sep:
+            continue
+        key, f = key.strip(), val.split()
+        if key == "ISO offers":
+            s["offers"] = sorted(f)
+        elif key == "ISO session" and len(f) >= 3:
+            s["sessions"].append(int(f[2]))
+        elif key == "Partition offset" and f:
+            s["partition_offset"] = int(f[0])
+        elif key == "System area summary":
+            s["system_area"] = val.strip()
+        elif key == "Boot record" and s["boot_record"] is None:
+            s["boot_record"] = val.strip()
+        elif key == "GPT disk GUID" and f:
+            s["gpt_disk_guid"] = f[0]
+        elif key == "GPT partition GUID" and len(f) >= 2:
+            s["gpt_part_guids"][f[0]] = f[1]
+        elif key == "MBR partition" and len(f) >= 5 and f[0].isdigit():
+            starts["MBR"][f[0]] = int(f[3])
+        elif key in ("GPT start and size", "APM start and size") and len(f) >= 3:
+            starts[key[:3]][f[0]] = int(f[1])
+        elif key in ("MBR partition path", "GPT partition path", "APM partition path") and len(f) >= 2:
+            paths[key[:3]][f[0]] = f[1]
+    for table, by_num in paths.items():
+        for num, path in by_num.items():
+            if path == EFI_IMG and num in starts[table]:
+                s["efi_start"][table] = starts[table][num]
+    return s
+
+
+def iso_structure_problems(lab: dict, new: dict) -> list[str]:
+    """Refuse a promoted ISO whose structure degraded against the lab ISO (and refuse if unreadable)."""
+    if not lab.get("offers") or not lab.get("sessions"):
+        return ["ISO structure: could not read the lab ISO structure report"]
+    if not new.get("offers") or not new.get("sessions"):
+        return ["ISO structure: could not read the promoted ISO structure report"]
+    bad = []
+    missing = sorted(set(lab["offers"]) - set(new["offers"]))
+    if missing:
+        bad.append(f"ISO structure: {', '.join(missing)} tree missing (lab offers {' '.join(lab['offers'])}, "
+                   f"promoted {' '.join(new['offers'])})")
+    if new["sessions"] != lab["sessions"]:
+        bad.append(f"ISO structure: session start moved (lab {lab['sessions']}, promoted {new['sessions']})")
+    for k, what in (("partition_offset", "partition offset"), ("system_area", "system area"),
+                    ("boot_record", "boot record")):
+        if new.get(k) != lab.get(k):
+            bad.append(f"ISO structure: {what} changed ({lab.get(k)} -> {new.get(k)})")
+    if new.get("gpt_disk_guid") != lab.get("gpt_disk_guid") or new.get("gpt_part_guids") != lab.get("gpt_part_guids"):
+        bad.append("ISO structure: GPT GUIDs changed (the bake derives them from its build date)")
+    if new.get("efi_start") != lab.get("efi_start"):
+        bad.append(f"ISO structure: EFI partition ({EFI_IMG}) moved (lab {lab.get('efi_start')}, "
+                   f"promoted {new.get('efi_start')})")
+    return bad
 
 
 # --------------------------------------------------------------------------- debugfs (OS-A)
@@ -615,6 +713,21 @@ def _save(path: Path, obj) -> None:
     path.write_text(json.dumps(obj, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _save_boot_files(tree: Path, proof: Path, tag: str) -> None:
+    for rel in ISO_BOOT_FILES:
+        src = tree / rel
+        if src.is_file():
+            dst = proof / "iso-boot" / f"{tag}.{Path(rel).name}"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+
+
+def _save_iso_structure(iso: Path, dest: Path) -> None:
+    r = _run(["xorriso", "-indev", str(iso), "-report_el_torito", "as_mkisofs", "-report_system_area", "plain",
+              "-toc"])
+    dest.write_text((r.stdout or "") + (r.stderr or ""), encoding="utf-8")
+
+
 def _osa_dump(img: Path, offset: int, dest: Path) -> dict:
     dev = f"{img}?offset={offset}"
     root_ls = parse_debugfs_ls_p(_run(["debugfs", "-R", "ls -p /", dev]).stdout)
@@ -649,6 +762,8 @@ def container_run(a: argparse.Namespace) -> int:
     iso_lab = work / "iso-lab"
     _run(["xorriso", "-osirrox", "on", "-indev", str(lab_iso), "-extract", "/", str(iso_lab)])
     _save(proof / "iso-lab.manifest.json", tree_manifest(iso_lab, mtime=False, owner=False, xattrs=False))
+    _save_boot_files(iso_lab, proof, "lab")
+    _save_iso_structure(lab_iso, proof / "iso-lab.structure.txt")
     lab_sq = iso_lab / ISO_SQUASH_REL
     sb_lab = read_squashfs_superblock(lab_sq)
     args = mksquashfs_args(sb_lab)
@@ -716,6 +831,8 @@ def container_run(a: argparse.Namespace) -> int:
     iso_new = work / "iso-new"
     _run(["xorriso", "-osirrox", "on", "-indev", str(out_iso), "-extract", "/", str(iso_new)])
     _save(proof / "iso-promoted.manifest.json", tree_manifest(iso_new, mtime=False, owner=False, xattrs=False))
+    _save_boot_files(iso_new, proof, "promoted")
+    _save_iso_structure(out_iso, proof / "iso-promoted.structure.txt")
     shutil.rmtree(iso_new)
 
     osa = find_osa(lab_img)
