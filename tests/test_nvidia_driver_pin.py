@@ -39,9 +39,13 @@ def gate():
 def test_nvidia_driver_pin_file_committed_shape():
     assert PIN.is_file(), "live-build/nvidia-driver.pin must be in the tree"
     text = PIN.read_text(encoding="utf-8")
-    for key in ("VERSION=", "URL=", "SHA256=", "MODULE_TYPE="):
+    for key in ("VERSION=", "URL=", "SHA256=", "MODULE_TYPE=", "DRIVER_BRANCH=", "CUDA_RUNTIME=",
+                "CUDA_DRIVER_API=", "CUDA_DEVEL_IMAGE=", "CUDA_DEVEL_IMAGE_DIGEST="):
         assert key in text, key
-    assert "575.57.08" in text
+    # DRV1 (item 37): R620 production branch + CUDA 13.5 (CUDA 13 needs driver >= 580).
+    assert "VERSION=620.85.02" in text
+    assert "DRIVER_BRANCH=R620" in text
+    assert "CUDA_RUNTIME=13.5.1" in text
     assert "575.51" in text
     assert "proprietary" in text
     # Never embed the .run blob path as a committed binary expectation.
@@ -55,6 +59,9 @@ def test_nvidia_pin_hook_fails_if_pin_missing():
     assert "exit 1" in hook
     assert "nvidia_bake_gate.py" in hook
     assert "--min 575.51" in hook
+    assert '--expect "$VERSION"' in hook
+    for key in ("nvidia_driver_branch=", "cuda_driver_api=", "cuda_runtime_version="):
+        assert key in hook, key
     # Prefer staged chroot path; /stickllm is invisible inside lb chroot hooks.
     assert "/usr/share/stickllm/nvidia-driver.pin" in hook
     assert "/usr/local/lib/stickllm/nvidia_bake_gate.py" in hook
@@ -100,6 +107,7 @@ def test_docker_build_and_smoke_gate_nvidia_in_image():
     assert "chroot missing nvidia.ko" in docker
     assert "nvidia_bake_gate.py" in docker
     assert "--min 575.51" in docker
+    assert '--expect "$NV_VER"' in docker
     # Stage pin into includes.chroot so 0120 can see it (ISS-245 mount class).
     assert "config/includes.chroot/usr/share/stickllm/nvidia-driver.pin" in docker
     assert "config/includes.chroot/usr/local/lib/stickllm/nvidia_bake_gate.py" in docker
@@ -210,3 +218,45 @@ def test_cli_exit_codes(gate, tmp_path):
     )
     assert gate.main(["--root", str(ok_root), "--min", "575.51"]) == 0
     assert gate.main(["--root", str(bad_root), "--min", "575.51"]) == 1
+
+
+def _userspace(root: Path, ver: str) -> None:
+    lib = root / "usr" / "lib" / "x86_64-linux-gnu"
+    lib.mkdir(parents=True, exist_ok=True)
+    (lib / f"libcuda.so.{ver}").write_bytes(b"elf")
+    (lib / f"libnvidia-ml.so.{ver}").write_bytes(b"elf")
+    (lib / "libcuda.so.1").write_bytes(b"link")
+
+
+def test_expect_passes_when_image_carries_exactly_the_pin(gate, tmp_path):
+    root = _fake_image(tmp_path, kver="6.12.121+deb13-amd64", driver="620.85.02", with_ko=True)
+    _userspace(root, "620.85.02")
+    result = gate.verify_nvidia_bake_root(root, expect="620.85.02")
+    assert result.ok, result.errors
+    assert gate.userspace_driver_versions(root) == {"620.85.02"}
+    assert gate.main(["--root", str(root), "--min", "575.51", "--expect", "620.85.02"]) == 0
+
+
+def test_expect_fails_on_pin_env_or_userspace_mismatch(gate, tmp_path):
+    root = _fake_image(tmp_path / "a", kver="6.12.121+deb13-amd64", driver="575.57.08", with_ko=True)
+    _userspace(root, "575.57.08")
+    result = gate.verify_nvidia_bake_root(root, expect="620.85.02")
+    assert not result.ok
+    assert any("575.57.08 is not the pinned 620.85.02" in e for e in result.errors)
+    assert any("no libcuda.so.620.85.02" in e and "575.57.08" in e for e in result.errors)
+    # pin.env says the right version but the .run left older userspace behind
+    root2 = _fake_image(tmp_path / "b", kver="6.12.121+deb13-amd64", driver="620.85.02", with_ko=True)
+    _userspace(root2, "575.57.08")
+    assert not gate.verify_nvidia_bake_root(root2, expect="620.85.02").ok
+    assert gate.main(["--root", str(root2), "--expect", "620.85.02"]) == 1
+
+
+def test_expect_checks_module_version_when_modinfo_works(gate, tmp_path, monkeypatch):
+    root = _fake_image(tmp_path, kver="6.12.121+deb13-amd64", driver="620.85.02", with_ko=True)
+    _userspace(root, "620.85.02")
+    monkeypatch.setattr(gate, "read_modinfo_version", lambda ko: "575.57.08")
+    result = gate.verify_nvidia_bake_root(root, expect="620.85.02")
+    assert not result.ok
+    assert any("nvidia.ko for 6.12.121+deb13-amd64 is version 575.57.08" in e for e in result.errors)
+    monkeypatch.setattr(gate, "read_modinfo_version", lambda ko: "")
+    assert gate.verify_nvidia_bake_root(root, expect="620.85.02").ok

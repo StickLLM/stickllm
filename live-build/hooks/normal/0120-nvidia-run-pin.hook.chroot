@@ -23,6 +23,7 @@ if [[ -z "$PIN_SRC" ]]; then
 fi
 
 VERSION=""; URL=""; SHA256=""; MODULE_TYPE=proprietary
+DRIVER_BRANCH=""; CUDA_DRIVER_API=""; CUDA_RUNTIME=""
 while IFS= read -r line || [[ -n "$line" ]]; do
   case "$line" in
     ''|\#*) continue ;;
@@ -30,6 +31,9 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     URL=*) URL="${line#URL=}" ;;
     SHA256=*) SHA256="${line#SHA256=}" ;;
     MODULE_TYPE=*) MODULE_TYPE="${line#MODULE_TYPE=}" ;;
+    DRIVER_BRANCH=*) DRIVER_BRANCH="${line#DRIVER_BRANCH=}" ;;
+    CUDA_DRIVER_API=*) CUDA_DRIVER_API="${line#CUDA_DRIVER_API=}" ;;
+    CUDA_RUNTIME=*) CUDA_RUNTIME="${line#CUDA_RUNTIME=}" ;;
   esac
 done < "$PIN_SRC"
 
@@ -106,17 +110,22 @@ install nvidia_current_drm /sbin/modprobe nvidia_drm
 install nvidia_current_uvm /sbin/modprobe nvidia_uvm
 EOF
 
-# Record pin on the image for Support / About.
+# Record pin on the image for Support / About, the post-bake stamp check, and the
+# kiosk self-test (HW-10/HW-11 compare nvidia-smi + shipped libcudart against this).
 mkdir -p /usr/share/stickllm
 {
   echo "nvidia_driver_version=${VERSION}"
   echo "nvidia_driver_module_type=${MODULE_TYPE}"
   echo "nvidia_driver_sha256=${SHA256}"
   echo "nvidia_driver_url=${URL}"
+  echo "nvidia_driver_branch=${DRIVER_BRANCH}"
+  echo "cuda_driver_api=${CUDA_DRIVER_API}"
+  echo "cuda_runtime_version=${CUDA_RUNTIME}"
   echo "strata_cuda12_min_driver=575.51"
 } >/usr/share/stickllm/nvidia-driver.pin.env
 
-# Fail the bake if userspace/DKMS modules did not land, or driver < 575.51.
+# Fail the bake if userspace/DKMS modules did not land, driver < 575.51, or the
+# installed driver is not exactly the pinned one (item 39 / DRVGATE1).
 # Prints detected kernel + driver versions into the build log (NVPIN1 / Strata).
 GATE_PY=""
 for cand in /usr/local/lib/stickllm/nvidia_bake_gate.py /stickllm/scripts/lib/nvidia_bake_gate.py; do
@@ -126,7 +135,7 @@ if [[ -z "$GATE_PY" ]]; then
   echo "STICKLLM ERROR: missing nvidia_bake_gate.py — cannot verify NVIDIA bake gate" >&2
   exit 1
 fi
-if ! python3 "$GATE_PY" --root / --min 575.51; then
+if ! python3 "$GATE_PY" --root / --min 575.51 --expect "$VERSION"; then
   echo "STICKLLM ERROR: NVIDIA bake gate failed after pin install" >&2
   find /lib/modules /usr/lib/modules -iname '*nvidia*' 2>/dev/null | head -40 || true
   exit 1
