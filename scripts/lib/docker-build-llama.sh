@@ -7,6 +7,19 @@ OUT_BIN="/work/overlay/opt/stickllm/bin/llama-server"
 OUT_LIB="/work/overlay/opt/stickllm/lib"
 mkdir -p "$(dirname "$OUT_BIN")" "$OUT_LIB"
 
+# DRV1 (item 37): toolkit must be the CUDA runtime pinned next to the driver.
+WANT_CUDA="${STICKLLM_CUDA_RUNTIME:-}"
+CUDA_STAMP="$OUT_LIB/cuda-runtime.env"
+if [[ -z "$WANT_CUDA" ]]; then
+  echo "docker-build-llama: STICKLLM_CUDA_RUNTIME unset (run via scripts/build-llama-server.sh)" >&2
+  exit 1
+fi
+if [[ "${CUDA_VERSION:-}" != "$WANT_CUDA" ]]; then
+  echo "docker-build-llama: container CUDA_VERSION=${CUDA_VERSION:-?}, pin wants $WANT_CUDA" >&2
+  exit 1
+fi
+stamp_cuda() { sed -n 's/^cuda_runtime_version=//p' "$CUDA_STAMP" 2>/dev/null | head -n1; }
+
 # Devel image already ships the CUDA toolkit. Drop NVIDIA's apt list so a mid-
 # sync Packages.gz size mismatch cannot fail apt-get update (set -e).
 rm -f /etc/apt/sources.list.d/cuda*.list
@@ -18,7 +31,9 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 # Skip CUDA rebuild when binaries already present (Vulkan-only resume).
 # STICKLLM_SKIP_CUDA_BUILD=1 wins even with FORCE (resume after Vulkan fail).
 SKIP_CUDA=0
-if [[ "${STICKLLM_SKIP_CUDA_BUILD:-}" == "1" ]] \
+if [[ "$(stamp_cuda)" != "$WANT_CUDA" ]]; then
+  echo "[stickllm] CUDA libs are not CUDA $WANT_CUDA (stamp: $(stamp_cuda || true)) → CUDA rebuild"
+elif [[ "${STICKLLM_SKIP_CUDA_BUILD:-}" == "1" ]] \
   && [[ -s "$OUT_BIN" ]] \
   && [[ -f "$OUT_LIB/stickllm-cuda-register.so" ]] \
   && { [[ -f "$OUT_LIB/libggml-cuda.so" ]] || [[ -f "$OUT_LIB/libggml-cuda.so.0" ]] || [[ -f "$OUT_LIB/libggml-cuda.so.0.26.0" ]]; }; then
@@ -67,6 +82,8 @@ find /tmp/llama.cpp/build -type f \( -name '*.so' -o -name '*.so.*' \) -exec cp 
 # Also from bin/ for versioned names produced there
 cp -a /tmp/llama.cpp/build/bin/*.so* "$OUT_LIB/" 2>/dev/null || true
 
+# Old-toolkit runtimes (e.g. libcudart.so.12 from the 12.4 image) must not ride along.
+rm -f "$OUT_LIB"/libcudart.so* "$OUT_LIB"/libcublas.so* "$OUT_LIB"/libcublasLt.so* "$OUT_LIB"/libnccl.so* "$CUDA_STAMP"
 cp -a /usr/local/cuda/lib64/libcudart.so* "$OUT_LIB/" 2>/dev/null || true
 cp -a /usr/local/cuda/lib64/libcublas.so* "$OUT_LIB/" 2>/dev/null || true
 cp -a /usr/local/cuda/lib64/libcublasLt.so* "$OUT_LIB/" 2>/dev/null || true
@@ -146,6 +163,29 @@ fi
 
 LD_LIBRARY_PATH="$OUT_LIB" "$OUT_BIN" --version
 ls -lh "$OUT_BIN" "$OUT_LIB" | head -n 50
+
+CUDA_MAJOR="${WANT_CUDA%%.*}"
+CUDART="$(cd "$OUT_LIB" && ls -1 libcudart.so."${CUDA_MAJOR}".* 2>/dev/null | sort -V | tail -n1)"
+if [[ -z "$CUDART" ]]; then
+  echo "docker-build-llama: no libcudart.so.${CUDA_MAJOR}.* copied into $OUT_LIB" >&2
+  exit 1
+fi
+GGML_CUDA_SO=""
+for c in "$OUT_LIB/libggml-cuda.so" "$OUT_LIB/libggml-cuda.so.0"; do
+  [[ -s "$c" ]] && { GGML_CUDA_SO="$c"; break; }
+done
+if [[ -n "$GGML_CUDA_SO" ]] && ! readelf -d "$GGML_CUDA_SO" | grep -q "libcudart.so.${CUDA_MAJOR}\b"; then
+  echo "docker-build-llama: $GGML_CUDA_SO does not link libcudart.so.${CUDA_MAJOR}" >&2
+  readelf -d "$GGML_CUDA_SO" | grep NEEDED >&2 || true
+  exit 1
+fi
+{
+  echo "cuda_runtime_version=${WANT_CUDA}"
+  echo "cuda_devel_image=${STICKLLM_CUDA_IMAGE:-unknown}"
+  echo "libcudart=${CUDART}"
+  echo "llama_cpp_tag=${TAG:-master}"
+} >"$CUDA_STAMP"
+echo "[stickllm] CUDA stamp: $(tr '\n' ' ' <"$CUDA_STAMP")"
 fi
 
 # Vulkan binary for AMD/Intel (and NVIDIA fallback). Separate tree + lib-vulkan/

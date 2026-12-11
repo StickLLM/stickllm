@@ -1,6 +1,8 @@
 ## Unreleased (→ v0.8.27)
 
 - **Model-load bar no longer sticks after autoload (ISS-308 / WARM1, item 38).** The boot autoload killed its own warmup (oneshot unit cgroup), leaving `llama-warmup.json` at `waiting` and the footer at "Loading model…" forever. Warmup now runs as its own unit, polls llama `/health` up to 180 s (`STICKLLM_WARMUP_HEALTH_TIMEOUT`), then writes `ready`, or `error` with the reason. The model counts as loaded when `/health` is 200 and `/v1/models` lists it, whatever the warmup says; a warmup error is shown ("warmup failed" + toast), not a frozen bar.
+- **NVIDIA driver 620.85.02 + CUDA 13.5 (ISS-309 / DRV1, item 37).** The bake pin moves from 575.57.08 to NVIDIA's current Linux production branch (R620, 620.85.02) and the llama.cpp CUDA build and its shipped `libcudart`/`libcublas` to CUDA 13.5.1 (image pinned by digest; a CUDA stamp forces a rebuild of old CUDA 12 libs). RX 570 / Vulkan and CPU paths unchanged. GTX 9xx/10xx and TITAN V lose the NVIDIA driver (NVIDIA moved them to the legacy 580.xx branch). Not proven in a bake or on a stick yet.
+- **Driver-freshness gate (ISS-310 / DRVGATE1, item 39).** `scripts/build.sh` refuses to start when the pinned driver is behind NVIDIA's latest Linux production branch, or when NVIDIA cannot be asked, unless `--allow-old-driver "<reason>"`; the result and reason ship in `etc/stickllm/build-manifest.json`. `--check-driver-only` for preflight. After the bake `scripts/check-nvidia-stamp.py` writes `bake-report.json` with driver/CUDA next to the IMG/ISO hashes. Update Admin shows the driver and refuses stable when it is behind without a reason. Self-test HW-10/HW-11 check nvidia-smi and the shipped CUDA runtime against the manifest.
 
 ## Unreleased (→ v0.8.26)
 

@@ -33,6 +33,7 @@ STICKLLM_VERSION=X.Y.Z ./scripts/build.sh
 - [ ] Model ready after load (ISS-308 / WARM1, item 38), on the stick (copy `scripts/selftest-model-warmup.py` over; read-only):
   1. Settings → Startup model: Load at startup = Yes. Reboot, unlock the vault, then run `python3 selftest-model-warmup.py boot` → **PASS** (or WARN with a visible warmup error): footer shows the model name with no load bar within 60 s of llama `model loaded`; `llama-warmup.json` is `ready` (never stuck at `waiting`).
   2. Models → Load another model, run `python3 selftest-model-warmup.py manual` right before clicking → same result.
+- [ ] NVIDIA driver (item 39): `bake-report.json` shows the driver + CUDA next to the IMG hash, `freshness` current (or a recorded `--allow-old-driver` reason); self-test HW-10 PASS on the RTX 3090 and HW-11 PASS on every box (HW-10 SKIP on the RX 570 is expected).
 - [ ] Only after confirm: publish.
 
 ## Publish (immutable once done)

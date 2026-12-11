@@ -172,10 +172,30 @@ class NvidiaBakeGateResult:
         return lines
 
 
+_USERSPACE_LIB_DIRS = ("usr/lib/x86_64-linux-gnu", "usr/lib64", "usr/lib", "lib/x86_64-linux-gnu")
+
+
+def userspace_driver_versions(root: Path) -> set[str]:
+    """Versions of libcuda.so.<v> / libnvidia-ml.so.<v> the .run installed."""
+    found: set[str] = set()
+    for rel in _USERSPACE_LIB_DIRS:
+        d = root / rel
+        if not d.is_dir():
+            continue
+        for child in d.iterdir():
+            for stem in ("libcuda.so.", "libnvidia-ml.so."):
+                if child.name.startswith(stem):
+                    ver = child.name[len(stem):]
+                    if ver.count(".") >= 1 and parse_driver_tuple(ver):
+                        found.add(ver)
+    return found
+
+
 def verify_nvidia_bake_root(
     root: Path | str,
     *,
     minimum: tuple[int, ...] = STRATA_CUDA12_MIN_DRIVER,
+    expect: str = "",
 ) -> NvidiaBakeGateResult:
     """Verify root filesystem tree (chroot or mounted squash)."""
     root_p = Path(root)
@@ -238,6 +258,24 @@ def verify_nvidia_bake_root(
         result.ok = False
         result.errors.append("usr/bin/nvidia-smi missing from image")
 
+    if expect:
+        # Item 39 / DRVGATE1: the image must carry exactly the pinned driver.
+        if driver and driver != expect:
+            result.ok = False
+            result.errors.append(f"NVIDIA driver {driver} is not the pinned {expect}")
+        libs = userspace_driver_versions(root_p)
+        if expect not in libs:
+            result.ok = False
+            seen = ", ".join(sorted(libs)) or "none"
+            result.errors.append(
+                f"no libcuda.so.{expect} / libnvidia-ml.so.{expect} in the image (found: {seen})"
+            )
+        for kver, rel in sorted(result.modules.items()):
+            mod_ver = read_modinfo_version(root_p / rel)
+            if mod_ver and mod_ver != expect:
+                result.ok = False
+                result.errors.append(f"nvidia.ko for {kver} is version {mod_ver}, pin is {expect}")
+
     return result
 
 
@@ -253,9 +291,14 @@ def main(argv: list[str] | None = None) -> int:
         default=STRATA_CUDA12_MIN_DRIVER_STR,
         help=f"Minimum driver version (default {STRATA_CUDA12_MIN_DRIVER_STR})",
     )
+    p.add_argument(
+        "--expect",
+        default="",
+        help="Exact pinned driver version the image must carry (nvidia-driver.pin VERSION)",
+    )
     args = p.parse_args(argv)
     minimum = parse_driver_tuple(args.min) or STRATA_CUDA12_MIN_DRIVER
-    result = verify_nvidia_bake_root(args.root, minimum=minimum)
+    result = verify_nvidia_bake_root(args.root, minimum=minimum, expect=args.expect.strip())
     for line in result.log_lines():
         print(line)
         if line.startswith("STICKLLM ERROR") or line.endswith("FAILED"):

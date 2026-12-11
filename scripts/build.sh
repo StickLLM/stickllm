@@ -20,6 +20,10 @@ refuse_kind() {
 }
 KIND=""
 PRINT_DOCKER_RUN=0
+# Item 39 / DRVGATE1: the pinned NVIDIA driver must be NVIDIA's latest production branch,
+# or the operator says why not; the reason goes into the image's build manifest.
+ALLOW_OLD_DRIVER=""
+CHECK_DRIVER_ONLY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --kind)
@@ -33,6 +37,26 @@ while [[ $# -gt 0 ]]; do
       ;;
     --print-docker-run)
       PRINT_DOCKER_RUN=1
+      shift
+      ;;
+    --allow-old-driver)
+      if [[ $# -lt 2 || -z "${2// /}" || "$2" == --* ]]; then
+        echo "REFUSE: --allow-old-driver needs a reason in quotes, e.g. --allow-old-driver \"620 breaks Pascal cards in the lab\"." >&2
+        exit 2
+      fi
+      ALLOW_OLD_DRIVER="$2"
+      shift 2
+      ;;
+    --allow-old-driver=*)
+      ALLOW_OLD_DRIVER="${1#--allow-old-driver=}"
+      if [[ -z "${ALLOW_OLD_DRIVER// /}" ]]; then
+        echo "REFUSE: --allow-old-driver needs a reason in quotes." >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --check-driver-only)
+      CHECK_DRIVER_ONLY=1
       shift
       ;;
     *)
@@ -109,11 +133,13 @@ fi
 
 BUILD_COMMIT="${STICKLLM_BUILD_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
 BUILD_TIME="${STICKLLM_BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+NVIDIA_GATE_REL="${VERSION_DIR}/nvidia-driver-gate.json"
 
 LB_DOCKER_ARGS=(
   run --rm --privileged --network "$DOCKER_NET"
   -e "STICKLLM_VERSION=${VERSION}"
   -e "STICKLLM_BUILD_KIND=${KIND}"
+  -e "STICKLLM_NVIDIA_GATE=/stickllm-out/${NVIDIA_GATE_REL}"
   -e "STICKLLM_BUILD_COMMIT=${BUILD_COMMIT}"
   -e "STICKLLM_BUILD_TIME=${BUILD_TIME}"
   -e "STICKLLM_DEBIAN_MIRROR=${STICKLLM_DEBIAN_MIRROR:-}"
@@ -134,6 +160,35 @@ if (( PRINT_DOCKER_RUN )); then
   exit 0
 fi
 echo "=== BUILD_KIND=${KIND} VERSION=${VERSION} PROFILE=${PROFILE} commit=${BUILD_COMMIT} docker_network=${DOCKER_NET} (start) ==="
+
+run_py() {
+  if [[ -x /c/Python314/python.exe ]]; then
+    /c/Python314/python.exe "$@"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 "$@"
+  else
+    python "$@"
+  fi
+}
+host_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
+}
+
+# Item 39 / DRVGATE1: before any work. Offline/tests: STICKLLM_NVIDIA_PB_FIXTURE=<saved lookup JSON>.
+echo "=== NVIDIA driver gate: live-build/nvidia-driver.pin vs NVIDIA's latest Linux production branch ==="
+mkdir -p "${OUT_HOST}/${VERSION_DIR}"
+NVIDIA_GATE_FILE="${OUT_HOST}/${NVIDIA_GATE_REL}"
+if ! run_py scripts/lib/nvidia_driver_freshness.py \
+  --pin live-build/nvidia-driver.pin \
+  --allow-old-driver "$ALLOW_OLD_DRIVER" \
+  --write "$(host_path "$NVIDIA_GATE_FILE")"; then
+  echo "REFUSE: NVIDIA driver gate failed (see NVIDIA_DRIVER_GATE ERROR above). Nothing was built." >&2
+  exit 1
+fi
+if (( CHECK_DRIVER_ONLY )); then
+  echo "=== --check-driver-only: gate record ${NVIDIA_GATE_FILE}; stopping before any build work ==="
+  exit 0
+fi
 
 # Method C peer wheels must be vendored before bake (no first-boot pip).
 if [[ ! -d overlay/opt/stickllm/methodc-wheelhouse ]] || \
@@ -300,6 +355,17 @@ elif command -v python3 >/dev/null 2>&1; then
 else
   python scripts/check-build-kind.py --iso "$KIND_ISO" --expect "$KIND"
 fi
+# Item 39 / DRVGATE1: the squashfs must carry the pinned driver + CUDA runtime; the result
+# (driver, CUDA, gate verdict/reason) lands in bake-report.json next to the IMG/ISO hashes.
+echo "=== NVIDIA stamp check: squashfs driver/CUDA must match live-build/nvidia-driver.pin ==="
+STAMP_ARGS=(--iso "$KIND_ISO" --pin live-build/nvidia-driver.pin)
+if [[ -z "${STICKLLM_ISO_PATH:-}" ]]; then
+  STAMP_ARGS+=(--sums "$(host_path "${OUT_HOST}/${VERSION_DIR}/SHA256SUMS")"
+    --report "$(host_path "${OUT_HOST}/${VERSION_DIR}/bake-report.json")")
+else
+  STAMP_ARGS+=(--report "$(host_path "${STICKLLM_ISO_PATH}.bake-report.json")")
+fi
+run_py scripts/check-nvidia-stamp.py "${STAMP_ARGS[@]}"
 echo "=== BUILD_KIND=${KIND} VERSION=${VERSION} commit=${BUILD_COMMIT} (end; marker verified in the squashfs) ==="
 echo "Flash: docs/FLASH.md (Rufus DD on Windows, or dd on Linux)"
 echo "Note: does not overwrite checksums/v0.3.6.sha256 or Drive golden; Naming: StickLLM-vX.Y.Z.iso"

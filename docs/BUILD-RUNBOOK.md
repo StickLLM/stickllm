@@ -78,7 +78,8 @@ ls "/c/Program Files/7-Zip/7z.exe"
 |-------|----------------|--------|
 | Debian **trixie** (live-build) | `docker run --rm debian:trixie bash -lc 'apt-get update -qq && echo APT_MIRROR_OK_TRIXIE'` | **proven** needed; include in §2b |
 | Debian **bookworm** (A/B assemble) | `docker run --rm debian:bookworm bash -lc 'apt-get update -qq && echo APT_MIRROR_OK'` | **proven** v0.8.22 — A/B failed here after green ISO; isolated `APT_MIRROR_OK` then finish A/B only |
-| NVIDIA pin URL | `live-build/nvidia-driver.pin` → `download.nvidia.com` … `575.57.08.run` | Fetch **proven** when cache miss; prefer `$STICKLLM_OUT_DIR/cache` |
+| NVIDIA pin URL | `live-build/nvidia-driver.pin` → `download.nvidia.com` … `620.85.02.run` | Fetch proven for 575.57.08 on cache miss; 620.85.02 **unproven** in a bake; prefer `$STICKLLM_OUT_DIR/cache` |
+| NVIDIA driver lookup (item 39) | `build.sh` asks NVIDIA's driver lookup (`gfwsl.geforce.com` … `AjaxDriverService.php`, the API behind nvidia.com/drivers/unix) for the latest Linux production branch | **proven** from this host 2026-12-11 (620.85.02); unreachable → bake refused unless `--allow-old-driver "<reason>"` |
 | Quantum pin URL | `live-build/filebrowser-quantum.pin` → GitHub release asset | Same |
 | Lab DNS failures | If `apt-get` / curl hang: fix host DNS / Docker DNS before spending a bake | checklist item |
 
@@ -147,6 +148,14 @@ STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 /c/Python314/python.exe scripts
 ./scripts/build.sh; echo "rc=$?"                       # expect: rc=2, "no --kind given"
 STICKLLM_BUILD_KIND=release ./scripts/build.sh; echo "rc=$?"   # expect: rc=2 (env alone does not count)
 ./scripts/build.sh --kind release --print-docker-run | grep -o 'STICKLLM_BUILD_KIND=release'
+
+# Item 39 / DRVGATE1: pinned NVIDIA driver vs NVIDIA's latest Linux production branch (seconds;
+# stops before any build work). Behind or lookup unreachable → rc=1 with the reason.
+./scripts/build.sh --kind lab --check-driver-only; echo "rc=$?"   # expect: NVIDIA_DRIVER_GATE PASS, rc=0
+# If NVIDIA has a newer production branch: bump live-build/nvidia-driver.pin (VERSION, URL, SHA256 from
+# NVIDIA's .run.sha256sum, DRIVER_BRANCH, CUDA_* per the CUDA release notes' driver-branch table).
+# Shipping an older driver on purpose: ./scripts/build.sh --kind … --allow-old-driver "<why>" (recorded in
+# etc/stickllm/build-manifest.json; Update Admin refuses stable without it).
 ```
 
 Optional isolated CRED1 (when a prior ISO exists for this version):
@@ -203,11 +212,13 @@ python3 tools/selftest/run-selftest.py --host <kiosk ip> --control-path '~/.ssh/
 
 ### 3.2 NVIDIA `.run` pin
 
-- File: `live-build/nvidia-driver.pin` → **575.57.08** proprietary, sha256 `2aa701da…c6f2`.
+- File: `live-build/nvidia-driver.pin` → **620.85.02** proprietary (R620 production branch, 2026-12-01), sha256 `7e4d8a1e…e534` (NVIDIA's `.run.sha256sum`). Same file pins the CUDA runtime: **13.5.1** (`nvidia/cuda:13.5.1-devel-ubuntu22.04` by digest) for `scripts/build-llama-server.sh`.
 - Blob is **not** in git. Hook `0120-nvidia-run-pin` + `scripts/lib/nvidia-run-pin-install.sh`.
-- Prefer host cache: `$STICKLLM_OUT_DIR/cache/NVIDIA-Linux-x86_64-575.57.08.run` (staged by `docker-build-live.sh` when present).
+- Prefer host cache: `$STICKLLM_OUT_DIR/cache/NVIDIA-Linux-x86_64-620.85.02.run` (staged by `docker-build-live.sh` when present).
+- Item 39 (DRVGATE1): `build.sh` refuses a pin behind NVIDIA's latest Linux production branch before any work (`--allow-old-driver "<reason>"` to override; reason lands in `etc/stickllm/build-manifest.json`). After the bake `scripts/check-nvidia-stamp.py` checks driver + CUDA in the squashfs and writes `out/vX.Y.Z/bake-report.json` (driver/CUDA next to the IMG/ISO SHA-256).
+- R620 proprietary modules: Turing / Ampere / Ada / Hopper. Maxwell / Pascal / Volta (GTX 9xx/10xx, TITAN V) are on NVIDIA's legacy 580.xx branch and get **no** NVIDIA driver from this pin (Vulkan/CPU only, if at all).
 
-**Status:** install path (SYSSRC/SYSOUT, skip self-`cp`) **proven** isolated + passed cycle2 bake2 NVIDIA gate.
+**Status:** install path (SYSSRC/SYSOUT, skip self-`cp`) **proven** isolated + passed cycle2 bake2 NVIDIA gate with 575.57.08. 620.85.02 against kernel 6.12.121 and the CUDA 13.5 llama.cpp build: **unproven** (no bake yet).
 
 ### 3.3 FileBrowser Quantum pin
 
@@ -288,7 +299,8 @@ Order observed in v0.8.20 `bake-budget-1.log` (also earlier pre-`lb` checks in t
 | 0b | Lab secrets (pre-build) | Secrets scan on `includes.chroot` | `[stickllm] lab secret check OK (includes.chroot (pre-build))` | **proven** v0.8.20 |
 | 0c | Speech + voice seed | Whisper/Kitten bake; Kokoro HF + spaCy from `$STICKLLM_OUT_DIR/cache` | `OK Kokoro ONNX…`; `OK voice seed (Kokoro + spaCy)…` | **proven** v0.8.20 |
 | 1 | Lab secrets (post-build) | No retired lab token / hardcoded ship creds in chroot | `[stickllm] lab secret check OK (chroot (post-build))` | **proven** v0.8.20 |
-| 2 | NVIDIA bake | `nvidia-smi`, `nvidia.ko` for shipped kver, driver ≥ 575.51 via `nvidia_bake_gate.py` | `[stickllm] NVIDIA pin present in chroot (bake gate OK: nvidia-smi + nvidia.ko + driver >= 575.51)` | **proven** v0.8.20 |
+| 2 | NVIDIA bake | `nvidia-smi`, `nvidia.ko` for shipped kver, driver ≥ 575.51 and exactly the pin (`--expect`: pin.env, `libcuda.so.<ver>`, modinfo) via `nvidia_bake_gate.py` | `[stickllm] NVIDIA pin present in chroot (bake gate OK: nvidia-smi + nvidia.ko + driver >= 575.51)` | **proven** v0.8.20 (without `--expect`); `--expect` **unproven** in a bake |
+| 10 | NVIDIA stamp (host, `build.sh`, item 39) | squashfs pin.env + build-manifest + `opt/stickllm/lib/cuda-runtime.env` + `libcuda.so.<ver>` / `libcudart.so.13.*` match the pin | `NVIDIA_STAMP_CHECK PASS …` and `bake-report.json` | **unproven** (new in v0.8.27) |
 | 3 | Shipped kernel | Exactly one `6.12.121+deb13-amd64`; `cmp` `boot/vmlinuz-$KVER` ↔ `live/vmlinuz` | `STICKLLM shipped-kernel check: OK (… cmp-equal …)` | **proven** v0.8.20 |
 | 4 | Quantum binary present | Pin file + executable under install dir | `[stickllm] FileBrowser Quantum binary present in chroot (unit+gateway+desk-ui OK)` | **proven** v0.8.20 |
 | 5 | Desk UI | Desk `index.html` is StickLLM desk (not Files); `app.js` → `/apps/files/`; WinBox | `STICKLLM desk-ui check: OK (desk≠Files; …)` | **proven** v0.8.20 |
@@ -300,7 +312,7 @@ Order observed in v0.8.20 `bake-budget-1.log` (also earlier pre-`lb` checks in t
 **Expected non-fatal noise during NVIDIA pin install in chroot** (do not treat as bake failure if gate #2 still OK):
 
 - `Failed to enable unit: Unit nvidia-persistenced.service does not exist`
-- `WARNING: You do not appear to have an NVIDIA GPU supported by the 575.57.08…`
+- `WARNING: You do not appear to have an NVIDIA GPU supported by the 620.85.02…` (575.57.08 in older bakes)
 - `WARNING: You specified the '--no-kernel-modules' command line option…`
 - `WARNING: Unable to find a suitable destination to install 32-bit compatibility libraries…`
 

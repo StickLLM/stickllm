@@ -88,8 +88,47 @@ async function checkBakeFolder() {
   if (seq !== state.bakeSeq) return;
   setBanner("file-banner", data.message || data.error || "Could not check the bake folder.", data.ok ? "ok" : "bad");
   state.buildKind = null;
+  state.driver = null;
   el("kind-banner").hidden = true;
-  if (data.ok) pollBuildKind(seq, dir, el("version").value.trim());
+  el("driver-banner").hidden = true;
+  if (data.ok) {
+    pollBuildKind(seq, dir, el("version").value.trim());
+    pollDriver(seq, dir, el("version").value.trim());
+  }
+}
+
+// Item 39 / DRVGATE1: show the bake's NVIDIA driver; stable refuses a driver behind NVIDIA's
+// production branch unless the bake recorded an --allow-old-driver reason.
+async function pollDriver(seq, dir, version) {
+  const data = await api(
+    "/api/driver?dir=" + encodeURIComponent(dir) + "&version=" + encodeURIComponent(version)
+  );
+  if (seq !== state.bakeSeq) return;
+  if (data.state === "missing") return;
+  el("driver-banner").hidden = false;
+  if (data.state === "reading") {
+    setBanner("driver-banner", data.message || "Reading the NVIDIA driver version…", "muted");
+    setTimeout(() => pollDriver(seq, dir, version).catch(() => {}), 2000);
+    return;
+  }
+  state.driver = data.state === "done" ? data : null;
+  state.driverMessage = data.message || "Could not read the NVIDIA driver record.";
+  paintDriverBanner();
+}
+
+function paintDriverBanner() {
+  if (el("driver-banner").hidden) return;
+  const d = state.driver;
+  const blocked = driverBlocked();
+  setBanner(
+    "driver-banner",
+    state.driverMessage + (blocked ? "  ·  Stable is blocked: " + d.stable_problem : ""),
+    d && (d.stable_ok || channel() === "lab") ? "ok" : "bad"
+  );
+}
+
+function driverBlocked() {
+  return channel() === "stable" && !!state.driver && !state.driver.stable_ok;
 }
 
 // ISS-302 / KIND1: show the bake ISO's build kind; stable takes release builds only.
@@ -293,6 +332,16 @@ async function shipPrepare() {
       );
       return;
     }
+    if (driverBlocked()) {
+      setBox(
+        "ship-result",
+        "Stable refused: " + state.driver.stable_problem + ". Nothing was signed.\n\n" +
+          "What to do: bump live-build/nvidia-driver.pin and bake again, or bake with " +
+          "--allow-old-driver \"<reason>\" so the reason is recorded in the image.",
+        "bad"
+      );
+      return;
+    }
     const body = {
       phase: "prepare",
       version: el("version").value.trim(),
@@ -394,6 +443,7 @@ el("btn-ship").onclick = shipPrepare;
 el("version").addEventListener("input", validateVersionLocal);
 el("channel").addEventListener("change", () => {
   if (state.kindMessage) paintKindBanner(state.kindMessage);
+  if (state.driverMessage) paintDriverBanner();
   if (state.ready) applyReady(state.ready);
   else refreshReady();
 });

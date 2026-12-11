@@ -159,6 +159,24 @@ checks:
     expect: "speed >= 5000 (USB 3). 480 = USB 2 link: port, cable or stick fault, not a detection bug"
     automated: "yes"
     severity: "warning"
+  - id: HW-10
+    section: "Hardware detection"
+    title: "Running NVIDIA driver + CUDA match the build manifest (NVIDIA boxes only)"
+    cmd: "cat /usr/share/stickllm/nvidia-driver.pin.env; python3 -c 'import json; n=json.load(open(\"/etc/stickllm/build-manifest.json\"))[\"nvidia\"]; print(\"man_driver=\"+n[\"driver_version\"]); print(\"man_cuda_api=\"+n[\"cuda_driver_api\"])'; if nvidia-smi -L >/dev/null 2>&1; then echo smi_driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1); echo smi_cuda=$(nvidia-smi | grep -o 'CUDA Version: [0-9.]*' | head -1 | cut -d' ' -f3); else echo NO_NVIDIA_GPU; fi"
+    expect: "nvidia-smi driver_version = nvidia_driver_version (pin.env) = build-manifest nvidia.driver_version, and nvidia-smi 'CUDA Version' = cuda_driver_api. Skip on AMD-only boxes (RX 570)"
+    automated: "yes"
+    severity: "blocker (NVIDIA) / skip (AMD)"
+    acceptance: [A]
+    notes: "Item 39 / DRVGATE1 (v0.8.27). Not proven on a stick yet"
+  - id: HW-11
+    section: "Hardware detection"
+    title: "Shipped CUDA runtime (llama.cpp libcudart) matches the build manifest"
+    cmd: "ls /opt/stickllm/lib/libcudart.so.* | xargs -n1 basename; cat /opt/stickllm/lib/cuda-runtime.env; grep '^cuda_runtime_version=' /usr/share/stickllm/nvidia-driver.pin.env; python3 -c 'import json; n=json.load(open(\"/etc/stickllm/build-manifest.json\"))[\"nvidia\"]; print(\"man_cuda_rt=\"+n[\"cuda_runtime\"])'"
+    expect: "libcudart.so.<major>.* of the manifest's CUDA runtime only (no older major); cuda-runtime.env and pin.env cuda_runtime_version = build-manifest nvidia.cuda_runtime. Runs on AMD boxes too (files only)"
+    automated: "yes"
+    severity: "blocker"
+    acceptance: [A]
+    notes: "Item 37 / DRV1 (v0.8.27): CUDA 13.x runtime. Not proven on a stick yet"
   - id: NET-01
     section: "Network and SSH"
     title: "LAN IPv4 address present"
@@ -919,8 +937,8 @@ checks:
     human: "Needs a person (boot on each machine type)"
 acceptance_map:
   A:
-    text: "Boot: v-number matches; NVIDIA driver on NVIDIA boxes; Vulkan on RX 570; test-mode SSH works"
-    checks: [BOOT-01, BOOT-02, BOOT-03, BOOT-05, HW-03, HW-04, HW-05, LLM-02, LLM-04, NET-03]
+    text: "Boot: v-number matches; NVIDIA driver on NVIDIA boxes (driver/CUDA = build manifest); Vulkan on RX 570; test-mode SSH works"
+    checks: [BOOT-01, BOOT-02, BOOT-03, BOOT-05, HW-03, HW-04, HW-05, HW-10, HW-11, LLM-02, LLM-04, NET-03]
   B:
     text: "Agent Zero: starts with no hang; simple task; app_act works"
     checks: [SVC-02, SVC-03, SVC-04, KIOSK-04, KIOSK-05]
