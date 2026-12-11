@@ -9,6 +9,7 @@
 | SIGN1 | One update-signing process: Update Admin on `main` with slot guard (ISO = IMG OS-A), key guard (seed = image key), release-only stable, min-from 0.8.16, post-sign verify, seed-path confirmation before any read; launcher pinned to a clean current `main` (ISS-297) | In tree → bake v0.8.26 (maintainer tool + docs; no image change) |
 | SEEDWIPE1 | Seed copies wiped consistently: one `bytearray` from `read_seed()` passed through signing and zeroed once; `/api/sign` no longer keeps plain `bytes` (ISS-298) | Agreed → implement |
 | SHIPPROG1 | Update Admin **Sign and publish** shows live status/progress per step: sign (+ post-sign verify), upload tar (bytes sent / total), upload manifest, so the operator can see it is not hung; each step ends with done/failed. Requested by Nink during the v0.8.25 lab publish. | Agreed → implement |
+| CHAN1 | Kiosk **update channel picker** (lab / prod) without sudo or a shell: shows the current channel and URL; writes/clears `Data/stickllm/update-url` via a privileged helper with a fixed two-URL allow-list (no widened `stickllm-test` sudo); lab only on test-mode boots and/or with confirmation so prod users cannot land on lab. Alternative: `stickllm-updater set-url --default` / `--channel lab\|stable` as a fixed test-mode sudo command (ISS-300) | Agreed → implement |
 
 ## Truth table
 

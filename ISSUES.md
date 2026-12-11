@@ -15,6 +15,16 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 ## Open
 
 
+### ISS-300 — No way to switch a stick between lab and prod update channels
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | Agreed → implement (bake v0.8.26; Nink) |
+| **Short id** | CHAN1 |
+| **Problem** | The only switch is the root-owned file `Data/stickllm/update-url`. On 0.8.25 nobody can clear it in the field: `stickllm-test` sudo is a fixed list (livepatch, `stickllm-updater check/install/commit/status`; item 31) and the kiosk Terminal has no sudo password. Found when removing the lab override on 10.0.0.165 after the 0.8.18 → 0.8.25 lab update test. |
+| **Fix** | Kiosk UI channel picker (About → Updates): shows the current channel / manifest URL clearly; choosing **lab** or **prod** writes or clears the override through a privileged helper (e.g. the updater service or a root-owned helper with a fixed allow-list of two URLs), never by widening `stickllm-test` sudo and never via a shell. Guard so prod users cannot land on lab by accident: lab offered only on test-mode boots (`stickllm.ssh`) and/or behind an explicit confirmation; prod (clear override) always allowed. Alternative or companion: updater subcommand `stickllm-updater set-url --default` / `--channel lab|stable`, added to the test-mode sudo list as a fixed command. Tests: picker state matches resolved URL; lab hidden on release boots; no arbitrary URL accepted. |
+
 ### ISS-299 — Update Admin: Sign and publish shows no progress
 
 | | |
