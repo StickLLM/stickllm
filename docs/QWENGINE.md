@@ -11,7 +11,7 @@ Everything is in `overlay/usr/local/lib/stickllm-qwengine.pin`. Nothing is fetch
 | Piece | Pin |
 |---|---|
 | Engine source | commit `c1a62a3a3608133bd67b91aabde4379273b08288`, archive 1192084 bytes, sha256 `f6c65309…aaed0ef` |
-| CUDA runtime | 13.4.92 (NVIDIA pip wheels listed in upstream `runtime-manifest.json`), driver ≥ 580 (item 39) |
+| CUDA runtime | 13.4.92 (NVIDIA pip wheels listed in upstream `runtime-manifest.json`), driver ≥ 580 (v0.8.27 pins 620.85.02: ISS-309 / DRV1, item 37) |
 | Add-on tarball (per arch) | `https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-<arch>-cuda13.4.92-linux-x86_64.tar.gz`. **sha256 empty = not published; Download stays blocked** |
 | Base weights | `Integral-Inference/Qwen4-35B-A3B-NVFP4` @ `763c554c…`, Apache-2.0, per-file size + sha256 |
 | Abliterated weights | `satellitedown/Qwen4-35B-A3B-NVFP4-Abliterated` @ `e0eb70d3…`, per-file size + sha256 |
@@ -87,4 +87,4 @@ Tarball layout (top level `root/` is optional): `bin/qwengine-serve`, `lib/` wit
 - The gateway / Agent Zero model id accepted by qwengine.
 - Loading 47 GB from USB inside the 900 s start timeout.
 - The `Conflicts=` / `--no-block` stop-and-start order during fallback.
-- The add-on tarball itself (not built or published yet) and the driver 580 dependency (item 39).
+- The add-on tarball itself (not built or published yet), and the gate passing on the baked 620.85.02 driver (ISS-309 / DRV1, item 37; not yet in an image).
