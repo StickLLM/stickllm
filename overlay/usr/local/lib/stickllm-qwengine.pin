@@ -28,22 +28,22 @@ note = Upstream ships no binary releases. The add-on tarball is built by a maint
 [artifact.sm_86]
 name = qwengine-c1a62a3-sm86-cuda13.4.92-linux-x86_64.tar.gz
 url = https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-sm86-cuda13.4.92-linux-x86_64.tar.gz
-bytes =
-sha256 =
+bytes = 450820849
+sha256 = 325bf990ebe8c91f1e7a4526c277cecee7f9b0238d5c2e7e68ce31e933c94e0e
 cards = RTX 3090 / 3090 Ti / RTX A6000
 
 [artifact.sm_89]
 name = qwengine-c1a62a3-sm89-cuda13.4.92-linux-x86_64.tar.gz
 url = https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-sm89-cuda13.4.92-linux-x86_64.tar.gz
-bytes =
-sha256 =
+bytes = 450712117
+sha256 = cc3933d5a66c808d8c816f4895cc82f204e1ee86f929796ef0aca91c7ab8a736
 cards = RTX 4090 / L40S
 
 [artifact.sm_120a]
 name = qwengine-c1a62a3-sm120a-cuda13.4.92-linux-x86_64.tar.gz
 url = https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-sm120a-cuda13.4.92-linux-x86_64.tar.gz
-bytes =
-sha256 =
+bytes = 451958877
+sha256 = a73f703fe51257897f4c45b3f90d901c6632d09961bfce1eadd40bcb85938e3e
 cards = RTX 5090 / RTX PRO 6000
 
 # Weights are downloaded separately into the StickLLM models folder (~47 GB).
