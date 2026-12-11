@@ -28,7 +28,7 @@ Public keys in tree: `docs/update-pubkey.lab-2026-12.json`, `docs/update-pubkey.
 
 ## Release: sign, verify, publish
 
-Inputs: the bake folder for version X.Y.Z (holds `StickLLM-vX.Y.Z.img` and `StickLLM-vX.Y.Z-ab-source.iso`, e.g. `E:\stickllm-v0820-out\v0.8.25`), `checksums/vX.Y.Z.sha256` committed on `main`, and Nink's USB with `update-signing-seed.bin`.
+Inputs: the bake folder for version X.Y.Z (holds `StickLLM-vX.Y.Z.img` and `StickLLM-vX.Y.Z-ab-source.iso`, e.g. `E:\stickllm-v0820-out\v0.8.25`), `checksums/vX.Y.Z.sha256` committed on `main`, and Nink's USB with `update-signing-seed.bin`. A folder made by `scripts/promote-to-prod.py` from a tested lab twin (ISS-312; [UPDATE-SIGNING-KEY.md section 8](UPDATE-SIGNING-KEY.md#8-promote-a-tested-lab-image-to-the-production-key-no-rebake)) is a bake folder like any other and goes through the same checks below.
 
 1. Double-click **StickLLM Update Admin**. It opens `http://127.0.0.1:8765/`.
 2. **1 Key:** insert the USB. The page shows the exact key file path it found and reads nothing until you click **Use this key file**; a new or changed path asks again. Then it shows the key id and fingerprint (never the seed).

@@ -26,6 +26,10 @@ STICKLLM_VERSION=X.Y.Z ./scripts/build.sh
 - [ ] Record SHA-256 into `checksums/vX.Y.Z.sha256` (new file).
 - [ ] Spot-check size / integrity (do not flash truncated hybrids).
 
+### Or: promote the tested lab twin (ISS-312 / PROMO1)
+
+When the lab-key bake of X.Y.Z already passed the hardware test, `scripts/promote-to-prod.py` makes the production bake folder from those exact bytes instead of a second bake: only the update key (and, for `--target-kind release`, the build-kind label and release marker) change, proven file by file in `PROMOTE-PROOF.json`. Runbook: [UPDATE-SIGNING-KEY.md section 8](UPDATE-SIGNING-KEY.md#8-promote-a-tested-lab-image-to-the-production-key-no-rebake). Its `SHA256SUMS` becomes the new `checksums/vX.Y.Z.sha256`; the hardware smoke below still runs on the promoted IMG.
+
 ## Hardware gate
 
 - [ ] Flash a lab stick (Rufus DD or maintainer safe-flash + **full readback**) — [FLASH.md](FLASH.md).

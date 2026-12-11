@@ -26,6 +26,7 @@
 |------|--------|------------|
 | SIGN1 | Unit tests (`tests/test_update_signing_guards.py`); slot guard run on the real v0.8.25 bake without a seed (ISO + IMG match checksums; slot = OS-A; image key `prod-2026-12`; build kind `lab`); launcher refuses a non-`main` branch and a dirty `main` | Done 2026-12-10: path confirmed, PR #28 merged (`3773484`), `C:\Users\peter\stickllm-main-wt` + Desktop shortcut. First real signing done: v0.8.25 → lab by Nink (verified read-only; lab stick 10.0.0.165 updated 0.8.18 → 0.8.25, committed slot b; stable untouched) |
 
+
 ## Ideas (not agreed; Nink said not now, 2026-12-10)
 
 | ID | Item | Status |
