@@ -113,6 +113,8 @@ def fake_proof(tmp: Path, kind: str = "release") -> Path:
                      ".": {"type": "dir", "mode": "0755"}}
     write_json(proof / "iso-lab.manifest.json", iso(sq_lab))
     write_json(proof / "iso-promoted.manifest.json", iso(sq_new))
+    for tag in ("lab", "promoted"):
+        (proof / f"iso-{tag}.structure.txt").write_text(STRUCT_LAB, encoding="utf-8")
     (proof / "iso-lists").mkdir(parents=True)
     (proof / "iso-lists" / "lab.md5sum.txt").write_text("aaa  ./live/filesystem.squashfs\nbbb  ./live/vmlinuz\n")
     (proof / "iso-lists" / "promoted.md5sum.txt").write_text("ccc  ./live/filesystem.squashfs\nbbb  ./live/vmlinuz\n")
@@ -539,6 +541,95 @@ def test_proof_gates_refuse_other_boot_file_changes(tmp_path):
     assert any("isolinux/boot.cat added" in p for p in T.proof_gates(proof, "release", PROD_BYTES)[0])
 
 
+# Trimmed real xorriso 1.5.4 reports: v0.8.26 lab twin ISO and the replay-promoted ISO (2026-12-11 run).
+STRUCT_LAB = """\
+Boot record  : El Torito , MBR isohybrid cyl-align-off GPT APM
+System area summary: MBR isohybrid cyl-align-off GPT APM
+Partition offset   : 16
+MBR partition table:   N Status  Type        Start       Blocks
+MBR partition      :   1   0x80  0x00           64     12289472
+MBR partition      :   2   0x00  0xef          820         7424
+MBR partition path :   2  /boot/grub/efi.img
+GPT disk GUID      :      3230323631323141b030303733393036
+GPT partition GUID :   1  3230323631323141b031303733393036
+GPT start and size :   1  64  12289416
+GPT partition GUID :   2  3230323631323141b032303733393036
+GPT start and size :   2  820  7424
+GPT partition path :   2  /boot/grub/efi.img
+APM start and size :   1  205  1856
+APM partition path :   1  /boot/grub/efi.img
+Boot record  : El Torito , MBR isohybrid cyl-align-off GPT APM
+ISO offers   : Rock_Ridge Joliet
+ISO loaded   : Rock_Ridge
+TOC layout   : Idx ,  sbsector ,       Size , Volume Id
+ISO session  :   1 ,         0 ,   3072384s , STICKLLM
+"""
+STRUCT_PROM = """\
+Boot record  : El Torito , MBR isohybrid cyl-align-off GPT APM
+System area summary: MBR isohybrid cyl-align-off GPT APM
+Partition offset   : 16
+MBR partition table:   N Status  Type        Start       Blocks
+MBR partition      :   1   0x80  0x00           64     12282768
+MBR partition      :   2   0x00  0xef          752         7424
+MBR partition path :   2  /boot/grub/efi.img
+GPT disk GUID      :      e87ccf81bee9904b8a68249fb8950543
+GPT partition GUID :   1  e87ccf81bee9904b8a69249fb8950543
+GPT start and size :   1  64  12282712
+GPT partition GUID :   2  e87ccf81bee9904b8a6a249fb8950543
+GPT start and size :   2  752  7424
+GPT partition path :   2  /boot/grub/efi.img
+APM start and size :   1  188  1856
+APM partition path :   1  /boot/grub/efi.img
+Boot record  : El Torito , MBR isohybrid cyl-align-off GPT APM
+ISO offers   : Rock_Ridge
+ISO loaded   : Rock_Ridge
+TOC layout   : Idx ,  sbsector ,       Size , Volume Id
+ISO session  :   1 ,        48 ,   3070660s , STICKLLM
+"""
+
+
+def test_iso_structure_parser_reads_the_real_reports():
+    s = P.parse_iso_structure(STRUCT_LAB)
+    assert s["offers"] == ["Joliet", "Rock_Ridge"] and s["sessions"] == [0] and s["partition_offset"] == 16
+    assert s["efi_start"] == {"MBR": 820, "GPT": 820, "APM": 205}
+    assert s["gpt_disk_guid"] == "3230323631323141b030303733393036" and len(s["gpt_part_guids"]) == 2
+    assert P.iso_structure_problems(s, P.parse_iso_structure(STRUCT_LAB)) == []
+
+
+def test_iso_structure_gate_refuses_the_real_replay_degradation():
+    problems = " | ".join(P.iso_structure_problems(P.parse_iso_structure(STRUCT_LAB),
+                                                   P.parse_iso_structure(STRUCT_PROM)))
+    for needle in ("Joliet tree missing", "session start moved (lab [0], promoted [48])", "GPT GUIDs changed",
+                   "EFI partition (/boot/grub/efi.img) moved"):
+        assert needle in problems, needle
+
+
+@pytest.mark.parametrize("edit,needle", [
+    (lambda t: t.replace("Rock_Ridge Joliet", "Rock_Ridge"), "Joliet tree missing"),
+    (lambda t: t.replace(",         0 ,", ",        48 ,"), "session start moved"),
+    (lambda t: t.replace("3230323631323141b030303733393036", "e87ccf81bee9904b8a68249fb8950543"), "GPT GUIDs"),
+    (lambda t: t.replace("b032303733393036", "b0323037339390ff"), "GPT GUIDs"),
+    (lambda t: t.replace("2  820  7424", "2  752  7424"), "EFI partition"),
+    (lambda t: t.replace("Partition offset   : 16", "Partition offset   : 0"), "partition offset"),
+])
+def test_iso_structure_gate_refuses_each_degradation(edit, needle):
+    lab = P.parse_iso_structure(STRUCT_LAB)
+    assert any(needle in p for p in P.iso_structure_problems(lab, P.parse_iso_structure(edit(STRUCT_LAB))))
+
+
+def test_iso_structure_gate_fails_safe_on_unreadable_reports(tmp_path):
+    lab = P.parse_iso_structure(STRUCT_LAB)
+    assert "promoted ISO structure report" in P.iso_structure_problems(lab, P.parse_iso_structure("xorriso : FAILURE"))[0]
+    assert "lab ISO structure report" in P.iso_structure_problems(P.parse_iso_structure(""), lab)[0]
+    proof = fake_proof(tmp_path)
+    (proof / "iso-promoted.structure.txt").unlink()
+    assert any("structure.txt missing" in p for p in T.proof_gates(proof, "release", PROD_BYTES)[0])
+    proof = fake_proof(tmp_path / "b")
+    (proof / "iso-promoted.structure.txt").write_text(STRUCT_PROM, encoding="utf-8")
+    problems, diffs, _ = T.proof_gates(proof, "release", PROD_BYTES)
+    assert any("Joliet tree missing" in p for p in problems) and diffs["iso_structure"]
+
+
 def test_initrd_key_scan(tmp_path):
     (tmp_path / "main" / "etc").mkdir(parents=True)
     (tmp_path / "main" / "etc" / "conf").write_bytes(b"nothing")
@@ -558,6 +649,7 @@ def test_proof_gates_pass_on_a_clean_release_promotion(tmp_path):
     assert {d["path"] for d in diffs["squashfs"]} == {P.PUBKEY_REL, P.KIND_REL, P.MARKER_REL}
     assert any("squashfs repacked with the lab options" in x for x in lines)
     assert any("vmlinuz and initrd.img byte-identical" in x for x in lines)
+    assert any("ISO structure unchanged: Joliet Rock_Ridge, session start [0]" in x for x in lines)
 
 
 def test_proof_gates_pass_for_a_lab_target(tmp_path):

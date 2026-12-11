@@ -248,6 +248,18 @@ def proof_gates(proof: Path, target_kind: str, key_bytes: bytes) -> tuple[list[s
         lines.append("PASS  ISO files: only live/filesystem.squashfs" + (f" and {', '.join(lists)}" if lists else "")
                      + " differ" + (f"; {', '.join(boot_changed)} differ only in LBA fields" if boot_changed else ""))
 
+    st = [proof / f"iso-{t}.structure.txt" for t in ("lab", "promoted")]
+    if all(p.is_file() for p in st):
+        s_lab, s_new = (P.parse_iso_structure(p.read_text(encoding="utf-8")) for p in st)
+        bad = P.iso_structure_problems(s_lab, s_new)
+    else:
+        bad = ["ISO structure: proof/iso-lab.structure.txt or iso-promoted.structure.txt missing"]
+    diffs["iso_structure"] = bad
+    problems += bad
+    if not bad:
+        lines.append(f"PASS  ISO structure unchanged: {' '.join(s_new['offers'])}, session start "
+                     f"{s_new['sessions']}, GPT GUIDs, EFI partition at {s_new['efi_start']}")
+
     osa_lab, osa_new = _json(proof / "osa-lab.manifest.json"), _json(proof / "osa-promoted.manifest.json")
     d = P.diff_manifests(osa_lab, osa_new)
     diffs["osa"] = d
@@ -446,6 +458,8 @@ def finish(a, out_dir: Path, lab_dir: Path, lab_hashes: dict, lab_facts: dict, p
     for section in ("squashfs", "iso", "osa"):
         diff_lines.append(f"[{section}]")
         diff_lines += P.format_diffs(diffs.get(section, [])) or ["(none)"]
+    diff_lines.append("[iso-structure]")
+    diff_lines += diffs.get("iso_structure") or ["(none)"]
     (out_dir / "PROMOTE-DIFF.txt").write_text("\n".join(diff_lines) + "\n", encoding="utf-8")
     record = {
         "version": a.version, "target_kind": a.target_kind, "tool_commit": tool_commit(),

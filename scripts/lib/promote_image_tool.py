@@ -510,6 +510,75 @@ def boot_file_problems(rel: str, old: bytes, new: bytes) -> list[str]:
     return [f"ISO: {rel} changed outside the LBA fields at byte {bad[0]}"] if bad else []
 
 
+# --------------------------------------------------------------------------- ISO structure (fail safe)
+
+EFI_IMG = "/boot/grub/efi.img"
+
+
+def parse_iso_structure(text: str) -> dict:
+    """`xorriso -report_el_torito as_mkisofs -report_system_area plain -toc` -> the structure facts
+    the file-level gates cannot see (Joliet, session start, partition offset, GPT GUIDs, EFI LBA)."""
+    s: dict = {"offers": None, "sessions": [], "partition_offset": None, "system_area": None,
+               "boot_record": None, "gpt_disk_guid": None, "gpt_part_guids": {}, "efi_start": {}}
+    starts: dict = {"MBR": {}, "GPT": {}, "APM": {}}
+    paths: dict = {"MBR": {}, "GPT": {}, "APM": {}}
+    for line in text.splitlines():
+        key, sep, val = line.partition(":")
+        if not sep:
+            continue
+        key, f = key.strip(), val.split()
+        if key == "ISO offers":
+            s["offers"] = sorted(f)
+        elif key == "ISO session" and len(f) >= 3:
+            s["sessions"].append(int(f[2]))
+        elif key == "Partition offset" and f:
+            s["partition_offset"] = int(f[0])
+        elif key == "System area summary":
+            s["system_area"] = val.strip()
+        elif key == "Boot record" and s["boot_record"] is None:
+            s["boot_record"] = val.strip()
+        elif key == "GPT disk GUID" and f:
+            s["gpt_disk_guid"] = f[0]
+        elif key == "GPT partition GUID" and len(f) >= 2:
+            s["gpt_part_guids"][f[0]] = f[1]
+        elif key == "MBR partition" and len(f) >= 5 and f[0].isdigit():
+            starts["MBR"][f[0]] = int(f[3])
+        elif key in ("GPT start and size", "APM start and size") and len(f) >= 3:
+            starts[key[:3]][f[0]] = int(f[1])
+        elif key in ("MBR partition path", "GPT partition path", "APM partition path") and len(f) >= 2:
+            paths[key[:3]][f[0]] = f[1]
+    for table, by_num in paths.items():
+        for num, path in by_num.items():
+            if path == EFI_IMG and num in starts[table]:
+                s["efi_start"][table] = starts[table][num]
+    return s
+
+
+def iso_structure_problems(lab: dict, new: dict) -> list[str]:
+    """Refuse a promoted ISO whose structure degraded against the lab ISO (and refuse if unreadable)."""
+    if not lab.get("offers") or not lab.get("sessions"):
+        return ["ISO structure: could not read the lab ISO structure report"]
+    if not new.get("offers") or not new.get("sessions"):
+        return ["ISO structure: could not read the promoted ISO structure report"]
+    bad = []
+    missing = sorted(set(lab["offers"]) - set(new["offers"]))
+    if missing:
+        bad.append(f"ISO structure: {', '.join(missing)} tree missing (lab offers {' '.join(lab['offers'])}, "
+                   f"promoted {' '.join(new['offers'])})")
+    if new["sessions"] != lab["sessions"]:
+        bad.append(f"ISO structure: session start moved (lab {lab['sessions']}, promoted {new['sessions']})")
+    for k, what in (("partition_offset", "partition offset"), ("system_area", "system area"),
+                    ("boot_record", "boot record")):
+        if new.get(k) != lab.get(k):
+            bad.append(f"ISO structure: {what} changed ({lab.get(k)} -> {new.get(k)})")
+    if new.get("gpt_disk_guid") != lab.get("gpt_disk_guid") or new.get("gpt_part_guids") != lab.get("gpt_part_guids"):
+        bad.append("ISO structure: GPT GUIDs changed (the bake derives them from its build date)")
+    if new.get("efi_start") != lab.get("efi_start"):
+        bad.append(f"ISO structure: EFI partition ({EFI_IMG}) moved (lab {lab.get('efi_start')}, "
+                   f"promoted {new.get('efi_start')})")
+    return bad
+
+
 # --------------------------------------------------------------------------- debugfs (OS-A)
 
 def parse_debugfs_ls_p(text: str) -> list[dict]:
