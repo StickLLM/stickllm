@@ -95,6 +95,8 @@ grep -E '^(bytes|sha256) =' /usr/local/lib/stickllm-qwengine.pin
 - Backup: `/var/lib/stickllm/hotfix-pin-bak/<UTC>/stickllm-qwengine.pin`. Rollback is the printed `cp -a` (or cold boot restores the squashfs copy if there was no prior overlay pin).
 - **Important:** this path is **baked into the image**. It does **not** unlock an already-flashed **v0.8.27** stick (that image's `stickllm-hotfix` has no pin install). Need a rebake/update that includes PINHF1 first, then the pin can be hotfixed — or ship the filled pin in the same bake.
 
+**Lab option C (2026-12-11):** Nink approved a one-off root copy onto `10.0.0.165` (0.8.27 lab, `d6a205f`). **Blocked:** `stickllm-test` sudoers allow only listed NOPASSWD commands; password `sudo` for `cp` / `install` / `stickllm-hotfix` is refused. Pin left empty. See `E:\stickllm-v0827-out\BAKE-REPORT.md`.
+
 ## Size impact
 
 - Base image: only the scripts and pin (a few tens of KB). No CUDA 13 runtime in the ISO.
