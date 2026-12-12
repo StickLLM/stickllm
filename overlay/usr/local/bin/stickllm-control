@@ -6258,6 +6258,25 @@ def _experimental_set_default_qwengine(mod) -> dict:
             env_path.replace(env_gguf_bak)
         except OSError:
             pass
+    # Same model.env contract as NInfer/Strata — System Monitor / tray / A0 sync.
+    mmeta = (pin.get("models") or {}).get(model["variant"]) or {}
+    display = str(mmeta.get("label") or mmeta.get("directory") or model["variant"])
+    model_id = str((pin.get("engine") or {}).get("model_id") or "qwen4-35b-a3b")
+    try:
+        env_txt = (
+            f"STICKLLM_MODEL={model['dir']}\n"
+            f"STICKLLM_MODEL_ID={model_id}\n"
+            f"STICKLLM_MODEL_NAME={display}\n"
+            f"STICKLLM_ENGINE=qwengine\n"
+            f"STICKLLM_QWENGINE_VARIANT={model['variant']}\n"
+        )
+        env_path.write_text(env_txt, encoding="utf-8")
+        try:
+            os.chmod(env_path, 0o644)
+        except OSError:
+            pass
+    except OSError as e:
+        return {"ok": False, "error": f"cannot write model.env: {e}", "engine": "qwengine"}
     sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
     sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
     sh(["systemctl", "daemon-reload"], timeout=60)
@@ -6274,6 +6293,7 @@ def _experimental_set_default_qwengine(mod) -> dict:
         "card": card,
         "env": qgate.get("env") or {},
         "model_variant": model["variant"],
+        "model_name": display,
         "service": "stickllm-exp-engine.service",
         "note": note,
         "detail": doc,

@@ -14,6 +14,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-325 — System Monitor shows wrong model name when qwengine is loaded (MONQW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | MONQW1 |
+| **Mode** | System Monitor / Experimental |
+| **Problem** | After qwengine loads weights into RAM, the Monitor Model card still shows a leftover llama.cpp GGUF name (or blank), not the qwengine weights. |
+| **Cause** | `_experimental_set_default_qwengine` parked GGUF `model.env` → `model.env.gguf-prev` but never wrote a new `model.env` (unlike NInfer/Strata). `model_block()` then fell back to `llama-runtime.env`’s old GGUF path basename. Separately, `stickllm_system._normalize_engine` did not recognize `qwengine` (treated as llama.cpp) and `_ENGINE_UNITS` had no qwengine → wrong unit. |
+| **Expected name** | Pin label e.g. `Qwen4-35B-A3B NVFP4 Abliterated v3 (qwengine upstream default)` once Set-default writes `model.env`; or folder `Qwen4-35B-A3B-NVFP4-Abliterated` from `active-engine.json` `model_dir` when env was parked. |
+| **Shown (pre-fix)** | Previous GGUF basename from `llama-runtime.env` (e.g. whatever llama last loaded), with engine misreported as `llama.cpp`. Exact live string needs stick SSH to quote; code path is unambiguous. |
+| **Fix** | Write `STICKLLM_MODEL` / `STICKLLM_MODEL_NAME` / `STICKLLM_ENGINE=qwengine` on Set-default. Recognize qwengine in `_normalize_engine` + `_ENGINE_UNITS` (`stickllm-exp-engine.service`). `model_block` / fast snapshot: for non-llama engines prefer `active-engine.json` identity; never invent a name from leftover `llama-runtime.env`. Tests: `tests/test_monitor_cleanup_059.py`, `tests/test_qwengine_engine.py`. |
+
 ### ISS-324 — qwengine aggregate free-space check + private downloader (not regular catalog flow) (QWDL1)
 
 | | |

@@ -811,6 +811,10 @@ def test_control_set_default_switches_engine(ctl, monkeypatch, exp, qw, pin, tmp
     assert ["systemctl", "stop", "stickllm-llama.service"] in calls
     assert ["systemctl", "restart", "stickllm-exp-engine.service"] in calls
     assert (tmp_path / "run" / "model.env.gguf-prev").is_file(), "GGUF model.env parked for the fallback"
+    env_txt = (tmp_path / "run" / "model.env").read_text(encoding="utf-8")
+    assert "STICKLLM_ENGINE=qwengine" in env_txt
+    assert "STICKLLM_MODEL_NAME=" in env_txt and "STICKLLM_MODEL=" in env_txt
+    assert "/m/x.gguf" not in env_txt, "monitor must not keep the parked GGUF path as the active name"
 
 
 def test_control_download_refuses_when_gate_blocks(ctl, monkeypatch):
