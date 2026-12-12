@@ -1,6 +1,6 @@
 # qwengine (optional, experimental engine)
 
-Fix-list item 40 · ISS-313 / QW1 · bake target v0.8.27 · **not in any ISO yet**
+Fix-list item 40 · ISS-313 / QW1 · bake target v0.8.27 (engine) / v0.8.28 (filled pin + PINHF1 hotfix) · **not in any shipping ISO yet**
 
 qwengine ([satellitedown/qwengine](https://github.com/satellitedown/qwengine), Apache-2.0) is a native CUDA 13 engine for Qwen4-35B-A3B NVFP4 with an OpenAI-compatible server. StickLLM offers it as an **opt-in add-on** in Settings → Experimental, next to ninfer and strata. llama.cpp stays the shipped default and is the automatic fallback.
 
@@ -12,7 +12,7 @@ Everything is in `overlay/usr/local/lib/stickllm-qwengine.pin`. Nothing is fetch
 |---|---|
 | Engine source | commit `c1a62a3a3608133bd67b91aabde4379273b08288`, archive 1192084 bytes, sha256 `f6c65309…aaed0ef` |
 | CUDA runtime | 13.4.92 (NVIDIA pip wheels listed in upstream `runtime-manifest.json`), driver ≥ 580 (v0.8.27 pins 620.85.02: ISS-309 / DRV1, item 37) |
-| Add-on tarball (per arch) | `https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-<arch>-cuda13.4.92-linux-x86_64.tar.gz`. **Published on R2 2026-12-11** (Nink go): sm_86 `325bf990…4e0e` (450820849 B), sm_89 `cc3933d5…a736` (450712117 B), sm_120a `a73f703f…8e3e` (451958877 B). Pin `bytes`/`sha256` filled in local commit `185556f` (`cursor/qwengine-addon-pins-982b`); Download still needs that pin in the image (rebake or update) |
+| Add-on tarball (per arch) | `https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-<arch>-cuda13.4.92-linux-x86_64.tar.gz`. **Published on R2 2026-12-11** (Nink go): sm_86 `325bf990…4e0e` (450820849 B), sm_89 `cc3933d5…a736` (450712117 B), sm_120a `a73f703f…8e3e` (451958877 B). Pin `bytes`/`sha256` filled in local commit `185556f` (`cursor/qwengine-addon-pins-982b`); Download still needs that pin in the image (rebake, update, or PINHF1 hotfix — see below) |
 | Base weights | `Integral-Inference/Qwen4-35B-A3B-NVFP4` @ `763c554c…`, Apache-2.0, per-file size + sha256 |
 | Abliterated weights | `satellitedown/Qwen4-35B-A3B-NVFP4-Abliterated` @ `e0eb70d3…`, per-file size + sha256 |
 | DFlash2 drafter | `incoai/Qwen4-35B-A3B-DFlash2` @ `c5a91526…`, stored under `<model>/dflash2/` |
@@ -76,6 +76,25 @@ Tarball layout (top level `root/` is optional): `bin/qwengine-serve`, `lib/` wit
 
 **Maintainer build record (2026-12-11):** three tarballs built from `c1a62a3` with CUDA 13.4.92, uploaded to the pinned R2 keys, public HEAD+GET sha256 verified. Artifacts and commands: `E:\stickllm-v0827-out\qwengine-addon\` (`BUILD-REPORT.md`, `UPLOAD-COMMANDS.md`).
 
+## Lab hotfix: fill the pin without a rebake (ISS-317 / PINHF1)
+
+`stickllm-hotfix` (from **v0.8.28 onward**) can install **only** `stickllm-qwengine.pin` from the usual staging tree. Livepatch is **not** widened.
+
+```bash
+# On the PC: copy the filled pin from the tree
+scp overlay/usr/local/lib/stickllm-qwengine.pin stickllm-test@<stick>:/tmp/
+# On the stick (as root — stickllm-test has no NOPASSWD for hotfix):
+mkdir -p /tmp/stickllm-hotfix/usr/local/lib
+cp /tmp/stickllm-qwengine.pin /tmp/stickllm-hotfix/usr/local/lib/
+sudo stickllm-hotfix
+# Expect: backed up → installed … sha256=… and a rollback: cp -a … line
+grep -E '^(bytes|sha256) =' /usr/local/lib/stickllm-qwengine.pin
+```
+
+- Allow-list: `stickllm-qwengine.pin` only; other `stickllm-*.pin` names, symlinks, and bad content (parse errors, bad sha256/bytes, non-`updates.stickllm.com` URLs) are refused before any write.
+- Backup: `/var/lib/stickllm/hotfix-pin-bak/<UTC>/stickllm-qwengine.pin`. Rollback is the printed `cp -a` (or cold boot restores the squashfs copy if there was no prior overlay pin).
+- **Important:** this path is **baked into the image**. It does **not** unlock an already-flashed **v0.8.27** stick (that image's `stickllm-hotfix` has no pin install). Need a rebake/update that includes PINHF1 first, then the pin can be hotfixed — or ship the filled pin in the same bake.
+
 ## Size impact
 
 - Base image: only the scripts and pin (a few tens of KB). No CUDA 13 runtime in the ISO.
@@ -89,4 +108,4 @@ Tarball layout (top level `root/` is optional): `bin/qwengine-serve`, `lib/` wit
 - The gateway / Agent Zero model id accepted by qwengine.
 - Loading 47 GB from USB inside the 900 s start timeout.
 - The `Conflicts=` / `--no-block` stop-and-start order during fallback.
-- The add-on tarball itself (not built or published yet), and the gate passing on the baked 620.85.02 driver (ISS-309 / DRV1, item 37; not yet in an image).
+- End-to-end Download → serve on a stick with the filled pin in the image (R2 tarballs are published; PINHF1 / rebake still required for flashed 0.8.27), and the gate passing on the baked 620.85.02 driver (ISS-309 / DRV1, item 37).

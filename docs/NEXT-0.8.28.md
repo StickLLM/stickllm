@@ -1,0 +1,17 @@
+# NEXT — v0.8.28
+
+**Status:** Open. Post–v0.8.27 bake work. Nothing below is in a shipping ISO yet.
+
+## Must bake
+
+| ID | Item | Status |
+|----|------|--------|
+| PINHF1 | `stickllm-hotfix` installs only `stickllm-qwengine.pin` (backup, validate, atomic replace, sha256, rollback); livepatch unchanged (ISS-317). Needed so a filled pin can be lab-hotfixed without improvising after the tool itself is in the image | In tree → bake v0.8.28 (local `cursor/qwengine-addon-pins-982b`; `tests/test_hotfix_qwengine_pin.py`). **Does not unlock already-flashed v0.8.27** |
+| QW1-pin | Filled qwengine add-on pin `bytes`/`sha256` for sm_86/89/120a matching R2 objects (ISS-313 follow-through) | In tree → bake v0.8.28 (same branch; pin at `723c331`). R2 objects already public |
+
+## Truth table
+
+| Item | Proven | Needs Nink / a stick |
+|------|--------|----------------------|
+| PINHF1 | Unit tests (Git Bash harness): good pin install + backup + rollback line; refuse other `.pin` names, bad sha256, non-updates URL, missing artifact section; livepatch source still excludes the pin path | Image that contains the new `stickllm-hotfix`, then stage pin under `/tmp/stickllm-hotfix/usr/local/lib/` and run as root |
+| QW1-pin | R2 HEAD+GET sha256 verified 2026-12-11; pin file hashes match | Rebake/update that ships the filled pin (or PINHF1 on an image that already has the new hotfix) |

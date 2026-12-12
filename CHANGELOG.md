@@ -1,3 +1,8 @@
+## Unreleased (→ v0.8.28)
+
+- **stickllm-hotfix can install the qwengine pin (ISS-317 / PINHF1).** Staging `usr/local/lib/stickllm-qwengine.pin` under `/tmp/stickllm-hotfix/` now installs that file only (strict allow-list): backup under `/var/lib/stickllm/hotfix-pin-bak/<UTC>/`, content validation, atomic replace, sha256 check, printed rollback. Other `stickllm-*.pin` names and bad pin content are refused. Livepatch allow-list unchanged. **Baked into the next image — does not unlock already-flashed v0.8.27.** See `docs/QWENGINE.md`.
+- **qwengine add-on pin filled + R2 published (ISS-313 / QW1 follow-through).** Per-arch tarballs on `updates.stickllm.com` with matching `bytes`/`sha256` in `stickllm-qwengine.pin` (local pin branch). Download still needs the filled pin in the running image.
+
 ## Unreleased (→ v0.8.27)
 
 - **Known limits of v0.8.27 (release notes: `docs/RELEASE-NOTES-0.8.27.md`).** NVIDIA driver 620.85.02 drops Maxwell / Pascal / Volta GPUs (GTX 9xx / 10xx, TITAN V, V100); legacy 580 support is item 41 (ISS-316), later. The promote-to-prod ISO path is known-degraded and unproven (ISS-315); do not use it for stable. Removing old vault key files from an existing stick is opt-in (Secure my vaults, ISS-314); new vaults are clean by default.
