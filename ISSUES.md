@@ -14,6 +14,30 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-332 — qwengine: Models Download missing uninstalled NVFP4 rows (QWLIST1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 |
+| **Short id** | QWLIST1 |
+| **Mode** | Models / Experimental |
+| **Problem** | With qwengine default, Models Browse only showed installed weight cards (QWMOD1). Uninstalled base/abliterated had no Download row; download stayed Settings → Experimental. DFlash2 must not appear as its own card. |
+| **Fix** | `catalog_rows` lists every pin weight variant (`installed` true/false); never emits drafter/DFlash2 as a row. Models Download / `#dlModel` call `qwengine_model_download` with Models › Change… `dest`; control does QWDL1-style next-file + `DOWNLOAD_SPARE_BYTES` free-space check, then `stickllm-qwengine model-download`. |
+| **Tests** | `tests/test_qwengine_engine.py` (listing, hidden drafter, location + free-space), `tests/qwengine_ui.test.js` |
+
+### ISS-333 — Engine Delete leaves models and .part files (QWENDEL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 |
+| **Short id** | QWENDEL1 |
+| **Mode** | Settings → Experimental |
+| **Problem** | Experimental engine Delete removed only `/var/lib/stickllm/experimental/engines/<engine>/`. qwengine weight dirs and incomplete `.part` files stayed under the models folder. |
+| **Fix** | `experimental_engine_delete` preview returns reclaim sizes (engine + models + `.part`); confirm dialog shows GB freed. On `DELETE_ENGINE`, delete `models/<engine>/` (qwengine via `delete_models_tree`) then the engine install. |
+| **Tests** | `tests/test_qwengine_engine.py`, `tests/test_engine_delete_update.py`, `tests/qwengine_ui.test.js` |
+
 ### ISS-330 — Ship Agent Zero pre-installed on Data; no first-boot docker load (A0PRE1)
 
 | | |

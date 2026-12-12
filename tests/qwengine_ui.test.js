@@ -42,4 +42,12 @@ assert.ok(src.includes('experimental_qwengine_model_activate"'), "Load posts act
 assert.ok(src.includes("stickllm.qwengine.thinking"), "Config Thinking → localStorage for chat");
 assert.ok(src.includes("qwengine active:"), "Models banner when qwengine is default");
 assert.ok(src.includes("$(\"#topk\").max = qweng ? 20 : 200"), "Advanced top_k max 20 under qwengine");
+// Item 51 / QWLIST1: Models Download for uninstalled qwengine rows + location dest.
+assert.ok(src.includes('state.activeEngine === "qwengine"'), "Models Download branch for qwengine");
+assert.ok(src.includes("DFlash2"), "banner/note mentions DFlash2 sidecar not listed");
+assert.ok(src.includes('params.dest = dest'), "Download passes Models › Change… dest");
+assert.ok(src.includes('isQwRow ? "qwengine"'), "format pill labels qwengine");
+// Item 55 / QWENDEL1: Delete preview shows freed size; removes models.
+assert.ok(src.includes("preview: true"), "engine Delete asks for reclaim preview");
+assert.ok(src.includes("will be freed"), "confirm dialog shows size freed");
 console.log("qwengine_ui ok");

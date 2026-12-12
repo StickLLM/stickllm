@@ -551,7 +551,7 @@ def test_serve_plan_honors_ctx_override_capped(qw, pin, tmp_path):
 
 
 def test_catalog_rows_lists_installed_with_engine_settings(qw, tmp_path):
-    """ISS-327 / QWMOD1: Models page gets a real row (not empty / not GGUF fallthrough)."""
+    """ISS-327 / QWMOD1 + item 51 / QWLIST1: installed + missing pin variants on Models."""
     pin, data, draft = _tiny_pin(qw)
     _materialize(qw, pin, tmp_path, "abliterated", data, draft)
     rows = qw.catalog_rows(
@@ -562,19 +562,24 @@ def test_catalog_rows_lists_installed_with_engine_settings(qw, tmp_path):
         active_ctx=49152,
         card={"memory_total_mib": 24576},
     )
-    assert len(rows) == 1
-    r = rows[0]
-    assert r["id"] == "abliterated"
+    assert {r["id"] for r in rows} == {"base", "abliterated"}
+    by_id = {r["id"]: r for r in rows}
+    r = by_id["abliterated"]
     assert r["engine"] == "qwengine"
     assert r["format"] == "qwengine"
     assert r["installed"] is True and r["active"] is True and r["running"] is True
     assert r["ctx_max"] == 65536
     assert r["ctx_size"] == 49152
     assert r["max_context"] == 65536
-    # Uninstalled base must not appear.
-    assert all(x["id"] != "base" for x in rows)
-    empty = qw.catalog_rows(pin, tmp_path / "missing", active_key="", serving=False)
-    assert empty == []
+    assert by_id["base"]["installed"] is False and by_id["base"]["runnable"] is False
+    # DFlash2 / drafter must never be its own catalog row.
+    assert all("dflash" not in str(r["id"]).lower() for r in rows)
+    assert all("drafter" not in str(r["id"]).lower() for r in rows)
+    assert all("dflash" not in str(r["name"]).lower() for r in rows)
+    # Missing models root still lists downloadable pin variants.
+    bare = qw.catalog_rows(pin, None, active_key="", serving=False)
+    assert {r["id"] for r in bare} == {"base", "abliterated"}
+    assert all(r["installed"] is False for r in bare)
 
 
 @pytest.mark.parametrize("missing", ["gate", "server", "model"])
@@ -932,6 +937,138 @@ def test_control_model_download_requires_confirm_and_variant(ctl):
     assert "variant" in ctl.experimental_qwengine_model_download({"variant": "x", "confirmed": True})["error"]
 
 
+def test_next_file_need_bytes_and_hidden_drafter(qw, tmp_path):
+    """Item 51: per-file remaining bytes; drafter is never a catalog id."""
+    pin, data, draft = _tiny_pin(qw)
+    mdir = qw.model_dir(tmp_path, pin, "base")
+    need0 = qw.next_file_need_bytes(pin, "base", mdir)
+    assert need0 == len(next(iter(data.values())))
+    # Partial first file → remaining shrinks.
+    first = next(iter(data.items()))
+    (mdir / first[0]).parent.mkdir(parents=True, exist_ok=True)
+    part = Path(str(mdir / first[0]) + ".part")
+    part.write_bytes(first[1][:1] if first[1] else b"")
+    # tiny file: write 0 bytes of progress if empty; for non-empty leave 1 byte short via .part
+    if first[1]:
+        part.write_bytes(first[1][:-1] or b"")
+        assert qw.next_file_need_bytes(pin, "base", mdir) == 1
+    _materialize(qw, pin, tmp_path, "base", data, draft)
+    assert qw.next_file_need_bytes(pin, "base", mdir) == 0
+    rows = qw.catalog_rows(pin, tmp_path)
+    assert "dflash2" not in {r["id"] for r in rows}
+    assert all(r["format"] == "qwengine" for r in rows)
+
+
+def test_control_model_download_location_and_free_space(ctl, monkeypatch, exp, qw, tmp_path):
+    """Item 51: Models › Change… dest + per-file free-space refuse (QWDL1-style)."""
+    pin_t, _data, _draft = _tiny_pin(qw)
+    models = tmp_path / "models"
+    models.mkdir()
+    real_qw = qw
+    monkeypatch.setattr(real_qw, "load_pin", lambda *a, **k: pin_t)
+    monkeypatch.setattr(exp, "qwengine_mod", lambda: real_qw)
+    monkeypatch.setattr(ctl, "_experimental_mod", lambda: exp)
+    monkeypatch.setattr(ctl, "_qwengine_lib", lambda mod=None: real_qw)
+    monkeypatch.setattr(ctl, "experimental_engine_running", lambda: False)
+    monkeypatch.setattr(ctl, "experimental_download_progress", lambda: {})
+    monkeypatch.setattr(ctl, "DOWNLOAD_SPARE_BYTES", 100)
+    set_calls = []
+    monkeypatch.setattr(
+        ctl,
+        "set_preferred_models_dir",
+        lambda p: set_calls.append(p) or {"ok": True, "path": p},
+    )
+    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: models)
+    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 10)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: True)
+    out = ctl.experimental_qwengine_model_download(
+        {"variant": "base", "confirmed": True, "dest": str(models)}
+    )
+    assert out["ok"] is False
+    assert "Not enough free space" in out["error"]
+    assert set_calls == [str(models)]
+    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 10**12)
+    pops = []
+    monkeypatch.setattr(
+        ctl.subprocess,
+        "Popen",
+        lambda *a, **k: pops.append(a[0]) or types.SimpleNamespace(pid=1),
+    )
+    monkeypatch.setattr(ctl, "RUN", tmp_path / "run")
+    (tmp_path / "run").mkdir()
+    orig_is_file = Path.is_file
+
+    def fake_is_file(self):
+        if str(self) == "/usr/local/bin/stickllm-qwengine":
+            return True
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    out2 = ctl.experimental_qwengine_model_download({"id": "abliterated", "confirmed": True})
+    assert out2["ok"] is True and out2["started"] is True
+    assert out2["variant"] == "abliterated"
+    assert out2["download_dir"] == str(models)
+    assert pops and "--models-root" in pops[0] and str(models) in pops[0]
+
+
+def test_reclaim_and_delete_models_tree_cleans_parts(qw, tmp_path):
+    """Item 55: reclaim sizes include .part; delete_models_tree removes them."""
+    pin, data, draft = _tiny_pin(qw)
+    mdir = _materialize(qw, pin, tmp_path, "base", data, draft)
+    part = mdir / "model.safetensors.part"
+    part.write_bytes(b"partial-bytes-xxxx")
+    eng = tmp_path / "engines" / "qwengine"
+    eng.mkdir(parents=True)
+    (eng / "bin").mkdir()
+    (eng / "bin" / "qwengine-serve").write_bytes(b"S" * 64)
+    plan = qw.reclaim_plan(tmp_path, eng)
+    assert plan["engine_bytes"] >= 64
+    assert plan["models_bytes"] > 0
+    assert plan["part_bytes"] == len(b"partial-bytes-xxxx")
+    assert plan["total_bytes"] == plan["engine_bytes"] + plan["models_bytes"]
+    assert any(str(tmp_path / "qwengine") == p for p in plan["models_paths"])
+    res = qw.delete_models_tree(tmp_path)
+    assert res["ok"] is True
+    assert not (tmp_path / "qwengine").exists()
+    assert res["freed_bytes"] >= plan["models_bytes"]
+
+
+def test_control_engine_delete_preview_and_removes_models(ctl, monkeypatch, exp, qw, tmp_path):
+    """Item 55: preview reports size; DELETE_ENGINE removes engine + models + .part."""
+    pin_t, data, draft = _tiny_pin(qw)
+    models = tmp_path / "models"
+    eng_root = tmp_path / "engines"
+    dest = eng_root / "qwengine"
+    dest.mkdir(parents=True)
+    (dest / "serve").write_bytes(b"E" * 100)
+    mdir = _materialize(qw, pin_t, models, "base", data, draft)
+    (mdir / "stale.safetensors.part").write_bytes(b"P" * 50)
+    real_qw = qw
+    monkeypatch.setattr(real_qw, "load_pin", lambda *a, **k: pin_t)
+    monkeypatch.setattr(exp, "qwengine_mod", lambda: real_qw)
+    monkeypatch.setattr(exp, "ENGINES_ROOT", eng_root)
+    monkeypatch.setattr(
+        exp,
+        "scan_installed_engines",
+        lambda *a, **k: {"qwengine": {"engine": "qwengine", "dest": str(dest), "installed": True}},
+    )
+    monkeypatch.setattr(exp, "read_active_engine", lambda *a: {"engine": "llama.cpp"})
+    monkeypatch.setattr(ctl, "_experimental_mod", lambda: exp)
+    monkeypatch.setattr(ctl, "_qwengine_lib", lambda mod=None: real_qw)
+    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: models)
+    prev = ctl.experimental_engine_delete({"engine": "qwengine", "preview": True})
+    assert prev["ok"] is True and prev["preview"] is True
+    assert prev["total_bytes"] >= 150
+    assert prev["part_bytes"] >= 50
+    assert prev["freed_gb"] is not None
+    out = ctl.experimental_engine_delete({"engine": "qwengine", "confirm": "DELETE_ENGINE"})
+    assert out["ok"] is True, out
+    assert not dest.exists()
+    assert not (models / "qwengine").exists()
+    assert out["freed_bytes"] >= 150
+    assert "models" in out["note"].lower()
+
+
 def test_control_unload_stops_exp_engine_for_qwengine(ctl, monkeypatch, tmp_path):
     eng = types.SimpleNamespace(read_active_engine=lambda: {"engine": "qwengine"})
     monkeypatch.setattr(ctl, "_experimental_mod", lambda: eng)
@@ -972,3 +1109,5 @@ def test_ui_copies_in_sync_and_wired():
     assert 'control("qwengine_model_download"' in js
     assert 'engId === "qwengine"' in js
     assert "qwengineFallbackText(j && j.qwengine" in js
+    assert "preview: true" in js and "will be freed" in js
+    assert 'isQwRow ? "qwengine"' in js

@@ -116,6 +116,111 @@ def model_bytes(pin: dict[str, Any], variant: str) -> int:
     return sum(int(f["bytes"]) for f in m.get("files", [])) + sum(int(f["bytes"]) for f in d.get("files", []))
 
 
+def models_tree(models_root: str | Path | None) -> Path | None:
+    """Directory that holds qwengine weight dirs (never the DFlash2 label alone)."""
+    if not models_root:
+        return None
+    return Path(models_root) / ENGINE_ID
+
+
+def next_file_need_bytes(pin: dict[str, Any], variant: str, dest: str | Path) -> int:
+    """Bytes still needed for the next incomplete pin file (QWDL1 per-file preflight).
+
+    Includes companion drafter shards under the variant dir, but those are never
+    separate Models-page rows (ISS / item 51).
+    """
+    for f in model_download_plan(pin, variant, dest):
+        p = Path(f["path"])
+        want = int(f["bytes"])
+        if p.is_file() and p.stat().st_size == want:
+            continue
+        part = Path(str(p) + ".part")
+        have = 0
+        if part.is_file():
+            try:
+                have = int(part.stat().st_size)
+            except OSError:
+                have = 0
+            if have > want:
+                have = 0
+        return max(0, want - have)
+    return 0
+
+
+def _tree_bytes(root: Path) -> tuple[int, int]:
+    """Return (total_bytes, part_bytes) under root, following files only."""
+    total = 0
+    parts = 0
+    if not root.is_dir():
+        return 0, 0
+    try:
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                fp = Path(dirpath) / name
+                try:
+                    sz = int(fp.stat().st_size)
+                except OSError:
+                    continue
+                total += sz
+                if name.endswith(".part") or name.endswith(".partial"):
+                    parts += sz
+    except OSError:
+        return total, parts
+    return total, parts
+
+
+def reclaim_plan(
+    models_root: str | Path | None,
+    engine_dest: str | Path | None = None,
+) -> dict[str, Any]:
+    """Sizes freed when deleting the qwengine install + its model tree (item 55).
+
+    Weights live under ``models_root/qwengine/`` (base, abliterated, DFlash2
+    sidecar, and any ``*.part`` leftovers). The DFlash2 drafter is not a
+    separate Models catalog row, but it is removed with the tree.
+    """
+    eng_bytes = 0
+    eng_path = ""
+    if engine_dest:
+        ep = Path(engine_dest)
+        if ep.is_dir():
+            eng_path = str(ep)
+            eng_bytes, _ = _tree_bytes(ep)
+    models_bytes = 0
+    part_bytes = 0
+    model_paths: list[str] = []
+    tree = models_tree(models_root)
+    if tree is not None and tree.is_dir():
+        models_bytes, part_bytes = _tree_bytes(tree)
+        model_paths.append(str(tree))
+    return {
+        "engine": ENGINE_ID,
+        "engine_bytes": eng_bytes,
+        "engine_path": eng_path,
+        "models_bytes": models_bytes,
+        "part_bytes": part_bytes,
+        "models_paths": model_paths,
+        "total_bytes": eng_bytes + models_bytes,
+    }
+
+
+def delete_models_tree(models_root: str | Path | None) -> dict[str, Any]:
+    """Remove qwengine weight dirs and any .part files under models/qwengine/."""
+    tree = models_tree(models_root)
+    removed: list[str] = []
+    freed = 0
+    if tree is None:
+        return {"ok": True, "removed": removed, "freed_bytes": 0}
+    if tree.is_dir():
+        freed, _ = _tree_bytes(tree)
+        try:
+            shutil.rmtree(tree)
+            removed.append(str(tree))
+        except OSError as exc:
+            return {"ok": False, "error": str(exc), "removed": removed, "freed_bytes": 0}
+    return {"ok": True, "removed": removed, "freed_bytes": freed}
+
+
 # ---------------------------------------------------------------- detection
 
 def parse_driver_major(driver_version: str) -> int | None:
@@ -459,15 +564,15 @@ def catalog_rows(
     active_ctx: int = 0,
     card: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Models-page rows when qwengine is the active engine (ISS-327 / QWMOD1).
+    """Models-page rows when qwengine is the active engine (ISS-327 / QWLIST1).
 
-    Only installed variants appear. Context max follows the serve profile for
-    the gated card (64K on 24 GB, 256K on ≥32 GB). ``active_ctx`` is what the
-    last Load / Set-default chose.
+    Every pin weight variant (base / abliterated) appears — installed or not —
+    so Browse can Download missing ones. The DFlash2 drafter is a sidecar under
+    the variant dir and is never its own catalog row. Context max follows the
+    serve profile for the gated card (64K on 24 GB, 256K on ≥32 GB).
+    ``active_ctx`` is what the last Load / Set-default chose.
     """
     rows: list[dict[str, Any]] = []
-    if not models_root:
-        return rows
     prof = serve_profile(pin, card or {})
     try:
         ctx_max = int(prof.get("ctx") or 65536)
@@ -485,9 +590,13 @@ def catalog_rows(
         cur_ctx = ctx_max
     mid = str((pin.get("engine") or {}).get("model_id") or "qwen4-35b-a3b")
     for variant, m in (pin.get("models") or {}).items():
-        d = model_dir(models_root, pin, variant)
-        if not verify_model_dir(pin, variant, d)["ok"]:
-            continue
+        # Never emit the drafter as a Models row (pin key is only under [drafter]).
+        path = ""
+        installed = False
+        if models_root:
+            d = model_dir(models_root, pin, variant)
+            path = str(d)
+            installed = bool(verify_model_dir(pin, variant, d)["ok"])
         selected = bool(active_key and active_key == variant)
         label = str(m.get("label") or m.get("directory") or variant)
         size_gb = round(model_bytes(pin, variant) / (1024**3), 1)
@@ -497,8 +606,8 @@ def catalog_rows(
                 "name": label,
                 "approx_size_gb": size_gb,
                 "size_gb": size_gb,
-                "installed": True,
-                "path": str(d),
+                "installed": installed,
+                "path": path if installed else "",
                 "engine": ENGINE_ID,
                 "format": "qwengine",
                 "quant": "nvfp4",
@@ -508,12 +617,16 @@ def catalog_rows(
                 "model_id": mid,
                 "recommended": variant == "abliterated",
                 "deletable": False,
-                "runnable": True,
-                "running": bool(selected and serving),
+                "runnable": installed,
+                "running": bool(selected and serving and installed),
                 "active": selected,
                 "fits": True,
                 "trust": "verified",
-                "note": "qwengine NVFP4 weights. Context and sampling apply on Load / Reload. Download / switch variants in Settings → Experimental.",
+                "note": (
+                    "qwengine NVFP4 weights. Context and sampling apply on Load / Reload."
+                    if installed
+                    else "qwengine NVFP4 weights (includes DFlash2 drafter). Download uses Models › Change… data location; per-file free-space check."
+                ),
                 "source": "qwengine",
                 "vision": False,
             }

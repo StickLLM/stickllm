@@ -6288,16 +6288,59 @@ def experimental_qwengine_model_activate(params: dict | None = None) -> dict:
 
 
 def experimental_qwengine_model_download(params: dict | None = None) -> dict:
-    """Download pinned qwengine weights (~47 GB) into the StickLLM models folder after Continue."""
+    """Download pinned qwengine weights into the Models data location after Continue.
+
+    Models-page Download and Experimental Model buttons share this path (item 51 /
+    QWLIST1). Honors Models › Change… (``dest`` / preferred models dir). Free-space
+    check matches QWDL1: next incomplete pin file + ``DOWNLOAD_SPARE_BYTES``.
+    """
     params = params or {}
     if not params.get("confirmed"):
         return {"ok": False, "error": "confirmation required", "need_confirm": True}
-    variant = str(params.get("variant") or "").strip().lower()
+    variant = str(params.get("variant") or params.get("id") or "").strip().lower()
     if variant not in ("base", "abliterated"):
         return {"ok": False, "error": "variant must be base or abliterated"}
+    dest_param = str(params.get("dest") or params.get("path") or "").strip()
+    if dest_param:
+        set_r = set_preferred_models_dir(dest_param)
+        if not set_r.get("ok"):
+            return {"ok": False, "error": set_r.get("error") or "invalid data location"}
     root = _qwengine_models_root()
     if root is None:
-        return {"ok": False, "error": "no StickLLM models folder (unlock the vault or plug in DATA)"}
+        return {
+            "ok": False,
+            "error": "choose a data location (Models › Change…) before downloading",
+        }
+    qw = _qwengine_lib()
+    if qw is None:
+        return {"ok": False, "error": "qwengine helper missing"}
+    try:
+        pin = qw.load_pin()
+    except Exception as exc:
+        return {"ok": False, "error": f"qwengine pin unreadable: {exc}"}
+    try:
+        mdir = qw.model_dir(root, pin, variant)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    # Per-file free-space (item 47 / QWDL1): next shard remaining + Models spare.
+    try:
+        need = int(qw.next_file_need_bytes(pin, variant, mdir))
+    except Exception:
+        need = int(qw.model_bytes(pin, variant))
+    free_b = _free_bytes(root if _path_is_dir(root) else Path(root).parent)
+    free_gb = round(free_b / (1024**3), 2) if free_b else 0
+    if need > 0 and free_b > 0 and need + DOWNLOAD_SPARE_BYTES > free_b:
+        return {
+            "ok": False,
+            "error": (
+                f"Not enough free space at the data location ({root}). "
+                f"Need about {_fmt_gb(need)} plus spare for the next file; "
+                f"{_fmt_gb(free_b)} is free."
+            ),
+            "free_gb": free_gb,
+            "data_location": str(root),
+            "need_bytes": need,
+        }
     if experimental_engine_running():
         return {"ok": False, "error": "another engine download is running", "download": experimental_download_progress()}
     bin_path = Path("/usr/local/bin/stickllm-qwengine")
@@ -6317,7 +6360,12 @@ def experimental_qwengine_model_download(params: dict | None = None) -> dict:
         "started": True,
         "engine": "qwengine",
         "variant": variant,
-        "note": f"qwengine model ({variant}) download started into {root}. About 47 GB; sha256 is checked per file.",
+        "download_dir": str(root),
+        "free_gb": free_gb,
+        "note": (
+            f"qwengine model ({variant}) download started into {root}. "
+            "Per-file sha256 via stickllm-download-model; DFlash2 is included as a sidecar."
+        ),
         "download": experimental_download_progress(),
     }
 
@@ -6964,21 +7012,74 @@ def _experimental_engine_id(mod, raw: str) -> str:
     return engine
 
 
+def _experimental_engine_reclaim_plan(mod, engine: str, info: dict | None) -> dict:
+    """Bytes that Delete will free (engine install + engine-owned models / .part)."""
+    eng_dest = ""
+    if isinstance(info, dict):
+        eng_dest = str(info.get("dest") or "")
+    if not eng_dest:
+        root = Path(getattr(mod, "ENGINES_ROOT", "/var/lib/stickllm/experimental/engines"))
+        cand = root / engine
+        if cand.is_dir():
+            eng_dest = str(cand)
+    models_root = None
+    try:
+        models_root = _qwengine_models_root() if engine == "qwengine" else (get_preferred_models_dir() or vault_download_models_dir())
+    except Exception:
+        models_root = None
+    if engine == "qwengine":
+        qw = _qwengine_lib(mod)
+        if qw is not None and hasattr(qw, "reclaim_plan"):
+            plan = qw.reclaim_plan(models_root, eng_dest or None)
+            plan["ok"] = True
+            return plan
+    # Generic: engine folder + models/<engine>/ if present (covers future engines).
+    eng_bytes = 0
+    if eng_dest and Path(eng_dest).is_dir():
+        for dirpath, _dns, fns in os.walk(eng_dest):
+            for name in fns:
+                try:
+                    eng_bytes += int((Path(dirpath) / name).stat().st_size)
+                except OSError:
+                    pass
+    models_bytes = 0
+    part_bytes = 0
+    model_paths: list[str] = []
+    if models_root:
+        tree = Path(models_root) / engine
+        if tree.is_dir():
+            model_paths.append(str(tree))
+            for dirpath, _dns, fns in os.walk(tree):
+                for name in fns:
+                    try:
+                        sz = int((Path(dirpath) / name).stat().st_size)
+                    except OSError:
+                        continue
+                    models_bytes += sz
+                    if name.endswith(".part") or name.endswith(".partial"):
+                        part_bytes += sz
+    return {
+        "ok": True,
+        "engine": engine,
+        "engine_bytes": eng_bytes,
+        "engine_path": eng_dest,
+        "models_bytes": models_bytes,
+        "part_bytes": part_bytes,
+        "models_paths": model_paths,
+        "total_bytes": eng_bytes + models_bytes,
+    }
+
+
 def experimental_engine_delete(params: dict | None = None) -> dict:
     """Remove an installed Experimental engine after the user types DELETE_ENGINE.
 
+    Also removes that engine's models folder and any ``*.part`` leftovers under it
+    (item 55 / QWENDEL1). Pass ``preview: true`` to learn sizes without deleting.
     If that engine is active, StickLLM switches back to llama.cpp first.
-    Downloaded models stay in the models folder.
     """
     params = params or {}
     phrase = str(params.get("confirm") or params.get("phrase") or "").strip()
-    if phrase != "DELETE_ENGINE":
-        return {
-            "ok": False,
-            "error": "type DELETE_ENGINE to confirm",
-            "need_confirm": True,
-            "hint": "The warning box must contain DELETE_ENGINE",
-        }
+    preview = bool(params.get("preview"))
     mod = _experimental_mod()
     if mod is None:
         return {"ok": False, "error": "experimental lib missing"}
@@ -6990,6 +7091,42 @@ def experimental_engine_delete(params: dict | None = None) -> dict:
     except Exception:
         installed = {}
     info = installed.get(engine) if isinstance(installed, dict) else None
+    plan = _experimental_engine_reclaim_plan(mod, engine, info if isinstance(info, dict) else None)
+    if preview:
+        total = int(plan.get("total_bytes") or 0)
+        return {
+            "ok": True,
+            "preview": True,
+            "need_confirm": True,
+            "engine": engine,
+            "engine_bytes": int(plan.get("engine_bytes") or 0),
+            "models_bytes": int(plan.get("models_bytes") or 0),
+            "part_bytes": int(plan.get("part_bytes") or 0),
+            "total_bytes": total,
+            "freed_gb": round(total / (1024**3), 2),
+            "models_paths": list(plan.get("models_paths") or []),
+            "engine_path": str(plan.get("engine_path") or ""),
+            "note": (
+                f"Delete frees about {_fmt_gb(total)} "
+                f"(engine {_fmt_gb(int(plan.get('engine_bytes') or 0))}, "
+                f"models {_fmt_gb(int(plan.get('models_bytes') or 0))}"
+                + (
+                    f", including {_fmt_gb(int(plan.get('part_bytes') or 0))} incomplete .part"
+                    if int(plan.get("part_bytes") or 0)
+                    else ""
+                )
+                + ")."
+            ),
+        }
+    if phrase != "DELETE_ENGINE":
+        return {
+            "ok": False,
+            "error": "type DELETE_ENGINE to confirm",
+            "need_confirm": True,
+            "hint": "The warning box must contain DELETE_ENGINE",
+            "total_bytes": int(plan.get("total_bytes") or 0),
+            "freed_gb": round(int(plan.get("total_bytes") or 0) / (1024**3), 2),
+        }
     if not info:
         return {"ok": False, "error": "engine not installed", "engine": engine}
     try:
@@ -7012,16 +7149,64 @@ def experimental_engine_delete(params: dict | None = None) -> dict:
         return {"ok": False, "error": "refusing to delete outside the engines folder", "engine": engine}
     if not dest.is_dir():
         return {"ok": False, "error": "engine folder missing", "engine": engine, "dest": str(dest)}
+    removed: list[str] = []
+    freed = 0
+    # Models + .part first so a failed engine rmtree still cleaned weights when possible.
+    models_root = None
     try:
+        models_root = _qwengine_models_root() if engine == "qwengine" else (get_preferred_models_dir() or vault_download_models_dir())
+    except Exception:
+        models_root = None
+    if engine == "qwengine":
+        qw = _qwengine_lib(mod)
+        if qw is not None and hasattr(qw, "delete_models_tree"):
+            mres = qw.delete_models_tree(models_root)
+            if not mres.get("ok"):
+                return {
+                    "ok": False,
+                    "error": f"could not remove qwengine models: {mres.get('error')}",
+                    "engine": engine,
+                }
+            removed.extend(list(mres.get("removed") or []))
+            freed += int(mres.get("freed_bytes") or 0)
+    elif models_root:
+        mtree = Path(models_root) / engine
+        if mtree.is_dir():
+            for dirpath, _dns, fns in os.walk(mtree):
+                for name in fns:
+                    try:
+                        freed += int((Path(dirpath) / name).stat().st_size)
+                    except OSError:
+                        pass
+            try:
+                shutil.rmtree(mtree)
+                removed.append(str(mtree))
+            except OSError as exc:
+                return {"ok": False, "error": f"could not remove models: {exc}", "engine": engine}
+    try:
+        for dirpath, _dns, fns in os.walk(dest):
+            for name in fns:
+                try:
+                    freed += int((Path(dirpath) / name).stat().st_size)
+                except OSError:
+                    pass
         shutil.rmtree(dest)
+        removed.append(str(dest))
     except OSError as exc:
         return {"ok": False, "error": f"delete failed: {exc}", "engine": engine, "dest": str(dest)}
     return {
         "ok": True,
         "engine": engine,
-        "removed": str(dest),
+        "removed": removed[0] if len(removed) == 1 else removed,
+        "removed_paths": removed,
+        "freed_bytes": freed,
+        "freed_gb": round(freed / (1024**3), 2),
         "active_engine": "llama.cpp",
-        "note": f"Deleted {engine}. Chat uses llama.cpp. Downloaded models were kept.",
+        "note": (
+            f"Deleted {engine} and its models"
+            + (f" (~{_fmt_gb(freed)} freed)" if freed else "")
+            + ". Chat uses llama.cpp."
+        ),
     }
 
 

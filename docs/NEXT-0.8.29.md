@@ -14,6 +14,8 @@
 | MONQW1 | System Monitor Model card shows leftover llama GGUF name under qwengine (ISS-325): write `model.env` on Set-default; recognize qwengine engine/unit; never invent name from `llama-runtime.env` | In tree → bake v0.8.29 |
 | QWTOPK1 | Direct Chat under qwengine: UI default `top_k=40` → 400 `top_k must be in [0,20]` (ISS-326); gateway clamps for qwengine | In tree → bake v0.8.29 |
 | QWMOD1 | qwengine Models list empty / no settings (ISS-327): `qwengine_catalog` row + Load `--ctx` + Advanced/Config sampling & thinking | In tree → bake v0.8.29 |
+| QWLIST1 | Models Download lists uninstalled qwengine NVFP4 rows (hide DFlash2); location picker + per-file free-space (item 51 / ISS-332) | In tree → bake v0.8.29 |
+| QWENDEL1 | Engine Delete also removes models + `.part`; confirm shows size freed (item 55 / ISS-333) | In tree → bake v0.8.29 |
 | NVSEL1 | False “NVIDIA driver not loaded” from ETXTBSY overwrite of mapped `updates/dkms` .ko (ISS-328, item 43): skip identical; temp+atomic rename; select Before=udevd | In tree → bake v0.8.29 |
 | BOOTCLEAN1 | Boot splash: only real errors in plain words — no unit names, no raw NVIDIA reasons, no ✓ on not-loaded (ISS-329, item 44) | In tree → bake v0.8.29 |
 
@@ -29,5 +31,7 @@
 | MONQW1 | Unit: monitor ignores stale GGUF path; Set-default writes `STICKLLM_ENGINE=qwengine` + pin label | After hotfix/bake: Monitor shows `Qwen4-35B-A3B-NVFP4-Abliterated` / pin label, not prior GGUF |
 | QWTOPK1 | Stick loopback: top_k=40 → 400; top_k≤20 → 200. Unit: clamp helper | After hotfix/bake: Direct Chat “hello” without Model error |
 | QWMOD1 | Unit: `catalog_rows` + activate writes CTX; UI wires `qwengine_catalog` / Load / thinking key | After hotfix/bake: Models shows Qwen4 card; Context slider + Load changes `--ctx`; Config Thinking persists |
+| QWLIST1 | Unit: uninstalled rows + no DFlash2 id; dest + free-space refuse; UI Download → `qwengine_model_download` | After bake: Browse shows Download for missing base/abliterated; Change… dest used; tight disk refuses |
+| QWENDEL1 | Unit: preview bytes; Delete removes `models/<engine>/` + `.part` + engine tree; UI shows GB freed | After bake: Delete qwengine frees models; confirm text includes size |
 | NVSEL1 | Unit: skip-identical + temp/`os.replace` (no open-dst-for-write); unit Before=udevd; select bin uses helper | NVIDIA boot: no false “not loaded” when modules already mapped; Maxwell/Pascal still unproven |
 | BOOTCLEAN1 | Unit/bash: `ok|`/`err|` NVIDIA lines; `plain_failed_unit`; no `.service` / Errno on splash | HDMI splash after bake: only plain `!` lines for real faults |

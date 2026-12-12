@@ -63,9 +63,39 @@ def test_delete_removes_engine_tree(tmp_path, monkeypatch):
     pack.mkdir(parents=True)
     (pack / "engine.bin").write_bytes(b"x" * 32)
     monkeypatch.setattr(ctl, "_experimental_mod", lambda: eng)
+    monkeypatch.setattr(ctl, "get_preferred_models_dir", lambda: None)
+    monkeypatch.setattr(ctl, "vault_download_models_dir", lambda: None)
     out = ctl.experimental_engine_delete({"engine": "strata", "confirm": "DELETE_ENGINE"})
     assert out["ok"] is True, out
     assert not (tmp_path / "strata").exists()
+    assert "models" in out["note"].lower()
+
+
+def test_delete_preview_reports_size_and_cleans_models_dir(tmp_path, monkeypatch):
+    """Item 55: preview size; Delete removes models/<engine>/ including .part."""
+    ctl = _load()
+    eng = _Eng(tmp_path)
+    pack = tmp_path / "strata" / "v1"
+    pack.mkdir(parents=True)
+    (pack / "engine.bin").write_bytes(b"E" * 40)
+    models = tmp_path / "models"
+    mtree = models / "strata"
+    mtree.mkdir(parents=True)
+    (mtree / "weights.bin").write_bytes(b"M" * 80)
+    (mtree / "chunk.part").write_bytes(b"P" * 20)
+    monkeypatch.setattr(ctl, "_experimental_mod", lambda: eng)
+    monkeypatch.setattr(ctl, "get_preferred_models_dir", lambda: models)
+    monkeypatch.setattr(ctl, "vault_download_models_dir", lambda: None)
+    prev = ctl.experimental_engine_delete({"engine": "strata", "preview": True})
+    assert prev["ok"] is True and prev["preview"] is True
+    assert prev["total_bytes"] >= 140
+    assert prev["part_bytes"] >= 20
+    assert "GB" in (prev.get("note") or "") or prev["freed_gb"] is not None
+    out = ctl.experimental_engine_delete({"engine": "strata", "confirm": "DELETE_ENGINE"})
+    assert out["ok"] is True, out
+    assert not pack.exists()
+    assert not mtree.exists()
+    assert out["freed_bytes"] >= 140
 
 
 def test_update_reports_current_tag(tmp_path, monkeypatch):

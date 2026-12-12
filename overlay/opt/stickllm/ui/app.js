@@ -4266,7 +4266,7 @@ function renderModelsList() {
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>Strata active:</b> On this machine and on Hugging Face, only Strata models are listed (Ornith, Inkling-2-Mini, Qwen3.6). Other GGUF stays under llama.cpp.</span>`;
     } else if (qwMode) {
       $("#policyBanner").hidden = false;
-      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>qwengine active:</b> Installed Qwen4-35B-A3B NVFP4 weights are listed here. Use <b>Load / Reload</b> for context. Download or switch base/abliterated in Settings → Experimental. GGUF stays under llama.cpp.</span>`;
+      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>qwengine active:</b> Qwen4-35B-A3B NVFP4 base and abliterated are listed here (Download when missing; Load when installed). Downloads use Models › Change… and a per-file free-space check. The DFlash2 drafter is included automatically — not a separate card. GGUF stays under llama.cpp.</span>`;
     } else if (ninferMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>NInfer active:</b> Browse searches Hugging Face for <b>.ninfer</b> files (plus the 3 official Qwen pins). GGUF stays under llama.cpp.</span>`;
@@ -4287,7 +4287,7 @@ function renderModelsList() {
         : "Strata catalog · type to search Hugging Face for Strata models";
     } else if (qwMode) {
       $("#browseNote").textContent =
-        "qwengine · installed NVFP4 weights (download/switch in Settings → Experimental)";
+        "qwengine · NVFP4 catalog (Download missing · Load installed · DFlash2 is a sidecar, not listed)";
     } else if (ninferMode) {
       $("#browseNote").textContent = searching
         ? (hfBusy ? "Searching Hugging Face for .ninfer…" : "Hugging Face · .ninfer only")
@@ -4321,7 +4321,7 @@ function renderModelsList() {
   }
   if (!source.length && !searching) {
     list.innerHTML = qwMode
-      ? '<div class="emptyCards">No qwengine weights installed yet. Settings → Experimental → qwengine → Model (base or abliterated), then Refresh.</div>'
+      ? '<div class="emptyCards">No qwengine catalog rows. Pair this browser, set qwengine as default, then Refresh.</div>'
       : '<div class="emptyCards">No catalog entries. Pair this browser, then Refresh.</div>';
     syncModelActions();
     return;
@@ -4408,8 +4408,11 @@ function renderModelsList() {
     const isStrataRow = String(m.format || "").toLowerCase() === "strata"
       || m.engine === "strata"
       || m.source === "strata";
-    const fmtPill = isStrataRow ? "Strata" : (isNinferRow ? "NInfer" : "GGUF");
-    const fmtTitle = isStrataRow ? "Strata native model" : (isNinferRow ? "NInfer .ninfer profile" : "llama.cpp GGUF");
+    const isQwRow = String(m.format || "").toLowerCase() === "qwengine"
+      || m.engine === "qwengine"
+      || m.source === "qwengine";
+    const fmtPill = isStrataRow ? "Strata" : (isNinferRow ? "NInfer" : (isQwRow ? "qwengine" : "GGUF"));
+    const fmtTitle = isStrataRow ? "Strata native model" : (isNinferRow ? "NInfer .ninfer profile" : (isQwRow ? "qwengine NVFP4 weights" : "llama.cpp GGUF"));
     return `<article class="mcard ${trust === "blocked" ? "blocked" : ""} ${sel ? "sel" : ""}" data-id="${esc(id)}" tabindex="0">
       <div class="mcTop">
         <div class="mcName"><b>${esc(name)}</b><small>${esc(q)} · ${have ? gbTxt + " on disk" : "~" + gbTxt}${have && !(fastDisk && where === "stick") ? " · on " + where : ""}${rec ? " · recommended" : ""}${have && fastDisk && where === "stick" ? ' <span class="pill slowUsb" title="Loads from the USB stick; a copy on the SSD loads much faster">Slow USB load</span>' : ""}</small></div>
@@ -4556,6 +4559,35 @@ function renderModelsList() {
         return;
       }
       await startNinferDl();
+      return;
+    }
+    if (state.activeEngine === "qwengine") {
+      const m = findModel(selectedModelId);
+      const id = String(selectedModelId || m?.id || "");
+      const variant = (id === "base" || id === "abliterated") ? id : "";
+      if (!variant) {
+        toast("Pick base or abliterated qwengine weights to download");
+        return;
+      }
+      b.disabled = true;
+      try {
+        const dest = ($("#modelDir")?.textContent || "").trim();
+        const params = { variant, id: variant, confirmed: true };
+        if (dest && dest !== "…" && dest.startsWith("/")) params.dest = dest;
+        const r = await control("qwengine_model_download", params);
+        if (r && r.ok === false) {
+          throw new Error(r.error || r.hint || "qwengine download failed");
+        }
+        if (r && r.download_dir && $("#modelDir")) $("#modelDir").textContent = r.download_dir;
+        toast((r && r.note) || ("Downloading " + (m?.name || variant) + " — see Downloads / Experimental progress"), { ms: 12000 });
+        await refreshModels();
+        if (!dlPollTimer) startDlPoll();
+        startExpDlPoll();
+      } catch (err) {
+        toast(plainError(err.message || String(err)) || String(err));
+      } finally {
+        b.disabled = false;
+      }
       return;
     }
     $("#dlModel").click();
@@ -6093,6 +6125,25 @@ function isDownloadPolicyGate(err) {
 $("#dlModel").onclick = async () => {
   const m = findModel(selectedModelId);
   if (!m) return;
+  if (state.activeEngine === "qwengine" || m.engine === "qwengine" || m.format === "qwengine") {
+    const variant = (m.id === "base" || m.id === "abliterated") ? m.id : "";
+    if (!variant) return toast("Pick base or abliterated qwengine weights to download");
+    try {
+      const dest = ($("#modelDir")?.textContent || "").trim();
+      const params = { variant, id: variant, confirmed: true };
+      if (dest && dest !== "…" && dest.startsWith("/")) params.dest = dest;
+      const r = await control("qwengine_model_download", params);
+      if (r && r.ok === false) throw new Error(r.error || r.hint || "qwengine download failed");
+      if (r && r.download_dir && $("#modelDir")) $("#modelDir").textContent = r.download_dir;
+      toast((r && r.note) || ("Downloading " + (m.name || variant)), { ms: 12000 });
+      await refreshModels();
+      if (!dlPollTimer) startDlPoll();
+      startExpDlPoll();
+    } catch (e) {
+      toast(plainError(e.message || String(e)) || String(e));
+    }
+    return;
+  }
   if (isAbliterated(m) && !state.ablAck) {
     askAblAck(() => $("#dlModel").click());
     return;
@@ -10528,11 +10579,20 @@ function paintExperimental(j) {
         };
       });
       eng.querySelectorAll("[data-exp-delete]").forEach((b) => {
-        b.onclick = () => {
+        b.onclick = async () => {
           const engId = b.dataset.expDelete || "";
+          let planNote = "This removes the engine install and its downloaded models (including incomplete .part files). If it is the active engine, StickLLM switches back to llama.cpp.";
+          try {
+            const plan = await control("experimental_engine_delete", { engine: engId, preview: true });
+            if (plan && plan.ok && plan.preview) {
+              const gb = plan.freed_gb != null ? Number(plan.freed_gb) : (Number(plan.total_bytes || 0) / (1024 ** 3));
+              const gbTxt = Number.isFinite(gb) ? gb.toFixed(2) : "?";
+              planNote = (plan.note || planNote) + " About " + gbTxt + " GB will be freed.";
+            }
+          } catch (_) { /* still show confirm; size may be unknown */ }
           confirmBox({
             title: "Delete " + engId + "?",
-            text: "This removes the engine install from disk. If it is the active engine, StickLLM switches back to llama.cpp. Models you already downloaded stay in the models folder.",
+            text: planNote,
             extra: "Type DELETE_ENGINE to confirm. This cannot be undone.",
             typeWord: "DELETE_ENGINE",
             ok: "Delete engine",

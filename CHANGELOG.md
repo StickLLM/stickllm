@@ -1,5 +1,7 @@
 ## Unreleased (→ v0.8.29)
 
+- **qwengine Models Download for missing weights (ISS-332 / QWLIST1, item 51).** When qwengine is default, Browse lists base and abliterated even if not installed (DFlash2 stays a sidecar, not a card). Download uses Models › Change… plus per-file free-space, then the regular `stickllm-download-model` path.
+- **Engine Delete cleans models + .part (ISS-333 / QWENDEL1, item 55).** Confirm shows how much will be freed; Delete removes the engine install and `models/<engine>/` (including incomplete `.part` files).
 - **R2 upload compression for A/B IMG (ISS-331 / UPLOADZ1).** `compress-image-for-upload.py` builds `.img.zst` + dual SHA256SUMS (decompressed flash digest + zst digest); `publish-downloads.py` uploads `.img.zst` / ISO only (never raw `.img`); `latest.json` carries `flash_digests`. Decompress on the PC before Rufus/`dd`.
 - **Agent Zero pre-install on Data (ISS-330 / A0PRE1).** A0 on Data only (`STICKLLM_A0_SEED=0`). `build.sh` A0 Data-seed gate: pin `data_seed_sha256`/`bytes`/`url` must match the published blob; `$A0_DATA_SEED` tree `config_digest` must match the pin image id. Field Data packages signed with the **same Ed25519 update key** as OS updates (`a0_data_package_sign.py`). Seed build helper: `scripts/build-a0-data-seed.sh` (bake host / D:). Empty pin sha → bake refuse until seed is published.
 - **Version stamp 0.8.29.** Default `STICKLLM_VERSION` / UI `stickllm.json` → 0.8.29; refuse list includes flashed v0.8.28 (do not overwrite).
