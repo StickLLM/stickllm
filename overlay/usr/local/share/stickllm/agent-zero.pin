@@ -9,3 +9,10 @@ amd64_digest=sha256:fb62c7f081fd6c16d19807c0dc7eb7f9b710ba5de541d0547f8031433916
 # Image config (= image ID after docker load on the stick's classic store),
 # from the amd64 manifest above (verified 2026-11-04).
 config_digest=sha256:6eca4f3190ab7cafe9b49703dc98f184acddfbd44130f64396213f3f57bcdbd4
+# A0PRE1 Data seed (≤5 GiB bindable artifact on R2). Bake FAILS until filled:
+# run scripts/build-a0-data-seed.sh on the bake host (D:\stickllm-build), upload
+# to downloads/a0-data-seed/<version>/, then set sha256/bytes/url below.
+# Empty sha256 is an intentional hard fail (same pattern as ADDON1).
+data_seed_sha256=
+data_seed_bytes=
+data_seed_url=
