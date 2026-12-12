@@ -181,12 +181,19 @@ def gate(diffs: list[dict], allowed: dict[str, tuple[str, frozenset]], what: str
     return problems
 
 
-def allowed_squash(target_kind: str) -> dict:
+def allowed_squash(target_kind: str, *, lab_had_bg_flag: bool | None = None) -> dict:
+    """Allowed squashfs diffs for a promotion.
+
+    ``lab_had_bg_flag``: when True (v0.8.28+ lab twin), release must remove
+    ``etc/stickllm/break-glass-enabled``. When False (older lab), that path is
+    not required. When None, require the removal (strict / unit-test default).
+    """
     allowed = {PUBKEY_REL: ("changed", CONTENT)}
     if target_kind == "release":
         allowed[KIND_REL] = ("changed", CONTENT)
         allowed[MARKER_REL] = ("added", frozenset())
-        allowed[BG_FLAG_REL] = ("removed", frozenset())
+        if lab_had_bg_flag is not False:
+            allowed[BG_FLAG_REL] = ("removed", frozenset())
     return allowed
 
 
@@ -665,11 +672,6 @@ def apply_promotion(tree: Path, key_bytes: bytes, target_kind: str) -> dict:
 
     rewrite(pub, key_bytes)
     if target_kind == "release":
-        if not bg_flag.is_file() or bg_flag.is_symlink():
-            raise PromoteError(
-                f"lab squashfs missing {BG_FLAG_REL} (empty break-glass enablement flag); "
-                "v0.8.28+ lab images bake it — refuse promote without a known lab→release diff"
-            )
         kst = os.stat(kind)
         parent = os.stat(kind.parent)
         rewrite(kind, b"release\n")
@@ -679,7 +681,12 @@ def apply_promotion(tree: Path, key_bytes: bytes, target_kind: str) -> dict:
         if hasattr(os, "chown"):
             os.chown(marker, kst.st_uid, kst.st_gid)
         os.utime(marker, ns=(kst.st_atime_ns, kst.st_mtime_ns))
-        bg_flag.unlink()
+        # v0.8.28+ lab twins bake an empty break-glass enablement flag; release must
+        # not keep it. Pre-0.8.28 lab images lack the file — that is fine (nothing to remove).
+        if bg_flag.is_file() and not bg_flag.is_symlink():
+            bg_flag.unlink()
+        elif bg_flag.exists():
+            raise PromoteError(f"{BG_FLAG_REL} exists but is not a regular file")
         os.utime(kind.parent, ns=(parent.st_atime_ns, parent.st_mtime_ns))
     return {"lab_key_id": lab_key["key_id"], "lab_public_key": lab_key["public_key"],
             "new_key_id": new_key["key_id"], "target_kind": target_kind}

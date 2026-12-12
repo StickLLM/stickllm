@@ -10761,6 +10761,7 @@ async function refreshSystemInfo() {
   if ($("#sysData")) $("#sysData").textContent = sy.data_free_gb != null ? sy.data_free_gb + " GiB free" : "Not mounted";
   if ($("#sysRam")) $("#sysRam").textContent = sy.ram_total_gb ? sy.ram_total_gb + " GB" : "—";
   if ($("#aboutLlama")) $("#aboutLlama").textContent = sy.llama_version || "—";
+  if ($("#aboutStickId")) $("#aboutStickId").textContent = sy.stick_id || "—";
   paintDefaultModelRows();
   refreshUpdateStatus().catch(() => {});
   {

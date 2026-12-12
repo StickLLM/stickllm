@@ -190,6 +190,18 @@ if (( CHECK_DRIVER_ONLY )); then
   exit 0
 fi
 
+# Item 40 / ADDON1: every engine/add-on pin artifact must be published; downloaded
+# sha256 must match the pin. Empty sha256 = FAIL. Fixture override:
+# STICKLLM_ADDON_GATE_BASE_URL=http://127.0.0.1:<port>
+echo "=== Add-on publish gate: pin sha256 must match downloaded published blobs ==="
+ADDON_GATE_REL="${VERSION_DIR}/addon-publish-gate.json"
+ADDON_GATE_FILE="${OUT_HOST}/${ADDON_GATE_REL}"
+if ! run_py scripts/lib/addon_publish_gate.py \
+  --write "$(host_path "$ADDON_GATE_FILE")"; then
+  echo "REFUSE: add-on publish gate failed (see ADDON_PUBLISH_GATE FAIL above). Nothing was built." >&2
+  exit 1
+fi
+
 # Method C peer wheels must be vendored before bake (no first-boot pip).
 if [[ ! -d overlay/opt/stickllm/methodc-wheelhouse ]] || \
    [[ "$(find overlay/opt/stickllm/methodc-wheelhouse -name '*.whl' 2>/dev/null | wc -l | tr -d ' ')" -lt 5 ]]; then

@@ -10,6 +10,8 @@
 | PINHF1 | `stickllm-hotfix` installs only `stickllm-qwengine.pin` (backup, validate, atomic replace, sha256, rollback); livepatch unchanged (ISS-317). Needed so a filled pin can be lab-hotfixed without improvising after the tool itself is in the image | In tree → bake v0.8.28 (local `cursor/qwengine-addon-pins-982b`; `tests/test_hotfix_qwengine_pin.py`). **Does not unlock already-flashed v0.8.27** |
 | QW1-pin | Filled qwengine add-on pin `bytes`/`sha256` for sm_86/89/120a matching R2 objects (ISS-313 follow-through) | In tree → bake v0.8.28 (same branch; pin at `723c331`). R2 objects already public |
 | BG1 | Break-glass signed grant (ISS-318): Nink-only short-lived Ed25519 token → allow-listed root action (`install_allowlisted_file` pin only, `stickllm-hotfix`, boxed root shell). Lab flag `etc/stickllm/break-glass-enabled`; release default off. Same update pubkey / canonical as livepatch. F10 unchanged | In tree → bake v0.8.28 (`tests/test_break_glass.py`) |
+| ADDON1 | ENFORCED bake gate: every engine/add-on pin artifact must download and match published sha256; empty sha256 fails (`scripts/lib/addon_publish_gate.py`) | In tree → bake v0.8.28 (`tests/test_addon_publish_gate.py`; R2 re-verify 2026-12-11 night) |
+| LLAMA1 | Pin llama.cpp to `9a0a0c97b0614a1ac773eb3f7a5e36392bb3fea5` (`live-build/llama.cpp.pin`); CUDA/Vulkan/CPU rebuild against CUDA 13.5.1; stamp + build-manifest carry commit | In tree → bake v0.8.28 |
 
 ## Truth table
 
@@ -17,6 +19,8 @@
 |------|--------|----------------------|
 | LEG580 | Pin LEGACY_* parse; freshness still passes for 620; PCI fixture tables (GTX 970/1080/V100 → 580, 3090/4090 → 620); fallback order; status JSON; hook/install dual-stash wiring | Bake that ships both module stashes; boot on RTX 3090 (must stay on 620); Maxwell/Pascal/Volta hardware (lab does not have one) for real 580 load |
 | PINHF1 | Unit tests (Git Bash harness): good pin install + backup + rollback line; refuse other `.pin` names, bad sha256, non-updates URL, missing artifact section; livepatch source still excludes the pin path | Image that contains the new `stickllm-hotfix`, then stage pin under `/tmp/stickllm-hotfix/usr/local/lib/` and run as root |
-| QW1-pin | R2 HEAD+GET sha256 verified 2026-12-11; pin file hashes match | Rebake/update that ships the filled pin (or PINHF1 on an image that already has the new hotfix) |
+| QW1-pin | R2 GET sha256 verified 2026-12-11 night (sm_86/89/120a all PASS); pin file hashes match | Rebake/update that ships the filled pin (or PINHF1 on an image that already has the new hotfix) |
 | BG1 | Unit tests: expiry, replay, wrong stick_id/version/build_kind, bad sig, non-allow-listed action/path, release disabled without flag, lab enabled with flag, good pin install with temp roots; signer key guard | Image with helper; Nink signs with USB seed; redeem on lab stick |
+| ADDON1 | Fixture HTTP server: empty sha / wrong sha / 404 / bytes mismatch fail; match passes; wired in `build.sh` before Method C | Live bake must pass the gate against real R2 |
+| LLAMA1 | Pin file + clone-by-commit in `docker-build-llama.sh`; `build-llama-server.sh` refuses empty tag | Rebuild binaries before bake; bake manifest shows `llama_cpp.commit` |
 

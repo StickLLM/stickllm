@@ -14,6 +14,28 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-320 — Bake must refuse unpublished / empty-sha engine add-on pins (item 40 gate)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Short id** | ADDON1 |
+| **Mode** | bake |
+| **Problem** | A filled pin in git with empty `sha256` (or a pin that does not match the published R2 object) can still bake, so Download stays blocked or installs the wrong blob. |
+| **Fix** | `scripts/lib/addon_publish_gate.py` runs from `scripts/build.sh` before any build work: every `[artifact.*]` must have a 64-hex sha256 and https URL; the downloaded body sha256 (and optional `bytes`) must match. Empty sha256 = FAIL. Fixture tests with a local HTTP server: `tests/test_addon_publish_gate.py`. |
+
+### ISS-319 — llama.cpp was unpinned across CUDA/Vulkan/CPU variants (item 6b)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Short id** | LLAMA1 |
+| **Mode** | bake |
+| **Problem** | v0.8.27 baked llama.cpp from moving `master`: CUDA landed on `9a0a0c9`, Vulkan/CPU on `3118aea`. No pin file; stamp only recorded `llama_cpp_tag=master`. |
+| **Fix** | `live-build/llama.cpp.pin` COMMIT=`9a0a0c97b0614a1ac773eb3f7a5e36392bb3fea5`. `build-llama-server.sh` reads the pin (env override allowed); `docker-build-llama.sh` clones by commit SHA for CUDA/Vulkan/CPU; stamp writes `llama_cpp_commit`; bake `build-manifest.json` records `llama_cpp`. Release notes name the pin. |
+
 ### ISS-318 — Break-glass signed grant for Nink-only maintenance (pin / hotfix / boxed root)
 
 | | |

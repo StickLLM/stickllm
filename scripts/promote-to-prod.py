@@ -184,15 +184,19 @@ def file_sha(man: dict, rel: str) -> str | None:
 def proof_gates(proof: Path, target_kind: str, key_bytes: bytes) -> tuple[list[str], dict, list[str]]:
     """Every file-level gate, from the manifests the container wrote. Returns (problems, diffs, PASS lines)."""
     problems, diffs, lines = [], {}, []
-    allowed = P.allowed_squash(target_kind)
+    lab_man = _json(proof / "squash-lab.manifest.json")
+    lab_had_bg = P.BG_FLAG_REL in lab_man
+    allowed = P.allowed_squash(target_kind, lab_had_bg_flag=lab_had_bg)
 
-    d = P.diff_manifests(_json(proof / "squash-lab.manifest.json"), _json(proof / "squash-promoted.manifest.json"))
+    d = P.diff_manifests(lab_man, _json(proof / "squash-promoted.manifest.json"))
     diffs["squashfs"] = d
     bad = P.gate(d, allowed, "squashfs")
     problems += bad
     if not bad:
         lines.append(f"PASS  squashfs files: only {', '.join(sorted(allowed))} differ "
-                     "(content, mode, owner, mtime, xattrs of every other entry identical)")
+                     "(content, mode, owner, mtime, xattrs of every other entry identical)"
+                     + ("; break-glass-enabled removed" if lab_had_bg else
+                        "; no break-glass-enabled in lab (pre-0.8.28)"))
     d = P.listing_diffs((proof / "squash-lab.lln.txt").read_text(encoding="utf-8"),
                         (proof / "squash-promoted.lln.txt").read_text(encoding="utf-8"))
     diffs["squashfs_listing"] = d

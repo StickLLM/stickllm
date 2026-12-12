@@ -382,6 +382,39 @@ nvidia = {k: gate.get(k, "") for k in (
     "driver_version", "driver_branch", "module_type", "driver_sha256", "cuda_runtime", "cuda_driver_api",
     "cuda_devel_image", "latest_production_branch", "latest_released", "latest_source", "checked_at",
     "status", "allow_old_driver_reason", "lookup_error", "gate")}
+# v0.8.28: llama.cpp pin (live-build/llama.cpp.pin) + stamp from the CUDA build.
+llama_pin = {}
+llama_pin_path = Path("/stickllm/live-build/llama.cpp.pin")
+if llama_pin_path.is_file():
+    for line in llama_pin_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, _, v = line.partition("=")
+            llama_pin[k.strip()] = v.strip()
+stamp = {}
+stamp_path = Path("config/includes.chroot/opt/stickllm/lib/cuda-runtime.env")
+if stamp_path.is_file():
+    for line in stamp_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, _, v = line.partition("=")
+            stamp[k.strip()] = v.strip()
+want_commit = (llama_pin.get("COMMIT") or llama_pin.get("TAG") or "").strip()
+got_commit = (stamp.get("llama_cpp_commit") or stamp.get("llama_cpp_tag") or "").strip()
+if not want_commit:
+    raise SystemExit("ERROR: live-build/llama.cpp.pin missing COMMIT= (v0.8.28 requires a pinned llama.cpp)")
+if not got_commit:
+    raise SystemExit("ERROR: opt/stickllm/lib/cuda-runtime.env missing llama_cpp_commit; rebuild llama")
+if not (got_commit.startswith(want_commit) or want_commit.startswith(got_commit)):
+    raise SystemExit(
+        f"ERROR: llama.cpp stamp {got_commit!r} does not match pin {want_commit!r}; "
+        "run scripts/build-llama-server.sh"
+    )
+llama = {
+    "commit": got_commit,
+    "pin": want_commit,
+    "cuda_runtime": stamp.get("cuda_runtime_version") or pin.get("CUDA_RUNTIME") or "",
+}
 doc = {
     "schema": 1,
     "version": (os.environ.get("STICKLLM_VERSION") or "").strip(),
@@ -389,11 +422,12 @@ doc = {
     "commit": (os.environ.get("STICKLLM_BUILD_COMMIT") or "").strip(),
     "build_time": (os.environ.get("STICKLLM_BUILD_TIME") or "").strip(),
     "nvidia": nvidia,
+    "llama_cpp": llama,
 }
 out = Path("config/includes.chroot/etc/stickllm/build-manifest.json")
 out.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 print(f"[stickllm] build manifest: NVIDIA {nvidia['driver_version']} CUDA {nvidia['cuda_runtime']} "
-      f"status={nvidia['status']} gate={nvidia['gate']}"
+      f"llama.cpp={llama['commit'][:12]} status={nvidia['status']} gate={nvidia['gate']}"
       + (f" reason={nvidia['allow_old_driver_reason']!r}" if nvidia["allow_old_driver_reason"] else ""))
 PY
 if [[ "$KIND" == "release" ]]; then

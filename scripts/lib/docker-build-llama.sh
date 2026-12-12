@@ -7,6 +7,50 @@ OUT_BIN="/work/overlay/opt/stickllm/bin/llama-server"
 OUT_LIB="/work/overlay/opt/stickllm/lib"
 mkdir -p "$(dirname "$OUT_BIN")" "$OUT_LIB"
 
+# Clone llama.cpp at a branch/tag OR a full/short commit SHA (v0.8.28 pin).
+# Unpinned `master` is refused when STICKLLM_LLAMA_REQUIRE_PIN=1 (bake default).
+clone_llama_cpp() {
+  local dest="$1"
+  rm -rf "$dest"
+  if [[ -z "$TAG" ]]; then
+    if [[ "${STICKLLM_LLAMA_REQUIRE_PIN:-}" == "1" ]]; then
+      echo "docker-build-llama: STICKLLM_LLAMA_TAG empty but STICKLLM_LLAMA_REQUIRE_PIN=1" >&2
+      exit 1
+    fi
+    echo "[stickllm] WARNING: cloning llama.cpp master (unpinned)" >&2
+    git clone --depth 1 https://github.com/ggerganov/llama.cpp.git "$dest"
+    return 0
+  fi
+  # Hex commit (7–40 chars): fetch that object without relying on a branch name.
+  if [[ "$TAG" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+    echo "[stickllm] cloning llama.cpp @ commit $TAG"
+    git init "$dest"
+    git -C "$dest" remote add origin https://github.com/ggerganov/llama.cpp.git
+    # Full SHA preferred; short SHA works when unique on the remote.
+    if ! git -C "$dest" fetch --depth 1 origin "$TAG"; then
+      git -C "$dest" fetch --depth 1 origin "+refs/heads/*:refs/remotes/origin/*"
+      git -C "$dest" fetch origin "$TAG"
+    fi
+    git -C "$dest" checkout --detach FETCH_HEAD 2>/dev/null || git -C "$dest" checkout --detach "$TAG"
+    local got
+    got="$(git -C "$dest" rev-parse HEAD)"
+    echo "[stickllm] llama.cpp HEAD=$got (wanted $TAG)"
+    case "$got" in
+      "$TAG"*|*"$TAG"*) ;;
+      *)
+        # Allow short-SHA prefix match either way.
+        if [[ "$got" != "$TAG"* && "$TAG" != "$got"* ]]; then
+          echo "docker-build-llama: checked out $got, does not match pin $TAG" >&2
+          exit 1
+        fi
+        ;;
+    esac
+    return 0
+  fi
+  echo "[stickllm] cloning llama.cpp --branch $TAG"
+  git clone --depth 1 --branch "$TAG" https://github.com/ggerganov/llama.cpp.git "$dest"
+}
+
 # DRV1 (item 37): toolkit must be the CUDA runtime pinned next to the driver.
 WANT_CUDA="${STICKLLM_CUDA_RUNTIME:-}"
 CUDA_STAMP="$OUT_LIB/cuda-runtime.env"
@@ -47,12 +91,7 @@ elif [[ -s "$OUT_BIN" && -f "$OUT_LIB/stickllm-cuda-register.so" \
 fi
 
 if [[ "$SKIP_CUDA" -eq 0 ]]; then
-rm -rf /tmp/llama.cpp
-if [[ -n "$TAG" ]]; then
-  git clone --depth 1 --branch "$TAG" https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp
-else
-  git clone --depth 1 https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp
-fi
+clone_llama_cpp /tmp/llama.cpp
 
 # Devel images ship libcuda stubs only (no GPU driver).
 export LIBRARY_PATH=/usr/local/cuda/lib64/stubs:${LIBRARY_PATH:-}
@@ -179,11 +218,16 @@ if [[ -n "$GGML_CUDA_SO" ]] && ! readelf -d "$GGML_CUDA_SO" | grep -q "libcudart
   readelf -d "$GGML_CUDA_SO" | grep NEEDED >&2 || true
   exit 1
 fi
+LLAMA_HEAD=""
+if [[ -d /tmp/llama.cpp/.git ]]; then
+  LLAMA_HEAD="$(git -C /tmp/llama.cpp rev-parse HEAD 2>/dev/null || true)"
+fi
 {
   echo "cuda_runtime_version=${WANT_CUDA}"
   echo "cuda_devel_image=${STICKLLM_CUDA_IMAGE:-unknown}"
   echo "libcudart=${CUDART}"
   echo "llama_cpp_tag=${TAG:-master}"
+  echo "llama_cpp_commit=${LLAMA_HEAD:-${TAG:-unknown}}"
 } >"$CUDA_STAMP"
 echo "[stickllm] CUDA stamp: $(tr '\n' ' ' <"$CUDA_STAMP")"
 fi
@@ -235,12 +279,7 @@ VULKAN_LIB="$(readlink -f /usr/lib/x86_64-linux-gnu/libvulkan.so 2>/dev/null || 
 [[ -n "$VULKAN_LIB" && -f "$VULKAN_LIB" ]] || VULKAN_LIB=/usr/lib/x86_64-linux-gnu/libvulkan.so
 OUT_LIB_VK="/work/overlay/opt/stickllm/lib-vulkan"
 mkdir -p "$OUT_LIB_VK"
-rm -rf /tmp/llama.cpp-vulkan
-if [[ -n "$TAG" ]]; then
-  git clone --depth 1 --branch "$TAG" https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp-vulkan
-else
-  git clone --depth 1 https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp-vulkan
-fi
+clone_llama_cpp /tmp/llama.cpp-vulkan
 cmake -S /tmp/llama.cpp-vulkan -B /tmp/llama.cpp-vulkan/build \
   -DGGML_VULKAN=ON \
   -DGGML_CUDA=OFF \
@@ -275,12 +314,7 @@ test -f "$OUT_LIB_VK/libggml-vulkan.so" || test -f "$OUT_LIB_VK/libggml-vulkan.s
 echo "[stickllm] building CPU llama-server…"
 OUT_LIB_CPU="/work/overlay/opt/stickllm/lib-cpu"
 mkdir -p "$OUT_LIB_CPU"
-rm -rf /tmp/llama.cpp-cpu
-if [[ -n "$TAG" ]]; then
-  git clone --depth 1 --branch "$TAG" https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp-cpu
-else
-  git clone --depth 1 https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp-cpu
-fi
+clone_llama_cpp /tmp/llama.cpp-cpu
 cmake -S /tmp/llama.cpp-cpu -B /tmp/llama.cpp-cpu/build \
   -DGGML_CUDA=OFF \
   -DGGML_VULKAN=OFF \
