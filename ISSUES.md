@@ -19,14 +19,14 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | | |
 |---|---|
 | **Date** | 2026-12-12 |
-| **Status** | Agreed → implement (design + sizing helpers; bake wiring blocked on open questions) |
+| **Status** | In tree → bake v0.8.29 (wiring landed; ≤5 GiB Data seed artifact + R2 pin still required before bake) |
 | **Short id** | A0PRE1 |
 | **Mode** | First boot / A/B image |
 | **Problem** | A/B ships A0 as a compressed DATA bundle and `docker load`s on first boot (`STICKLLM_A0_SEED=0`). On USB 2 that unpack is ~20 minutes and surfaces false errors; power-cut mid-load corrupts layers (ISS-254). Nink: pre-install A0 in the stick image; compress the upload instead. |
 | **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). Brief design pass put A0 in OS slots — **rejected** by Nink. |
-| **Fix (Agreed)** | A0 lives on **Data**, not in OS slots. Keep `STICKLLM_A0_SEED=0` for ab. Fresh flash: pre-load ≤ ~**5 GiB** A0 on Data (compressed/bindable form) so first boot skips `docker load`. Model + 5 GiB fits 12 GiB Data; IMG stays ~26.58 GB. Expanded ~8.6 GB graph does **not** fit — do not bake it. Field sticks: OS A/B OTA stays OS-only; deliver A0 changes via a **Data-side package** (stage/sha256+digest verify/switch/smoke; previous package kept for rollback; vault/chats never touched). Pair with UPLOADZ1. |
-| **Open** | Exact ≤5 GiB on-Data packaging; bake into `build-ab-image`; Data-side package channel/signing; free-space gate ~2.5 GiB; pin-mismatch UX. Design: `internal/a0-preinstall-design.md` (slot-seed §7 obsolete). |
-| **Tests (helpers only)** | `tests/test_a0pre1_data_sizing.py` |
+| **Fix (Agreed)** | A0 on **Data** only; keep `STICKLLM_A0_SEED=0`. `a0_data_seed.py` + `build-ab-image.sh` stage verified ≤5 GiB bundle (+ optional `$A0_DATA_SEED` bindable seed) and write `PREINSTALLED.json`. Agent resolves Data `stickllm/a0-seed`; firstboot uses ~2.5 GiB gate when seed skips load. Field: `a0_data_package.py` stage/verify/switch/rollback (vault/chats untouched). Pair with UPLOADZ1. |
+| **Open** | Produce ≤5 GiB bindable Data seed artifact, upload to R2, pin sha256 **before** bake; signing/channel for field packages; stick proof. Design: `internal/a0-preinstall-design.md`. |
+| **Tests** | `tests/test_a0pre1_data_sizing.py`, `tests/test_a0pre1_data_seed_and_package.py` |
 
 ### ISS-331 — R2 upload should ship compressed A/B IMG (.img.zst) with dual sha256 (UPLOADZ1)
 

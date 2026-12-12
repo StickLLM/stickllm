@@ -181,7 +181,9 @@ def test_stale_state_files_are_cleared_before_a_run(tmp_path):
 
 
 def test_small_virtual_disk_fails_the_space_gate_with_a_clear_message(tmp_path):
-    disk = FakeDisk(36 * GIB)
+    # Force post-grow free space under the load gate (~11.4 GiB). With 6 GiB OS
+    # slots a 36 GiB disk can leave >11.4 GiB free after grow, so pin avail.
+    disk = FakeDisk(36 * GIB, avail_override=5 * GIB)
     doc = _run(disk, tmp_path)
     assert doc["state"] == "space_low"
     assert "Nothing was installed or changed" in doc["message"]

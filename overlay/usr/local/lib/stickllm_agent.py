@@ -61,9 +61,17 @@ DATA_MNT = Path(os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data"))
 # "usb", "ssd" or "auto" (default). Portable: on the settings partition.
 DOCKER_DRIVE_PREF = Path(os.environ.get(
     "STICKLLM_DOCKER_DRIVE_PREF", str(SETTINGS_MNT / "agent-docker-drive")))
+# Default OS path (0.6.3). A0PRE1 also allows a Data-side seed at
+# $DATA/stickllm/a0-seed — resolved by effective_seed_dir() (never re-enable
+# squashfs seed for ab; STICKLLM_A0_SEED stays 0).
+_DEFAULT_OS_SEED = Path("/opt/stickllm/docker")
 SEED_DIR = Path(os.environ.get(
     "STICKLLM_A0_DOCKER_DIR",
-    os.environ.get("STICKLLM_A0_SEED_DIR", "/opt/stickllm/docker")))
+    os.environ.get("STICKLLM_A0_SEED_DIR", str(_DEFAULT_OS_SEED))))
+DATA_A0_SEED = Path(os.environ.get(
+    "STICKLLM_A0_DATA_SEED",
+    str(Path(os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data")) / "stickllm" / "a0-seed"),
+))
 MOVE_STATUS = Path(os.environ.get(
     "STICKLLM_A0_MOVE_STATUS", "/run/stickllm/a0-move.json"))
 # Agent Zero image bundled on the ISO (scripts/lib/a0_bundle.py).
@@ -649,22 +657,43 @@ def docker_drive_pref() -> str:
 
 
 
-def seed_meta() -> dict | None:
-    """Metadata for the OS-installed docker graph in filesystem.squashfs.
-
-    Ordinary directories at SEED_DIR (/opt/stickllm/docker) — not a separate A0
-    squashfs file and not an ISO tar installer.
-    """
+def _seed_meta_at(root: Path) -> dict | None:
     for name in ("stickllm-docker.json", "stickllm-seed.json"):
-        path = SEED_DIR / name
+        path = root / name
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(doc, dict) and (SEED_DIR / "image").is_dir():
+        if isinstance(doc, dict) and (root / "image").is_dir():
             return doc
     return None
 
+
+def effective_seed_dir() -> Path:
+    """OS seed if present; else A0PRE1 Data-side seed; else configured SEED_DIR.
+
+    Env STICKLLM_A0_SEED_DIR / STICKLLM_A0_DOCKER_DIR wins when set explicitly
+    to a ready tree. Never puts A0 into OS squashfs for ab builds.
+    """
+    # Explicit env pointing at a ready tree.
+    for key in ("STICKLLM_A0_DOCKER_DIR", "STICKLLM_A0_SEED_DIR"):
+        raw = os.environ.get(key)
+        if raw:
+            p = Path(raw)
+            if _seed_meta_at(p) is not None:
+                return p
+    if _seed_meta_at(SEED_DIR) is not None:
+        return SEED_DIR
+    if _seed_meta_at(_DEFAULT_OS_SEED) is not None:
+        return _DEFAULT_OS_SEED
+    if _seed_meta_at(DATA_A0_SEED) is not None:
+        return DATA_A0_SEED
+    return SEED_DIR
+
+
+def seed_meta() -> dict | None:
+    """Metadata for a bindable A0 docker seed (OS path or Data a0-seed)."""
+    return _seed_meta_at(effective_seed_dir())
 
 
 def seed_ready() -> bool:
@@ -672,7 +701,7 @@ def seed_ready() -> bool:
 
 
 def installed_graph_ready() -> bool:
-    """True when the OS-installed A0 docker graph is present."""
+    """True when a bindable A0 docker seed is present (OS or Data)."""
     return seed_ready()
 
 
@@ -2065,17 +2094,21 @@ def seed_binds_attached(root: Path, seed: Path | None = None) -> int:
 
 
 def ensure_seeded(root: Path | None = None) -> dict:
-    """Attach the OS-installed A0 docker graph at the writable data-root.
+    """Attach a bindable A0 docker seed at the writable data-root.
 
-    Layer content exists once under SEED_DIR (/opt/stickllm/docker) as ordinary
-    files inside the whole-OS filesystem.squashfs. Writable USB/SSD data-root
-    gets small metadata plus RO binds of overlay2/*/diff. Never full-copies
-    layers onto DATA; never docker load/import at runtime. copied=False.
+    Layer content lives once under effective_seed_dir() — historically
+    SEED_DIR (/opt/stickllm/docker) inside filesystem.squashfs; A0PRE1 also
+    accepts Data ``stickllm/a0-seed``. Writable USB/SSD data-root gets small
+    metadata plus RO binds of overlay2/*/diff. Never full-copies layers onto
+    DATA on the happy path; never docker load/import when a matching seed is
+    ready. copied=False.
     """
     root = root or choose_docker_root()
+    seed = effective_seed_dir()
     out: dict = {
         "ok": False,
         "root": str(root) if root else "",
+        "seed": str(seed),
         "copied": False,
         "mounted": False,
         "skipped": False,
@@ -2096,19 +2129,19 @@ def ensure_seeded(root: Path | None = None) -> dict:
         return out
     # ExecCondition (image-ready) and ExecStart both seed; the second pass must
     # not re-walk every layer when all diffs are already bound.
-    attached = seed_binds_attached(root)
+    attached = seed_binds_attached(root, seed=seed)
     if attached and (root / "image").is_dir():
         out.update(ok=True, skipped=True, already_attached=True, mounted=True, mounts=attached)
         return out
     # Seed has no +x: RO binds would make every container exit 126. Prefer chmod
     # on the seed (writable overlays); if still broken, materialize onto the
     # data-root. Never keep a half-seeded graph that references missing layers.
-    if not seed_layers_executable():
+    if not seed_layers_executable(seed):
         try:
-            out["seed_chmod_fixed"] = chmod_overlay_exec(SEED_DIR / "overlay2")
+            out["seed_chmod_fixed"] = chmod_overlay_exec(seed / "overlay2")
         except OSError:
             out["seed_chmod_fixed"] = 0
-        if seed_layers_executable():
+        if seed_layers_executable(seed):
             # Seed is executable now — fall through to bind-mount path below.
             pass
         else:
@@ -2126,14 +2159,13 @@ def ensure_seeded(root: Path | None = None) -> dict:
         (root / "image").is_dir()
         and (root / "overlay2").is_dir()
         and seed_layers_executable(root)
-        and not seed_layers_executable()
+        and not seed_layers_executable(seed)
     ):
         out["ok"] = True
         out["skipped"] = True
         out["seed_exec_broken"] = True
         return out
     root.mkdir(parents=True, exist_ok=True)
-    seed = SEED_DIR
     try:
         for name in (
             "containerd", "containers", "network", "plugins", "runtimes",
@@ -2233,17 +2265,18 @@ def materialize_seed(root: Path) -> dict:
     if not seed_matches_pin():
         out["error"] = "seed_pin_mismatch"
         return out
+    seed = effective_seed_dir()
     root.mkdir(parents=True, exist_ok=True)
     try:
         proc = subprocess.run(
-            ["rsync", "-a", "--delete", str(SEED_DIR) + "/", str(root) + "/"],
+            ["rsync", "-a", "--delete", str(seed) + "/", str(root) + "/"],
             capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
             raise OSError(proc.stderr or "rsync failed")
     except FileNotFoundError:
         proc = subprocess.run(
-            ["cp", "-a", str(SEED_DIR) + "/.", str(root) + "/"],
+            ["cp", "-a", str(seed) + "/.", str(root) + "/"],
             capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:

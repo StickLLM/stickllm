@@ -50,6 +50,25 @@ $TOOL slot-manifest "$WORK/osa" "$VERSION"
 echo "[ab-image] extracting Agent Zero bundle"
 xorriso -osirrox on -indev "$ISO" -extract /stickllm/agent-zero "$WORK/data/stickllm/agent-zero" 2>&1 | tail -n 2
 test -f "$WORK/data/stickllm/agent-zero/bundle.json"
+# A0PRE1 (ISS-330): A0 stays on Data (≤5 GiB). Verify bundle, write PREINSTALLED
+# marker; optionally stage a bindable Data seed from $A0_DATA_SEED when it fits
+# the budget (skips first-boot docker load). Never re-enable OS squashfs seed.
+PIN_FILE="${REPO}/overlay/usr/local/share/stickllm/agent-zero.pin"
+SEED_ARGS=()
+if [[ -n "${A0_DATA_SEED:-}" ]]; then
+  if [[ ! -d "$A0_DATA_SEED" ]]; then
+    echo "ERROR: A0_DATA_SEED=$A0_DATA_SEED is not a directory" >&2
+    exit 1
+  fi
+  SEED_ARGS=(--seed "$A0_DATA_SEED")
+  echo "[ab-image] A0PRE1 staging Data seed from ${A0_DATA_SEED}"
+fi
+python3 "${REPO}/scripts/lib/a0_data_seed.py" stage \
+  --data-root "$WORK/data" \
+  --pin "$PIN_FILE" \
+  --bundle "$WORK/data/stickllm/agent-zero" \
+  "${SEED_ARGS[@]}"
+test -f "$WORK/data/stickllm/agent-zero/PREINSTALLED.json"
 test -f "${REPO}/models/appagent/${MODEL_GGUF}"
 cp -f "${REPO}/models/appagent/${MODEL_GGUF}" "$WORK/data/stickllm/models/appagent/${MODEL_GGUF}"
 chmod -R u=rwX,go=rX "$WORK/data" "$WORK/osa"
