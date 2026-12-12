@@ -136,6 +136,8 @@ def test_testmode_file_sorts_after_password_rule():
         "/usr/local/sbin/stickllm-livepatch --list",
         "/usr/local/bin/stickllm-updater check",
         "/usr/local/bin/stickllm-updater status",
+        "/usr/local/sbin/stickllm-break-glass",
+        "/usr/local/sbin/stickllm-break-glass redeem /tmp/grant.json",
     ],
 )
 def test_ssh_user_narrow_commands_nopasswd(command):

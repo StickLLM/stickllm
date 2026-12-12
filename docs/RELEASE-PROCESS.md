@@ -127,7 +127,10 @@
   - the build marker `etc/stickllm/build-kind`;
   - `etc/stickllm/release-no-maintenance-ssh`;
   - the test-mode SSH and test sudoers pieces;
+  - lab empty `etc/stickllm/break-glass-enabled` (release omits it);
   - the lab-only py-spy files (hook `0140-a0-hang-tools`, with its pip cache).
+
+  **Runtime (not squashfs bytes, but lab vs release behaviour):** on `stickllm.ssh` lab boots, `stickllm-ssh-bootstrap` writes `/etc/sudoers.d/stickllm-testmode` with NOPASSWD for `stickllm-break-glass` (ISS-322 / BG2) in addition to the fixed systemctl/livepatch/updater list. Release boots never install that file. The bootstrap script itself is identical in both images — only enablement differs. Diff reports should name this when comparing live sticks.
 
   Outside the squashfs, per-bake build timestamps may also differ. Each must be named and explained in the report, for example:
   - initrd mtimes;

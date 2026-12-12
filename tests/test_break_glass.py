@@ -333,3 +333,27 @@ def test_helper_source_requires_root_and_shows_stick_id():
     assert "stickllm-break-glass-v1" in text or "TOKEN_KIND" in (
         ROOT / "overlay" / "usr" / "local" / "lib" / "stickllm_break_glass.py"
     ).read_text(encoding="utf-8")
+
+
+def test_lab_testmode_sudoers_allows_break_glass_helper_only():
+    """ISS-322 / BG2: lab SSH can sudo -n the helper; not hotfix/ALL; release never writes the file."""
+    from test_testmode_livepatch_sudo import _render_runtime_sudoers, _sudo_decision
+
+    files = _render_runtime_sudoers()
+    body = files["stickllm-testmode"]
+    rules = "\n".join(ln for ln in body.splitlines() if ln.strip() and not ln.lstrip().startswith("#"))
+    assert "/usr/local/sbin/stickllm-break-glass" in rules
+    assert "stickllm-hotfix" not in rules
+    assert "NOPASSWD: ALL" not in rules
+    assert "*" not in rules
+    # Bare helper path in sudoers → any args (redeem …) are NOPASSWD.
+    assert (
+        _sudo_decision(files, "stickllm-test", "/usr/local/sbin/stickllm-break-glass redeem /tmp/grant.json")
+        == "NOPASSWD"
+    )
+    assert _sudo_decision(files, "stickllm-test", "/usr/local/sbin/stickllm-break-glass --stick-id") == "NOPASSWD"
+    assert _sudo_decision(files, "stickllm-test", "/usr/local/bin/stickllm-hotfix") is None
+    # Release path removes testmode sudoers (same bootstrap; no stickllm.ssh → file not installed).
+    boot = (ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-ssh-bootstrap").read_text(encoding="utf-8")
+    prod = boot.split("release-no-maintenance-ssh", 1)[1].split("ssh-keygen", 1)[0]
+    assert "/etc/sudoers.d/stickllm-testmode" in prod

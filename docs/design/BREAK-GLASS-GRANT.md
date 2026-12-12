@@ -46,17 +46,19 @@ python scripts/sign-break-glass.py --seed-file /path/on/usb/update-signing-seed.
   --arg path=/usr/local/lib/stickllm-qwengine.pin \
   --out /tmp/grant.json
 
-# Stage pin, then as root:
+# Stage pin, then redeem over lab SSH (test-mode sudoers, ISS-322 / BG2):
 mkdir -p /tmp/stickllm-break-glass
 cp stickllm-qwengine.pin /tmp/stickllm-break-glass/
-sudo stickllm-break-glass redeem /tmp/grant.json
+sudo -n stickllm-break-glass redeem /tmp/grant.json
 ```
+
+Lab `stickllm.ssh` boots write NOPASSWD for `/usr/local/sbin/stickllm-break-glass` only (not `stickllm-hotfix`, not `ALL`). The **signed grant** remains the privilege boundary. Release images never install test-mode sudoers.
 
 ## 1. Goal
 
 Give **only Nink** a way to perform a narrow, audited maintenance action on a specific stick for a few minutes, without:
 - a shared root password baked into every ISO,
-- widening everyday test-mode sudoers,
+- widening everyday test-mode sudoers beyond the break-glass helper invoke,
 - inventing a new signing key or a one-off wrapper around Update Admin.
 
 ## 2. Token (normative)
@@ -81,8 +83,8 @@ Unchanged from the design proposal: short TTL + stick_id + nonce replay; seed ne
 
 ## 4. Interaction with sudoers / livepatch / hotfix
 
-Unchanged: test-mode sudoers stay narrow; livepatch stays narrow; pin installs go through the grant action or `stickllm-hotfix` (PINHF1), not livepatch. F10 remains for everyday lab SSH.
+Test-mode sudoers stay narrow: explicit systemctl units, livepatch, updater verbs, and (ISS-322 / BG2) the break-glass helper only — so `stickllm-test` can `sudo -n stickllm-break-glass redeem …` on lab SSH. Livepatch stays narrow; pin installs go through the grant action or `stickllm-hotfix` (PINHF1), not livepatch. F10 remains for everyday lab SSH. Release boots do not write `/etc/sudoers.d/stickllm-testmode`.
 
 ## 5. Non-goals
 
-Shared root passwords; broadening sudoers/livepatch; StickApp; agents holding the seed; remote network grants in v1; kiosk paste UI in v1.
+Shared root passwords; giving `stickllm-hotfix` or `ALL` NOPASSWD; StickApp; agents holding the seed; remote network grants in v1; kiosk paste UI in v1.

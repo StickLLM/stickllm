@@ -14,6 +14,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-322 — Lab break-glass redeem needs root; stickllm-test cannot sudo the helper (BG2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Short id** | BG2 |
+| **Mode** | lab SSH (`stickllm.ssh`); release unchanged |
+| **Problem** | v0.8.28 baked break-glass (ISS-318) as CLI-only. Helper requires root; test-mode sudoers omitted it; kiosk Terminal has no sudo. Signed grants could be staged as `stickllm-test` but not redeemed → chicken-and-egg on already-flashed lab sticks. |
+| **Fix** | Add `/usr/local/sbin/stickllm-break-glass` (bare path, any args) to lab-only `STICKLLM_TESTMODE` NOPASSWD in `stickllm-ssh-bootstrap`. Still no `stickllm-hotfix`, no `ALL`, no wildcards. Privilege stays the signed grant (nonce/TTL/stick_id/allow-list). Release boots never write `/etc/sudoers.d/stickllm-testmode`. Docs: `BREAK-GLASS-GRANT.md` redeem via `sudo -n`; `RELEASE-PROCESS.md` diff gate notes lab runtime sudoers include the helper. Tests: `tests/test_break_glass.py` + `tests/test_testmode_livepatch_sudo.py`. **Cannot land on an already-flashed 0.8.28 stick without a bake/update** (editing sudoers needs root; break-glass redeem is the gap). |
+
 ### ISS-321 — Slow Agent Zero start ends in a0_state=error / stalled health 94% (item 38 A0)
 
 | | |
