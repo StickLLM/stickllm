@@ -122,6 +122,9 @@ def test_activate_writes_kv_type(tmp_path, monkeypatch):
 def test_gateway_sampling_passthrough():
     gw = (BIN / "stickllm-gateway").read_text(encoding="utf-8")
     assert '_sampling_num(req.get("temperature"), 0.7, 0.0, 2.0)' in gw
+    assert "def _chat_sampling_knobs(" in gw
+    assert "QWENGINE_TOP_K_MAX" in gw
+    assert "upstream.update(_chat_sampling_knobs(req, _active_experimental_engine()))" in gw
     for key in ("top_p", "top_k", "repeat_penalty"):
         assert f'("{key}",' in gw
     mod_src = gw[gw.index("def _sampling_num"):gw.index("class _AgentClients")]
@@ -130,6 +133,12 @@ def test_gateway_sampling_passthrough():
     f = ns["_sampling_num"]
     assert f("1.5", 0.7, 0, 2) == 1.5 and f(9, 0.7, 0, 2) == 2 and f("x", 0.7, 0, 2) == 0.7
     assert f(float("nan"), None, 0, 1) is None
+    knobs = ns["_chat_sampling_knobs"]
+    # ISS-326 / QWTOPK1: UI default top_k=40 must clamp to qwengine's [0,20].
+    assert knobs({"top_k": 40, "top_p": 0.9}, "qwengine") == {"top_k": 20, "top_p": 0.9}
+    assert knobs({"top_k": 40}, "llama.cpp") == {"top_k": 40}
+    assert knobs({"top_k": 20}, "qwengine") == {"top_k": 20}
+    assert knobs({"top_k": 0}, "qwengine") == {"top_k": 0}
 
 
 def test_ui_presets_follow_knobs():

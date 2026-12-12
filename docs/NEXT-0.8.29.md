@@ -10,6 +10,7 @@
 | QWLOCK1 | qwengine model-download exclusive lockfile + running-gate that sees `python3 …/stickllm-qwengine model-download` so kiosk+API cannot double-start (ISS-323) | In tree → bake v0.8.29 |
 | QWDL1 | Generic compatible-model download: per-file `stickllm-download-model` (safetensors/json/jinja + `HF_REVISION` + relative paths); drop qwengine aggregate 46 GB free-space preflight; drop oversized legacy `.part` before retry (ISS-324) | In tree → bake v0.8.29 |
 | MONQW1 | System Monitor Model card shows leftover llama GGUF name under qwengine (ISS-325): write `model.env` on Set-default; recognize qwengine engine/unit; never invent name from `llama-runtime.env` | In tree → bake v0.8.29 |
+| QWTOPK1 | Direct Chat under qwengine: UI default `top_k=40` → 400 `top_k must be in [0,20]` (ISS-326); gateway clamps for qwengine | In tree → bake v0.8.29 |
 
 ## Truth table
 
@@ -19,3 +20,4 @@
 | QWLOCK1 | Source/unit: lock path + gate scans argv for qwengine model-download | Two rapid Download presses must refuse the second |
 | QWDL1 | Source/unit: no aggregate `need = Σ−have+2GiB`; download-model allows safetensors; oversize `.part` dropped | Download on host with <46 GB free but enough for one shard; corrupt `.part` self-heals |
 | MONQW1 | Unit: monitor ignores stale GGUF path; Set-default writes `STICKLLM_ENGINE=qwengine` + pin label | After hotfix/bake: Monitor shows `Qwen4-35B-A3B-NVFP4-Abliterated` / pin label, not prior GGUF |
+| QWTOPK1 | Stick loopback: top_k=40 → 400; top_k≤20 → 200. Unit: clamp helper | After hotfix/bake: Direct Chat “hello” without Model error |

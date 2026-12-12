@@ -14,6 +14,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-326 — Direct Chat fails under qwengine: UI top_k=40 rejected (QWTOPK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | QWTOPK1 |
+| **Mode** | Direct Chat / Experimental |
+| **Problem** | With qwengine loaded, Direct Chat shows `Error: Model error: … invalid_request_error` for `top_k`. Stick loopback: `{"message":"top_k must be in [0,20]","param":"top_k","type":"invalid_request_error"}` when UI sends default `top_k=40`. |
+| **Cause** | Gateway forwarded Models → Advanced `top_k` with llama.cpp range [0,200]. qwengine’s OpenAI server only accepts [0,20]. |
+| **Fix** | `_chat_sampling_knobs()` clamps `top_k` to 20 when active engine is qwengine; still passes through for llama.cpp / NInfer / Strata. Tests: `tests/test_tune_052.py`. |
+
 ### ISS-325 — System Monitor shows wrong model name when qwengine is loaded (MONQW1)
 
 | | |

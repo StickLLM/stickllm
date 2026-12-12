@@ -641,6 +641,31 @@ def _sampling_num(raw, default, lo, hi):
     return max(lo, min(hi, v))
 
 
+# qwengine OpenAI server: top_k must be in [0, 20] (UI default is 40 → 400).
+QWENGINE_TOP_K_MAX = 20
+
+
+def _chat_sampling_knobs(req: dict, engine: str = "") -> dict:
+    """Advanced sampling from the UI, clipped to what the active engine accepts.
+
+    llama.cpp / NInfer / Strata take the historical [0, 200] top_k range.
+    qwengine rejects top_k > 20 with invalid_request_error (ISS-326 / QWTOPK1).
+    """
+    eng = (engine or "").strip().lower()
+    top_k_hi = QWENGINE_TOP_K_MAX if eng == "qwengine" else 200
+    out: dict = {}
+    for key, lo, hi, as_int in (
+        ("top_p", 0.0, 1.0, False),
+        ("top_k", 0, top_k_hi, True),
+        ("repeat_penalty", 1.0, 2.0, False),
+    ):
+        if req.get(key) is not None:
+            v = _sampling_num(req.get(key), None, lo, hi)
+            if v is not None:
+                out[key] = int(v) if as_int else v
+    return out
+
+
 CHAT_DEFAULT_MAX_TOKENS = 4096
 CHAT_MAX_TOKENS_LIMIT = 8192
 
@@ -11596,19 +11621,14 @@ class Handler(SimpleHTTPRequestHandler):
             "stream": want_stream,
             "max_tokens": max_tokens,
         }
-        # Models > Advanced sampling knobs (only when the UI sent them).
-        for key, lo, hi, as_int in (
-            ("top_p", 0.0, 1.0, False),
-            ("top_k", 0, 200, True),
-            ("repeat_penalty", 1.0, 2.0, False),
-        ):
-            if req.get(key) is not None:
-                v = _sampling_num(req.get(key), None, lo, hi)
-                if v is not None:
-                    upstream[key] = int(v) if as_int else v
+        # Models > Advanced sampling knobs (engine-aware top_k for qwengine).
+        upstream.update(_chat_sampling_knobs(req, _active_experimental_engine()))
         think = req.get("chat_template_kwargs")
         if isinstance(think, dict) and "enable_thinking" in think:
             upstream["chat_template_kwargs"] = {"enable_thinking": bool(think.get("enable_thinking"))}
+            # Qwen4 / qwengine also accept reasoning_effort; map thinking-off.
+            if think.get("enable_thinking") is False:
+                upstream["reasoning_effort"] = "off"
         if LLAMA_CANCEL.superseded(chat_epoch):
             self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
             return
