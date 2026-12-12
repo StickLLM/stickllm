@@ -6,7 +6,7 @@
 
 | ID | Item | Status |
 |----|------|--------|
-| A0PRE1 | Pre-install ≤~5 GiB A0 on **Data** (not OS slots; keep `STICKLLM_A0_SEED=0`) (ISS-330). Wiring: `a0_data_seed` + `build-ab-image` + Data seed resolve + firstboot gate + `a0_data_package`. Needs ≤5 GiB seed on R2 before bake | In tree → bake v0.8.29 |
+| A0PRE1 | Pre-install ≤~5 GiB A0 on **Data** (ISS-330). Seed gate in `build.sh`; field packages Ed25519-signed with OS update key. **Bake blocked until** `build-a0-data-seed.sh` on D: produces ≤5 GiB artifact, R2 upload, pin `data_seed_*` filled, `$A0_DATA_SEED` set | In tree → bake v0.8.29 |
 | UPLOADZ1 | zstd-compress flash IMG for R2; dual sha256 (raw + `.img.zst`); publish allows `.img.zst` only (ISS-331) | In tree → bake v0.8.29 |
 | BG2 | Lab test-mode sudoers NOPASSWD for `stickllm-break-glass` only (ISS-322). Already in `cursor/release-0.8.28` (`d34c0d3a`); **not in flashed 0.8.28 lab ISO** until rebake/update | In tree → bake v0.8.29 (or rebake 0.8.28 if Nink chooses) |
 | QWLOCK1 | qwengine model-download exclusive lockfile + running-gate that sees `python3 …/stickllm-qwengine model-download` so kiosk+API cannot double-start (ISS-323) | In tree → bake v0.8.29 |
@@ -21,7 +21,7 @@
 
 | Item | Proven | Needs Nink / a stick |
 |------|--------|----------------------|
-| A0PRE1 | Unit: sizing + seed dry-run/stage + package stage/verify/switch/rollback + firstboot preinstall gate + Data `effective_seed_dir` | Build ≤5 GiB Data seed; R2 upload + sha256 pin; bake with `$A0_DATA_SEED`; stick first-boot + field package |
+| A0PRE1 | Unit: sizing, seed/package, **seed gate pass+fail**, Ed25519 package sign/verify; seed build script exits 2 without Docker here | Bake host Docker seed ≤5 GiB → R2 `downloads/a0-data-seed/v2.15/` → fill pin → `$A0_DATA_SEED` → bake |
 | UPLOADZ1 | Unit: zstd round-trip; dual SHA256SUMS; publish uploads `.img.zst`, refuses raw `.img`, `flash_digests` in latest | GO-4 dry-run with a real compressed IMG; PC decompress → flash verify |
 | BG2 | Unit: lab sudoers contain break-glass; hotfix/ALL absent; `_sudo_decision` NOPASSWD for redeem | Image with new bootstrap; `sudo -n stickllm-break-glass redeem` on lab SSH |
 | QWLOCK1 | Source/unit: lock path + gate scans argv for qwengine model-download | Two rapid Download presses must refuse the second |
