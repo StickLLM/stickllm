@@ -167,7 +167,29 @@ export MSYS_NO_PATHCONV=1
   --iso "$(cygpath -m "$STICKLLM_OUT_DIR/v${STICKLLM_VERSION}/StickLLM-v${STICKLLM_VERSION}-ab-source.iso")"
 ```
 
-**Pass criteria:** all commands exit 0; pytest all green; mirrors print `APT_MIRROR_OK*`; key check matches intended build kind. Only then start the counting bake in §4.
+### Chroot hooks that changed this cut (mandatory isolated proof — not a bake)
+
+**Lesson (v0.8.28 bake-1):** LEG580 (`0120-nvidia-run-pin`) was only unit-tested. The first counting bake failed inside the chroot on `nvidia-installer: unrecognized option: "--library-path-prefix"`. RELEASE-PROCESS step 3 forbids using a bake as the test for a fix — run a real `docker run` of the changed hook/install block first.
+
+When this cut changes a live-build `*.hook.chroot` (or the shared script it calls), prove it in isolation before GO-1 / counting bake:
+
+```bash
+# LEG580 / NVIDIA dual install (ISS-316): uses cached .run blobs from stickllm-lb-work
+# or $STICKLLM_OUT_DIR/cache. Expect: PHASE*OK … === LEG580 isolated proof PASS ===
+docker run --rm --privileged \
+  -v stickllm-lb-work:/work \
+  -v "$(pwd)":/stickllm:ro \
+  -v "$STICKLLM_OUT_DIR/leg580-proof":/proof \
+  debian:trixie \
+  bash /stickllm/scripts/lib/nvidia-leg580-isolated-proof.sh
+
+# Also: argv unit guard (no Docker)
+/c/Python314/python.exe -m pytest tests/test_nvidia_legacy_580_select.py tests/test_nvidia_driver_pin.py -q --tb=short
+```
+
+Other hooks: same pattern — a minimal container that runs only that hook (or its shared install script) with staged pins/blobs, not `./scripts/build.sh`.
+
+**Pass criteria:** all commands exit 0; pytest all green; mirrors print `APT_MIRROR_OK*`; key check matches intended build kind; **and** any changed chroot-hook isolated proof prints PASS. Only then start the counting bake in §4.
 
 **Status:** preflight pattern **proven** 2026-12-10 (ISS-271 isolated gate + pytest 7 passed → bake 2 green). Mirror pair **proven** v0.8.22 recovery.
 
@@ -481,6 +503,8 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 - [ ] **Version bump** synced (`build.sh` default, `stickllm.json`, CHANGELOG/NEXT/ISSUES); name not on refuse list  
 - [ ] **Build kind** chosen: `lab`+`ALLOW_LAB_KEY=1` (test stick) **or** `release` (customer)  
 - [ ] **§2b preflight ALL green** (host, trixie+bookworm `APT_MIRROR_OK*`, pytest ISS-099, `check_manual_refs`, `bash -n` agent, `check-release-key`)  
+- [ ] **Changed chroot hooks proven in isolation** (e.g. LEG580 `nvidia-leg580-isolated-proof.sh` PASS) — never first-prove inside a counting bake  
+- [ ] **Out cache seeded** from previous release `$STICKLLM_OUT_DIR/cache` (whisper/kokoro/…; see RELEASE-PROCESS step 6)  
 - [ ] `verify-host.sh` + 7z + Python314 + cygpath; **≥ 50 GB free on C:**; E: holds OUT only  
 - [ ] NVIDIA `.run` and Quantum caches present or network OK  
 - [ ] `STICKLLM_OUT_DIR` on E: / `MSYS_NO_PATHCONV=1`  

@@ -95,6 +95,7 @@ fi
 test -f /stickllm/live-build/nvidia-driver.pin
 test -f /stickllm/live-build/hooks/normal/0120-nvidia-run-pin.hook.chroot
 test -f /stickllm/scripts/lib/nvidia-run-pin-install.sh
+test -f /stickllm/scripts/lib/nvidia_userspace_installer_args.sh
 test -f /stickllm/scripts/lib/check-shipped-kernel.sh
 
 mkdir -p config/hooks/normal
@@ -136,6 +137,8 @@ install -m 644 /stickllm/scripts/lib/nvidia_bake_gate.py \
 # Same install script as the isolated proof (0120 calls this exact file).
 install -m 755 /stickllm/scripts/lib/nvidia-run-pin-install.sh \
   config/includes.chroot/usr/local/lib/stickllm/nvidia-run-pin-install.sh
+install -m 644 /stickllm/scripts/lib/nvidia_userspace_installer_args.sh \
+  config/includes.chroot/usr/local/lib/stickllm/nvidia_userspace_installer_args.sh
 # Prefer previously downloaded .run files under OUT_DIR/cache (main + legacy LEG580).
 mkdir -p config/includes.chroot/tmp/stickllm-nvidia-pin-staged
 NV_VER="$(grep '^VERSION=' /stickllm/live-build/nvidia-driver.pin | head -n1 | cut -d= -f2 | tr -d '\r')"

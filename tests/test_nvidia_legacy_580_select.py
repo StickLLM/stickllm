@@ -24,9 +24,11 @@ ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "live-build" / "nvidia-driver.pin"
 HOOK = ROOT / "live-build" / "hooks" / "normal" / "0120-nvidia-run-pin.hook.chroot"
 INSTALL = ROOT / "scripts" / "lib" / "nvidia-run-pin-install.sh"
+ARGS_SH = ROOT / "scripts" / "lib" / "nvidia_userspace_installer_args.sh"
 SELECT_PY = ROOT / "overlay" / "usr/local/lib" / "stickllm_nvidia_select.py"
 SELECT_BIN = ROOT / "overlay" / "usr/local/bin" / "stickllm-nvidia-select"
 FIXTURE = ROOT / "tests" / "fixtures" / "nvidia-pb-lookup-2026-12-11.json"
+DOCKER = ROOT / "scripts" / "lib" / "docker-build-live.sh"
 
 
 @pytest.fixture(scope="module")
@@ -197,14 +199,76 @@ def test_hook_installs_both_and_layout():
     assert "stickllm-nvidia/${LEGACY_VERSION}" in hook
     assert "/usr/lib/stickllm/nvidia/" in hook
     assert "dual-module stash" in hook or "LEGACY_VERSION" in hook
+    assert "missing legacy userspace prefix" in hook
+    assert "STICKLLM_NVIDIA_USERSPACE_PREFIX=" in hook
+    # Legacy/main nvidia-installer uninstall each other; hook snapshots + dual-restores.
+    assert "restoring main NVIDIA" in hook
+    assert "stickllm-nvidia-legacy-userspace-bak" in hook
+    assert "restoring legacy NVIDIA" in hook
+    assert "STICKLLM_NVIDIA_SKIP_MODULES=1" in hook
+    assert "main /usr/bin/nvidia-smi missing after dual NVIDIA install" in hook
     install = INSTALL.read_text(encoding="utf-8")
     assert "STICKLLM_NVIDIA_INSTALL_MODE" in install
     assert "modules-stash" in install
     assert "MODULE_STASH" in install
+    assert "nvidia_userspace_installer_args.sh" in install
+    # Guard may mention the flag; never pass it as an installer argv assignment.
+    assert '--library-path-prefix="' not in install
+    assert "--library-path-prefix=" not in ARGS_SH.read_text(encoding="utf-8")
+    assert "refusing --library-path-prefix" in install
+    assert ARGS_SH.is_file()
     assert SELECT_PY.is_file() and SELECT_BIN.is_file()
     unit = ROOT / "overlay/etc/systemd/system/stickllm-nvidia-select.service"
     assert unit.is_file()
     assert "Before=systemd-modules-load.service" in unit.read_text(encoding="utf-8")
+    docker = DOCKER.read_text(encoding="utf-8")
+    assert "nvidia_userspace_installer_args.sh" in docker
+
+
+def test_prefixed_userspace_installer_argv_guards_library_path_prefix():
+    """Bake-1 fail: 580/620 nvidia-installer reject --library-path-prefix (known cause)."""
+    import subprocess
+
+    assert ARGS_SH.is_file()
+    script = r"""
+set -euo pipefail
+source "$1"
+mapfile -t P < <(stickllm_nvidia_userspace_installer_args /tmp/t /usr/lib/stickllm/nvidia/580.119.02)
+mapfile -t S < <(stickllm_nvidia_userspace_installer_args /tmp/t "")
+printf '%s\n' "${P[@]}" "${S[@]}" | grep -q -- '--library-path-prefix' && exit 2 || true
+printf '%s\n' "${P[@]}" | grep -qx -- '--opengl-prefix=/usr/lib/stickllm/nvidia/580.119.02'
+printf '%s\n' "${P[@]}" | grep -qx -- '--opengl-libdir=lib'
+printf '%s\n' "${P[@]}" | grep -qx -- '--utility-prefix=/usr/lib/stickllm/nvidia/580.119.02'
+printf '%s\n' "${P[@]}" | grep -qx -- '--utility-libdir=lib'
+printf '%s\n' "${P[@]}" | grep -qx -- '--no-install-libglvnd'
+printf '%s\n' "${P[@]}" | grep -qx -- '--no-install-compat32-libs'
+printf '%s\n' "${P[@]}" | grep -qx -- '--no-systemd'
+printf '%s\n' "${S[@]}" | grep -qx -- '--no-systemd'
+printf '%s\n' "${S[@]}" | grep -qx -- '--install-libglvnd'
+printf '%s\n' "${S[@]}" | grep -qx -- '--disable-nouveau'
+# Main/system argv must not use prefix flags.
+printf '%s\n' "${S[@]}" | grep -q -- '--utility-prefix=' && exit 3 || true
+"""
+    bash = None
+    r = None
+    for cand in (
+        r"C:\Program Files\Git\bin\bash.exe",
+        "/usr/bin/bash",
+        "bash",
+    ):
+        try:
+            r = subprocess.run(
+                [cand, "-c", script, "argvtest", str(ARGS_SH)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            bash = cand
+            break
+        except FileNotFoundError:
+            continue
+    assert bash is not None and r is not None, "bash required for argv guard"
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
 
 
 def test_mapping_source_documented(sel):

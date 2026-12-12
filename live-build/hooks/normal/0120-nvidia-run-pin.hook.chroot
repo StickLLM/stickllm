@@ -179,6 +179,52 @@ for mod in nvidia.ko nvidia-uvm.ko nvidia-modeset.ko nvidia-drm.ko nvidia-peerme
 done
 depmod -a "$KVER"
 
+# nvidia-installer uninstalls the previously installed driver even when installing
+# into a userspace prefix (R580 after R620), and a later main restore uninstalls the
+# legacy prefix. Snapshot the legacy prefix, restore main userspace, then put the
+# snapshot back (ISS-316 / LEG580).
+LEGACY_US="/usr/lib/stickllm/nvidia/${LEGACY_VERSION}"
+LEGACY_US_BAK="/tmp/stickllm-nvidia-legacy-userspace-bak"
+if [[ -d "${LEGACY_US}" ]]; then
+  rm -rf "${LEGACY_US_BAK}"
+  cp -a "${LEGACY_US}" "${LEGACY_US_BAK}"
+fi
+if [[ ! -x /usr/bin/nvidia-smi ]] || [[ ! -e /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]]; then
+  echo "STICKLLM: restoring main NVIDIA $VERSION userspace after legacy install…"
+  export STICKLLM_NVIDIA_VERSION="$VERSION"
+  export STICKLLM_NVIDIA_SHA256="$SHA256"
+  export STICKLLM_NVIDIA_MODULE_TYPE="$MODULE_TYPE"
+  export STICKLLM_NVIDIA_RUN="${WORKDIR}/${RUN_FILE}"
+  export STICKLLM_NVIDIA_WORKDIR="$WORKDIR"
+  export STICKLLM_NVIDIA_INSTALL_MODE=full
+  export STICKLLM_NVIDIA_MODULE_STASH="/lib/modules/${KVER}/stickllm-nvidia/${VERSION}"
+  unset STICKLLM_NVIDIA_USERSPACE_PREFIX
+  unset STICKLLM_NVIDIA_SKIP_USERSPACE
+  export STICKLLM_NVIDIA_SKIP_MODULES=1
+  unset STICKLLM_NVIDIA_SKIP_ACTIVE
+  bash "$INSTALL_SH"
+  for mod in nvidia.ko nvidia-uvm.ko nvidia-modeset.ko nvidia-drm.ko nvidia-peermem.ko; do
+    if [[ -f "${MAIN_STASH}/${mod}" ]]; then
+      install -m 644 "${MAIN_STASH}/${mod}" "${MODDIR}/${mod}"
+    fi
+  done
+  depmod -a "$KVER"
+fi
+if [[ -d "${LEGACY_US_BAK}" ]]; then
+  echo "STICKLLM: restoring legacy NVIDIA ${LEGACY_VERSION} userspace prefix from snapshot…"
+  rm -rf "${LEGACY_US}"
+  cp -a "${LEGACY_US_BAK}" "${LEGACY_US}"
+  rm -rf "${LEGACY_US_BAK}"
+fi
+if [[ ! -x /usr/bin/nvidia-smi ]]; then
+  echo "STICKLLM ERROR: main /usr/bin/nvidia-smi missing after dual NVIDIA install" >&2
+  exit 1
+fi
+if [[ ! -d "${LEGACY_US}" ]] || [[ ! -x "${LEGACY_US}/bin/nvidia-smi" ]]; then
+  echo "STICKLLM ERROR: legacy prefixed userspace incomplete under ${LEGACY_US}" >&2
+  exit 1
+fi
+
 # Layout marker for boot select + smoke/docs.
 mkdir -p /usr/share/stickllm
 cat >/usr/share/stickllm/nvidia-driver-layout.txt <<EOF

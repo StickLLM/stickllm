@@ -18,8 +18,13 @@
 #   STICKLLM_NVIDIA_MODULE_STASH  default /lib/modules/$KVER/stickllm-nvidia/$VERSION
 #   STICKLLM_NVIDIA_USERSPACE_PREFIX  if set (modules-stash), install userspace under this prefix
 #   STICKLLM_NVIDIA_SKIP_USERSPACE=1  modules only (no nvidia-installer userspace)
+#   STICKLLM_NVIDIA_SKIP_MODULES=1    userspace only (isolated cmdline / prefix proof)
 #   STICKLLM_NVIDIA_SKIP_ACTIVE=1     do not install into updates/dkms (stash only)
 set -euo pipefail
+
+_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=nvidia_userspace_installer_args.sh
+source "${_HERE}/nvidia_userspace_installer_args.sh"
 
 VERSION="${STICKLLM_NVIDIA_VERSION:?STICKLLM_NVIDIA_VERSION required}"
 SHA256="${STICKLLM_NVIDIA_SHA256:?STICKLLM_NVIDIA_SHA256 required}"
@@ -32,6 +37,7 @@ WORKDIR="${STICKLLM_NVIDIA_WORKDIR:-/tmp/stickllm-nvidia-pin}"
 MODULE_STASH="${STICKLLM_NVIDIA_MODULE_STASH:-/lib/modules/${KVER}/stickllm-nvidia/${VERSION}}"
 USERSPACE_PREFIX="${STICKLLM_NVIDIA_USERSPACE_PREFIX:-}"
 SKIP_USERSPACE="${STICKLLM_NVIDIA_SKIP_USERSPACE:-0}"
+SKIP_MODULES="${STICKLLM_NVIDIA_SKIP_MODULES:-0}"
 SKIP_ACTIVE="${STICKLLM_NVIDIA_SKIP_ACTIVE:-0}"
 if [[ "${INSTALL_MODE}" == "modules-stash" ]]; then
   SKIP_ACTIVE=1
@@ -138,31 +144,16 @@ fi
 
 if [[ "${SKIP_USERSPACE}" != "1" ]]; then
   echo "STICKLLM NVIDIA install: userspace (--no-kernel-module) mode=${INSTALL_MODE}"
-  US_ARGS=(
-    --silent
-    --accept-license
-    --no-questions
-    --ui=none
-    --no-x-check
-    --no-nouveau-check
-    --no-kernel-module
-    --no-cc-version-check
-    --tmpdir="${WORKDIR}/tmp"
-  )
+  mkdir -p "${WORKDIR}/tmp"
   if [[ -n "${USERSPACE_PREFIX}" ]]; then
-    mkdir -p "${USERSPACE_PREFIX}/lib" "${USERSPACE_PREFIX}/bin"
-    US_ARGS+=(
-      --no-install-libglvnd
-      --utility-prefix="${USERSPACE_PREFIX}"
-      --installer-prefix="${USERSPACE_PREFIX}"
-      --opengl-prefix="${USERSPACE_PREFIX}"
-      --compat32-prefix="${USERSPACE_PREFIX}"
-      --library-path-prefix="${USERSPACE_PREFIX}/lib"
-      --documentation-prefix="${USERSPACE_PREFIX}"
-      --application-profile-path="${USERSPACE_PREFIX}/share"
-    )
-  else
-    US_ARGS+=(--install-libglvnd --disable-nouveau)
+    mkdir -p "${USERSPACE_PREFIX}/lib" "${USERSPACE_PREFIX}/bin" "${USERSPACE_PREFIX}/share"
+  fi
+  mapfile -t US_ARGS < <(stickllm_nvidia_userspace_installer_args "${WORKDIR}/tmp" "${USERSPACE_PREFIX}")
+  echo "STICKLLM NVIDIA install: userspace argv:"
+  printf '  %s\n' "${US_ARGS[@]}"
+  if printf '%s\n' "${US_ARGS[@]}" | grep -q -- '--library-path-prefix'; then
+    echo "STICKLLM ERROR: refusing --library-path-prefix (unsupported by R580/R620 nvidia-installer)" >&2
+    exit 1
   fi
   "${NVROOT}/nvidia-installer" "${US_ARGS[@]}" \
     || {
@@ -197,6 +188,12 @@ if [[ "${SKIP_USERSPACE}" != "1" ]]; then
   fi
 else
   echo "STICKLLM NVIDIA install: skipping userspace (STICKLLM_NVIDIA_SKIP_USERSPACE=1)"
+fi
+
+if [[ "${SKIP_MODULES}" == "1" ]]; then
+  echo "STICKLLM NVIDIA install: skipping modules (STICKLLM_NVIDIA_SKIP_MODULES=1)"
+  echo "STICKLLM NVIDIA install: OK (userspace-only)"
+  exit 0
 fi
 
 echo "STICKLLM NVIDIA install: make modules SYSSRC=${HEADERS_COMMON} SYSOUT=${KERNEL_BUILD}"

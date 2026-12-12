@@ -94,6 +94,17 @@ def test_nvidia_run_pin_install_script_pinned_kernel_and_make():
     assert "STICKLLM_NVIDIA_INSTALL_MODE" in text
     assert "modules-stash" in text
     assert "stickllm-nvidia" in text
+    # Bake-1 LEG580: never pass unsupported --library-path-prefix to nvidia-installer.
+    assert '--library-path-prefix="' not in text
+    assert "refusing --library-path-prefix" in text
+    assert "nvidia_userspace_installer_args.sh" in text
+    args_sh = ROOT / "scripts/lib/nvidia_userspace_installer_args.sh"
+    assert args_sh.is_file()
+    args_txt = args_sh.read_text(encoding="utf-8")
+    # Comment may name the bad flag; argv builder must never emit it.
+    assert "--library-path-prefix=" not in args_txt
+    assert "opengl-libdir=lib" in args_txt
+    assert "utility-libdir=lib" in args_txt
     # Must not dkms-add the unfilled .run template.
     assert "unfilled template" in text
     assert "__VERSION_STRING" in text
@@ -125,6 +136,8 @@ def test_docker_build_and_smoke_gate_nvidia_in_image():
     assert "config/includes.chroot/usr/local/lib/stickllm/nvidia_bake_gate.py" in docker
     assert "nvidia-run-pin-install.sh" in docker
     assert "config/includes.chroot/usr/local/lib/stickllm/nvidia-run-pin-install.sh" in docker
+    assert "nvidia_userspace_installer_args.sh" in docker
+    assert "config/includes.chroot/usr/local/lib/stickllm/nvidia_userspace_installer_args.sh" in docker
     smoke = SMOKE.read_text(encoding="utf-8")
     assert "nvidia-smi missing from squashfs" in smoke
     assert "nvidia.ko missing from squashfs" in smoke

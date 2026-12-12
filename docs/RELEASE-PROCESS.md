@@ -66,6 +66,7 @@
 
 ### 3. Prove every fix in isolation — Agent
 - **Do:** for each scope row, a minimal test that fails without the fix and passes with it: pytest, a dry run (for example `./scripts/build.sh --kind release --print-docker-run`), a real `docker run` of the changed block, or an Update Admin guard test. Then run the full suite (WSL `pytest`) and compare against the known baseline failures in NEXT.
+- **Do (chroot hooks):** if this cut changes a `live-build/hooks/normal/*.hook.chroot` (or a script only that hook runs), prove it with an isolated Docker harness **before** GO-1 — see [BUILD-RUNBOOK.md §2b](BUILD-RUNBOOK.md#2b-pre-bake-preflight-mandatory--before-the-45-minute-bake) “Chroot hooks that changed this cut”. Example: LEG580 → `scripts/lib/nvidia-leg580-isolated-proof.sh` must print `PASS`.
 - **Pass:** each row has a named test that passed in this run, and the full suite shows no new failures.
 - **Forbidden:** using a bake as the test for a fix.
 
