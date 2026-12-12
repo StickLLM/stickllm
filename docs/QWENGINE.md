@@ -12,7 +12,7 @@ Everything is in `overlay/usr/local/lib/stickllm-qwengine.pin`. Nothing is fetch
 |---|---|
 | Engine source | commit `c1a62a3a3608133bd67b91aabde4379273b08288`, archive 1192084 bytes, sha256 `f6c65309…aaed0ef` |
 | CUDA runtime | 13.4.92 (NVIDIA pip wheels listed in upstream `runtime-manifest.json`), driver ≥ 580 (v0.8.27 pins 620.85.02: ISS-309 / DRV1, item 37) |
-| Add-on tarball (per arch) | `https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-<arch>-cuda13.4.92-linux-x86_64.tar.gz`. **sha256 empty = not published; Download stays blocked** |
+| Add-on tarball (per arch) | `https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-<arch>-cuda13.4.92-linux-x86_64.tar.gz`. **Published on R2 2026-12-11** (Nink go): sm_86 `325bf990…4e0e` (450820849 B), sm_89 `cc3933d5…a736` (450712117 B), sm_120a `a73f703f…8e3e` (451958877 B). Pin `bytes`/`sha256` filled in local commit `185556f` (`cursor/qwengine-addon-pins-982b`); Download still needs that pin in the image (rebake or update) |
 | Base weights | `Integral-Inference/Qwen4-35B-A3B-NVFP4` @ `763c554c…`, Apache-2.0, per-file size + sha256 |
 | Abliterated weights | `satellitedown/Qwen4-35B-A3B-NVFP4-Abliterated` @ `e0eb70d3…`, per-file size + sha256 |
 | DFlash2 drafter | `incoai/Qwen4-35B-A3B-DFlash2` @ `c5a91526…`, stored under `<model>/dflash2/` |
@@ -72,7 +72,9 @@ cmake --preset release-sm86 -DCMAKE_CUDA_COMPILER=<toolchain>/bin/nvcc   # sm_89
 cmake --build --preset release-sm86 -j
 ```
 
-Tarball layout (top level `root/` is optional): `bin/qwengine-serve`, `lib/` with the CUDA 13.4 runtime libs it links (cudart, cublas, cublasLt). Then upload under the pinned URL, put `bytes` and `sha256` in `[artifact.<arch>]` in a reviewed commit, and bake. Until then the Download button stays blocked with "no published StickLLM qwengine build for <arch>".
+Tarball layout (top level `root/` is optional): `bin/qwengine-serve`, `lib/` with the CUDA 13.4 runtime libs it links (cudart, cublas, cublasLt). Then upload under the pinned URL, put `bytes` and `sha256` in `[artifact.<arch>]` in a reviewed commit, and bake. Until the filled pin is in the image, Download stays blocked even if the R2 objects exist.
+
+**Maintainer build record (2026-12-11):** three tarballs built from `c1a62a3` with CUDA 13.4.92, uploaded to the pinned R2 keys, public HEAD+GET sha256 verified. Artifacts and commands: `E:\stickllm-v0827-out\qwengine-addon\` (`BUILD-REPORT.md`, `UPLOAD-COMMANDS.md`).
 
 ## Size impact
 

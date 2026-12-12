@@ -1,4 +1,4 @@
-# StickLLM qwengine pins (fix-list item 40). Experimental, opt-in add-on.
+﻿# StickLLM qwengine pins (fix-list item 40). Experimental, opt-in add-on.
 # Not baked into the base image. llama.cpp stays the shipped default and the
 # automatic fallback. Engines run natively (no containers).
 #
@@ -24,7 +24,7 @@ note = Upstream ships no binary releases. The add-on tarball is built by a maint
 
 # Prebuilt add-on per CUDA arch: bin/qwengine-serve + private CUDA 13.4 runtime
 # libs (cudart, cublas from the pip wheels in upstream runtime-manifest.json).
-# Empty sha256 = not published yet: the Download button stays blocked.
+# sha256/bytes filled 2026-12-11 (R2 objects published and verified). Download unlocks only when this pin is in the image.
 [artifact.sm_86]
 name = qwengine-c1a62a3-sm86-cuda13.4.92-linux-x86_64.tar.gz
 url = https://updates.stickllm.com/downloads/addons/qwengine/c1a62a3/qwengine-c1a62a3-sm86-cuda13.4.92-linux-x86_64.tar.gz
