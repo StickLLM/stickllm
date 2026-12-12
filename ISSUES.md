@@ -14,6 +14,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-321 — Slow Agent Zero start ends in a0_state=error / stalled health 94% (item 38 A0)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Short id** | A0SLOW1 |
+| **Mode** | Local / kiosk |
+| **Problem** | On a slow A0 first answer (USB IO, cold container), the readiness poller sits in phase=health (UI band 94–99%, poll `attempt` N) then writes `state=error` at the old 360 s default deadline. Mid-watchdog attempt deadlines also published `error`, so `run_startup_model_once` (hard 420 s wait) recorded `a0_state=error` and the UI looked stalled at 94% then failed — even when hang watchdog would still retry. |
+| **Fix** | Default readiness deadline 600 s (env override kept). Mid-watchdog deadlines (`attempt < attempts`) stay `state=starting` with a retry message (only the final attempt writes `error`, and clears `phase`/`progress`). Startup-model wait: soft 660 s / hard 900 s, extends while poller heartbeats, ignores recoverable mid-watchdog error. Tests: `tests/test_a0_readiness_poller.py` (mid/final deadline + default ≥600), `tests/test_startup_model.py` (wait through mid-error → running). |
+
 ### ISS-320 — Bake must refuse unpublished / empty-sha engine add-on pins (item 40 gate)
 
 | | |

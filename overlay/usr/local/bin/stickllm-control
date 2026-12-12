@@ -3862,7 +3862,50 @@ def restore_last_model() -> dict:
     return r
 
 
-def run_startup_model_once(*, force: bool = False) -> dict:
+def _a0_startup_wait_is_terminal(st: dict) -> bool:
+    """True when startup-model may proceed (running or final failure / skip).
+
+    ISS-321 / A0SLOW1: mid-watchdog ``error`` with start_attempt < start_attempts
+    is recoverable — hang watchdog will restart. Do not treat that as terminal.
+    """
+    state = str(st.get("state") or "")
+    if state in ("running", "stopped", "needs_install", "settings_missing", "no_ssd"):
+        return True
+    if state != "error":
+        return False
+    try:
+        attempt = int(st.get("start_attempt") or 0)
+        attempts = int(st.get("start_attempts") or 0)
+    except (TypeError, ValueError):
+        return True
+    if attempts > 1 and 0 < attempt < attempts:
+        return False
+    return True
+
+
+def _a0_startup_still_progressing(st: dict, *, now: float, stale_s: float = 45.0) -> bool:
+    """Extend past the soft wait while A0 is starting and the poller heartbeats."""
+    state = str(st.get("state") or "")
+    if state not in ("starting", "installing"):
+        return False
+    try:
+        pts = float(st.get("poller_ts") or 0.0)
+    except (TypeError, ValueError):
+        pts = 0.0
+    if pts <= 0.0:
+        return True
+    return (now - pts) <= stale_s
+
+
+def run_startup_model_once(
+    *,
+    force: bool = False,
+    status_reader=None,
+    sleep_fn=None,
+    now_fn=None,
+    soft_wait_s: float | None = None,
+    hard_wait_s: float | None = None,
+) -> dict:
     """ISS-268: load startup model once per boot AFTER A0 is running (or errored)."""
     if not force and STARTUP_MODEL_ONCE.is_file():
         return {"ok": True, "skipped": True, "note": "already ran this boot"}
@@ -3874,22 +3917,52 @@ def run_startup_model_once(*, force: bool = False) -> dict:
         except OSError:
             pass
         return {"ok": True, "skipped": True, "note": "load_at_startup=false"}
-    # Ordering: wait until A0 is running or terminal error/deadline (never parallel with A0 init).
-    deadline = time.time() + 420
-    a0_state = "unknown"
-    while time.time() < deadline:
+    # ISS-321 / A0SLOW1: soft wait covers one full readiness budget (600 s) +
+    # margin; hard wait extends while phase=health poller is still alive so a
+    # slow USB start does not record a0_state=error at ~94% / poll attempt N.
+    _now = now_fn or time.time
+    _sleep = sleep_fn or time.sleep
+    soft = float(
+        soft_wait_s
+        if soft_wait_s is not None
+        else os.environ.get("STICKLLM_STARTUP_MODEL_A0_SOFT_S", "660")
+    )
+    hard = float(
+        hard_wait_s
+        if hard_wait_s is not None
+        else os.environ.get("STICKLLM_STARTUP_MODEL_A0_HARD_S", "900")
+    )
+    if hard < soft:
+        hard = soft
+    status_path = Path("/run/stickllm/agent-status.json")
+
+    def _read_status() -> dict:
+        if status_reader is not None:
+            raw = status_reader()
+            return raw if isinstance(raw, dict) else {}
         try:
-            st = json.loads(Path("/run/stickllm/agent-status.json").read_text(encoding="utf-8"))
-            a0_state = str(st.get("state") or "")
+            return json.loads(status_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, json.JSONDecodeError, TypeError):
+            return {}
+
+    t0 = _now()
+    soft_deadline = t0 + max(1.0, soft)
+    hard_deadline = t0 + max(1.0, hard)
+    a0_state = "unknown"
+    while _now() < hard_deadline:
+        st = _read_status()
+        if st:
+            a0_state = str(st.get("state") or "") or "unknown"
+            if _a0_startup_wait_is_terminal(st):
+                break
+            if _now() >= soft_deadline and not _a0_startup_still_progressing(st, now=_now()):
+                break
+        else:
             a0_state = "missing"
-        if a0_state in ("running", "error", "stopped", "needs_install", "settings_missing", "no_ssd"):
-            break
-        # No A0 image path: do not block forever.
-        if a0_state in ("", "missing") and not Path("/run/stickllm/agent-status.json").is_file():
-            time.sleep(2)
-            continue
-        time.sleep(2)
+            # No A0 image path: do not block forever past soft wait.
+            if _now() >= soft_deadline and not status_path.is_file():
+                break
+        _sleep(2)
     mid = str(settings.get("model_id") or "last").strip() or "last"
     if mid == "last":
         res = restore_last_model()
