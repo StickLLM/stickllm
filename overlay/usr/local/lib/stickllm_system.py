@@ -29,6 +29,7 @@ _ENGINE_UNITS = {
     "llama.cpp": ("stickllm-llama.service",),
     "ninfer-all": ("stickllm-exp-engine.service",),
     "strata": ("stickllm-strata-openai.service", "stickllm-exp-engine.service"),
+    "qwengine": ("stickllm-exp-engine.service",),
 }
 _LAST_CPU: tuple[int, int] | None = None
 _STATE_LOCK = threading.Lock()
@@ -476,23 +477,28 @@ def _normalize_engine(raw: str) -> str:
         return "ninfer-all"
     if eng == "strata":
         return "strata"
+    if eng == "qwengine":
+        return "qwengine"
     return ""
 
 
+def _active_engine_doc() -> dict:
+    try:
+        raw = json.loads(ACTIVE_ENGINE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def active_engine_id(run: Path | None = None) -> str:
-    """llama.cpp, ninfer-all, or strata. model.env wins, then active-engine.json."""
+    """llama.cpp, ninfer-all, strata, or qwengine. model.env wins, then active-engine.json."""
     base = RUN_DIR if run is None else Path(run)
     eng = _normalize_engine(_kv(_read(base / "model.env")).get("STICKLLM_ENGINE") or "")
     if eng:
         return eng
-    try:
-        raw = json.loads(ACTIVE_ENGINE_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = {}
-    if isinstance(raw, dict):
-        eng = _normalize_engine(str(raw.get("engine") or ""))
-        if eng:
-            return eng
+    eng = _normalize_engine(str(_active_engine_doc().get("engine") or ""))
+    if eng:
+        return eng
     return "llama.cpp"
 
 
@@ -551,10 +557,26 @@ def model_block(run_dir: Path | None = None, *, _out_pid: list[int | None] | Non
     env = _kv(_read(run / "model.env"))
     runtime = _kv(_read(run / "llama-runtime.env"))
     name = env.get("STICKLLM_MODEL_NAME") or ""
-    path = env.get("STICKLLM_MODEL") or runtime.get("model") or runtime.get("STICKLLM_MODEL") or ""
+    path = env.get("STICKLLM_MODEL") or ""
+    engine = active_engine_id(run)
+    # Experimental engines: never invent a GGUF name from leftover llama-runtime.env
+    # (qwengine Set-default used to park model.env and leave that stale path).
+    if not path and engine == "llama.cpp":
+        path = runtime.get("model") or runtime.get("STICKLLM_MODEL") or ""
+    if engine != "llama.cpp" and (not name or not path):
+        doc = _active_engine_doc()
+        if _normalize_engine(str(doc.get("engine") or "")) == engine:
+            if not path:
+                path = str(doc.get("model_dir") or doc.get("model_path") or "").strip()
+            if not name:
+                key = str(doc.get("model_key") or "").strip()
+                # Prefer the on-disk folder name over opaque keys like "abliterated".
+                if path:
+                    name = Path(path).name
+                elif key:
+                    name = key
     if not name and path:
         name = Path(path).name
-    engine = active_engine_id(run)
     active, sub, main_pid = _serving_unit_info(engine)
     if _out_pid is not None:
         _out_pid[:] = [main_pid if engine == "llama.cpp" else None]
@@ -1635,6 +1657,17 @@ def _fast_fallback_snapshot() -> dict:
     env = _kv(_read(RUN_DIR / "model.env"))
     name = env.get("STICKLLM_MODEL_NAME") or ""
     path = env.get("STICKLLM_MODEL") or ""
+    engine = active_engine_id()
+    if engine != "llama.cpp" and (not name or not path):
+        doc = _active_engine_doc()
+        if _normalize_engine(str(doc.get("engine") or "")) == engine:
+            if not path:
+                path = str(doc.get("model_dir") or doc.get("model_path") or "").strip()
+            if not name:
+                if path:
+                    name = Path(path).name
+                else:
+                    name = str(doc.get("model_key") or "").strip()
     if not name and path:
         name = Path(path).name
     model = (
@@ -1642,7 +1675,7 @@ def _fast_fallback_snapshot() -> dict:
             "available": True,
             "name": name,
             "path": path,
-            "engine": active_engine_id(),
+            "engine": engine,
             "service": "unknown",
             "sub_state": "",
             "llama_up": False,

@@ -9,7 +9,7 @@ After first-boot claim on a large enough USB, expect roughly:
 | Piece | Role |
 |-------|------|
 | Live ISO / boot partitions | Read-only-ish system from the flashed image |
-| `STICKLLM-DATA` | Models, docker graph (`stickllm-docker`), optional vault pointer / `vault.key` |
+| `STICKLLM-DATA` | Models, docker graph (`stickllm-docker`), optional vault pointer (no passcode). No vault key since v0.8.27; older sticks may still hold `vault.key` until Settings → Vault → Secure my vaults (VKEY2, [VAULT.md](VAULT.md#secure-my-vaults-vkey2-iss-314)) |
 | `STICKLLM-SETTINGS` (~256 MB LUKS) | Pairing hints, HF token, portable secrets; opened with the **same vault passcode** |
 
 **Use this layout when you can.** Boot + DATA + settings on the same physical stick avoids the dual-USB traps below.
@@ -32,7 +32,7 @@ What broke on v0.8.8 (**ISS-074**):
 
 - Settings discovery only accepted `STICKLLM-SETTINGS` on the **boot** disk.
 - Status could show vault unlocked but Agent stuck `settings_missing` / `agent_not_running`.
-- `vault.key` alone does **not** open settings LUKS — you need the vault passcode (or matching keyslot).
+- On a stick set up before v0.8.27, `vault.key` on DATA **is** a key slot on the main vault and the settings LUKS (corrected for ISS-314). Unlock never uses it; Secure my vaults removes it.
 
 **v0.8.9:** vault unlock opens `STICKLLM-SETTINGS` on the same disk as mounted DATA when boot has none. UI must not read as A0-ready while `settings_missing`. Prefer one stick when you can.
 

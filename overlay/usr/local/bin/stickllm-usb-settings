@@ -55,12 +55,21 @@ read_pass_line() {
   printf -v "$__var" '%s' "$__val"
 }
 
-stick_keyfile_path() {
-  if findmnt -n "$DATA_MNT" >/dev/null 2>&1; then
-    printf '%s\n' "$DATA_MNT/vault.key"
-  else
-    printf '%s\n' "/var/lib/stickllm/vault.key"
-  fi
+VAULT_MNT="${STICKLLM_VAULT_MNT:-/var/lib/stickllm/vault}"
+
+# The recovery phrase's slot key, kept inside the unlocked main vault
+# (stickllm-vault write_recovery_escrow). Prints nothing when unavailable.
+vault_phrase_key() {
+  local f="$VAULT_MNT/.stickllm-keys/recovery.json"
+  findmnt -n "$VAULT_MNT" >/dev/null 2>&1 || return 1
+  [[ -f "$f" && ! -L "$f" && ! -L "$VAULT_MNT/.stickllm-keys" ]] || return 1
+  python3 - "$f" 2>/dev/null <<'PY'
+import json, re, sys
+k = str(json.load(open(sys.argv[1], encoding="utf-8")).get("key") or "")
+if not re.fullmatch(r"[0-9a-f]{64}", k):
+    sys.exit(1)
+print(k)
+PY
 }
 
 # An interrupted unlock can leave the mapper open with nothing mounted: the
@@ -351,22 +360,21 @@ cmd_open() {
   echo "settings unlocked at $MNT"
 }
 
+# The phrase slot on a newly formatted settings volume. VKEY2: never vault.key,
+# and keys reach cryptsetup through a pipe, never a file on DATA. Preferred: the
+# phrase key every vault uses. A stick set up before v0.8.27 whose main vault
+# never stored that key keeps its old phrase slot: the existing recovery.sha256.
 add_existing_key_slots() {
-  local pass="$1" part="$2"
-  local keyfile rec tmp
-  keyfile="$(stick_keyfile_path)"
-  if [[ -f "$keyfile" ]]; then
-    luks_pass "$pass" luksAddKey --batch-mode "$part" "$keyfile" || true
+  local pass="$1" part="$2" key=""
+  key="$(vault_phrase_key)" || key=""
+  if [[ -z "$key" && -f "$META_DIR/recovery.sha256" && ! -L "$META_DIR/recovery.sha256" ]]; then
+    key="$(tr -cd '0-9a-f' <"$META_DIR/recovery.sha256")"
+    [[ ${#key} -eq 64 ]] || key=""
   fi
-  # recovery.sha256 is the hex digest the vault already uses as a key slot.
-  # The file has a trailing newline; the slot material does not.
-  if [[ -f "$META_DIR/recovery.sha256" ]]; then
-    tmp="$META_DIR/.settings-rec.$$"
-    tr -d '\n' <"$META_DIR/recovery.sha256" >"$tmp"
-    chmod 600 "$tmp"
-    luks_pass "$pass" luksAddKey --batch-mode "$part" "$tmp" || true
-    rm -f "$tmp"
+  if [[ -n "$key" ]]; then
+    luks_pass "$pass" luksAddKey --batch-mode "$part" <(printf '%s' "$key") || true
   fi
+  unset key
 }
 
 cmd_open_or_init() {

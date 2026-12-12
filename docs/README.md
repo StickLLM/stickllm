@@ -2,7 +2,7 @@
 
 **Current ship:** **v0.8.18** ([`checksums/v0.8.18.sha256`](../checksums/v0.8.18.sha256) → ISO `4d44e3c2…`, img `859d2f47…`, tag `v0.8.18` on `71d8480`) · R2 `https://updates.stickllm.com/downloads/v0.8.18/`  
 **N-1:** **v0.8.15** (in `downloads/latest.json`)  
-**Lab:** **v0.8.25** (tag `v0.8.25` on `c8c421b`; image built from `7ff7e50`, [`checksums/v0.8.25.sha256`](../checksums/v0.8.25.sha256)) on the lab update channel only; 0.8.18 → 0.8.25 update test passed on lab stick 10.0.0.165 · **Next:** [NEXT-0.8.26.md](NEXT-0.8.26.md) · Updates/signing: [UPDATE-SHIP.md](UPDATE-SHIP.md)  
+**Lab:** **v0.8.25** (tag `v0.8.25` on `c8c421b`; image built from `7ff7e50`, [`checksums/v0.8.25.sha256`](../checksums/v0.8.25.sha256)) on the lab update channel only; 0.8.18 → 0.8.25 update test passed on lab stick 10.0.0.165 · **Next:** [NEXT-0.8.27.md](NEXT-0.8.27.md) (0.8.26 was never baked; Nink chose 0.8.27) · Updates/signing: [UPDATE-SHIP.md](UPDATE-SHIP.md)  
 Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md) · Changelog: [CHANGELOG.md](../CHANGELOG.md)
 
 ## Start here
@@ -24,6 +24,7 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 |-----|-----|
 | [BUILD.md](BUILD.md) | Host tools → `STICKLLM_VERSION=… ./scripts/build.sh` |
 | [RELEASE.md](RELEASE.md) | Cut checklist: bake → checksum → R2 downloads → docs |
+| [RELEASE-NOTES-0.8.27.md](RELEASE-NOTES-0.8.27.md) | v0.8.27 release notes draft (GitHub Release text, known limits) |
 | [DEV-WORKFLOW.md](DEV-WORKFLOW.md) | Hotfix loop, product vs A0 fork |
 | [MAINTAINER.md](MAINTAINER.md) | Lab flash / integrity / not for end users |
 | [ESP1-HOTFIX-0.8.17.md](ESP1-HOTFIX-0.8.17.md) | Stock 0.8.17 Errno 30 / ESP remount; 0.8.18 forward; morning checklist |

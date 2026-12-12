@@ -1,15 +1,44 @@
-# StickLLM NVIDIA driver pin for bake (v0.8.19+)
+# StickLLM NVIDIA driver + CUDA runtime pin for bake (v0.8.19+; driver/CUDA 13 bump v0.8.27)
 # Do NOT commit the .run blob into git — the live-build hook downloads it.
 #
-# Lab hot-upgrade verified 2026-12-07 on RTX 3090 (10.0.0.165):
-#   nvidia-smi 575.57.08 · CUDA 12.9 · llama.cpp full offload · kiosk OK
+# Item 39 gate: scripts/build.sh fails when VERSION is behind NVIDIA's latest Linux x86_64
+# production branch (scripts/lib/nvidia_driver_freshness.py) unless --allow-old-driver "<reason>".
 #
-VERSION=575.57.08
+# 2026-12-11: NVIDIA driver API (source of nvidia.com/drivers/unix) lists 620.85.02 as the latest
+# Linux x86_64 Production Branch, released 2026-12-01. SHA256 = NVIDIA's published
+#   https://download.nvidia.com/XFree86/Linux-x86_64/620.85.02/NVIDIA-Linux-x86_64-620.85.02.run.sha256sum
+# Not yet proven on a stick (previous lab-verified pin: 575.57.08 · CUDA 12.9 on RTX 3090).
+#
+VERSION=620.85.02
 MODULE_TYPE=proprietary
-URL=https://download.nvidia.com/XFree86/Linux-x86_64/575.57.08/NVIDIA-Linux-x86_64-575.57.08.run
-SHA256=2aa701dac180a7b20a6e578cccd901ded8d44e57d60580f08f9d28dd1fffc6f2
-SIZE_BYTES=389558524
+URL=https://download.nvidia.com/XFree86/Linux-x86_64/620.85.02/NVIDIA-Linux-x86_64-620.85.02.run
+SHA256=7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534
+SIZE_BYTES=549850362
+# CUDA Toolkit release notes, "CUDA Toolkit and Corresponding Driver Branch": CUDA 13.5 <-> R620.
+# nvidia-smi on this driver reports "CUDA Version: 13.5" (CUDA_DRIVER_API).
+DRIVER_BRANCH=R620
+CUDA_DRIVER_API=13.5
+# llama.cpp is compiled in this image and ships its libcudart/libcublas (scripts/build-llama-server.sh).
+CUDA_RUNTIME=13.5.1
+CUDA_DEVEL_IMAGE=nvidia/cuda:13.5.1-devel-ubuntu22.04
+CUDA_DEVEL_IMAGE_DIGEST=sha256:45a781aa4eba7fee37221327b9f1b07cb1ed4c796c54041ece74c9566e5c3122
 # Strata cuda12 engine pack min (plain-words warning)
 STRATA_CUDA12_MIN=575.51
 # Notes: open/MIT kernel modules fail to build on Debian 13 linux 6.12.118
 # (pci_resize_resource arity). Always use proprietary for this pin.
+# R620 proprietary modules cover Turing, Ampere, Ada, Hopper (README kernel_open.html); Blackwell
+# needs the open modules. Maxwell / Pascal / Volta (GTX 9xx/10xx, TITAN V, P40/P100) moved to the
+# legacy 580.xx branch (ISS-316 / LEG580): bake installs a second module+userspace set; boot
+# selects 580 vs 620 by PCI device id (see stickllm_nvidia_select.py). Freshness (item 39)
+# still judges VERSION only — LEGACY_* is a recorded exception, not the production-branch pin.
+#
+# Legacy Unix branch (last to support Maxwell / Pascal / Volta). CUDA Version reported by
+# nvidia-smi on 580.119.02 is 13.0. SHA256 from NVIDIA's published .run.sha256sum; size from
+# the driver details page (397.79 MB).
+LEGACY_VERSION=580.119.02
+LEGACY_DRIVER_BRANCH=R580
+LEGACY_URL=https://download.nvidia.com/XFree86/Linux-x86_64/580.119.02/NVIDIA-Linux-x86_64-580.119.02.run
+LEGACY_SHA256=8020f5dfd3ee88aee7a38990d0c3d2afe54751e9a170ba9eadd7ea670138ecd7
+LEGACY_SIZE_BYTES=397786077
+LEGACY_CUDA_DRIVER_API=13.0
+LEGACY_MODULE_TYPE=proprietary

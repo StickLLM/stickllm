@@ -193,6 +193,66 @@ def manifest_url() -> str:
     return DEFAULT_MANIFEST_URL
 
 
+# ISS-300 / CHAN1: the only two addresses the channel switch writes. Anything else in the
+# override file shows as "custom" and is never written by this code.
+CHANNEL_URLS = {
+    "lab": "https://updates.stickllm.com/v1/lab/manifest.json",
+    "stable": "https://updates.stickllm.com/v1/stable/manifest.json",
+}
+BUILD_KIND_PATH = Path(os.environ.get("STICKLLM_BUILD_KIND_FILE", "/etc/stickllm/build-kind"))
+
+
+def resolved_manifest_url() -> str:
+    return manifest_url().replace("{channel}", CHANNEL)
+
+
+def channel_info() -> dict:
+    """Which channel this stick checks: lab, stable or custom, and the exact URL."""
+    url = resolved_manifest_url()
+    override = ""
+    try:
+        for line in URL_OVERRIDE_PATH.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.strip().startswith("#"):
+                override = line.strip()
+                break
+    except OSError:
+        pass
+    name = next((k for k, v in CHANNEL_URLS.items() if v == url), "custom")
+    return {"channel": name, "url": url, "override": bool(override), "lab_allowed": lab_channel_allowed()}
+
+
+def lab_channel_allowed(cmdline: str | None = None) -> bool:
+    """Lab builds may follow lab; release builds only on a test-mode boot (stickllm.ssh)."""
+    try:
+        kind = BUILD_KIND_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        kind = ""
+    if kind == "lab":
+        return True
+    cl = cmdline if cmdline is not None else (CMDLINE_PATH.read_text(encoding="utf-8") if CMDLINE_PATH.exists() else "")
+    return "stickllm.ssh" in cl.split()
+
+
+def set_channel(name: str, cmdline: str | None = None) -> dict:
+    """Write (lab) or remove (stable / --default) the update-url override, atomically."""
+    if name not in CHANNEL_URLS:
+        raise UpdateError("channel must be lab or stable")
+    if name == "lab":
+        if not lab_channel_allowed(cmdline):
+            raise UpdateError("the lab channel is only for lab builds or test-mode boots")
+        URL_OVERRIDE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = URL_OVERRIDE_PATH.with_name(URL_OVERRIDE_PATH.name + ".tmp")
+        tmp.write_text(CHANNEL_URLS["lab"] + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, URL_OVERRIDE_PATH)
+    else:
+        try:
+            URL_OVERRIDE_PATH.unlink()
+        except FileNotFoundError:
+            pass
+    return channel_info()
+
+
 def fetch_json(url: str, installed: str, opener=urllib.request.urlopen, timeout: int = CHECK_TIMEOUT_S) -> dict:
     req = urllib.request.Request(
         url, headers={"User-Agent": f"StickLLM/{installed}", "Accept": "application/json"}
@@ -723,6 +783,28 @@ def cmd_stage_install(status_path: Path | None = None) -> int:
 
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "set-url":
+        # Exactly: set-url --default | set-url --channel lab | set-url --channel stable
+        rest = argv[2:]
+        if rest == ["--default"]:
+            name = "stable"
+        elif len(rest) == 2 and rest[0] == "--channel" and rest[1] in CHANNEL_URLS:
+            name = rest[1]
+        else:
+            print("usage: stickllm-updater set-url --default | --channel lab|stable", file=sys.stderr)
+            return 2
+        try:
+            print(json.dumps(set_channel(name)))
+            return 0
+        except PermissionError:
+            print("stickllm-updater: must run as root (sudo -n stickllm-updater set-url ...)", file=sys.stderr)
+            return 1
+        except (UpdateError, OSError) as exc:
+            print("stickllm-updater: %s" % " ".join(str(exc).split()), file=sys.stderr)
+            return 1
+    if cmd == "channel":
+        print(json.dumps(channel_info()))
+        return 0
     if cmd in ("check", "install", "commit") and hasattr(os, "geteuid") and os.geteuid() != 0:
         if not os.access(STATUS_PATH.parent, os.W_OK):
             print("stickllm-updater: must run as root (sudo -n stickllm-updater %s)" % cmd, file=sys.stderr)
@@ -751,7 +833,7 @@ def _main(cmd: str) -> int:
     if cmd == "status":
         print(json.dumps({k: v for k, v in read_status().items() if k != "manifest"}))
         return 0
-    print("usage: stickllm_updater.py check|install|commit|status", file=sys.stderr)
+    print("usage: stickllm_updater.py check|install|commit|status|channel|set-url", file=sys.stderr)
     return 2
 
 

@@ -83,6 +83,13 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .box.ok { background: var(--ok-bg); border-color: #9ed0ae; color: var(--ok); font-weight: 600; font-size: 1.05rem; }
 .box.bad { background: var(--bad-bg); border-color: #f0b0bc; color: var(--bad); font-weight: 600; }
+.progress-panel { margin-top: 0.75rem; }
+.progress-panel progress { width: 100%; height: 1.1rem; accent-color: var(--accent); }
+.steps { list-style: none; margin: 0.5rem 0 0; padding: 0; font-size: 0.92rem; }
+.steps li { padding: 0.1rem 0; color: var(--muted); }
+.steps li.running { color: var(--accent); font-weight: 600; }
+.steps li.done { color: var(--ok); }
+.steps li.failed { color: var(--bad); font-weight: 600; }
 .advanced { font-size: 0.92rem; }
 .advanced summary { cursor: pointer; font-weight: 600; margin-bottom: 0.5rem; }
 dialog {

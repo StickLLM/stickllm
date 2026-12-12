@@ -1,0 +1,33 @@
+# NEXT — v0.8.29
+
+**Status:** Open. Post–v0.8.28 bake work (0.8.28 lab twin already flashed; do not bake 0.8.29 until Nink asks).
+
+## Must bake
+
+| ID | Item | Status |
+|----|------|--------|
+| A0PRE1 | Pre-install ≤~5 GiB A0 on **Data** (not OS slots; keep `STICKLLM_A0_SEED=0`) so first boot skips `docker load` (ISS-330). Field: separate Data-side A0 package stage/verify/switch. Bake wiring not landed | Agreed → implement |
+| UPLOADZ1 | zstd-compress flash IMG for R2; dual sha256 (raw + `.img.zst`); publish allows `.img.zst` only (ISS-331) | In tree → bake v0.8.29 |
+| BG2 | Lab test-mode sudoers NOPASSWD for `stickllm-break-glass` only (ISS-322). Already in `cursor/release-0.8.28` (`d34c0d3a`); **not in flashed 0.8.28 lab ISO** until rebake/update | In tree → bake v0.8.29 (or rebake 0.8.28 if Nink chooses) |
+| QWLOCK1 | qwengine model-download exclusive lockfile + running-gate that sees `python3 …/stickllm-qwengine model-download` so kiosk+API cannot double-start (ISS-323) | In tree → bake v0.8.29 |
+| QWDL1 | Generic compatible-model download: per-file `stickllm-download-model` (safetensors/json/jinja + `HF_REVISION` + relative paths); drop qwengine aggregate 46 GB free-space preflight; drop oversized legacy `.part` before retry (ISS-324) | In tree → bake v0.8.29 |
+| MONQW1 | System Monitor Model card shows leftover llama GGUF name under qwengine (ISS-325): write `model.env` on Set-default; recognize qwengine engine/unit; never invent name from `llama-runtime.env` | In tree → bake v0.8.29 |
+| QWTOPK1 | Direct Chat under qwengine: UI default `top_k=40` → 400 `top_k must be in [0,20]` (ISS-326); gateway clamps for qwengine | In tree → bake v0.8.29 |
+| QWMOD1 | qwengine Models list empty / no settings (ISS-327): `qwengine_catalog` row + Load `--ctx` + Advanced/Config sampling & thinking | In tree → bake v0.8.29 |
+| NVSEL1 | False “NVIDIA driver not loaded” from ETXTBSY overwrite of mapped `updates/dkms` .ko (ISS-328, item 43): skip identical; temp+atomic rename; select Before=udevd | In tree → bake v0.8.29 |
+| BOOTCLEAN1 | Boot splash: only real errors in plain words — no unit names, no raw NVIDIA reasons, no ✓ on not-loaded (ISS-329, item 44) | In tree → bake v0.8.29 |
+
+## Truth table
+
+| Item | Proven | Needs Nink / a stick |
+|------|--------|----------------------|
+| A0PRE1 | Unit: 5 GiB A0 + model fits 12 GiB Data; expanded 8.6 GB does not; IMG ~26.58 GB; ab keeps `STICKLLM_A0_SEED=0` | Bake Data pre-load; Data-side package tooling; stick first-boot + field package switch |
+| UPLOADZ1 | Unit: zstd round-trip; dual SHA256SUMS; publish uploads `.img.zst`, refuses raw `.img`, `flash_digests` in latest | GO-4 dry-run with a real compressed IMG; PC decompress → flash verify |
+| BG2 | Unit: lab sudoers contain break-glass; hotfix/ALL absent; `_sudo_decision` NOPASSWD for redeem | Image with new bootstrap; `sudo -n stickllm-break-glass redeem` on lab SSH |
+| QWLOCK1 | Source/unit: lock path + gate scans argv for qwengine model-download | Two rapid Download presses must refuse the second |
+| QWDL1 | Source/unit: no aggregate `need = Σ−have+2GiB`; download-model allows safetensors; oversize `.part` dropped | Download on host with <46 GB free but enough for one shard; corrupt `.part` self-heals |
+| MONQW1 | Unit: monitor ignores stale GGUF path; Set-default writes `STICKLLM_ENGINE=qwengine` + pin label | After hotfix/bake: Monitor shows `Qwen4-35B-A3B-NVFP4-Abliterated` / pin label, not prior GGUF |
+| QWTOPK1 | Stick loopback: top_k=40 → 400; top_k≤20 → 200. Unit: clamp helper | After hotfix/bake: Direct Chat “hello” without Model error |
+| QWMOD1 | Unit: `catalog_rows` + activate writes CTX; UI wires `qwengine_catalog` / Load / thinking key | After hotfix/bake: Models shows Qwen4 card; Context slider + Load changes `--ctx`; Config Thinking persists |
+| NVSEL1 | Unit: skip-identical + temp/`os.replace` (no open-dst-for-write); unit Before=udevd; select bin uses helper | NVIDIA boot: no false “not loaded” when modules already mapped; Maxwell/Pascal still unproven |
+| BOOTCLEAN1 | Unit/bash: `ok|`/`err|` NVIDIA lines; `plain_failed_unit`; no `.service` / Errno on splash | HDMI splash after bake: only plain `!` lines for real faults |

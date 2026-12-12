@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 """Publish StickLLM download artefacts to R2 under downloads/ (N and N-1 only).
 
-Uploads the verified image/ISO + SHA256SUMS to downloads/vX.Y.Z/, then writes
-downloads/latest.json with current (N) and previous (N-1). After the new upload
-is verified by size (HEAD) and a SHA-256 sample (range GET), versions older than
-N-1 are pruned. N and N-1 are never deleted.
+Uploads the verified artefacts + SHA256SUMS to downloads/vX.Y.Z/, then writes
+downloads/latest.json with current (N) and previous (N-1). Release process step 14
+(docs/RELEASE-PROCESS.md, ISS-304 / DL2; UPLOADZ1):
+
+  --previous is required (the N being replaced, kept as N-1); there is no default.
+  Uploaded names: *.iso, *.iso.zst, *.img.zst, checksum files.
+  A raw *.img is never uploaded. SHA256SUMS may still list a raw *.img digest
+  (decompressed / flash bytes) beside *.img.zst; that line is verify-only and
+  the raw file must not be present in the publish folder.
+  Prefer scripts/compress-image-for-upload.py to build that dual listing.
+  Nothing is deleted unless --prune is given. With --prune the exact keys are listed
+  and deleted only after the operator types DELETE at an interactive prompt; with no
+  terminal, or any other answer, nothing is deleted. N and N-1 are never deleted.
 
 Credentials: read at run time from STICKLLM_R2_TOKEN_FILE or the default path in
 scripts/lib/r2_s3.py. Never printed, logged, or stored in the repo.
@@ -68,16 +77,83 @@ def file_entry(version: str, name: str, size: int, sha256: str) -> dict:
     return {"name": name, "size": size, "sha256": sha256, "url": url}
 
 
+PRUNE_CONFIRM = "DELETE"
+
+
+def is_checksum_name(name: str) -> bool:
+    return name in ("SHA256SUMS", "SHA256SUMS.txt") or name.endswith(".sha256")
+
+
+def is_raw_img_name(name: str) -> bool:
+    lower = name.lower()
+    return lower.endswith(".img") and not lower.endswith(".img.zst")
+
+
+def is_allowed_upload_name(name: str) -> bool:
+    """ISO (raw or zst), compressed IMG, or checksum listing — never a raw .img."""
+    lower = name.lower()
+    if is_checksum_name(name):
+        return True
+    if lower.endswith(".iso") or lower.endswith(".iso.zst"):
+        return True
+    if lower.endswith(".img.zst"):
+        return True
+    return False
+
+
+def is_digest_only_name(name: str) -> bool:
+    """Raw .img may appear in SHA256SUMS as the flash-bytes digest; it is never uploaded."""
+    return is_raw_img_name(name)
+
+
+def refuse_non_iso(names) -> None:
+    """Refuse names that are neither uploadable nor a digest-only raw .img companion."""
+    bad = [n for n in names if not (is_allowed_upload_name(n) or is_digest_only_name(n))]
+    if bad:
+        what = "a file that is not an allowed ISO / .img.zst / checksum"
+        raise PublishError(
+            f"REFUSED: SHA256SUMS would upload {what}: {', '.join(sorted(bad))}. "
+            "Publish folder may hold *.iso, *.iso.zst, *.img.zst, and checksums only; "
+            "a raw *.img digest may be listed but the raw file must not be present."
+        )
+    # Raw .img digest lines require a matching .img.zst upload object.
+    for name in names:
+        if not is_digest_only_name(name):
+            continue
+        zst = name + ".zst"
+        if zst not in names:
+            raise PublishError(
+                f"REFUSED: SHA256SUMS lists raw IMG {name} without companion {zst}. "
+                "Use scripts/compress-image-for-upload.py (dual digests)."
+            )
+
+
 def plan(version: str, source_dir: Path, previous: str | None) -> dict:
     v = version.lstrip("v")
+    version_key(v)
+    prev = (previous or "").strip().lstrip("v")
+    if not prev:
+        raise PublishError("--previous is required (the current N, kept as N-1); there is no default")
+    version_key(prev)
+    if prev == v:
+        raise PublishError("previous version must differ from current")
     src = Path(source_dir)
     sums_path = src / "SHA256SUMS"
     if not sums_path.is_file():
         raise PublishError(f"missing {sums_path}")
     digests = parse_sha256sums(sums_path.read_text(encoding="utf-8"))
+    refuse_non_iso(digests)
     files = []
     for name, digest in digests.items():
         path = src / name
+        if is_digest_only_name(name):
+            # Flash-bytes digest only — raw .img must not sit in the publish folder.
+            if path.is_file():
+                raise PublishError(
+                    f"REFUSED: raw IMG {name} is present in the publish folder; "
+                    f"keep only {name}.zst on disk (sha256 of the raw file stays in SHA256SUMS)."
+                )
+            continue
         if not path.is_file():
             raise PublishError(f"SHA256SUMS names {name} but the file is missing")
         size = path.stat().st_size
@@ -93,10 +169,18 @@ def plan(version: str, source_dir: Path, previous: str | None) -> dict:
         "sha256": hashlib.sha256(sums_path.read_bytes()).hexdigest(),
         "key": f"{PREFIX}/v{v}/SHA256SUMS",
     })
-    prev = previous.lstrip("v") if previous else None
-    if prev == v:
-        raise PublishError("previous version must differ from current")
-    return {"version": v, "previous": prev, "files": files, "prefix": version_key(v)}
+    digest_only = [
+        {"name": n, "sha256": digests[n], "role": "decompressed-flash"}
+        for n in digests
+        if is_digest_only_name(n)
+    ]
+    return {
+        "version": v,
+        "previous": prev,
+        "files": files,
+        "digest_only": digest_only,
+        "prefix": version_key(v),
+    }
 
 
 def _hash_file(path: Path) -> str:
@@ -165,6 +249,8 @@ def build_latest(plan_doc: dict, previous_doc: dict | None) -> dict:
         "current": {
             "version": plan_doc["version"],
             "files": current_files,
+            # Flash-bytes digests for .img (not uploaded); verify after decompress.
+            "flash_digests": list(plan_doc.get("digest_only") or []),
         },
         "previous": None,
         "base": f"{PUBLIC_BASE}/{PREFIX}/",
@@ -179,8 +265,52 @@ def build_latest(plan_doc: dict, previous_doc: dict | None) -> dict:
     return out
 
 
-def publish(plan_doc: dict, client, log=print) -> dict:
+def prune_candidates(client, version: str, previous: str | None) -> list[str]:
+    """Keys under downloads/v*/ that are neither N nor N-1 (never latest.json)."""
+    out = []
+    for key in list_all(client, f"{PREFIX}/"):
+        m = re.match(rf"^{PREFIX}/v(\d+\.\d+\.\d+)/", key)
+        if m and m.group(1) not in (version, previous):
+            out.append(key)
+    return sorted(out)
+
+
+def prune(client, keys: list[str], confirm, log=print) -> list[str]:
+    """Delete keys only if confirm(keys) is True. Returns what was deleted."""
+    if not keys:
+        log("prune: nothing outside N and N-1; nothing to delete")
+        return []
+    log(f"prune: these {len(keys)} object(s) would be DELETED:")
+    for k in keys:
+        log(f"  {k}")
+    if not confirm(keys):
+        log("prune: not confirmed; nothing deleted")
+        return []
+    for k in keys:
+        log(f"deleting {k}")
+        client.delete_object(k)
+    return keys
+
+
+def ask_confirm(keys: list[str], stdin=None, out=None) -> bool:
+    stdin = stdin or sys.stdin
+    out = out or sys.stdout
+    if not (hasattr(stdin, "isatty") and stdin.isatty()):
+        print("prune: no interactive terminal; nothing deleted", file=out)
+        return False
+    print(f"Type {PRUNE_CONFIRM} to delete the {len(keys)} object(s) above (anything else keeps them): ", end="", file=out, flush=True)
+    return stdin.readline().strip() == PRUNE_CONFIRM
+
+
+def publish(plan_doc: dict, client, log=print, do_prune: bool = False, confirm=None) -> dict:
     v = plan_doc["version"]
+    refuse_non_iso(f["name"] for f in plan_doc["files"])
+    raw_uploads = [f["name"] for f in plan_doc["files"] if is_raw_img_name(f["name"])]
+    if raw_uploads:
+        raise PublishError(
+            f"REFUSED: refusing to upload raw IMG {', '.join(raw_uploads)}; "
+            "only .img.zst is published (UPLOADZ1)."
+        )
     # Small objects first so a mid-transfer drop on the large image does not block the ISO.
     ordered = sorted(plan_doc["files"], key=lambda f: f["size"])
     for f in ordered:
@@ -236,23 +366,11 @@ def publish(plan_doc: dict, client, log=print) -> dict:
     client.put_object(latest_key, latest_bytes, "application/json", "no-cache, max-age=60")
     verify_remote_file(client, latest_key, len(latest_bytes), hashlib.sha256(latest_bytes).hexdigest(), log=log)
 
-    keep = {f"{PREFIX}/v{v}/", f"{PREFIX}/latest.json"}
-    if prev:
-        keep.add(f"{PREFIX}/v{prev}/")
-    for key in list_all(client, f"{PREFIX}/"):
-        if key == f"{PREFIX}/latest.json":
-            continue
-        if any(key.startswith(p) for p in keep if p.endswith("/")):
-            continue
-        # Only prune version folders older than N-1, never N/N-1/latest.
-        m = re.match(rf"^{PREFIX}/(v\d+\.\d+\.\d+)/", key)
-        if not m:
-            continue
-        ver = m.group(1)[1:]
-        if ver in (v, prev):
-            continue
-        log(f"pruning {key}")
-        client.delete_object(key)
+    stale = prune_candidates(client, v, prev)
+    if do_prune:
+        prune(client, stale, confirm or (lambda keys: False), log=log)
+    elif stale:
+        log(f"not pruning (no --prune); {len(stale)} object(s) outside N/N-1 kept: " + ", ".join(stale))
     log("published")
     return latest
 
@@ -261,21 +379,25 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", required=True, help="version being published as current (N), e.g. 0.8.16")
     ap.add_argument("--source-dir", required=True, help="folder with SHA256SUMS and the named artefacts")
-    ap.add_argument("--previous", default="0.8.15", help="N-1 version to keep (default 0.8.15); empty to omit")
+    ap.add_argument("--previous", required=True,
+                    help="required: the current N, kept as N-1 (e.g. 0.8.18 when publishing 0.8.26); no default")
+    ap.add_argument("--prune", action="store_true",
+                    help="opt in to deleting downloads/v* outside N and N-1: lists them, deletes only after typing DELETE")
     ap.add_argument("--token-file", default=None, help="override STICKLLM_R2_TOKEN_FILE / default secrets path")
     ap.add_argument("--bucket", default=BUCKET)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     try:
-        p = plan(a.version, Path(a.source_dir), a.previous or None)
-        print(f"plan: current v{p['version']} ({len(p['files'])} objects) previous={p['previous'] or 'none'}")
+        p = plan(a.version, Path(a.source_dir), a.previous)
+        print(f"plan: current v{p['version']} ({len(p['files'])} objects) previous={p['previous']} "
+              f"prune={'opt-in, asks first' if a.prune else 'off'}")
         for f in p["files"]:
             print(f"  {f['key']}  {f['size']:,}  {f['sha256'][:12]}…")
         if a.dry_run:
             print("dry run: nothing uploaded")
             return 0
         client = r2_s3.R2Client(r2_s3.load_credentials(a.token_file), a.bucket)
-        latest = publish(p, client)
+        latest = publish(p, client, do_prune=a.prune, confirm=ask_confirm)
         cur = latest["current"]["version"]
         prev = (latest.get("previous") or {}).get("version")
         print(f"latest.json current=v{cur} previous={('v'+prev) if prev else 'none'}")

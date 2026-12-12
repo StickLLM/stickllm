@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark">
+<title>StickLLM</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0d10; color: #c9d1d9;
+    font: 16px/1.5 system-ui, "DejaVu Sans", sans-serif; }
+  body { display: flex; align-items: center; justify-content: center; }
+  .box { text-align: center; opacity: 0.85; }
+  .dot { display: inline-block; width: 8px; height: 8px; margin: 0 3px; border-radius: 50%;
+    background: #58a6ff; animation: pulse 1.2s infinite ease-in-out; }
+  .dot:nth-child(2) { animation-delay: 0.2s; }
+  .dot:nth-child(3) { animation-delay: 0.4s; }
+  @keyframes pulse { 0%, 80%, 100% { opacity: 0.2; } 40% { opacity: 1; } }
+</style>
+</head>
+<body>
+<div class="box">
+  <p>Starting StickLLM…</p>
+  <p><span class="dot"></span><span class="dot"></span><span class="dot"></span></p>
+</div>
+<script>
+// Item 34 (stickllm-xfce-open): shown while the local gateway is not serving yet.
+// Target comes after '#'; only loopback http targets are followed.
+(() => {
+  const raw = decodeURIComponent((location.hash || "").slice(1));
+  const target = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(raw) ? raw : "http://127.0.0.1/";
+  const started = Date.now();
+  const go = () => location.replace(target);
+  const probe = () => {
+    fetch(target, { mode: "no-cors", cache: "no-store" })
+      .then(go)
+      .catch(() => (Date.now() - started > 180000 ? go() : setTimeout(probe, 1000)));
+  };
+  probe();
+})();
+</script>
+</body>
+</html>

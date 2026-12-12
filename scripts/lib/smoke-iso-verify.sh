@@ -16,6 +16,9 @@ unsquashfs -f -d "$work/sq" "$work/filesystem.squashfs" \
   /usr/local/bin \
   /usr/bin/nvidia-smi \
   /usr/share/stickllm/nvidia-driver.pin.env \
+  /etc/stickllm/build-manifest.json \
+  '/usr/lib/x86_64-linux-gnu/libcuda.so.*' \
+  '/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.*' \
   /etc/modprobe.d \
   /lib/modules \
   /usr/lib/modules \
@@ -288,15 +291,44 @@ if find "$work/sq/lib/modules" "$work/sq/usr/lib/modules" \( -name 'nvidia.ko' -
 else
   bad "nvidia.ko missing from squashfs (nvidia-driver.pin bake required)"
 fi
+# ISS-316 / LEG580: both main and legacy module stashes must be in the image.
+LEGACY_VER=""
+if [[ -f "$SCRIPT_DIR/../../live-build/nvidia-driver.pin" ]]; then
+  LEGACY_VER="$(sed -n 's/^LEGACY_VERSION=//p' "$SCRIPT_DIR/../../live-build/nvidia-driver.pin" | head -n1 | tr -d '\r')"
+fi
+if [[ -n "$LEGACY_VER" ]]; then
+  if find "$work/sq/lib/modules" "$work/sq/usr/lib/modules" -path "*/stickllm-nvidia/${LEGACY_VER}/nvidia.ko" 2>/dev/null | grep -q .; then
+    pass "legacy nvidia.ko stash ${LEGACY_VER} present in squashfs"
+  else
+    bad "legacy nvidia.ko stash ${LEGACY_VER} missing (ISS-316 dual bake)"
+  fi
+  if [[ -d "$work/sq/usr/lib/stickllm/nvidia/${LEGACY_VER}" ]]; then
+    pass "legacy userspace prefix ${LEGACY_VER} present in squashfs"
+  else
+    bad "legacy userspace prefix /usr/lib/stickllm/nvidia/${LEGACY_VER} missing"
+  fi
+fi
 if [[ -f "$work/sq/usr/share/stickllm/nvidia-driver.pin.env" ]]; then
   pass "nvidia-driver.pin.env present in squashfs"
 else
   bad "nvidia-driver.pin.env missing from squashfs"
 fi
+PIN_VER=""
+if [[ -f "$SCRIPT_DIR/../../live-build/nvidia-driver.pin" ]]; then
+  PIN_VER="$(sed -n 's/^VERSION=//p' "$SCRIPT_DIR/../../live-build/nvidia-driver.pin" | head -n1 | tr -d '\r')"
+fi
+# Item 39 / DRVGATE1: the driver gate record ships in the image's build manifest.
+if [[ -f "$work/sq/etc/stickllm/build-manifest.json" ]] \
+  && python3 -c 'import json,sys; nv=json.load(open(sys.argv[1]))["nvidia"]; sys.exit(0 if nv.get("gate") in ("pass","pass-with-reason") else 1)' \
+     "$work/sq/etc/stickllm/build-manifest.json"; then
+  pass "build-manifest.json carries a passed NVIDIA driver gate record"
+else
+  bad "etc/stickllm/build-manifest.json missing or NVIDIA driver gate not passed"
+fi
 GATE_PY="$SCRIPT_DIR/nvidia_bake_gate.py"
 if [[ -f "$GATE_PY" ]]; then
-  if python3 "$GATE_PY" --root "$work/sq" --min 575.51; then
-    pass "NVIDIA bake gate OK (shipped-kernel nvidia.ko + driver >= 575.51)"
+  if python3 "$GATE_PY" --root "$work/sq" --min 575.51 ${PIN_VER:+--expect "$PIN_VER"}; then
+    pass "NVIDIA bake gate OK (shipped-kernel nvidia.ko + driver ${PIN_VER:-?} >= 575.51)"
   else
     bad "NVIDIA bake gate failed in squashfs (need nvidia.ko for shipped kernel + driver >= 575.51)"
   fi

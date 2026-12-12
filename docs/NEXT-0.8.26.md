@@ -1,6 +1,10 @@
 # NEXT — v0.8.26
 
-**Status:** Open. v0.8.25 is a lab bake on `main` (tag `v0.8.25`); nothing below is in an ISO yet.
+**Superseded (Nink, 2026-12-11):** v0.8.26 was never baked and the name is not reused. Every In-tree row below rides in the **v0.8.27** bake ([NEXT-0.8.27.md](NEXT-0.8.27.md)); rows still "Agreed → implement" stay open.
+
+**Status (historical):** Open. v0.8.25 is a lab bake on `main` (tag `v0.8.25`); nothing below is in an ISO yet. GO-1 (Nink): bake a release and a lab twin of v0.8.26 from the same commit; stop before signing.
+
+**Bake attempts (2026-12-11, commit `b3152df`):** lab twin bake 1 and its one network retry both failed rc=123 in `lb build` package download (`E: Failed to fetch http://deb.debian.org/… [IP: 140.248.162.132 80]`). The release bake was not started; there is no v0.8.26 image. Isolated repro: Docker `--network host` bulk downloads fail on the bake host 3/3 (two mirrors), bridge network passes 2/2. Report: `E:\stickllm-v0819-out\BAKE-REPORT.md`. Next: Nink's go on a bridge-network option for the bake container and a new 2-bake budget.
 
 ## Must bake
 
@@ -9,15 +13,21 @@
 | SIGN1 | One update-signing process: Update Admin on `main` with slot guard (ISO = IMG OS-A), key guard (seed = image key), release-only stable, min-from 0.8.16, post-sign verify, seed-path confirmation before any read; launcher pinned to a clean current `main` (ISS-297) | In tree → bake v0.8.26 (maintainer tool + docs; no image change) |
 | UA4 | Update Admin step 2: live read-only bake-folder check (`/api/check-bake`, file existence only): "Found: <IMG>, <ISO>" or exactly what is missing; stale out/-tar error dropped (ISS-297; `tests/test_update_admin_bake_check.py`) | In tree → bake v0.8.26 (maintainer tool; no image change) |
 | SEEDWIPE1 | Seed copies wiped consistently: one `bytearray` from `read_seed()` passed through signing and zeroed once; `/api/sign` no longer keeps plain `bytes` (ISS-298) | Agreed → implement |
-| SHIPPROG1 | Update Admin **Sign and publish** shows live status/progress per step: sign (+ post-sign verify), upload tar (bytes sent / total), upload manifest, so the operator can see it is not hung; each step ends with done/failed. Requested by Nink during the v0.8.25 lab publish. | Agreed → implement |
+| SHIPPROG1 | Update Admin **Sign and publish** shows live status/progress per step: sign (+ post-sign verify), upload tar (bytes sent / total), upload manifest, so the operator can see it is not hung; each step ends with done/failed. Requested by Nink during the v0.8.25 lab publish. | In tree → bake v0.8.26 (maintainer tool; `tests/test_update_admin_kind_progress.py`) |
+| KIND1 | `build.sh --kind lab\|release` mandatory (no default, env alone refused), forwarded into the build container, printed at start/end, post-bake squashfs `etc/stickllm/build-kind` check fails the bake on mismatch; Update Admin shows the kind and refuses stable unless `release` on every path (ISS-302) | In tree → bake v0.8.26 (`tests/test_build_kind_flag.py`, `tests/test_update_admin_kind_progress.py`) |
+| DL2 | `publish-downloads.py`: `--previous` required, ISO + checksum files only (IMG refused before any upload), prune only with `--prune` + listed keys + typed `DELETE` (ISS-304) | In tree → bake v0.8.26 (maintainer script; `tests/test_publish_downloads_guards.py`) |
+| F10T1 | F10 SSH dialog: three lines, no blank line; title `stickllm-test@<LAN IP> SSH password` / "no LAN IP yet" (ISS-305, item 35) | In tree → bake v0.8.26 (`tests/test_f10_dialog_text.py`) |
+| NET1 | `STICKLLM_DOCKER_NETWORK=host\|bridge` for the bake containers (default host; invalid refused before docker); start line prints `docker_network=` (ISS-307) | In tree → bake v0.8.26 (`tests/test_build_docker_network.py`) |
+| BOOT34 | First-boot black screen: ui-boot after a real paint, Agent Zero load after paint at idle IO, dockerd idle IO class, `--disable-gpu` if no paint 20 s after the window, dark loading page (ISS-306, item 34) | In tree → bake v0.8.26 (`tests/test_v0826_first_boot_paint.py`) |
 | TAG1 | Release tag rule (ISS-301): tag only after the lab update test + Nink's OK, on the image's stamped `commit` (`BUILD_COMMIT`), after `git ls-remote --tags origin vX.Y.Z` is empty; never move/delete a pushed tag. Proposed guard `scripts/tag-release.py` (refuses if the tag exists locally/on origin, stamp commit not on `origin/main`, stamp version ≠ X.Y.Z, or no update-test record; prints commands, tags only with `--yes`) | Docs rule in tree; script proposed — needs Nink's go |
-| CHAN1 | Kiosk **update channel picker** (lab / prod) without sudo or a shell: shows the current channel and URL; writes/clears `Data/stickllm/update-url` via a privileged helper with a fixed two-URL allow-list (no widened `stickllm-test` sudo); lab only on test-mode boots and/or with confirmation so prod users cannot land on lab. Alternative: `stickllm-updater set-url --default` / `--channel lab\|stable` as a fixed test-mode sudo command (ISS-300) | Agreed → implement |
+| CHAN1 | Kiosk **update channel picker** (lab / prod) without sudo or a shell: shows the current channel and URL; writes/clears `Data/stickllm/update-url` via a privileged helper with a fixed two-URL allow-list (no widened `stickllm-test` sudo); lab only on test-mode boots and/or with confirmation so prod users cannot land on lab. Alternative: `stickllm-updater set-url --default` / `--channel lab\|stable` as a fixed test-mode sudo command (ISS-300). Implemented as the alternative: Settings → Updates picker → `stickllm-updater-channel@lab/stable.service` → `set-url --channel`; lab refused on release builds unless `stickllm.ssh` | In tree → bake v0.8.26 (`tests/test_chan1_update_channel.py`) |
 
 ## Truth table
 
 | Item | Proven | Needs Nink |
 |------|--------|------------|
 | SIGN1 | Unit tests (`tests/test_update_signing_guards.py`); slot guard run on the real v0.8.25 bake without a seed (ISO + IMG match checksums; slot = OS-A; image key `prod-2026-12`; build kind `lab`); launcher refuses a non-`main` branch and a dirty `main` | Done 2026-12-10: path confirmed, PR #28 merged (`3773484`), `C:\Users\peter\stickllm-main-wt` + Desktop shortcut. First real signing done: v0.8.25 → lab by Nink (verified read-only; lab stick 10.0.0.165 updated 0.8.18 → 0.8.25, committed slot b; stable untouched) |
+
 
 ## Ideas (not agreed; Nink said not now, 2026-12-10)
 

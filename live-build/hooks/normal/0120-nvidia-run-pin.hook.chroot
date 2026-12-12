@@ -4,6 +4,10 @@
 # cuda12 minimum (575.51). The .run is downloaded at bake time — never
 # committed to the public tree.
 #
+# v0.8.28 / ISS-316 (LEG580): install BOTH the main R620 set (active by default)
+# and the legacy R580 set under versioned module + userspace paths. Boot
+# autoselects via stickllm-nvidia-select (PCI device id → 580 vs 620).
+#
 # Kernel modules are built by scripts/lib/nvidia-run-pin-install.sh (exact
 # shipped kernel, make SYSSRC/SYSOUT — same script as the isolated proof).
 set -euo pipefail
@@ -23,6 +27,9 @@ if [[ -z "$PIN_SRC" ]]; then
 fi
 
 VERSION=""; URL=""; SHA256=""; MODULE_TYPE=proprietary
+DRIVER_BRANCH=""; CUDA_DRIVER_API=""; CUDA_RUNTIME=""
+LEGACY_VERSION=""; LEGACY_URL=""; LEGACY_SHA256=""; LEGACY_MODULE_TYPE=proprietary
+LEGACY_DRIVER_BRANCH=""; LEGACY_CUDA_DRIVER_API=""; LEGACY_SIZE_BYTES=""
 while IFS= read -r line || [[ -n "$line" ]]; do
   case "$line" in
     ''|\#*) continue ;;
@@ -30,6 +37,16 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     URL=*) URL="${line#URL=}" ;;
     SHA256=*) SHA256="${line#SHA256=}" ;;
     MODULE_TYPE=*) MODULE_TYPE="${line#MODULE_TYPE=}" ;;
+    DRIVER_BRANCH=*) DRIVER_BRANCH="${line#DRIVER_BRANCH=}" ;;
+    CUDA_DRIVER_API=*) CUDA_DRIVER_API="${line#CUDA_DRIVER_API=}" ;;
+    CUDA_RUNTIME=*) CUDA_RUNTIME="${line#CUDA_RUNTIME=}" ;;
+    LEGACY_VERSION=*) LEGACY_VERSION="${line#LEGACY_VERSION=}" ;;
+    LEGACY_URL=*) LEGACY_URL="${line#LEGACY_URL=}" ;;
+    LEGACY_SHA256=*) LEGACY_SHA256="${line#LEGACY_SHA256=}" ;;
+    LEGACY_MODULE_TYPE=*) LEGACY_MODULE_TYPE="${line#LEGACY_MODULE_TYPE=}" ;;
+    LEGACY_DRIVER_BRANCH=*) LEGACY_DRIVER_BRANCH="${line#LEGACY_DRIVER_BRANCH=}" ;;
+    LEGACY_CUDA_DRIVER_API=*) LEGACY_CUDA_DRIVER_API="${line#LEGACY_CUDA_DRIVER_API=}" ;;
+    LEGACY_SIZE_BYTES=*) LEGACY_SIZE_BYTES="${line#LEGACY_SIZE_BYTES=}" ;;
   esac
 done < "$PIN_SRC"
 
@@ -37,8 +54,13 @@ if [[ -z "$VERSION" || -z "$URL" || -z "$SHA256" ]]; then
   echo "STICKLLM ERROR: incomplete nvidia-driver.pin" >&2
   exit 1
 fi
+if [[ -z "$LEGACY_VERSION" || -z "$LEGACY_URL" || -z "$LEGACY_SHA256" ]]; then
+  echo "STICKLLM ERROR: incomplete nvidia-driver.pin LEGACY_* (ISS-316 requires dual bake)" >&2
+  exit 1
+fi
 
 echo "STICKLLM: installing NVIDIA $VERSION ($MODULE_TYPE) from pin…"
+echo "STICKLLM: legacy NVIDIA $LEGACY_VERSION will follow (modules-stash + prefixed userspace)"
 
 export DEBIAN_FRONTEND=noninteractive
 # Drop Debian packaged driver so the .run owns userspace + kernel modules.
@@ -56,16 +78,23 @@ RUN_FILE="NVIDIA-Linux-x86_64-${VERSION}.run"
 # docker-build-live.sh places the cache copy at /tmp/stickllm-nvidia-pin-staged/;
 # we copy into WORKDIR here. install.sh must tolerate RUN already == WORKDIR path
 # (do not self-cp — bake1 failed with "are the same file").
-if [[ -f "${WORKDIR}/${RUN_FILE}" ]]; then
-  echo "STICKLLM: using staged ${RUN_FILE} already in ${WORKDIR}"
-elif [[ -f "/tmp/stickllm-nvidia-pin-staged/${RUN_FILE}" ]]; then
-  echo "STICKLLM: copying staged ${RUN_FILE} into ${WORKDIR}"
-  cp -f "/tmp/stickllm-nvidia-pin-staged/${RUN_FILE}" "${WORKDIR}/${RUN_FILE}"
-else
-  apt-get install -y curl ca-certificates
-  curl -fL --retry 3 -o "${WORKDIR}/${RUN_FILE}.partial" "$URL"
-  mv "${WORKDIR}/${RUN_FILE}.partial" "${WORKDIR}/${RUN_FILE}"
-fi
+stage_run() {
+  local ver="$1" url="$2"
+  local rf="NVIDIA-Linux-x86_64-${ver}.run"
+  if [[ -f "${WORKDIR}/${rf}" ]]; then
+    echo "STICKLLM: using staged ${rf} already in ${WORKDIR}"
+  elif [[ -f "/tmp/stickllm-nvidia-pin-staged/${rf}" ]]; then
+    echo "STICKLLM: copying staged ${rf} into ${WORKDIR}"
+    cp -f "/tmp/stickllm-nvidia-pin-staged/${rf}" "${WORKDIR}/${rf}"
+  else
+    apt-get install -y curl ca-certificates
+    curl -fL --retry 3 -o "${WORKDIR}/${rf}.partial" "$url"
+    mv "${WORKDIR}/${rf}.partial" "${WORKDIR}/${rf}"
+  fi
+  printf '%s\n' "${rf}"
+}
+
+stage_run "$VERSION" "$URL" >/dev/null
 
 INSTALL_SH=""
 for cand in \
@@ -79,13 +108,18 @@ if [[ -z "$INSTALL_SH" ]]; then
   exit 1
 fi
 
+export STICKLLM_SHIPPED_KVER="${STICKLLM_SHIPPED_KVER:-6.12.121+deb13-amd64}"
+KVER="$STICKLLM_SHIPPED_KVER"
+
+# --- Main production branch (R620): full install + versioned stash ---
 export STICKLLM_NVIDIA_VERSION="$VERSION"
 export STICKLLM_NVIDIA_SHA256="$SHA256"
 export STICKLLM_NVIDIA_MODULE_TYPE="$MODULE_TYPE"
 export STICKLLM_NVIDIA_RUN="${WORKDIR}/${RUN_FILE}"
 export STICKLLM_NVIDIA_WORKDIR="$WORKDIR"
-# Exact shipped kernel — must match image; install script fails if missing (no fallback).
-export STICKLLM_SHIPPED_KVER="${STICKLLM_SHIPPED_KVER:-6.12.121+deb13-amd64}"
+export STICKLLM_NVIDIA_INSTALL_MODE=full
+export STICKLLM_NVIDIA_MODULE_STASH="/lib/modules/${KVER}/stickllm-nvidia/${VERSION}"
+unset STICKLLM_NVIDIA_USERSPACE_PREFIX STICKLLM_NVIDIA_SKIP_USERSPACE STICKLLM_NVIDIA_SKIP_ACTIVE
 
 # Same script as the isolated proof — not a rewritten copy.
 bash "$INSTALL_SH"
@@ -106,17 +140,127 @@ install nvidia_current_drm /sbin/modprobe nvidia_drm
 install nvidia_current_uvm /sbin/modprobe nvidia_uvm
 EOF
 
-# Record pin on the image for Support / About.
+# --- Legacy R580: modules-stash + prefixed userspace (does not own updates/dkms) ---
+echo "STICKLLM: installing legacy NVIDIA $LEGACY_VERSION (modules-stash)…"
+LEGACY_WORKDIR=/tmp/stickllm-nvidia-legacy-pin
+mkdir -p "$LEGACY_WORKDIR"
+LEGACY_RUN="NVIDIA-Linux-x86_64-${LEGACY_VERSION}.run"
+if [[ -f "/tmp/stickllm-nvidia-pin-staged/${LEGACY_RUN}" ]]; then
+  cp -f "/tmp/stickllm-nvidia-pin-staged/${LEGACY_RUN}" "${LEGACY_WORKDIR}/${LEGACY_RUN}"
+elif [[ -f "${WORKDIR}/${LEGACY_RUN}" ]]; then
+  cp -f "${WORKDIR}/${LEGACY_RUN}" "${LEGACY_WORKDIR}/${LEGACY_RUN}"
+else
+  apt-get install -y curl ca-certificates
+  curl -fL --retry 3 -o "${LEGACY_WORKDIR}/${LEGACY_RUN}.partial" "$LEGACY_URL"
+  mv "${LEGACY_WORKDIR}/${LEGACY_RUN}.partial" "${LEGACY_WORKDIR}/${LEGACY_RUN}"
+fi
+
+export STICKLLM_NVIDIA_VERSION="$LEGACY_VERSION"
+export STICKLLM_NVIDIA_SHA256="$LEGACY_SHA256"
+export STICKLLM_NVIDIA_MODULE_TYPE="${LEGACY_MODULE_TYPE:-proprietary}"
+export STICKLLM_NVIDIA_RUN="${LEGACY_WORKDIR}/${LEGACY_RUN}"
+export STICKLLM_NVIDIA_WORKDIR="$LEGACY_WORKDIR"
+export STICKLLM_NVIDIA_INSTALL_MODE=modules-stash
+export STICKLLM_NVIDIA_MODULE_STASH="/lib/modules/${KVER}/stickllm-nvidia/${LEGACY_VERSION}"
+export STICKLLM_NVIDIA_USERSPACE_PREFIX="/usr/lib/stickllm/nvidia/${LEGACY_VERSION}"
+unset STICKLLM_NVIDIA_SKIP_USERSPACE
+export STICKLLM_NVIDIA_SKIP_ACTIVE=1
+
+bash "$INSTALL_SH"
+
+# Re-assert main modules in updates/dkms in case the legacy installer touched anything.
+MAIN_STASH="/lib/modules/${KVER}/stickllm-nvidia/${VERSION}"
+MODDIR="/lib/modules/${KVER}/updates/dkms"
+mkdir -p "$MODDIR"
+for mod in nvidia.ko nvidia-uvm.ko nvidia-modeset.ko nvidia-drm.ko nvidia-peermem.ko; do
+  if [[ -f "${MAIN_STASH}/${mod}" ]]; then
+    install -m 644 "${MAIN_STASH}/${mod}" "${MODDIR}/${mod}"
+  fi
+done
+depmod -a "$KVER"
+
+# nvidia-installer uninstalls the previously installed driver even when installing
+# into a userspace prefix (R580 after R620), and a later main restore uninstalls the
+# legacy prefix. Snapshot the legacy prefix, restore main userspace, then put the
+# snapshot back (ISS-316 / LEG580).
+LEGACY_US="/usr/lib/stickllm/nvidia/${LEGACY_VERSION}"
+LEGACY_US_BAK="/tmp/stickllm-nvidia-legacy-userspace-bak"
+if [[ -d "${LEGACY_US}" ]]; then
+  rm -rf "${LEGACY_US_BAK}"
+  cp -a "${LEGACY_US}" "${LEGACY_US_BAK}"
+fi
+if [[ ! -x /usr/bin/nvidia-smi ]] || [[ ! -e /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]]; then
+  echo "STICKLLM: restoring main NVIDIA $VERSION userspace after legacy install…"
+  export STICKLLM_NVIDIA_VERSION="$VERSION"
+  export STICKLLM_NVIDIA_SHA256="$SHA256"
+  export STICKLLM_NVIDIA_MODULE_TYPE="$MODULE_TYPE"
+  export STICKLLM_NVIDIA_RUN="${WORKDIR}/${RUN_FILE}"
+  export STICKLLM_NVIDIA_WORKDIR="$WORKDIR"
+  export STICKLLM_NVIDIA_INSTALL_MODE=full
+  export STICKLLM_NVIDIA_MODULE_STASH="/lib/modules/${KVER}/stickllm-nvidia/${VERSION}"
+  unset STICKLLM_NVIDIA_USERSPACE_PREFIX
+  unset STICKLLM_NVIDIA_SKIP_USERSPACE
+  export STICKLLM_NVIDIA_SKIP_MODULES=1
+  unset STICKLLM_NVIDIA_SKIP_ACTIVE
+  bash "$INSTALL_SH"
+  for mod in nvidia.ko nvidia-uvm.ko nvidia-modeset.ko nvidia-drm.ko nvidia-peermem.ko; do
+    if [[ -f "${MAIN_STASH}/${mod}" ]]; then
+      install -m 644 "${MAIN_STASH}/${mod}" "${MODDIR}/${mod}"
+    fi
+  done
+  depmod -a "$KVER"
+fi
+if [[ -d "${LEGACY_US_BAK}" ]]; then
+  echo "STICKLLM: restoring legacy NVIDIA ${LEGACY_VERSION} userspace prefix from snapshot…"
+  rm -rf "${LEGACY_US}"
+  cp -a "${LEGACY_US_BAK}" "${LEGACY_US}"
+  rm -rf "${LEGACY_US_BAK}"
+fi
+if [[ ! -x /usr/bin/nvidia-smi ]]; then
+  echo "STICKLLM ERROR: main /usr/bin/nvidia-smi missing after dual NVIDIA install" >&2
+  exit 1
+fi
+if [[ ! -d "${LEGACY_US}" ]] || [[ ! -x "${LEGACY_US}/bin/nvidia-smi" ]]; then
+  echo "STICKLLM ERROR: legacy prefixed userspace incomplete under ${LEGACY_US}" >&2
+  exit 1
+fi
+
+# Layout marker for boot select + smoke/docs.
 mkdir -p /usr/share/stickllm
+cat >/usr/share/stickllm/nvidia-driver-layout.txt <<EOF
+# Dual NVIDIA module layout (ISS-316 / LEG580). Kernel ${KVER}.
+# Active (modprobe default): /lib/modules/${KVER}/updates/dkms/nvidia*.ko  → main ${VERSION}
+# Main stash:   /lib/modules/${KVER}/stickllm-nvidia/${VERSION}/
+# Legacy stash: /lib/modules/${KVER}/stickllm-nvidia/${LEGACY_VERSION}/
+# Main userspace: system paths (/usr/lib/x86_64-linux-gnu, /usr/bin/nvidia-smi) + copy under
+#                 /usr/lib/stickllm/nvidia/${VERSION}/
+# Legacy userspace: /usr/lib/stickllm/nvidia/${LEGACY_VERSION}/
+# Boot: stickllm-nvidia-select activates one set; status → /run/stickllm/nvidia-driver.json
+EOF
+
+# Record pin on the image for Support / About, the post-bake stamp check, and the
+# kiosk self-test (HW-10/HW-11 compare nvidia-smi + shipped libcudart against this).
 {
   echo "nvidia_driver_version=${VERSION}"
   echo "nvidia_driver_module_type=${MODULE_TYPE}"
   echo "nvidia_driver_sha256=${SHA256}"
   echo "nvidia_driver_url=${URL}"
+  echo "nvidia_driver_branch=${DRIVER_BRANCH}"
+  echo "cuda_driver_api=${CUDA_DRIVER_API}"
+  echo "cuda_runtime_version=${CUDA_RUNTIME}"
   echo "strata_cuda12_min_driver=575.51"
+  echo "nvidia_legacy_driver_version=${LEGACY_VERSION}"
+  echo "nvidia_legacy_driver_branch=${LEGACY_DRIVER_BRANCH}"
+  echo "nvidia_legacy_driver_sha256=${LEGACY_SHA256}"
+  echo "nvidia_legacy_driver_url=${LEGACY_URL}"
+  echo "nvidia_legacy_cuda_driver_api=${LEGACY_CUDA_DRIVER_API}"
+  echo "nvidia_legacy_size_bytes=${LEGACY_SIZE_BYTES}"
+  echo "nvidia_legacy_module_path=/lib/modules/${KVER}/stickllm-nvidia/${LEGACY_VERSION}"
+  echo "nvidia_main_module_path=/lib/modules/${KVER}/stickllm-nvidia/${VERSION}"
 } >/usr/share/stickllm/nvidia-driver.pin.env
 
-# Fail the bake if userspace/DKMS modules did not land, or driver < 575.51.
+# Fail the bake if userspace/DKMS modules did not land, driver < 575.51, or the
+# installed driver is not exactly the pinned one (item 39 / DRVGATE1).
 # Prints detected kernel + driver versions into the build log (NVPIN1 / Strata).
 GATE_PY=""
 for cand in /usr/local/lib/stickllm/nvidia_bake_gate.py /stickllm/scripts/lib/nvidia_bake_gate.py; do
@@ -126,13 +270,27 @@ if [[ -z "$GATE_PY" ]]; then
   echo "STICKLLM ERROR: missing nvidia_bake_gate.py — cannot verify NVIDIA bake gate" >&2
   exit 1
 fi
-if ! python3 "$GATE_PY" --root / --min 575.51; then
+if ! python3 "$GATE_PY" --root / --min 575.51 --expect "$VERSION"; then
   echo "STICKLLM ERROR: NVIDIA bake gate failed after pin install" >&2
   find /lib/modules /usr/lib/modules -iname '*nvidia*' 2>/dev/null | head -40 || true
   exit 1
 fi
 
-rm -rf "$WORKDIR" /tmp/stickllm-nvidia-pin-staged
+# Dual-module presence gate (LEG580): both stashes must exist with nvidia.ko.
+for stash in \
+  "/lib/modules/${KVER}/stickllm-nvidia/${VERSION}/nvidia.ko" \
+  "/lib/modules/${KVER}/stickllm-nvidia/${LEGACY_VERSION}/nvidia.ko"; do
+  if [[ ! -f "$stash" ]]; then
+    echo "STICKLLM ERROR: missing dual-module stash $stash" >&2
+    exit 1
+  fi
+done
+if [[ ! -d "/usr/lib/stickllm/nvidia/${LEGACY_VERSION}" ]]; then
+  echo "STICKLLM ERROR: missing legacy userspace prefix /usr/lib/stickllm/nvidia/${LEGACY_VERSION}" >&2
+  exit 1
+fi
+
+rm -rf "$WORKDIR" "$LEGACY_WORKDIR" /tmp/stickllm-nvidia-pin-staged
 # Do not leave the raw pin text in the shipped squash (env summary is enough).
 rm -f /usr/share/stickllm/nvidia-driver.pin
-echo "STICKLLM: NVIDIA $VERSION pin installed (bake gate OK)"
+echo "STICKLLM: NVIDIA $VERSION pin installed + legacy $LEGACY_VERSION stashed (bake gate OK)"

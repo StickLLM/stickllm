@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 HOST = "127.0.0.1"
 PORT = 8765
 # Bump when routes/UI contract changes so a stale process is obvious.
-UI_BUILD = "2026-12-10-sign2"
+UI_BUILD = "2026-12-11-driver-gate"
 ROOT = Path(__file__).resolve().parents[2]  # repo root (…/stickllm-v0812-int-wt)
 STATIC = Path(__file__).resolve().parent / "static"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "StickLLM"
@@ -287,6 +287,281 @@ def check_bake_folder(bake_dir: str, version: str) -> dict:
     missing = [n for n in names if n not in found]
     message = f"Missing in {raw}: {', '.join(missing)}" if missing else "Found: " + ", ".join(found)
     return {"ok": not missing, "found": found, "missing": missing, "message": message}
+
+
+def _kind_checker():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_build_kind", ROOT / "scripts" / "check-build-kind.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+KIND_SIDECAR = "build-kind.json"
+_KIND_LOCK = threading.Lock()
+_KIND_CACHE: dict[tuple, dict] = {}
+
+
+def kind_message(kind: str) -> str:
+    if kind == "release":
+        return "Build kind: release (can go to stable)"
+    if kind == "lab":
+        return "Build kind: lab (lab channel only; stable refuses lab builds)"
+    return f"Build kind: unknown ({kind or 'not stamped'}); stable refuses it"
+
+
+def _read_kind_bg(key: tuple, iso: Path) -> None:
+    try:
+        kind, marker = _kind_checker().read_iso(iso, tmp_dir=iso.parent)
+        kind = (kind or "").strip()
+        res = {"state": "done", "kind": kind, "release_marker": bool(marker), "message": kind_message(kind)}
+    except Exception as exc:
+        res = {"state": "error", "kind": "", "message": f"Could not read the build kind from the ISO: {exc}"[:240]}
+    with _KIND_LOCK:
+        _KIND_CACHE[key] = res
+
+
+def bake_build_kind(bake_dir: str, version: str) -> dict:
+    """ISS-302 / KIND1: the bake ISO's etc/stickllm/build-kind, read in the background (display only).
+
+    The stable guard in prepare reads the squashfs that is actually signed; this is for the page."""
+    raw = str(bake_dir or "").strip().strip('"')
+    v = str(version or "").strip()
+    try:
+        updater.version_tuple(v)
+    except Exception:
+        return {"state": "missing", "kind": "", "message": ""}
+    iso = Path(raw) / f"StickLLM-v{v}-ab-source.iso" if raw else None
+    if iso is None or not iso.is_file():
+        return {"state": "missing", "kind": "", "message": ""}
+    st = iso.stat()
+    key = (str(iso.resolve()).lower(), st.st_mtime_ns, st.st_size)
+    with _KIND_LOCK:
+        hit = _KIND_CACHE.get(key)
+        if hit is None:
+            hit = {"state": "reading", "kind": "", "message": "Reading the build kind from the ISO…"}
+            _KIND_CACHE[key] = hit
+            threading.Thread(target=_read_kind_bg, args=(key, iso), daemon=True).start()
+        return dict(hit)
+
+
+def write_kind_sidecar(out_dir: Path, kind: str, version: str, sha256: str) -> None:
+    doc = {"kind": kind, "version": version, "os_image_sha256": sha256,
+           "note": "Written by Update Admin from the signed squashfs; stable publish requires kind=release."}
+    (Path(out_dir) / KIND_SIDECAR).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def stable_kind_problem(bundle_dir: Path, pubkey_file: Path) -> str:
+    """'' when this bundle may go to stable; otherwise why not (ISS-302: release builds only)."""
+    side = Path(bundle_dir) / KIND_SIDECAR
+    try:
+        doc = json.loads(side.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ("this bundle has no build-kind record; stable only takes bundles signed here "
+                "from a release bake folder")
+    kind = str(doc.get("kind") or "")
+    if kind != "release":
+        return f"this is a '{kind or 'unknown'}' build; only release builds go to stable"
+    try:
+        manifest = json.loads((Path(bundle_dir) / "manifest.json").read_text(encoding="utf-8"))
+        payload = updater.verify_manifest(manifest, updater.load_pubkey(pubkey_file))
+    except Exception as exc:
+        return f"manifest does not verify: {exc}"[:200]
+    if str(doc.get("os_image_sha256") or "") != payload.get("os_image_sha256"):
+        return "the build-kind record belongs to a different update file; sign again from the bake folder"
+    return ""
+
+
+def _driver_gate():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "nvidia_driver_freshness", ROOT / "scripts" / "lib" / "nvidia_driver_freshness.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# Item 39 / DRVGATE1: the bake's NVIDIA driver gate record (etc/stickllm/build-manifest.json
+# "nvidia") rides with the signed bundle; stable refuses a driver behind NVIDIA's production
+# branch unless the bake recorded an --allow-old-driver reason.
+BUILD_MANIFEST_REL = "etc/stickllm/build-manifest.json"
+DRIVER_SIDECAR = "nvidia-driver.json"
+_DRIVER_LOCK = threading.Lock()
+_DRIVER_CACHE: dict[tuple, dict] = {}
+
+
+def read_image_nvidia(squash: Path, bundle_mod=None) -> dict | None:
+    """The image's NVIDIA gate record, or None when the image has no build manifest."""
+    mod = bundle_mod or _bundle_module()
+    reader = getattr(mod, "read_squash_json", None)
+    if reader is None:
+        return None
+    try:
+        doc = reader(Path(squash), BUILD_MANIFEST_REL)
+    except (FileNotFoundError, ValueError):
+        return None
+    nv = doc.get("nvidia") if isinstance(doc, dict) else None
+    return nv if isinstance(nv, dict) and nv else None
+
+
+def driver_payload(rec: dict | None) -> dict:
+    gate = _driver_gate()
+    problem = gate.stable_problem(rec)
+    rec = rec or {}
+    return {
+        "driver_version": rec.get("driver_version", ""),
+        "cuda_runtime": rec.get("cuda_runtime", ""),
+        "status": rec.get("status", "") if rec else "missing",
+        "latest_production_branch": rec.get("latest_production_branch", ""),
+        "allow_old_driver_reason": rec.get("allow_old_driver_reason", ""),
+        "stable_ok": not problem,
+        "stable_problem": problem,
+        "message": gate.message(rec or None),
+    }
+
+
+def _read_driver_bg(key: tuple, iso: Path) -> None:
+    import tempfile
+
+    try:
+        km = _kind_checker()
+        with tempfile.TemporaryDirectory(prefix="drv-iso-", dir=str(iso.parent)) as tmp:
+            squash = km._extract(iso, "live/filesystem.squashfs", Path(tmp))
+            if squash is None:
+                raise RuntimeError(f"{iso.name}: could not extract live/filesystem.squashfs")
+            man = km._extract(squash, BUILD_MANIFEST_REL, Path(tmp) / "m")
+            doc = json.loads(man.read_text(encoding="utf-8")) if man else {}
+        res = {"state": "done"} | driver_payload((doc or {}).get("nvidia") or None)
+    except Exception as exc:
+        res = {"state": "error", "message": f"Could not read the NVIDIA driver record from the ISO: {exc}"[:240]}
+    with _DRIVER_LOCK:
+        _DRIVER_CACHE[key] = res
+
+
+def bake_driver_info(bake_dir: str, version: str) -> dict:
+    """The bake ISO's NVIDIA driver record, read in the background (display only)."""
+    raw = str(bake_dir or "").strip().strip('"')
+    v = str(version or "").strip()
+    try:
+        updater.version_tuple(v)
+    except Exception:
+        return {"state": "missing", "message": ""}
+    iso = Path(raw) / f"StickLLM-v{v}-ab-source.iso" if raw else None
+    if iso is None or not iso.is_file():
+        return {"state": "missing", "message": ""}
+    st = iso.stat()
+    key = (str(iso.resolve()).lower(), st.st_mtime_ns, st.st_size)
+    with _DRIVER_LOCK:
+        hit = _DRIVER_CACHE.get(key)
+        if hit is None:
+            hit = {"state": "reading", "message": "Reading the NVIDIA driver version from the ISO…"}
+            _DRIVER_CACHE[key] = hit
+            threading.Thread(target=_read_driver_bg, args=(key, iso), daemon=True).start()
+        return dict(hit)
+
+
+def write_driver_sidecar(out_dir: Path, rec: dict | None, version: str, sha256: str) -> None:
+    doc = {"nvidia": rec or {}, "version": version, "os_image_sha256": sha256,
+           "note": "Written by Update Admin from the signed squashfs (etc/stickllm/build-manifest.json)."}
+    (Path(out_dir) / DRIVER_SIDECAR).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def stable_driver_problem(bundle_dir: Path, pubkey_file: Path) -> str:
+    """'' when this bundle's NVIDIA driver may go to stable; otherwise why not."""
+    side = Path(bundle_dir) / DRIVER_SIDECAR
+    try:
+        doc = json.loads(side.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ("this bundle has no NVIDIA driver record; stable only takes bundles signed here "
+                "from a bake that ran the driver gate")
+    try:
+        manifest = json.loads((Path(bundle_dir) / "manifest.json").read_text(encoding="utf-8"))
+        payload = updater.verify_manifest(manifest, updater.load_pubkey(pubkey_file))
+    except Exception as exc:
+        return f"manifest does not verify: {exc}"[:200]
+    if str(doc.get("os_image_sha256") or "") != payload.get("os_image_sha256"):
+        return "the NVIDIA driver record belongs to a different update file; sign again from the bake folder"
+    return _driver_gate().stable_problem(doc.get("nvidia") or None)
+
+
+_PROG_LOCK = threading.Lock()
+PROGRESS: dict = {"active": False, "phase": "", "steps": [], "bytes_done": 0, "bytes_total": 0}
+PREPARE_STEPS = [("bake", "Check the bake folder (ISO + IMG hashes)"), ("kind", "Read the build kind + NVIDIA driver"),
+                 ("sign", "Sign the update"), ("verify", "Verify the signed bundle")]
+COMMIT_STEPS = [("upload_tar", "Upload the update file"), ("upload_manifest", "Upload the manifest"),
+                ("verify_host", "Check the published manifest")]
+
+
+def progress_start(phase: str, steps: list[tuple[str, str]]) -> None:
+    with _PROG_LOCK:
+        PROGRESS.update(active=True, phase=phase, bytes_done=0, bytes_total=0,
+                        steps=[{"id": i, "label": label, "state": "pending"} for i, label in steps])
+
+
+def progress_step(step_id: str, state: str) -> None:
+    with _PROG_LOCK:
+        for s in PROGRESS["steps"]:
+            if s["id"] == step_id:
+                s["state"] = state
+
+
+def progress_bytes(done: int, total: int) -> None:
+    with _PROG_LOCK:
+        PROGRESS["bytes_done"], PROGRESS["bytes_total"] = int(done), int(total)
+
+
+def progress_end(ok: bool) -> None:
+    with _PROG_LOCK:
+        for s in PROGRESS["steps"]:
+            if s["state"] == "running":
+                s["state"] = "done" if ok else "failed"
+        PROGRESS["active"] = False
+
+
+def progress_snapshot() -> dict:
+    with _PROG_LOCK:
+        snap = dict(PROGRESS)
+        snap["steps"] = [dict(s) for s in PROGRESS["steps"]]
+    total = len(snap["steps"]) or 1
+    done = sum(s["state"] == "done" for s in snap["steps"])
+    frac = 0.0
+    running = [s for s in snap["steps"] if s["state"] == "running"]
+    if running and running[0]["id"] == "upload_tar" and snap["bytes_total"]:
+        frac = snap["bytes_done"] / snap["bytes_total"]
+    snap["percent"] = round(100 * (done + frac) / total, 1)
+    return snap
+
+
+class ProgressClient:
+    """Wraps the R2 client so upload bytes and steps land in PROGRESS; uploads are unchanged."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def put_file(self, key, path, *args, progress=None, **kwargs):
+        def cb(done, total):
+            progress_bytes(done, total)
+            if progress:
+                progress(done, total)
+
+        progress_step("upload_tar", "running")
+        out = self._inner.put_file(key, path, *args, progress=cb, **kwargs)
+        progress_step("upload_tar", "done")
+        return out
+
+    def put_object(self, key, *args, **kwargs):
+        progress_step("upload_manifest", "running")
+        out = self._inner.put_object(key, *args, **kwargs)
+        progress_step("upload_manifest", "done")
+        return out
 
 
 def find_newest_os_tar() -> dict:
@@ -560,6 +835,17 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             json_response(self, 200, check_bake_folder((qs.get("dir") or [""])[0], (qs.get("version") or [""])[0]))
             return
+        if path == "/api/build-kind":
+            qs = parse_qs(urlparse(self.path).query)
+            json_response(self, 200, bake_build_kind((qs.get("dir") or [""])[0], (qs.get("version") or [""])[0]))
+            return
+        if path == "/api/driver":
+            qs = parse_qs(urlparse(self.path).query)
+            json_response(self, 200, bake_driver_info((qs.get("dir") or [""])[0], (qs.get("version") or [""])[0]))
+            return
+        if path == "/api/progress":
+            json_response(self, 200, progress_snapshot())
+            return
         self.send_error(404)
 
     def do_POST(self) -> None:
@@ -652,6 +938,26 @@ class Handler(BaseHTTPRequestHandler):
         if not seed_path_confirmed(seed_path):
             json_response(self, 400, _key_status(seed_path, "sign") | {"error": "Confirm the key file path first."})
             return
+        kind = ""
+        if slot_dir.is_dir() and not existing_tar.is_file():
+            try:
+                kind = _bundle_module().read_build_kind(slot_dir / "live" / "filesystem.squashfs")
+            except Exception as exc:
+                if channel == "stable":
+                    json_response(self, 400, {"ok": False, "error": f"Could not read the build kind: {exc}"[:300]})
+                    return
+        if channel == "stable" and kind != "release":
+            json_response(self, 400, {"ok": False, "error": (
+                f"this is a '{kind}' build; only release builds go to stable" if kind else
+                "Stable updates are signed from a release bake (slot directory), not from an old .tar.")})
+            return
+        nvidia = None
+        if kind:
+            nvidia = read_image_nvidia(slot_dir / "live" / "filesystem.squashfs")
+            problem = _driver_gate().stable_problem(nvidia) if channel == "stable" else ""
+            if problem:
+                json_response(self, 400, {"ok": False, "error": f"Stable refused: {problem}"[:300]})
+                return
         try:
             raw = read_seed(seed_path)
             seed = bytes(raw)
@@ -719,6 +1025,9 @@ class Handler(BaseHTTPRequestHandler):
 
             # verify with derived public key (never return seed)
             got = updater.verify_manifest(doc, pub)
+            if kind:
+                write_kind_sidecar(out_dir, kind, version, got["os_image_sha256"])
+                write_driver_sidecar(out_dir, nvidia, version, got["os_image_sha256"])
             # also write a pubkey sidecar for publish step
             pub_doc = {
                 "alg": "ed25519",
@@ -787,6 +1096,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 json_response(self, 400, {"ok": False, "error": "pubkey_file missing"})
                 return
+        if channel == "stable":
+            problem = stable_kind_problem(bundle_dir, pubkey_file) or stable_driver_problem(bundle_dir, pubkey_file)
+            if problem:
+                json_response(self, 400, {"ok": False, "error": f"NOT PUBLISHED: {problem}"[:300]})
+                return
         if not token_file.is_file() and not dry_run:
             json_response(
                 self,
@@ -814,13 +1128,18 @@ class Handler(BaseHTTPRequestHandler):
         if dry_run:
             json_response(self, 200, {"ok": True, "dry_run": True, "plan": summary})
             return
+        progress_start("commit", COMMIT_STEPS)
         try:
-            client = pub_mod.r2_s3.R2Client(pub_mod.r2_s3.load_credentials(token_file), pub_mod.BUCKET)
+            client = ProgressClient(pub_mod.r2_s3.R2Client(pub_mod.r2_s3.load_credentials(token_file), pub_mod.BUCKET))
             pub_mod.publish(plan, client)
         except Exception as exc:
+            progress_end(False)
             json_response(self, 400, {"ok": False, "error": f"NOT PUBLISHED: {exc}"[:300]})
             return
+        progress_step("verify_host", "running")
         verify = fetch_manifest(channel)
+        progress_step("verify_host", "done" if verify.get("version") == plan["version"] else "failed")
+        progress_end(True)
         json_response(self, 200, {"ok": True, "published": True, "plan": summary, "verify": verify})
 
     def _ship(self, body: dict) -> None:
@@ -957,11 +1276,17 @@ class Handler(BaseHTTPRequestHandler):
         source_info: dict = {}
         osa = None
         seed = bytearray()
+        kind = ""
+        nvidia = None
+        progress_start("prepare", PREPARE_STEPS)
         try:
+            progress_step("bake", "running")
             if bake_dir:
                 # Guard: slot = live/* of the baked ISO, equal to OS-A of the flashed IMG.
                 osa, lines = bundle_mod.prepare_slot_from_bake(Path(bake_dir), version)
                 checks += lines
+                progress_step("bake", "done")
+                progress_step("kind", "running")
                 slot = Path(bake_dir) / "update-slot"
                 squash = slot / "live" / "filesystem.squashfs"
                 kind = bundle_mod.read_build_kind(squash)
@@ -969,8 +1294,20 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError(f"this is a '{kind}' build; only release builds go to stable")
                 image_key = bundle_mod.read_squash_pubkey(squash)
                 checks.append(f"PASS  image trusts update key {image_key.get('key_id')} ({kind} build)")
+                checks.append(f"PASS  build kind {kind}" + (" (stable allowed)" if kind == "release" else " (lab channel only)"))
+                nvidia = read_image_nvidia(squash, bundle_mod)
+                driver_gate = _driver_gate()
+                driver_problem = driver_gate.stable_problem(nvidia)
+                if channel == "stable" and driver_problem:
+                    raise ValueError(f"stable refused: {driver_problem}")
+                checks.append(("PASS  " if not driver_problem else "WARN  ") + driver_gate.message(nvidia)
+                              + ("" if not driver_problem else f" (stable would refuse: {driver_problem})"))
+                progress_step("kind", "done")
             else:
                 source_info = inspect_os_tar(existing)
+                progress_step("bake", "done")
+                progress_step("kind", "skipped")
+            progress_step("sign", "running")
             seed = read_seed(seed_path)
             if len(seed) != 32:
                 raise ValueError("seed must be 32 bytes")
@@ -998,13 +1335,22 @@ class Handler(BaseHTTPRequestHandler):
             }
             pub_path = out_dir / "signing-pubkey.json"
             pub_path.write_text(json.dumps(pub_doc, indent=2) + "\n", encoding="utf-8")
+            (out_dir / KIND_SIDECAR).unlink(missing_ok=True)
+            (out_dir / DRIVER_SIDECAR).unlink(missing_ok=True)
+            progress_step("sign", "done")
+            progress_step("verify", "running")
             if bake_dir:
                 signer = json.loads(handover.read_text(encoding="utf-8")) if handover else image_key
                 ok, lines = bundle_mod.verify_bundle(out_dir, version, url, signer, min_from, osa)
                 checks += lines
                 if not ok:
                     raise ValueError("signed bundle FAILED verification; do not publish it")
+                write_kind_sidecar(out_dir, kind, version, got["os_image_sha256"])
+                write_driver_sidecar(out_dir, nvidia, version, got["os_image_sha256"])
+            progress_step("verify", "done")
+            progress_end(True)
         except Exception as exc:
+            progress_end(False)
             json_response(
                 self,
                 400,

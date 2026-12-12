@@ -588,7 +588,8 @@ def test_fresh_format_fallback_when_header_clone_fails(box, tmp_path):
     assert out["recovery_phrase_carried"] is False
     assert "recovery phrase" in out["warning"]
     h = box.header(dest / mig.BLOB_NAME)
-    assert _digest(PASS) in h["slots"] and "keyfile" in h["slots"]
+    # VKEY2: the plain-text vault.key on DATA never becomes a slot on a new header.
+    assert _digest(PASS) in h["slots"] and "keyfile" not in h["slots"]
 
 
 # --------------------------------------------------------------------------

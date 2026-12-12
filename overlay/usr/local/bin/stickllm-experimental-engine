@@ -5,6 +5,7 @@ Usage:
   stickllm-experimental-engine --i-understand --engine strata [--platform linux] [--cuda cuda13]
   stickllm-experimental-engine --i-understand --engine ninfer-all [--platform linux] [--cuda cuda12.9]
   stickllm-experimental-engine --i-understand --engine llama.cpp [--backend cuda|vulkan|cpu|all] [--restart-llama]
+  stickllm-experimental-engine --i-understand --engine qwengine   # pinned add-on (stickllm-qwengine.pin)
   stickllm-experimental-engine --plan-only --engine strata   # resolve assets, no download
 
 Progress (generic for Strata / NInfer / future engines) is written to
@@ -33,7 +34,7 @@ DEST_ROOT = Path(
 PROGRESS = RUN / "experimental-download.json"
 
 # Known engines today; progress schema stays engine-agnostic for future IDs.
-KNOWN_ENGINES = ("strata", "ninfer-all", "llama.cpp")
+KNOWN_ENGINES = ("strata", "ninfer-all", "llama.cpp", "qwengine")
 
 
 def _load_mod():
@@ -79,6 +80,7 @@ def _engine_label(engine: str) -> str:
         "strata": "Strata",
         "ninfer-all": "NInfer-all",
         "llama.cpp": "llama.cpp",
+        "qwengine": "qwengine",
     }
     return labels.get(engine, engine)
 
@@ -198,6 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--restart-llama", action="store_true", help="llama.cpp only: restart stickllm-llama after install")
     ap.add_argument("--dest", default="", help="override destination directory")
     ap.add_argument("--release-json", default="", help="offline release JSON path (tests)")
+    ap.add_argument("--gpus-json", default="", help="qwengine only: offline nvidia-smi rows JSON (tests)")
     args = ap.parse_args(argv)
 
     engine = str(args.engine or "").strip().lower()
@@ -214,7 +217,21 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     mod = _load_mod()
-    if args.release_json:
+    qw_plan = None
+    if engine == "qwengine":
+        # Pinned add-on: no GitHub release lookup, exact commit + sha256 from the pin file.
+        qw = mod.qwengine_mod()
+        if qw is None:
+            print("qwengine helper missing", file=sys.stderr)
+            return 1
+        import platform as _platform
+
+        pin = qw.load_pin()
+        rows = json.loads(Path(args.gpus_json).read_text(encoding="utf-8")) if args.gpus_json else qw.query_gpus()
+        g = qw.gate(rows, pin=pin, host_ram=qw.host_ram_mib(), machine=_platform.machine())
+        qw_plan = qw.plan_download(g, pin)
+        release = qw.pinned_release(pin)
+    elif args.release_json:
         release = json.loads(Path(args.release_json).read_text(encoding="utf-8"))
     else:
         try:
@@ -266,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
             driver = (p.stdout or "").strip().splitlines()[0].strip()
     except Exception:
         driver = ""
-    plan = mod.plan_engine_download(
+    plan = qw_plan if qw_plan is not None else mod.plan_engine_download(
         engine,
         release,
         platform=args.platform,
@@ -377,6 +394,11 @@ def main(argv: list[str] | None = None) -> int:
         overall_done += n
 
         expect = checksums.get(name, "") or _digest_hex(asset)
+        if engine == "qwengine" and not expect:
+            err = f"no pinned sha256 for {name}; refusing to install"
+            _write_progress({**base_prog, "state": "failed", "phase": "verify", "error": err, "percent": None})
+            print(err, file=sys.stderr)
+            return 3
         sha_ok = False
         if expect:
             _write_progress(
@@ -444,6 +466,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.restart_llama and _llama_service_active():
             restarted = _restart_llama()
         install_info["restarted"] = restarted
+    elif engine == "qwengine":
+        install_info = mod.ensure_engine_ready(engine, dest_root)
+        if not install_info.get("ok"):
+            err = str(install_info.get("error") or "qwengine install failed")
+            _write_progress({**base_prog, "state": "failed", "phase": "install", "error": err, "percent": None})
+            print(err, file=sys.stderr)
+            return 4
 
     result = {
         **base_prog,
@@ -468,6 +497,13 @@ def main(argv: list[str] | None = None) -> int:
             f"llama.cpp {plan.get('tag')} installed"
             + (" — stickllm-llama restarted" if install_info.get("restarted") else " — applies on next llama start")
             + (" (checksum not published; archive unverified)" if result["unverified"] else "")
+        )
+    elif engine == "qwengine":
+        result["install"] = install_info
+        result["commit"] = plan.get("commit") or ""
+        result["note"] = (
+            f"qwengine add-on {plan.get('tag')} installed (sha256 verified). "
+            "Download a model, then Set default → qwengine."
         )
     _write_progress(result)
     (dest_root / "stickllm-download.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

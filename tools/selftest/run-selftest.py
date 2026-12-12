@@ -86,6 +86,15 @@ def skip_reason(c, destructive=False):
 def lines(out):
     return [l.strip() for l in out.splitlines() if l.strip()]
 
+def env_lines(out):
+    """key=value lines -> dict (first value wins)."""
+    kv = {}
+    for l in lines(out):
+        k, sep, v = l.partition("=")
+        if sep and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) and k not in kv:
+            kv[k] = v.strip()
+    return kv
+
 def http_status_ok(out):
     return bool(lines(out)) and lines(out)[-1] == "200"
 
@@ -188,12 +197,59 @@ def judge(cid, rc, out, err, ctx):
         if re.search(r"couldn't communicate|not found|command not found", o + err, re.I) or rc != 0:
             return ("SKIP", "no NVIDIA GPU/driver on this box")
         return j(bool(o))
+    if cid == "HW-10":
+        kv = env_lines(out)
+        pin_drv, man_drv = kv.get("nvidia_driver_version", ""), kv.get("man_driver", "")
+        if not man_drv: return ("FAIL", "no /etc/stickllm/build-manifest.json nvidia record (baked before the driver gate?)")
+        if "NO_NVIDIA_GPU" in o:
+            return ("SKIP", "no NVIDIA GPU/driver on this box (manifest driver %s)" % man_drv)
+        smi_drv, smi_cuda, man_api = kv.get("smi_driver", ""), kv.get("smi_cuda", ""), kv.get("man_cuda_api", "")
+        bad = []
+        if smi_drv != man_drv: bad.append("nvidia-smi driver %s != manifest %s" % (smi_drv or "?", man_drv))
+        if pin_drv != man_drv: bad.append("pin.env driver %s != manifest %s" % (pin_drv or "?", man_drv))
+        if smi_cuda != man_api: bad.append("nvidia-smi CUDA %s != manifest %s" % (smi_cuda or "?", man_api or "?"))
+        return j(not bad, "; ".join(bad) if bad else "driver %s CUDA %s" % (smi_drv, smi_cuda))
+    if cid == "HW-11":
+        kv = env_lines(out)
+        man_rt = kv.get("man_cuda_rt", "")
+        if not man_rt: return ("FAIL", "no /etc/stickllm/build-manifest.json nvidia record (baked before the driver gate?)")
+        major = man_rt.split(".")[0]
+        libs = [l for l in L if l.startswith("libcudart.so.")]
+        bad = []
+        if not any(l.startswith("libcudart.so.%s." % major) or l == "libcudart.so.%s" % major for l in libs):
+            bad.append("no libcudart.so.%s in /opt/stickllm/lib" % major)
+        old = [l for l in libs if not (l.startswith("libcudart.so.%s." % major) or l == "libcudart.so.%s" % major)]
+        if old: bad.append("other CUDA runtime shipped: " + ", ".join(old))
+        if kv.get("cuda_runtime_version", "") != man_rt:
+            bad.append("stamp/pin.env CUDA %s != manifest %s" % (kv.get("cuda_runtime_version") or "?", man_rt))
+        stamps = [l.split("=", 1)[1] for l in L if l.startswith("cuda_runtime_version=")]
+        if len(set(stamps)) > 1: bad.append("cuda-runtime.env and pin.env disagree: " + " vs ".join(stamps))
+        return j(not bad, "; ".join(bad) if bad else "CUDA runtime %s (%s)" % (man_rt, kv.get("libcudart", "?")))
     if cid == "HW-05": return j(bool(re.search(r"Vulkan\d|CUDA\d", o)))
     if cid == "HW-06": return j(bool(re.search(r"--device (Vulkan|CUDA)\d", o)))
     if cid == "HW-07": return j("STICKLLM-OSA" in o and "STICKLLM-DATA" in o)
     if cid == "HW-08": return j(rc == 0 and "/mnt/stickllm-data" in o)
     if cid == "VAULT-01": return j(rc == 0 and last == "VAULTS_OK")
     if cid == "VAULT-02": return j(last == "rc=1" and len(L) == 1, "files still read a passcode from env: " + " ".join(L[:-1]) if len(L) > 1 else "")
+    if cid in ("VAULT-04", "VAULT-05"):
+        try:
+            doc = json.loads(last)
+        except ValueError:
+            return j(False, "no JSON from stickllm-vaults verify-keys")
+        vols = [v for v in doc.get("volumes") or [] if v.get("name") != "usb-settings"]
+        bad = [v.get("name") for v in doc.get("volumes") or []
+               if v.get("recovery") is False or v.get("passcode") is False]
+        ok = bool(doc.get("ok")) and bool(doc.get("checked_recovery")) and bool(vols) and not bad
+        if cid == "VAULT-05":
+            ok = ok and bool(doc.get("checked_passcode")) and not doc.get("missing")
+        return j(ok, "does not open: " + " ".join(map(str, bad)) if bad else "")
+    if cid == "VAULT-07":
+        if "UNREADABLE" in L:
+            return ("FAIL", "vault-meta is not readable by the test user; run as root")
+        weak = [l.split(" ", 1)[1] for l in L if l.startswith("WEAK ")]
+        if weak:
+            return ("FAIL", "plain-text vault key on DATA (run Settings > Vault > Secure my vaults): " + " ".join(weak))
+        return j(last == "VKEY2_DONE", "check did not finish")
     if cid == "DATA-01":
         m = re.search(r"data=(\S+) boot=(\S+) tail_free_sectors=(-?\d+)", o)
         if not m: return ("FAIL", "could not locate STICKLLM-DATA or the boot disk")

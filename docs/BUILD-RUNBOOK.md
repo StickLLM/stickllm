@@ -37,7 +37,8 @@ Between bakes on C:: `docker builder prune` / `docker image prune`, remove idle 
 | Worktree | Local disk only (e.g. `C:\Users\peter\stickllm-kiosk-model-wt`). **Never OneDrive.** | **proven** (lab practice; tip `6872c3d`) |
 | Branch tip | Intended bake tip on `main` including CRED1 `cygpath` (PR #20) | **proven** full green bake with #20 |
 | Version name | New name only (never reuse a published `vX.Y.Z`). Bump `scripts/build.sh` default + `overlay/opt/stickllm/ui/stickllm.json` + CHANGELOG/NEXT/ISSUES **before** bake. | **proven** (v0.8.20–0.8.23) |
-| Build kind | **Lab test stick** (maintenance SSH / test-mode): `STICKLLM_BUILD_KIND=lab` + `STICKLLM_ALLOW_LAB_KEY=1`. **Customer-bound image only:** `STICKLLM_BUILD_KIND=release` (prod update key). Do not bake `release` when Nink needs test-mode SSH. | **proven** v0.8.23 lab |
+| Build kind | Required flag: `./scripts/build.sh --kind lab` (+ `STICKLLM_ALLOW_LAB_KEY=1`) for the lab test stick, `--kind release` for customer-bound images. No default; env `STICKLLM_BUILD_KIND` alone is refused (ISS-302 / KIND1: v0.8.25 came out lab because the kind was never forwarded). The bake fails unless the squashfs `etc/stickllm/build-kind` matches. | flag + gate in tree v0.8.26 |
+| Docker network | `STICKLLM_DOCKER_NETWORK` = `host` (default) or `bridge`, for both bake containers; anything else exit 2 before docker (ISS-307 / NET1). Pick the mode that passes the bulk-download proof (`net-proof.sh`-style: the printed bake `docker run` argv minus the work volume, running `apt-get install --download-only` of the desktop set) **before** a counting bake. v0.8.26: host failed 4/4, bridge 2/3 on this host; Windows curl 1225/1225, so the drop is inside Docker Desktop. | option in tree v0.8.26 |
 | Out dir | Absolute Git-Bash path on a large drive, e.g. `/e/stickllm-v0820-out` (reuse warm `cache/` across versions) | **proven** |
 | Voice cache | `$STICKLLM_OUT_DIR/cache/{kokoro,whisper,spacy}` (+ `models/speech` Kitten/Whisper blobs) | **proven** (`OK voice seed`, speech SHA256 lines) |
 | Bake budget | **Max 2 counting bakes** per cycle. Aborted/killed bakes marked `ABORTED_DOES_NOT_COUNT=1` do **not** count. Bake 2 fail → STOP, no bake 3. | **proven** (v0.8.20: aborted `bake-1.log`, counting `bake-budget-1.log`) |
@@ -77,7 +78,8 @@ ls "/c/Program Files/7-Zip/7z.exe"
 |-------|----------------|--------|
 | Debian **trixie** (live-build) | `docker run --rm debian:trixie bash -lc 'apt-get update -qq && echo APT_MIRROR_OK_TRIXIE'` | **proven** needed; include in §2b |
 | Debian **bookworm** (A/B assemble) | `docker run --rm debian:bookworm bash -lc 'apt-get update -qq && echo APT_MIRROR_OK'` | **proven** v0.8.22 — A/B failed here after green ISO; isolated `APT_MIRROR_OK` then finish A/B only |
-| NVIDIA pin URL | `live-build/nvidia-driver.pin` → `download.nvidia.com` … `575.57.08.run` | Fetch **proven** when cache miss; prefer `$STICKLLM_OUT_DIR/cache` |
+| NVIDIA pin URL | `live-build/nvidia-driver.pin` → `download.nvidia.com` … `620.85.02.run` | Fetch proven for 575.57.08 on cache miss; 620.85.02 **unproven** in a bake; prefer `$STICKLLM_OUT_DIR/cache` |
+| NVIDIA driver lookup (item 39) | `build.sh` asks NVIDIA's driver lookup (`gfwsl.geforce.com` … `AjaxDriverService.php`, the API behind nvidia.com/drivers/unix) for the latest Linux production branch | **proven** from this host 2026-12-11 (620.85.02); unreachable → bake refused unless `--allow-old-driver "<reason>"` |
 | Quantum pin URL | `live-build/filebrowser-quantum.pin` → GitHub release asset | Same |
 | Lab DNS failures | If `apt-get` / curl hang: fix host DNS / Docker DNS before spending a bake | checklist item |
 
@@ -138,9 +140,22 @@ ERROR: overlay pre-bake gate failed:
 # bash -n on agent (BOM/CRLF shebang is covered by the pytest above)
 bash -n overlay/usr/local/bin/stickllm-agent && echo BASH_N_OK
 
-# Release/lab key gate (matches build.sh start)
+# Release/lab key gate (matches build.sh start; build.sh sets STICKLLM_BUILD_KIND from --kind)
 STICKLLM_BUILD_KIND=lab STICKLLM_ALLOW_LAB_KEY=1 /c/Python314/python.exe scripts/check-release-key.py
 # or for customer images: STICKLLM_BUILD_KIND=release /c/Python314/python.exe scripts/check-release-key.py
+
+# ISS-302 / KIND1: build.sh refuses a missing/invalid --kind (exit 2, before docker) and shows the kind it forwards
+./scripts/build.sh; echo "rc=$?"                       # expect: rc=2, "no --kind given"
+STICKLLM_BUILD_KIND=release ./scripts/build.sh; echo "rc=$?"   # expect: rc=2 (env alone does not count)
+./scripts/build.sh --kind release --print-docker-run | grep -o 'STICKLLM_BUILD_KIND=release'
+
+# Item 39 / DRVGATE1: pinned NVIDIA driver vs NVIDIA's latest Linux production branch (seconds;
+# stops before any build work). Behind or lookup unreachable → rc=1 with the reason.
+./scripts/build.sh --kind lab --check-driver-only; echo "rc=$?"   # expect: NVIDIA_DRIVER_GATE PASS, rc=0
+# If NVIDIA has a newer production branch: bump live-build/nvidia-driver.pin (VERSION, URL, SHA256 from
+# NVIDIA's .run.sha256sum, DRIVER_BRANCH, CUDA_* per the CUDA release notes' driver-branch table).
+# Shipping an older driver on purpose: ./scripts/build.sh --kind … --allow-old-driver "<why>" (recorded in
+# etc/stickllm/build-manifest.json; Update Admin refuses stable without it).
 ```
 
 Optional isolated CRED1 (when a prior ISO exists for this version):
@@ -152,7 +167,29 @@ export MSYS_NO_PATHCONV=1
   --iso "$(cygpath -m "$STICKLLM_OUT_DIR/v${STICKLLM_VERSION}/StickLLM-v${STICKLLM_VERSION}-ab-source.iso")"
 ```
 
-**Pass criteria:** all commands exit 0; pytest all green; mirrors print `APT_MIRROR_OK*`; key check matches intended build kind. Only then start the counting bake in §4.
+### Chroot hooks that changed this cut (mandatory isolated proof — not a bake)
+
+**Lesson (v0.8.28 bake-1):** LEG580 (`0120-nvidia-run-pin`) was only unit-tested. The first counting bake failed inside the chroot on `nvidia-installer: unrecognized option: "--library-path-prefix"`. RELEASE-PROCESS step 3 forbids using a bake as the test for a fix — run a real `docker run` of the changed hook/install block first.
+
+When this cut changes a live-build `*.hook.chroot` (or the shared script it calls), prove it in isolation before GO-1 / counting bake:
+
+```bash
+# LEG580 / NVIDIA dual install (ISS-316): uses cached .run blobs from stickllm-lb-work
+# or $STICKLLM_OUT_DIR/cache. Expect: PHASE*OK … === LEG580 isolated proof PASS ===
+docker run --rm --privileged \
+  -v stickllm-lb-work:/work \
+  -v "$(pwd)":/stickllm:ro \
+  -v "$STICKLLM_OUT_DIR/leg580-proof":/proof \
+  debian:trixie \
+  bash /stickllm/scripts/lib/nvidia-leg580-isolated-proof.sh
+
+# Also: argv unit guard (no Docker)
+/c/Python314/python.exe -m pytest tests/test_nvidia_legacy_580_select.py tests/test_nvidia_driver_pin.py -q --tb=short
+```
+
+Other hooks: same pattern — a minimal container that runs only that hook (or its shared install script) with staged pins/blobs, not `./scripts/build.sh`.
+
+**Pass criteria:** all commands exit 0; pytest all green; mirrors print `APT_MIRROR_OK*`; key check matches intended build kind; **and** any changed chroot-hook isolated proof prints PASS. Only then start the counting bake in §4.
 
 **Status:** preflight pattern **proven** 2026-12-10 (ISS-271 isolated gate + pytest 7 passed → bake 2 green). Mirror pair **proven** v0.8.22 recovery.
 
@@ -197,11 +234,13 @@ python3 tools/selftest/run-selftest.py --host <kiosk ip> --control-path '~/.ssh/
 
 ### 3.2 NVIDIA `.run` pin
 
-- File: `live-build/nvidia-driver.pin` → **575.57.08** proprietary, sha256 `2aa701da…c6f2`.
+- File: `live-build/nvidia-driver.pin` → **620.85.02** proprietary (R620 production branch, 2026-12-01), sha256 `7e4d8a1e…e534` (NVIDIA's `.run.sha256sum`). Same file pins the CUDA runtime: **13.5.1** (`nvidia/cuda:13.5.1-devel-ubuntu22.04` by digest) for `scripts/build-llama-server.sh`.
 - Blob is **not** in git. Hook `0120-nvidia-run-pin` + `scripts/lib/nvidia-run-pin-install.sh`.
-- Prefer host cache: `$STICKLLM_OUT_DIR/cache/NVIDIA-Linux-x86_64-575.57.08.run` (staged by `docker-build-live.sh` when present).
+- Prefer host cache: `$STICKLLM_OUT_DIR/cache/NVIDIA-Linux-x86_64-620.85.02.run` (staged by `docker-build-live.sh` when present).
+- Item 39 (DRVGATE1): `build.sh` refuses a pin behind NVIDIA's latest Linux production branch before any work (`--allow-old-driver "<reason>"` to override; reason lands in `etc/stickllm/build-manifest.json`). After the bake `scripts/check-nvidia-stamp.py` checks driver + CUDA in the squashfs and writes `out/vX.Y.Z/bake-report.json` (driver/CUDA next to the IMG/ISO SHA-256).
+- R620 proprietary modules: Turing / Ampere / Ada / Hopper. Maxwell / Pascal / Volta (GTX 9xx/10xx, TITAN V) are on NVIDIA's legacy 580.xx branch and get **no** NVIDIA driver from this pin (Vulkan/CPU only, if at all).
 
-**Status:** install path (SYSSRC/SYSOUT, skip self-`cp`) **proven** isolated + passed cycle2 bake2 NVIDIA gate.
+**Status:** install path (SYSSRC/SYSOUT, skip self-`cp`) **proven** isolated + passed cycle2 bake2 NVIDIA gate with 575.57.08. 620.85.02 against kernel 6.12.121 and the CUDA 13.5 llama.cpp build: **unproven** (no bake yet).
 
 ### 3.3 FileBrowser Quantum pin
 
@@ -228,12 +267,12 @@ Example (adapt version/out; keep structure):
 **Run §2b preflight first.** Then (adapt version/out; keep structure):
 
 ```bash
-export STICKLLM_VERSION=0.8.23            # new name only; must match stickllm.json + build.sh default
-# Lab test stick (maintenance SSH / test-mode) — Nink stick acceptance:
-export STICKLLM_BUILD_KIND=lab
-export STICKLLM_ALLOW_LAB_KEY=1
-# Customer-bound image only (no lab key; no test-mode SSH expectations):
-# export STICKLLM_BUILD_KIND=release
+export STICKLLM_VERSION=0.8.27            # new name only; must match stickllm.json + build.sh default
+# ISS-302 / KIND1: the kind is the --kind flag on build.sh (required; env alone is refused).
+KIND=lab                                  # lab test stick (maintenance SSH / test-mode)
+export STICKLLM_ALLOW_LAB_KEY=1           # lab only
+# KIND=release                            # customer-bound image (no lab key; unset STICKLLM_ALLOW_LAB_KEY)
+# export STICKLLM_DOCKER_NETWORK=bridge   # ISS-307: only if the bulk-download proof fails on host; same value for both twins
 export STICKLLM_OUT_DIR=/e/stickllm-v0820-out   # reuse warm cache/ across versions
 export STICKLLM_LAYOUT=ab                 # default: source ISO + StickLLM-vX.Y.Z.img
 export MSYS_NO_PATHCONV=1
@@ -247,8 +286,7 @@ LOG="$STICKLLM_OUT_DIR/bake-1-of-2-v0823.log"
 # log name (e.g. bake-budget-1.log) and BAKE=BUDGET_1_of_2 so the counting bake is obvious.
 {
   echo "BAKE=1_of_2 START $(date '+%Y-%m-%dT%H:%M:%S%z') tip=$(git rev-parse --short HEAD) America/Toronto"
-  echo "BUILD_KIND=$STICKLLM_BUILD_KIND VERSION=$STICKLLM_VERSION"
-  ./scripts/build.sh
+  ./scripts/build.sh --kind "$KIND"     # prints BUILD_KIND at start and end; fails if the squashfs kind differs
   echo "BAKE=1_of_2 END rc=$? $(date '+%Y-%m-%dT%H:%M:%S%z')"
 } 2>&1 | tee -a "$LOG"
 ```
@@ -283,7 +321,8 @@ Order observed in v0.8.20 `bake-budget-1.log` (also earlier pre-`lb` checks in t
 | 0b | Lab secrets (pre-build) | Secrets scan on `includes.chroot` | `[stickllm] lab secret check OK (includes.chroot (pre-build))` | **proven** v0.8.20 |
 | 0c | Speech + voice seed | Whisper/Kitten bake; Kokoro HF + spaCy from `$STICKLLM_OUT_DIR/cache` | `OK Kokoro ONNX…`; `OK voice seed (Kokoro + spaCy)…` | **proven** v0.8.20 |
 | 1 | Lab secrets (post-build) | No retired lab token / hardcoded ship creds in chroot | `[stickllm] lab secret check OK (chroot (post-build))` | **proven** v0.8.20 |
-| 2 | NVIDIA bake | `nvidia-smi`, `nvidia.ko` for shipped kver, driver ≥ 575.51 via `nvidia_bake_gate.py` | `[stickllm] NVIDIA pin present in chroot (bake gate OK: nvidia-smi + nvidia.ko + driver >= 575.51)` | **proven** v0.8.20 |
+| 2 | NVIDIA bake | `nvidia-smi`, `nvidia.ko` for shipped kver, driver ≥ 575.51 and exactly the pin (`--expect`: pin.env, `libcuda.so.<ver>`, modinfo) via `nvidia_bake_gate.py` | `[stickllm] NVIDIA pin present in chroot (bake gate OK: nvidia-smi + nvidia.ko + driver >= 575.51)` | **proven** v0.8.20 (without `--expect`); `--expect` **unproven** in a bake |
+| 10 | NVIDIA stamp (host, `build.sh`, item 39) | squashfs pin.env + build-manifest + `opt/stickllm/lib/cuda-runtime.env` + `libcuda.so.<ver>` / `libcudart.so.13.*` match the pin | `NVIDIA_STAMP_CHECK PASS …` and `bake-report.json` | **unproven** (new in v0.8.27) |
 | 3 | Shipped kernel | Exactly one `6.12.121+deb13-amd64`; `cmp` `boot/vmlinuz-$KVER` ↔ `live/vmlinuz` | `STICKLLM shipped-kernel check: OK (… cmp-equal …)` | **proven** v0.8.20 |
 | 4 | Quantum binary present | Pin file + executable under install dir | `[stickllm] FileBrowser Quantum binary present in chroot (unit+gateway+desk-ui OK)` | **proven** v0.8.20 |
 | 5 | Desk UI | Desk `index.html` is StickLLM desk (not Files); `app.js` → `/apps/files/`; WinBox | `STICKLLM desk-ui check: OK (desk≠Files; …)` | **proven** v0.8.20 |
@@ -295,7 +334,7 @@ Order observed in v0.8.20 `bake-budget-1.log` (also earlier pre-`lb` checks in t
 **Expected non-fatal noise during NVIDIA pin install in chroot** (do not treat as bake failure if gate #2 still OK):
 
 - `Failed to enable unit: Unit nvidia-persistenced.service does not exist`
-- `WARNING: You do not appear to have an NVIDIA GPU supported by the 575.57.08…`
+- `WARNING: You do not appear to have an NVIDIA GPU supported by the 620.85.02…` (575.57.08 in older bakes)
 - `WARNING: You specified the '--no-kernel-modules' command line option…`
 - `WARNING: Unable to find a suitable destination to install 32-bit compatibility libraries…`
 
@@ -464,6 +503,8 @@ No drive letter after flash is normal on Windows isohybrid/GPT sticks — confir
 - [ ] **Version bump** synced (`build.sh` default, `stickllm.json`, CHANGELOG/NEXT/ISSUES); name not on refuse list  
 - [ ] **Build kind** chosen: `lab`+`ALLOW_LAB_KEY=1` (test stick) **or** `release` (customer)  
 - [ ] **§2b preflight ALL green** (host, trixie+bookworm `APT_MIRROR_OK*`, pytest ISS-099, `check_manual_refs`, `bash -n` agent, `check-release-key`)  
+- [ ] **Changed chroot hooks proven in isolation** (e.g. LEG580 `nvidia-leg580-isolated-proof.sh` PASS) — never first-prove inside a counting bake  
+- [ ] **Out cache seeded** from previous release `$STICKLLM_OUT_DIR/cache` (whisper/kokoro/…; see RELEASE-PROCESS step 6)  
 - [ ] `verify-host.sh` + 7z + Python314 + cygpath; **≥ 50 GB free on C:**; E: holds OUT only  
 - [ ] NVIDIA `.run` and Quantum caches present or network OK  
 - [ ] `STICKLLM_OUT_DIR` on E: / `MSYS_NO_PATHCONV=1`  

@@ -290,11 +290,13 @@ def watchdog_loop(
         "Diagnostics saved. Retry or reboot."
     )
     if write_fn:
+        # ISS-321: clear phase/progress so UI does not keep showing 94% health.
         write_fn(
             state="error",
-            phase="health",
-            step=6,
-            steps=6,
+            phase="",
+            step=None,
+            steps=None,
+            progress=None,
             message=msg,
             start_attempt=attempts_total,
             start_attempts=attempts_total,

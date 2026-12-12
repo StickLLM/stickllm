@@ -87,6 +87,116 @@ async function checkBakeFolder() {
   );
   if (seq !== state.bakeSeq) return;
   setBanner("file-banner", data.message || data.error || "Could not check the bake folder.", data.ok ? "ok" : "bad");
+  state.buildKind = null;
+  state.driver = null;
+  el("kind-banner").hidden = true;
+  el("driver-banner").hidden = true;
+  if (data.ok) {
+    pollBuildKind(seq, dir, el("version").value.trim());
+    pollDriver(seq, dir, el("version").value.trim());
+  }
+}
+
+// Item 39 / DRVGATE1: show the bake's NVIDIA driver; stable refuses a driver behind NVIDIA's
+// production branch unless the bake recorded an --allow-old-driver reason.
+async function pollDriver(seq, dir, version) {
+  const data = await api(
+    "/api/driver?dir=" + encodeURIComponent(dir) + "&version=" + encodeURIComponent(version)
+  );
+  if (seq !== state.bakeSeq) return;
+  if (data.state === "missing") return;
+  el("driver-banner").hidden = false;
+  if (data.state === "reading") {
+    setBanner("driver-banner", data.message || "Reading the NVIDIA driver version…", "muted");
+    setTimeout(() => pollDriver(seq, dir, version).catch(() => {}), 2000);
+    return;
+  }
+  state.driver = data.state === "done" ? data : null;
+  state.driverMessage = data.message || "Could not read the NVIDIA driver record.";
+  paintDriverBanner();
+}
+
+function paintDriverBanner() {
+  if (el("driver-banner").hidden) return;
+  const d = state.driver;
+  const blocked = driverBlocked();
+  setBanner(
+    "driver-banner",
+    state.driverMessage + (blocked ? "  ·  Stable is blocked: " + d.stable_problem : ""),
+    d && (d.stable_ok || channel() === "lab") ? "ok" : "bad"
+  );
+}
+
+function driverBlocked() {
+  return channel() === "stable" && !!state.driver && !state.driver.stable_ok;
+}
+
+// ISS-302 / KIND1: show the bake ISO's build kind; stable takes release builds only.
+async function pollBuildKind(seq, dir, version) {
+  const data = await api(
+    "/api/build-kind?dir=" + encodeURIComponent(dir) + "&version=" + encodeURIComponent(version)
+  );
+  if (seq !== state.bakeSeq) return;
+  if (data.state === "missing") return;
+  el("kind-banner").hidden = false;
+  if (data.state === "reading") {
+    setBanner("kind-banner", data.message || "Reading the build kind…", "muted");
+    setTimeout(() => pollBuildKind(seq, dir, version).catch(() => {}), 2000);
+    return;
+  }
+  state.buildKind = data.state === "done" ? data.kind : null;
+  state.kindMessage = data.message || "Could not read the build kind.";
+  paintKindBanner(state.kindMessage);
+}
+
+function paintKindBanner(message) {
+  if (el("kind-banner").hidden) return;
+  const blocked = stableBlocked();
+  setBanner(
+    "kind-banner",
+    message + (blocked ? "  ·  Stable is blocked for this build." : ""),
+    state.buildKind === "release" || (state.buildKind && channel() === "lab") ? "ok" : "bad"
+  );
+}
+
+function stableBlocked() {
+  return channel() === "stable" && state.buildKind !== null && state.buildKind !== undefined && state.buildKind !== "release";
+}
+
+const PROGRESS_MARK = { pending: "○", running: "▶", done: "✓", failed: "✗", skipped: "–" };
+
+function paintProgress(p) {
+  el("ship-progress").hidden = false;
+  el("ship-bar").value = p.percent || 0;
+  const tar = (p.steps || []).find((s) => s.id === "upload_tar" && s.state === "running");
+  el("ship-pct").textContent =
+    Math.round(p.percent || 0) + "%" +
+    (tar && p.bytes_total ? "  ·  " + bytesLabel(p.bytes_done) + " of " + bytesLabel(p.bytes_total) : "");
+  const ul = el("ship-steps");
+  ul.textContent = "";
+  for (const s of p.steps || []) {
+    const li = document.createElement("li");
+    li.className = s.state;
+    li.textContent = (PROGRESS_MARK[s.state] || "") + " " + s.label;
+    ul.appendChild(li);
+  }
+}
+
+async function withProgress(work) {
+  let live = true;
+  const tick = async () => {
+    if (!live) return;
+    try { paintProgress(await api("/api/progress")); } catch (_) { /* next tick */ }
+    if (live) state.progressTimer = setTimeout(tick, 700);
+  };
+  state.progressTimer = setTimeout(tick, 300);
+  try {
+    return await work();
+  } finally {
+    live = false;
+    clearTimeout(state.progressTimer);
+    try { paintProgress(await api("/api/progress")); } catch (_) { /* keep last */ }
+  }
 }
 
 function scheduleBakeCheck() {
@@ -213,6 +323,25 @@ async function shipPrepare() {
       setBox("ship-result", el("version-hint").textContent, "bad");
       return;
     }
+    if (stableBlocked()) {
+      setBox(
+        "ship-result",
+        "This is a '" + state.buildKind + "' build; only release builds go to stable. Nothing was signed.\n\n" +
+          "What to do: bake with ./scripts/build.sh --kind release, or use the lab channel (Advanced) for a lab build.",
+        "bad"
+      );
+      return;
+    }
+    if (driverBlocked()) {
+      setBox(
+        "ship-result",
+        "Stable refused: " + state.driver.stable_problem + ". Nothing was signed.\n\n" +
+          "What to do: bump live-build/nvidia-driver.pin and bake again, or bake with " +
+          "--allow-old-driver \"<reason>\" so the reason is recorded in the image.",
+        "bad"
+      );
+      return;
+    }
     const body = {
       phase: "prepare",
       version: el("version").value.trim(),
@@ -223,7 +352,7 @@ async function shipPrepare() {
       min_from: el("min-from").value.trim() || null,
       out_dir: el("out-dir").value.trim() || null,
     };
-    const data = await api("/api/ship", { method: "POST", body: JSON.stringify(body) });
+    const data = await withProgress(() => api("/api/ship", { method: "POST", body: JSON.stringify(body) }));
     if (!data.ok) {
       setBox("ship-result", plainError(data), "bad");
       return;
@@ -269,7 +398,7 @@ async function shipCommit() {
   setBox("ship-result", "Uploading (large files can take several minutes; retries are on)…");
   el("btn-ship").disabled = true;
   try {
-    const data = await api("/api/ship", {
+    const data = await withProgress(() => api("/api/ship", {
       method: "POST",
       body: JSON.stringify({
         phase: "commit",
@@ -278,7 +407,7 @@ async function shipCommit() {
         channel: state.pending.plan.channel,
         confirm_stable: "PUBLISH-STABLE",
       }),
-    });
+    }));
     if (!data.ok) {
       setBox("ship-result", plainError(data), "bad");
       return;
@@ -313,6 +442,8 @@ el("btn-confirm-key").onclick = confirmKey;
 el("btn-ship").onclick = shipPrepare;
 el("version").addEventListener("input", validateVersionLocal);
 el("channel").addEventListener("change", () => {
+  if (state.kindMessage) paintKindBanner(state.kindMessage);
+  if (state.driverMessage) paintDriverBanner();
   if (state.ready) applyReady(state.ready);
   else refreshReady();
 });

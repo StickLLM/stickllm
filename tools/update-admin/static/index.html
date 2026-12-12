@@ -27,6 +27,8 @@
     </label>
     <p class="hint">The update is taken from this bake's ISO and must equal OS-A of its IMG. Stable always signs from here.</p>
     <div id="file-banner" class="banner muted">Checking the bake folder…</div>
+    <div id="kind-banner" class="banner muted" hidden></div>
+    <div id="driver-banner" class="banner muted" hidden></div>
   </section>
 
   <section class="panel" id="ver-panel">
@@ -40,6 +42,11 @@
 
   <section class="panel" id="go-panel">
     <button type="button" id="btn-ship" class="primary big">Sign and publish</button>
+    <div id="ship-progress" class="progress-panel" hidden>
+      <progress id="ship-bar" max="100" value="0"></progress>
+      <span id="ship-pct" class="hint"></span>
+      <ul id="ship-steps" class="steps"></ul>
+    </div>
     <div id="ship-result" class="box"></div>
   </section>
 

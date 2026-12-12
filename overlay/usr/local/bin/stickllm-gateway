@@ -641,6 +641,31 @@ def _sampling_num(raw, default, lo, hi):
     return max(lo, min(hi, v))
 
 
+# qwengine OpenAI server: top_k must be in [0, 20] (UI default is 40 → 400).
+QWENGINE_TOP_K_MAX = 20
+
+
+def _chat_sampling_knobs(req: dict, engine: str = "") -> dict:
+    """Advanced sampling from the UI, clipped to what the active engine accepts.
+
+    llama.cpp / NInfer / Strata take the historical [0, 200] top_k range.
+    qwengine rejects top_k > 20 with invalid_request_error (ISS-326 / QWTOPK1).
+    """
+    eng = (engine or "").strip().lower()
+    top_k_hi = QWENGINE_TOP_K_MAX if eng == "qwengine" else 200
+    out: dict = {}
+    for key, lo, hi, as_int in (
+        ("top_p", 0.0, 1.0, False),
+        ("top_k", 0, top_k_hi, True),
+        ("repeat_penalty", 1.0, 2.0, False),
+    ):
+        if req.get(key) is not None:
+            v = _sampling_num(req.get(key), None, lo, hi)
+            if v is not None:
+                out[key] = int(v) if as_int else v
+    return out
+
+
 CHAT_DEFAULT_MAX_TOKENS = 4096
 CHAT_MAX_TOKENS_LIMIT = 8192
 
@@ -2713,11 +2738,18 @@ def _active_experimental_engine() -> str:
     try:
         ae = read_json_safe(Path("/var/lib/stickllm/experimental/active-engine.json")) or {}
         eng = str(ae.get("engine") or "").strip().lower()
-        if eng in ("ninfer-all", "strata"):
+        if eng in ("ninfer-all", "strata", "qwengine"):
             return eng
     except Exception:
         pass
     return "llama.cpp"
+
+
+QWENGINE_MODEL_ID = "qwen4-35b-a3b"
+QWENGINE_MODEL_NAMES = {
+    "base": "Qwen4-35B-A3B NVFP4 (qwengine)",
+    "abliterated": "Qwen4-35B-A3B NVFP4 Abliterated (qwengine)",
+}
 
 
 def resolve_model() -> tuple[str, str, str, str]:
@@ -2739,6 +2771,10 @@ def resolve_model() -> tuple[str, str, str, str]:
         model_id = kv.get("STICKLLM_MODEL_ID") or ""
         env_engine = (kv.get("STICKLLM_ENGINE") or "").strip().lower()
     active_eng = _active_experimental_engine()
+    if active_eng == "qwengine":
+        ae = read_json_safe(Path("/var/lib/stickllm/experimental/active-engine.json")) or {}
+        variant = str(ae.get("model_key") or "")
+        return QWENGINE_MODEL_NAMES.get(variant, QWENGINE_MODEL_NAMES["base"]), "", QWENGINE_MODEL_ID, ""
     if active_eng in ("ninfer-all", "strata"):
         # Do not leak stale llama.cpp runtime.env or a parked GGUF when an
         # experimental engine owns :8080.
@@ -2858,7 +2894,7 @@ def llama_load_info(llama_ok: bool = False) -> dict:
     ``llama_ok`` (llama /health is ok) means the current model is serving, so any
     leftover failure from an earlier model is not reported.
     """
-    if _active_experimental_engine() in ("ninfer-all", "strata"):
+    if _active_experimental_engine() in ("ninfer-all", "strata", "qwengine"):
         return {
             "caption": "",
             "fit": "",
@@ -2917,12 +2953,93 @@ def llama_load_info(llama_ok: bool = False) -> dict:
     }
 
 
+WARMUP_FALLBACK_PATH = Path("/tmp/stickllm-llama-warmup.json")
+# A queued warmup that never wrote "waiting" within this many seconds never started.
+WARMUP_QUEUED_STALE_S = 60
+WARMUP_STALE_GRACE_S = 30
+
+
+def _pid_alive(pid) -> bool | None:
+    """None when unknown (no pid). EPERM means alive (root warmup, stickllm gateway)."""
+    try:
+        p = int(pid)
+    except (TypeError, ValueError):
+        return None
+    # os.kill(pid, 0) terminates the process on Windows (test hosts).
+    if p <= 0 or os.name == "nt":
+        return None
+    try:
+        os.kill(p, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
+def _warmup_stale_error(doc: dict, st: str, now: float) -> str:
+    """Why an in-flight warmup state can no longer finish ("" if it still can)."""
+    try:
+        ts = float(doc.get("ts") or 0)
+    except (TypeError, ValueError):
+        ts = 0.0
+    if st == "queued":
+        if ts and now - ts > WARMUP_QUEUED_STALE_S:
+            return "warmup never started"
+        return ""
+    if st not in ("waiting", "running"):
+        return ""
+    if _pid_alive(doc.get("pid")) is False:
+        return f"warmup process exited while {st}"
+    try:
+        deadline = float(doc.get("deadline") or 0)
+        timeout_s = float(doc.get("timeout_s") or 0)
+    except (TypeError, ValueError):
+        deadline = timeout_s = 0.0
+    if st == "waiting" and deadline and now > deadline + WARMUP_STALE_GRACE_S:
+        return f"warmup stuck waiting for llama /health past {int(timeout_s or 0)} s"
+    if st == "running" and ts and timeout_s and now > ts + max(30.0, timeout_s) + WARMUP_STALE_GRACE_S:
+        return "warmup reply never finished"
+    return ""
+
+
+def llama_models_listed(timeout: int = 3) -> bool | None:
+    """True when llama /v1/models lists a model, False when it lists none or fails,
+    None when the engine does not offer an unauthenticated list (401/403/404)."""
+    try:
+        doc = http_json(LLAMA + "/v1/models", timeout=timeout)
+    except urllib.error.HTTPError as e:
+        return None if e.code in (401, 403, 404) else False
+    except Exception:
+        return False
+    if not isinstance(doc, dict):
+        return False
+    rows = doc.get("data")
+    if not isinstance(rows, list) or not rows:
+        rows = doc.get("models")
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("id") or row.get("model") or row.get("name") or "").strip():
+            return True
+    return False
+
+
+def model_loaded_state(llama_ok: bool, listed: bool | None) -> bool:
+    """Loaded = llama /health 200 + a model in /v1/models. Warmup never gates this."""
+    if not llama_ok:
+        return False
+    return listed is not False
+
+
 def llama_warmup_info() -> dict:
     """Background first-token warmup after Activate / unlock restore."""
     # /run preferred when fresh; /tmp fallback when stickllm cannot create under
     # root:stickllm-llama 775. Pick newest ts so a stale /run file loses.
     docs = []
-    for path in (RUN_DIR / "llama-warmup.json", Path("/tmp/stickllm-llama-warmup.json")):
+    for path in (RUN_DIR / "llama-warmup.json", WARMUP_FALLBACK_PATH):
         d = read_json_safe(path) or {}
         if d:
             docs.append(d)
@@ -2935,12 +3052,20 @@ def llama_warmup_info() -> dict:
                 return 0
         doc = max(docs, key=_ts)
     st = str(doc.get("status") or "idle").lower()
+    # Pre-ITEM-38 controls wrote "timeout"; it is an error like any other.
+    if st == "timeout":
+        st = "error"
+    err = str(doc.get("error") or "")[:200]
+    stale = _warmup_stale_error(doc, st, time.time())
+    if stale:
+        st, err = "error", stale
     return {
         "status": st or "idle",
-        "ok": bool(doc.get("ok")) if "ok" in doc else st == "ready",
-        "ready": bool(doc.get("ready")) if "ready" in doc else st == "ready",
+        "ok": False if st == "error" else (bool(doc.get("ok")) if "ok" in doc else st == "ready"),
+        "ready": False if st == "error" else (bool(doc.get("ready")) if "ready" in doc else st == "ready"),
         "seconds": doc.get("seconds"),
-        "error": str(doc.get("error") or "")[:200],
+        "error": err,
+        "reason": str(doc.get("reason") or ("stale" if stale else ""))[:40],
     }
 
 
@@ -2960,7 +3085,7 @@ def llama_unit_state(llama: dict | None = None) -> dict:
                 engine = env_eng
         except Exception:
             pass
-    if engine in ("ninfer-all", "strata"):
+    if engine in ("ninfer-all", "strata", "qwengine"):
         unit = "stickllm-exp-engine.service"
     snap = {
         "active_state": "",
@@ -3695,6 +3820,38 @@ def start_updater(cmd: str) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0
+
+
+UPDATER_BIN = os.environ.get("STICKLLM_UPDATER_BIN") or "/usr/local/bin/stickllm-updater"
+
+
+def update_channel_snapshot() -> dict:
+    """ISS-300 / CHAN1: which update channel the stick follows (read-only)."""
+    try:
+        r = subprocess.run([UPDATER_BIN, "channel"], capture_output=True, text=True, timeout=10, check=False)
+        doc = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        doc = {}
+    if not isinstance(doc, dict) or not doc.get("channel"):
+        return {"ok": False, "channel": "unknown"}
+    return {"ok": True, **{k: doc.get(k) for k in ("channel", "url", "override", "lab_allowed")}}
+
+
+def set_update_channel(name: str) -> dict:
+    """Kiosk-only: switch lab/stable through the fixed systemd unit (no sudo, no free-form URL)."""
+    if name not in ("lab", "stable"):
+        return {"ok": False, "error": "bad_channel"}
+    try:
+        r = subprocess.run(
+            ["systemctl", "start", f"stickllm-updater-channel@{name}.service"],
+            capture_output=True, text=True, timeout=40, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"ok": False, "error": "switch_failed"}
+    snap = update_channel_snapshot()
+    if r.returncode != 0 or snap.get("channel") != name:
+        return {"ok": False, "error": "refused" if name == "lab" else "switch_failed", **snap}
+    return snap
 
 
 def vault_host_mounted() -> bool:
@@ -9356,6 +9513,8 @@ class Handler(SimpleHTTPRequestHandler):
                     llama = {"status": "down", "error": friendly_llama_error(e)}
             except Exception as e:
                 llama = {"status": "down", "error": friendly_llama_error(e)}
+            # Loopback model list (gateway side only; not exposed as an external /v1).
+            models_listed = llama_models_listed() if llama_ok else False
             online = uplink_ok()
             backend = detect_backend()
             session_mode = get_session_mode()
@@ -9373,6 +9532,8 @@ class Handler(SimpleHTTPRequestHandler):
                 "bind": f"{HOST}:{PORT}",
                 "llama": llama,
                 "llama_ok": llama_ok,
+                "model_listed": models_listed,
+                "model_loaded": model_loaded_state(llama_ok, models_listed),
                 "backend": backend,
                 "pair": pair,
                 "external_api": False,
@@ -9710,6 +9871,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             self._json(200, update_status_snapshot())
             return
+        if path == "/api/update/channel":
+            if ab_layout_active() and self._is_loopback() and not self._is_sticklink_proxy():
+                self._json(200, update_channel_snapshot())
+                return
         if path == "/api/update" or path.startswith("/api/update/"):
             self._reject_update_write()
             return
@@ -10415,6 +10580,20 @@ class Handler(SimpleHTTPRequestHandler):
                 ok = start_updater(path.rsplit("/", 1)[-1])
                 self._json(202 if ok else 500, {"ok": ok, "started": ok})
                 return
+        if path == "/api/update/channel":
+            if (
+                ab_layout_active()
+                and self._is_loopback()
+                and not self._is_sticklink_proxy()
+                and stickllm_ui_client(self.headers)
+            ):
+                name = req.get("channel") if isinstance(req, dict) else None
+                if name not in ("lab", "stable"):
+                    self._json(400, {"ok": False, "error": "bad_channel"})
+                    return
+                out = set_update_channel(name)
+                self._json(200 if out.get("ok") else 409, out)
+                return
         if path == "/api/update" or path.startswith("/api/update/"):
             self._reject_update_write()
             return
@@ -10897,6 +11076,10 @@ class Handler(SimpleHTTPRequestHandler):
                     "vault_add",
                     "vault_rekey",
                     "vault_extra_grow",
+                    "vault_recover",
+                    "vault_recovery_enroll",
+                    "vault_reset_phrase",
+                    "vault_secure_keys",
                 ):
                     # ISS-098: LUKS+ext4 vault create on slow host SSD often exceeds
                     # the default 180s (lab: 16 GiB ~337s). Keep UI waiting so the
@@ -11438,19 +11621,14 @@ class Handler(SimpleHTTPRequestHandler):
             "stream": want_stream,
             "max_tokens": max_tokens,
         }
-        # Models > Advanced sampling knobs (only when the UI sent them).
-        for key, lo, hi, as_int in (
-            ("top_p", 0.0, 1.0, False),
-            ("top_k", 0, 200, True),
-            ("repeat_penalty", 1.0, 2.0, False),
-        ):
-            if req.get(key) is not None:
-                v = _sampling_num(req.get(key), None, lo, hi)
-                if v is not None:
-                    upstream[key] = int(v) if as_int else v
+        # Models > Advanced sampling knobs (engine-aware top_k for qwengine).
+        upstream.update(_chat_sampling_knobs(req, _active_experimental_engine()))
         think = req.get("chat_template_kwargs")
         if isinstance(think, dict) and "enable_thinking" in think:
             upstream["chat_template_kwargs"] = {"enable_thinking": bool(think.get("enable_thinking"))}
+            # Qwen4 / qwengine also accept reasoning_effort; map thinking-off.
+            if think.get("enable_thinking") is False:
+                upstream["reasoning_effort"] = "off"
         if LLAMA_CANCEL.superseded(chat_epoch):
             self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
             return

@@ -12,11 +12,82 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# ISS-302 / KIND1: the image kind is chosen on the command line, every bake, before any work.
+# STICKLLM_BUILD_KIND / BUILD_KIND in the environment never count; the flag overwrites them.
+refuse_kind() {
+  echo "REFUSE: ${1}. Run ./scripts/build.sh --kind lab|release (no default; the environment is ignored)." >&2
+  exit 2
+}
+KIND=""
+PRINT_DOCKER_RUN=0
+# Item 39 / DRVGATE1: the pinned NVIDIA driver must be NVIDIA's latest production branch,
+# or the operator says why not; the reason goes into the image's build manifest.
+ALLOW_OLD_DRIVER=""
+CHECK_DRIVER_ONLY=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --kind)
+      [[ $# -ge 2 ]] || refuse_kind "--kind needs a value"
+      KIND="$2"
+      shift 2
+      ;;
+    --kind=*)
+      KIND="${1#--kind=}"
+      shift
+      ;;
+    --print-docker-run)
+      PRINT_DOCKER_RUN=1
+      shift
+      ;;
+    --allow-old-driver)
+      if [[ $# -lt 2 || -z "${2// /}" || "$2" == --* ]]; then
+        echo "REFUSE: --allow-old-driver needs a reason in quotes, e.g. --allow-old-driver \"620 breaks Pascal cards in the lab\"." >&2
+        exit 2
+      fi
+      ALLOW_OLD_DRIVER="$2"
+      shift 2
+      ;;
+    --allow-old-driver=*)
+      ALLOW_OLD_DRIVER="${1#--allow-old-driver=}"
+      if [[ -z "${ALLOW_OLD_DRIVER// /}" ]]; then
+        echo "REFUSE: --allow-old-driver needs a reason in quotes." >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --check-driver-only)
+      CHECK_DRIVER_ONLY=1
+      shift
+      ;;
+    *)
+      refuse_kind "unknown argument '$1'"
+      ;;
+  esac
+done
+case "$KIND" in
+  lab|release) ;;
+  "") refuse_kind "no --kind given" ;;
+  *) refuse_kind "--kind must be lab or release, got '${KIND}'" ;;
+esac
+unset BUILD_KIND
+export STICKLLM_BUILD_KIND="$KIND"
+
+# ISS-307 / NET1: Docker network for the bake containers. Default host (unchanged); bridge is
+# opt-in for hosts where Docker Desktop's host-network path drops bulk downloads.
+DOCKER_NET="${STICKLLM_DOCKER_NETWORK:-host}"
+case "$DOCKER_NET" in
+  host|bridge) ;;
+  *)
+    echo "REFUSE: STICKLLM_DOCKER_NETWORK must be host or bridge, got '${DOCKER_NET}'." >&2
+    exit 2
+    ;;
+esac
+
 PROFILE="amd-rtx3090"
 # Next unshipped bake. Override only for a *new* version name.
 # Never point this at a published or lab ISO (see refuse list below).
 # Do not rebuild under 0.7.0–0.8.14 / methodc-a / nvidia-kms — those names are cut.
-VERSION="${STICKLLM_VERSION:-0.8.25}"
+VERSION="${STICKLLM_VERSION:-0.8.28}"
 VERSION_DIR="v${VERSION}"
 # 0.8.16: STICKLLM_LAYOUT=ab (default) builds an OS-only source ISO and then the partitioned A/B
 # disk image StickLLM-vX.Y.Z.img (scripts/lib/build-ab-image.sh). STICKLLM_LAYOUT=iso keeps the
@@ -49,6 +120,87 @@ case "$VERSION_DIR" in
     exit 1
     ;;
 esac
+
+# ISS-135 / EN1: no shared StickLink credential is baked. Sticks enroll with an owner code at
+# first boot. Opt-in leak guard: STICKLINK_LAB_TOKEN_CHECK_FILE=<file holding the retired token>
+# is mounted read-only so scripts/lib/check-no-lab-secrets.sh can prove the value is absent.
+# The build never reads the operator's secrets directory on its own.
+TOKEN_CHECK_ARGS=()
+if [[ -n "${STICKLINK_LAB_TOKEN_CHECK_FILE:-}" ]]; then
+  [[ -r "${STICKLINK_LAB_TOKEN_CHECK_FILE}" ]] || { echo "STICKLINK_LAB_TOKEN_CHECK_FILE is not readable" >&2; exit 2; }
+  TOKEN_CHECK_ARGS=(-v "${STICKLINK_LAB_TOKEN_CHECK_FILE}:/run/lab-token-check:ro" -e "STICKLINK_LAB_TOKEN_CHECK_FILE=/run/lab-token-check")
+fi
+
+BUILD_COMMIT="${STICKLLM_BUILD_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
+BUILD_TIME="${STICKLLM_BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+NVIDIA_GATE_REL="${VERSION_DIR}/nvidia-driver-gate.json"
+
+LB_DOCKER_ARGS=(
+  run --rm --privileged --network "$DOCKER_NET"
+  -e "STICKLLM_VERSION=${VERSION}"
+  -e "STICKLLM_BUILD_KIND=${KIND}"
+  -e "STICKLLM_NVIDIA_GATE=/stickllm-out/${NVIDIA_GATE_REL}"
+  -e "STICKLLM_BUILD_COMMIT=${BUILD_COMMIT}"
+  -e "STICKLLM_BUILD_TIME=${BUILD_TIME}"
+  -e "STICKLLM_DEBIAN_MIRROR=${STICKLLM_DEBIAN_MIRROR:-}"
+  -e "STICKLLM_DEBIAN_SECURITY_MIRROR=${STICKLLM_DEBIAN_SECURITY_MIRROR:-}"
+  -e "STICKLLM_A0_BUNDLE=${STICKLLM_A0_BUNDLE:-1}"
+  -e "STICKLLM_LAYOUT=${LAYOUT}"
+  -e "STICKLLM_A0_SEED=${STICKLLM_A0_SEED:-1}"
+  "${TOKEN_CHECK_ARGS[@]}"
+  -v "${ROOT}:/stickllm:ro"
+  -v "${OUT_HOST}:/stickllm-out"
+  -v "${VOL_WORK}:/work"
+  -w //work
+  debian:bookworm
+  bash //stickllm/scripts/lib/docker-build-live.sh
+)
+if (( PRINT_DOCKER_RUN )); then
+  printf '%s\n' docker "${LB_DOCKER_ARGS[@]}"
+  exit 0
+fi
+echo "=== BUILD_KIND=${KIND} VERSION=${VERSION} PROFILE=${PROFILE} commit=${BUILD_COMMIT} docker_network=${DOCKER_NET} (start) ==="
+
+run_py() {
+  if [[ -x /c/Python314/python.exe ]]; then
+    /c/Python314/python.exe "$@"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 "$@"
+  else
+    python "$@"
+  fi
+}
+host_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
+}
+
+# Item 39 / DRVGATE1: before any work. Offline/tests: STICKLLM_NVIDIA_PB_FIXTURE=<saved lookup JSON>.
+echo "=== NVIDIA driver gate: live-build/nvidia-driver.pin vs NVIDIA's latest Linux production branch ==="
+mkdir -p "${OUT_HOST}/${VERSION_DIR}"
+NVIDIA_GATE_FILE="${OUT_HOST}/${NVIDIA_GATE_REL}"
+if ! run_py scripts/lib/nvidia_driver_freshness.py \
+  --pin live-build/nvidia-driver.pin \
+  --allow-old-driver "$ALLOW_OLD_DRIVER" \
+  --write "$(host_path "$NVIDIA_GATE_FILE")"; then
+  echo "REFUSE: NVIDIA driver gate failed (see NVIDIA_DRIVER_GATE ERROR above). Nothing was built." >&2
+  exit 1
+fi
+if (( CHECK_DRIVER_ONLY )); then
+  echo "=== --check-driver-only: gate record ${NVIDIA_GATE_FILE}; stopping before any build work ==="
+  exit 0
+fi
+
+# Item 40 / ADDON1: every engine/add-on pin artifact must be published; downloaded
+# sha256 must match the pin. Empty sha256 = FAIL. Fixture override:
+# STICKLLM_ADDON_GATE_BASE_URL=http://127.0.0.1:<port>
+echo "=== Add-on publish gate: pin sha256 must match downloaded published blobs ==="
+ADDON_GATE_REL="${VERSION_DIR}/addon-publish-gate.json"
+ADDON_GATE_FILE="${OUT_HOST}/${ADDON_GATE_REL}"
+if ! run_py scripts/lib/addon_publish_gate.py \
+  --write "$(host_path "$ADDON_GATE_FILE")"; then
+  echo "REFUSE: add-on publish gate failed (see ADDON_PUBLISH_GATE FAIL above). Nothing was built." >&2
+  exit 1
+fi
 
 # Method C peer wheels must be vendored before bake (no first-boot pip).
 if [[ ! -d overlay/opt/stickllm/methodc-wheelhouse ]] || \
@@ -106,36 +258,7 @@ export MSYS2_ARG_CONV_EXCL='*'
 docker volume create "$VOL_WORK" >/dev/null
 
 echo "Assembling live-build tree on Docker volume ${VOL_WORK}…"
-
-# ISS-135 / EN1: no shared StickLink credential is baked. Sticks enroll with an owner code at
-# first boot. Opt-in leak guard: STICKLINK_LAB_TOKEN_CHECK_FILE=<file holding the retired token>
-# is mounted read-only so scripts/lib/check-no-lab-secrets.sh can prove the value is absent.
-# The build never reads the operator's secrets directory on its own.
-TOKEN_CHECK_ARGS=()
-if [[ -n "${STICKLINK_LAB_TOKEN_CHECK_FILE:-}" ]]; then
-  [[ -r "${STICKLINK_LAB_TOKEN_CHECK_FILE}" ]] || { echo "STICKLINK_LAB_TOKEN_CHECK_FILE is not readable" >&2; exit 2; }
-  TOKEN_CHECK_ARGS=(-v "${STICKLINK_LAB_TOKEN_CHECK_FILE}:/run/lab-token-check:ro" -e "STICKLINK_LAB_TOKEN_CHECK_FILE=/run/lab-token-check")
-fi
-
-BUILD_COMMIT="${STICKLLM_BUILD_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
-BUILD_TIME="${STICKLLM_BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-
-docker run --rm --privileged --network host \
-  -e "STICKLLM_VERSION=${VERSION}" \
-  -e "STICKLLM_BUILD_COMMIT=${BUILD_COMMIT}" \
-  -e "STICKLLM_BUILD_TIME=${BUILD_TIME}" \
-  -e "STICKLLM_DEBIAN_MIRROR=${STICKLLM_DEBIAN_MIRROR:-}" \
-  -e "STICKLLM_DEBIAN_SECURITY_MIRROR=${STICKLLM_DEBIAN_SECURITY_MIRROR:-}" \
-  -e "STICKLLM_A0_BUNDLE=${STICKLLM_A0_BUNDLE:-1}" \
-  -e "STICKLLM_LAYOUT=${LAYOUT}" \
-  -e "STICKLLM_A0_SEED=${STICKLLM_A0_SEED:-1}" \
-  "${TOKEN_CHECK_ARGS[@]}" \
-  -v "${ROOT}:/stickllm:ro" \
-  -v "${OUT_HOST}:/stickllm-out" \
-  -v "${VOL_WORK}:/work" \
-  -w //work \
-  debian:bookworm \
-  bash //stickllm/scripts/lib/docker-build-live.sh
+docker "${LB_DOCKER_ARGS[@]}"
 
 mkdir -p "${OUT_DIR}/${VERSION_DIR}"
 # Prefer hybrid iso freshly written by docker-build-live into the out dir.
@@ -196,7 +319,7 @@ else
 fi
 if [[ "$LAYOUT" == "ab" ]]; then
   echo "=== Assembling A/B disk image ${IMG_NAME} ==="
-  docker run --rm --network host \
+  docker run --rm --network "$DOCKER_NET" \
     -e "MODEL_GGUF=${BASE_GGUF_1}" \
     -v "${ROOT}:/stickllm:ro" \
     -v "${OUT_HOST}:/stickllm-out" \
@@ -233,5 +356,28 @@ elif command -v python3 >/dev/null 2>&1; then
 else
   python scripts/check-release-creds.py "${CRED_ARGS[@]}"
 fi
+# ISS-302 / KIND1: the squashfs inside the built ISO must carry the kind asked for on the command line.
+echo "=== Build kind gate: squashfs etc/stickllm/build-kind must be '${KIND}' ==="
+KIND_ISO="${STICKLLM_ISO_PATH:-${OUT_HOST}/${VERSION_DIR}/${ISO_NAME}}"
+if command -v cygpath >/dev/null 2>&1; then KIND_ISO="$(cygpath -m "$KIND_ISO")"; fi
+if [[ -x /c/Python314/python.exe ]]; then
+  /c/Python314/python.exe scripts/check-build-kind.py --iso "$KIND_ISO" --expect "$KIND"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 scripts/check-build-kind.py --iso "$KIND_ISO" --expect "$KIND"
+else
+  python scripts/check-build-kind.py --iso "$KIND_ISO" --expect "$KIND"
+fi
+# Item 39 / DRVGATE1: the squashfs must carry the pinned driver + CUDA runtime; the result
+# (driver, CUDA, gate verdict/reason) lands in bake-report.json next to the IMG/ISO hashes.
+echo "=== NVIDIA stamp check: squashfs driver/CUDA must match live-build/nvidia-driver.pin ==="
+STAMP_ARGS=(--iso "$KIND_ISO" --pin live-build/nvidia-driver.pin)
+if [[ -z "${STICKLLM_ISO_PATH:-}" ]]; then
+  STAMP_ARGS+=(--sums "$(host_path "${OUT_HOST}/${VERSION_DIR}/SHA256SUMS")"
+    --report "$(host_path "${OUT_HOST}/${VERSION_DIR}/bake-report.json")")
+else
+  STAMP_ARGS+=(--report "$(host_path "${STICKLLM_ISO_PATH}.bake-report.json")")
+fi
+run_py scripts/check-nvidia-stamp.py "${STAMP_ARGS[@]}"
+echo "=== BUILD_KIND=${KIND} VERSION=${VERSION} commit=${BUILD_COMMIT} (end; marker verified in the squashfs) ==="
 echo "Flash: docs/FLASH.md (Rufus DD on Windows, or dd on Linux)"
 echo "Note: does not overwrite checksums/v0.3.6.sha256 or Drive golden; Naming: StickLLM-vX.Y.Z.iso"

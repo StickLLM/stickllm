@@ -95,6 +95,7 @@ fi
 test -f /stickllm/live-build/nvidia-driver.pin
 test -f /stickllm/live-build/hooks/normal/0120-nvidia-run-pin.hook.chroot
 test -f /stickllm/scripts/lib/nvidia-run-pin-install.sh
+test -f /stickllm/scripts/lib/nvidia_userspace_installer_args.sh
 test -f /stickllm/scripts/lib/check-shipped-kernel.sh
 
 mkdir -p config/hooks/normal
@@ -136,14 +137,23 @@ install -m 644 /stickllm/scripts/lib/nvidia_bake_gate.py \
 # Same install script as the isolated proof (0120 calls this exact file).
 install -m 755 /stickllm/scripts/lib/nvidia-run-pin-install.sh \
   config/includes.chroot/usr/local/lib/stickllm/nvidia-run-pin-install.sh
-# Prefer a previously downloaded .run under OUT_DIR/cache (saves ~390 MiB fetch).
+install -m 644 /stickllm/scripts/lib/nvidia_userspace_installer_args.sh \
+  config/includes.chroot/usr/local/lib/stickllm/nvidia_userspace_installer_args.sh
+# Prefer previously downloaded .run files under OUT_DIR/cache (main + legacy LEG580).
+mkdir -p config/includes.chroot/tmp/stickllm-nvidia-pin-staged
 NV_VER="$(grep '^VERSION=' /stickllm/live-build/nvidia-driver.pin | head -n1 | cut -d= -f2 | tr -d '\r')"
 NV_RUN="NVIDIA-Linux-x86_64-${NV_VER}.run"
 if [[ -n "$NV_VER" && -f "/stickllm-out/cache/${NV_RUN}" ]]; then
-  mkdir -p config/includes.chroot/tmp/stickllm-nvidia-pin-staged
   cp -f "/stickllm-out/cache/${NV_RUN}" \
     "config/includes.chroot/tmp/stickllm-nvidia-pin-staged/${NV_RUN}"
   echo "[stickllm] staged cached ${NV_RUN} into chroot for 0120 hook"
+fi
+NV_LEGACY_VER="$(grep '^LEGACY_VERSION=' /stickllm/live-build/nvidia-driver.pin | head -n1 | cut -d= -f2 | tr -d '\r')"
+NV_LEGACY_RUN="NVIDIA-Linux-x86_64-${NV_LEGACY_VER}.run"
+if [[ -n "$NV_LEGACY_VER" && -f "/stickllm-out/cache/${NV_LEGACY_RUN}" ]]; then
+  cp -f "/stickllm-out/cache/${NV_LEGACY_RUN}" \
+    "config/includes.chroot/tmp/stickllm-nvidia-pin-staged/${NV_LEGACY_RUN}"
+  echo "[stickllm] staged cached legacy ${NV_LEGACY_RUN} into chroot for 0120 hook (ISS-316)"
 fi
 echo "[stickllm] staged nvidia-driver.pin + filebrowser-quantum.pin + nvidia_bake_gate.py + nvidia-run-pin-install.sh for chroot hooks"
 
@@ -331,12 +341,108 @@ mkdir -p config/includes.chroot/etc/stickllm config/includes.chroot/etc/stickllm
 cp /stickllm/config/profiles/amd-rtx3090.toml config/includes.chroot/etc/stickllm/profile.toml
 cp /stickllm/config/models/catalog.toml config/includes.chroot/etc/stickllm/models/catalog.toml
 # SSH-ACCESS-PLAN v5.2: release images ignore stickllm.ssh / have no maintenance sshd path.
-KIND="${STICKLLM_BUILD_KIND:-lab}"
+# ISS-302 / KIND1: no default. build.sh --kind passes it in; a missing or odd value stops the bake.
+KIND="${STICKLLM_BUILD_KIND:-}"
+case "$KIND" in
+  lab|release) ;;
+  *) echo "ERROR: STICKLLM_BUILD_KIND='${KIND}' reached the build container; run scripts/build.sh --kind lab|release" >&2; exit 1 ;;
+esac
+echo "[stickllm] build kind: ${KIND}"
 printf '%s\n' "$KIND" > config/includes.chroot/etc/stickllm/build-kind
+
+# Item 39 / DRVGATE1: build.sh ran the NVIDIA driver gate before any work and left its record
+# (driver, CUDA, latest production branch, any --allow-old-driver reason) in the out dir.
+# It ships as etc/stickllm/build-manifest.json; Update Admin and the self-test read it.
+NV_GATE="${STICKLLM_NVIDIA_GATE:-}"
+if [[ -z "$NV_GATE" || ! -f "$NV_GATE" ]]; then
+  echo "ERROR: NVIDIA driver gate record missing (${NV_GATE:-STICKLLM_NVIDIA_GATE unset}); run scripts/build.sh" >&2
+  exit 1
+fi
+# llama.cpp CUDA libs must be the runtime pinned next to the driver (DRV1).
+NV_CUDA_RT="$(sed -n 's/^CUDA_RUNTIME=//p' /stickllm/live-build/nvidia-driver.pin | head -n1 | tr -d '\r')"
+LLAMA_CUDA_RT="$(sed -n 's/^cuda_runtime_version=//p' config/includes.chroot/opt/stickllm/lib/cuda-runtime.env 2>/dev/null | head -n1 | tr -d '\r')"
+if [[ -z "$NV_CUDA_RT" || "$LLAMA_CUDA_RT" != "$NV_CUDA_RT" ]]; then
+  echo "ERROR: opt/stickllm/lib CUDA runtime '${LLAMA_CUDA_RT:-unstamped}' != pin CUDA_RUNTIME '${NV_CUDA_RT}'; run scripts/build-llama-server.sh" >&2
+  exit 1
+fi
+NV_GATE="$NV_GATE" python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+gate = json.loads(Path(os.environ["NV_GATE"]).read_text(encoding="utf-8"))
+pin = {}
+for line in Path("/stickllm/live-build/nvidia-driver.pin").read_text(encoding="utf-8").splitlines():
+    line = line.strip()
+    if line and not line.startswith("#") and "=" in line:
+        k, _, v = line.partition("=")
+        pin[k.strip()] = v.strip()
+if gate.get("gate") not in ("pass", "pass-with-reason"):
+    raise SystemExit(f"ERROR: NVIDIA driver gate record says gate={gate.get('gate')!r}")
+if gate.get("driver_version") != pin.get("VERSION") or gate.get("cuda_runtime") != pin.get("CUDA_RUNTIME"):
+    raise SystemExit("ERROR: NVIDIA driver gate record is for a different pin; rerun scripts/build.sh")
+nvidia = {k: gate.get(k, "") for k in (
+    "driver_version", "driver_branch", "module_type", "driver_sha256", "cuda_runtime", "cuda_driver_api",
+    "cuda_devel_image", "latest_production_branch", "latest_released", "latest_source", "checked_at",
+    "status", "allow_old_driver_reason", "lookup_error", "gate")}
+# v0.8.28: llama.cpp pin (live-build/llama.cpp.pin) + stamp from the CUDA build.
+llama_pin = {}
+llama_pin_path = Path("/stickllm/live-build/llama.cpp.pin")
+if llama_pin_path.is_file():
+    for line in llama_pin_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, _, v = line.partition("=")
+            llama_pin[k.strip()] = v.strip()
+stamp = {}
+stamp_path = Path("config/includes.chroot/opt/stickllm/lib/cuda-runtime.env")
+if stamp_path.is_file():
+    for line in stamp_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, _, v = line.partition("=")
+            stamp[k.strip()] = v.strip()
+want_commit = (llama_pin.get("COMMIT") or llama_pin.get("TAG") or "").strip()
+got_commit = (stamp.get("llama_cpp_commit") or stamp.get("llama_cpp_tag") or "").strip()
+if not want_commit:
+    raise SystemExit("ERROR: live-build/llama.cpp.pin missing COMMIT= (v0.8.28 requires a pinned llama.cpp)")
+if not got_commit:
+    raise SystemExit("ERROR: opt/stickllm/lib/cuda-runtime.env missing llama_cpp_commit; rebuild llama")
+if not (got_commit.startswith(want_commit) or want_commit.startswith(got_commit)):
+    raise SystemExit(
+        f"ERROR: llama.cpp stamp {got_commit!r} does not match pin {want_commit!r}; "
+        "run scripts/build-llama-server.sh"
+    )
+llama = {
+    "commit": got_commit,
+    "pin": want_commit,
+    "cuda_runtime": stamp.get("cuda_runtime_version") or pin.get("CUDA_RUNTIME") or "",
+}
+doc = {
+    "schema": 1,
+    "version": (os.environ.get("STICKLLM_VERSION") or "").strip(),
+    "kind": (os.environ.get("STICKLLM_BUILD_KIND") or "").strip(),
+    "commit": (os.environ.get("STICKLLM_BUILD_COMMIT") or "").strip(),
+    "build_time": (os.environ.get("STICKLLM_BUILD_TIME") or "").strip(),
+    "nvidia": nvidia,
+    "llama_cpp": llama,
+}
+out = Path("config/includes.chroot/etc/stickllm/build-manifest.json")
+out.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+print(f"[stickllm] build manifest: NVIDIA {nvidia['driver_version']} CUDA {nvidia['cuda_runtime']} "
+      f"llama.cpp={llama['commit'][:12]} status={nvidia['status']} gate={nvidia['gate']}"
+      + (f" reason={nvidia['allow_old_driver_reason']!r}" if nvidia["allow_old_driver_reason"] else ""))
+PY
 if [[ "$KIND" == "release" ]]; then
   : > config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
+  # Break-glass (ISS-318 / BG1): release default OFF — no enablement flag.
+  # Opt-in: bake-time empty etc/stickllm/break-glass-enabled, or boot cmdline stickllm.breakglass=1.
+  rm -f config/includes.chroot/etc/stickllm/break-glass-enabled
 else
   rm -f config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
+  # Lab twin: empty enablement flag (inverse of release-no-maintenance-ssh). Twin vs release
+  # squashfs diff will show this file as the known addition beyond SSH/sudoers/build-kind.
+  : > config/includes.chroot/etc/stickllm/break-glass-enabled
 fi
 
 # ISS-135 / EN1: no StickLink credential is baked into the image. First boot enrolls with an
@@ -652,8 +758,8 @@ if [[ -d chroot ]]; then
     echo "[stickllm] ERROR: chroot missing nvidia.ko after lb build" >&2
     exit 1
   fi
-  if ! python3 /stickllm/scripts/lib/nvidia_bake_gate.py --root chroot --min 575.51; then
-    echo "[stickllm] ERROR: NVIDIA bake gate failed in chroot (need nvidia.ko for shipped kernel + driver >= 575.51)" >&2
+  if ! python3 /stickllm/scripts/lib/nvidia_bake_gate.py --root chroot --min 575.51 --expect "$NV_VER"; then
+    echo "[stickllm] ERROR: NVIDIA bake gate failed in chroot (need nvidia.ko for shipped kernel + driver ${NV_VER} >= 575.51)" >&2
     exit 1
   fi
   echo "[stickllm] NVIDIA pin present in chroot (bake gate OK: nvidia-smi + nvidia.ko + driver >= 575.51)"

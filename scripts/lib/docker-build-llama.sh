@@ -7,6 +7,63 @@ OUT_BIN="/work/overlay/opt/stickllm/bin/llama-server"
 OUT_LIB="/work/overlay/opt/stickllm/lib"
 mkdir -p "$(dirname "$OUT_BIN")" "$OUT_LIB"
 
+# Clone llama.cpp at a branch/tag OR a full/short commit SHA (v0.8.28 pin).
+# Unpinned `master` is refused when STICKLLM_LLAMA_REQUIRE_PIN=1 (bake default).
+clone_llama_cpp() {
+  local dest="$1"
+  rm -rf "$dest"
+  if [[ -z "$TAG" ]]; then
+    if [[ "${STICKLLM_LLAMA_REQUIRE_PIN:-}" == "1" ]]; then
+      echo "docker-build-llama: STICKLLM_LLAMA_TAG empty but STICKLLM_LLAMA_REQUIRE_PIN=1" >&2
+      exit 1
+    fi
+    echo "[stickllm] WARNING: cloning llama.cpp master (unpinned)" >&2
+    git clone --depth 1 https://github.com/ggerganov/llama.cpp.git "$dest"
+    return 0
+  fi
+  # Hex commit (7–40 chars): fetch that object without relying on a branch name.
+  if [[ "$TAG" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+    echo "[stickllm] cloning llama.cpp @ commit $TAG"
+    git init "$dest"
+    git -C "$dest" remote add origin https://github.com/ggerganov/llama.cpp.git
+    # Full SHA preferred; short SHA works when unique on the remote.
+    if ! git -C "$dest" fetch --depth 1 origin "$TAG"; then
+      git -C "$dest" fetch --depth 1 origin "+refs/heads/*:refs/remotes/origin/*"
+      git -C "$dest" fetch origin "$TAG"
+    fi
+    git -C "$dest" checkout --detach FETCH_HEAD 2>/dev/null || git -C "$dest" checkout --detach "$TAG"
+    local got
+    got="$(git -C "$dest" rev-parse HEAD)"
+    echo "[stickllm] llama.cpp HEAD=$got (wanted $TAG)"
+    case "$got" in
+      "$TAG"*|*"$TAG"*) ;;
+      *)
+        # Allow short-SHA prefix match either way.
+        if [[ "$got" != "$TAG"* && "$TAG" != "$got"* ]]; then
+          echo "docker-build-llama: checked out $got, does not match pin $TAG" >&2
+          exit 1
+        fi
+        ;;
+    esac
+    return 0
+  fi
+  echo "[stickllm] cloning llama.cpp --branch $TAG"
+  git clone --depth 1 --branch "$TAG" https://github.com/ggerganov/llama.cpp.git "$dest"
+}
+
+# DRV1 (item 37): toolkit must be the CUDA runtime pinned next to the driver.
+WANT_CUDA="${STICKLLM_CUDA_RUNTIME:-}"
+CUDA_STAMP="$OUT_LIB/cuda-runtime.env"
+if [[ -z "$WANT_CUDA" ]]; then
+  echo "docker-build-llama: STICKLLM_CUDA_RUNTIME unset (run via scripts/build-llama-server.sh)" >&2
+  exit 1
+fi
+if [[ "${CUDA_VERSION:-}" != "$WANT_CUDA" ]]; then
+  echo "docker-build-llama: container CUDA_VERSION=${CUDA_VERSION:-?}, pin wants $WANT_CUDA" >&2
+  exit 1
+fi
+stamp_cuda() { sed -n 's/^cuda_runtime_version=//p' "$CUDA_STAMP" 2>/dev/null | head -n1; }
+
 # Devel image already ships the CUDA toolkit. Drop NVIDIA's apt list so a mid-
 # sync Packages.gz size mismatch cannot fail apt-get update (set -e).
 rm -f /etc/apt/sources.list.d/cuda*.list
@@ -18,7 +75,9 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 # Skip CUDA rebuild when binaries already present (Vulkan-only resume).
 # STICKLLM_SKIP_CUDA_BUILD=1 wins even with FORCE (resume after Vulkan fail).
 SKIP_CUDA=0
-if [[ "${STICKLLM_SKIP_CUDA_BUILD:-}" == "1" ]] \
+if [[ "$(stamp_cuda)" != "$WANT_CUDA" ]]; then
+  echo "[stickllm] CUDA libs are not CUDA $WANT_CUDA (stamp: $(stamp_cuda || true)) → CUDA rebuild"
+elif [[ "${STICKLLM_SKIP_CUDA_BUILD:-}" == "1" ]] \
   && [[ -s "$OUT_BIN" ]] \
   && [[ -f "$OUT_LIB/stickllm-cuda-register.so" ]] \
   && { [[ -f "$OUT_LIB/libggml-cuda.so" ]] || [[ -f "$OUT_LIB/libggml-cuda.so.0" ]] || [[ -f "$OUT_LIB/libggml-cuda.so.0.26.0" ]]; }; then
@@ -32,12 +91,7 @@ elif [[ -s "$OUT_BIN" && -f "$OUT_LIB/stickllm-cuda-register.so" \
 fi
 
 if [[ "$SKIP_CUDA" -eq 0 ]]; then
-rm -rf /tmp/llama.cpp
-if [[ -n "$TAG" ]]; then
-  git clone --depth 1 --branch "$TAG" https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp
-else
-  git clone --depth 1 https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp
-fi
+clone_llama_cpp /tmp/llama.cpp
 
 # Devel images ship libcuda stubs only (no GPU driver).
 export LIBRARY_PATH=/usr/local/cuda/lib64/stubs:${LIBRARY_PATH:-}
@@ -67,6 +121,8 @@ find /tmp/llama.cpp/build -type f \( -name '*.so' -o -name '*.so.*' \) -exec cp 
 # Also from bin/ for versioned names produced there
 cp -a /tmp/llama.cpp/build/bin/*.so* "$OUT_LIB/" 2>/dev/null || true
 
+# Old-toolkit runtimes (e.g. libcudart.so.12 from the 12.4 image) must not ride along.
+rm -f "$OUT_LIB"/libcudart.so* "$OUT_LIB"/libcublas.so* "$OUT_LIB"/libcublasLt.so* "$OUT_LIB"/libnccl.so* "$CUDA_STAMP"
 cp -a /usr/local/cuda/lib64/libcudart.so* "$OUT_LIB/" 2>/dev/null || true
 cp -a /usr/local/cuda/lib64/libcublas.so* "$OUT_LIB/" 2>/dev/null || true
 cp -a /usr/local/cuda/lib64/libcublasLt.so* "$OUT_LIB/" 2>/dev/null || true
@@ -146,6 +202,34 @@ fi
 
 LD_LIBRARY_PATH="$OUT_LIB" "$OUT_BIN" --version
 ls -lh "$OUT_BIN" "$OUT_LIB" | head -n 50
+
+CUDA_MAJOR="${WANT_CUDA%%.*}"
+CUDART="$(cd "$OUT_LIB" && ls -1 libcudart.so."${CUDA_MAJOR}".* 2>/dev/null | sort -V | tail -n1)"
+if [[ -z "$CUDART" ]]; then
+  echo "docker-build-llama: no libcudart.so.${CUDA_MAJOR}.* copied into $OUT_LIB" >&2
+  exit 1
+fi
+GGML_CUDA_SO=""
+for c in "$OUT_LIB/libggml-cuda.so" "$OUT_LIB/libggml-cuda.so.0"; do
+  [[ -s "$c" ]] && { GGML_CUDA_SO="$c"; break; }
+done
+if [[ -n "$GGML_CUDA_SO" ]] && ! readelf -d "$GGML_CUDA_SO" | grep -q "libcudart.so.${CUDA_MAJOR}\b"; then
+  echo "docker-build-llama: $GGML_CUDA_SO does not link libcudart.so.${CUDA_MAJOR}" >&2
+  readelf -d "$GGML_CUDA_SO" | grep NEEDED >&2 || true
+  exit 1
+fi
+LLAMA_HEAD=""
+if [[ -d /tmp/llama.cpp/.git ]]; then
+  LLAMA_HEAD="$(git -C /tmp/llama.cpp rev-parse HEAD 2>/dev/null || true)"
+fi
+{
+  echo "cuda_runtime_version=${WANT_CUDA}"
+  echo "cuda_devel_image=${STICKLLM_CUDA_IMAGE:-unknown}"
+  echo "libcudart=${CUDART}"
+  echo "llama_cpp_tag=${TAG:-master}"
+  echo "llama_cpp_commit=${LLAMA_HEAD:-${TAG:-unknown}}"
+} >"$CUDA_STAMP"
+echo "[stickllm] CUDA stamp: $(tr '\n' ' ' <"$CUDA_STAMP")"
 fi
 
 # Vulkan binary for AMD/Intel (and NVIDIA fallback). Separate tree + lib-vulkan/
@@ -195,12 +279,7 @@ VULKAN_LIB="$(readlink -f /usr/lib/x86_64-linux-gnu/libvulkan.so 2>/dev/null || 
 [[ -n "$VULKAN_LIB" && -f "$VULKAN_LIB" ]] || VULKAN_LIB=/usr/lib/x86_64-linux-gnu/libvulkan.so
 OUT_LIB_VK="/work/overlay/opt/stickllm/lib-vulkan"
 mkdir -p "$OUT_LIB_VK"
-rm -rf /tmp/llama.cpp-vulkan
-if [[ -n "$TAG" ]]; then
-  git clone --depth 1 --branch "$TAG" https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp-vulkan
-else
-  git clone --depth 1 https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp-vulkan
-fi
+clone_llama_cpp /tmp/llama.cpp-vulkan
 cmake -S /tmp/llama.cpp-vulkan -B /tmp/llama.cpp-vulkan/build \
   -DGGML_VULKAN=ON \
   -DGGML_CUDA=OFF \
@@ -235,12 +314,7 @@ test -f "$OUT_LIB_VK/libggml-vulkan.so" || test -f "$OUT_LIB_VK/libggml-vulkan.s
 echo "[stickllm] building CPU llama-server…"
 OUT_LIB_CPU="/work/overlay/opt/stickllm/lib-cpu"
 mkdir -p "$OUT_LIB_CPU"
-rm -rf /tmp/llama.cpp-cpu
-if [[ -n "$TAG" ]]; then
-  git clone --depth 1 --branch "$TAG" https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp-cpu
-else
-  git clone --depth 1 https://github.com/ggerganov/llama.cpp.git /tmp/llama.cpp-cpu
-fi
+clone_llama_cpp /tmp/llama.cpp-cpu
 cmake -S /tmp/llama.cpp-cpu -B /tmp/llama.cpp-cpu/build \
   -DGGML_CUDA=OFF \
   -DGGML_VULKAN=OFF \

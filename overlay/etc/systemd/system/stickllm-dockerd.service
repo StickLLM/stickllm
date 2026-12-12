@@ -7,6 +7,12 @@ After=local-fs.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/stickllm-dockerd run
+# Item 34: dockerd does the image-load writes; containerd and runc inherit this.
+# Idle IO + lower CPU so the kiosk and model load win the USB stick at boot.
+IOSchedulingClass=idle
+IOWeight=10
+Nice=10
+CPUWeight=20
 Restart=no
 TimeoutStopSec=90
 # Started on demand by `stickllm-dockerd ensure` (stickllm-agent, stickllm-docs).

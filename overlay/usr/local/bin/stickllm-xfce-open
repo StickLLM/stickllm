@@ -187,7 +187,7 @@ SPLASH_PID="/run/stickllm/kiosk-splash.pid"
 start_splash() {
   [[ -f "$UI_BOOT_READY" ]] && return 0
   command -v zenity >/dev/null 2>&1 || return 0
-  zenity --progress --pulsate --no-cancel --auto-close --title="StickLLM" \
+  GTK_THEME=Adwaita:dark zenity --progress --pulsate --no-cancel --auto-close --title="StickLLM" \
     --text="Starting StickLLM…" --width=320 </dev/null >/dev/null 2>&1 &
   echo $! >"$SPLASH_PID" 2>/dev/null || true
   ( sleep 120; stop_splash ) >/dev/null 2>&1 &
@@ -198,9 +198,17 @@ stop_splash() {
   [[ -n "$p" ]] && kill "$p" 2>/dev/null
   rm -f "$SPLASH_PID" 2>/dev/null || true
 }
+# Item 34: also restart in software mode when the desktop window has been on screen for
+# NO_PAINT_AFTER_WINDOW_S without a paint (v0.8.25 RX 570: window at ~59 s, paint at 153 s),
+# but only for the real desktop page (url_kind=base), never for the local loading page.
+NO_PAINT_AFTER_WINDOW_S="${STICKLLM_KIOSK_NO_PAINT_S:-20}"
+desktop_window_id() {
+  wmctrl -lx 2>/dev/null | awk 'tolower($3) ~ /stickllm-desktop/ {print $1; exit}'
+}
 watch_first_paint() {
-  local pid="$1" log_from="$2" i up
-  for i in $(seq 1 240); do
+  local pid="$1" log_from="$2" url_kind="${3:-base}" i up win_at=0
+  local limit=$(( NO_PAINT_AFTER_WINDOW_S * 2 ))
+  for i in $(seq 1 480); do
     kill -0 "$pid" 2>/dev/null || return 0
     if [[ -f "$UI_BOOT_READY" ]]; then
       stop_splash
@@ -209,6 +217,11 @@ watch_first_paint() {
         >>"$KIOSK_LOG" 2>/dev/null || true
       return 0
     fi
+    if (( win_at == 0 )) && [[ -n "$(desktop_window_id)" ]]; then
+      win_at=$i
+      up="$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)"
+      printf 'STICKLLM_KIOSK_T phase=window-mapped up=%s url=%s\n' "$up" "$url_kind" >>"$KIOSK_LOG" 2>/dev/null || true
+    fi
     if (( i == 40 )) && ! sw_gl_wanted \
       && tail -c +"$log_from" "$CHROME_LOG_FILE" 2>/dev/null | grep -Eq "$GPU_FAIL_RE"; then
       touch "$SW_GL_MARK" 2>/dev/null || true
@@ -216,8 +229,28 @@ watch_first_paint() {
       kill "$pid" 2>/dev/null || true
       return 0
     fi
+    if [[ "$url_kind" == base ]] && (( win_at > 0 && i - win_at >= limit )) && ! sw_gl_wanted; then
+      touch "$SW_GL_MARK" 2>/dev/null || true
+      echo "STICKLLM_KIOSK_SW_GL reason=no-paint-${NO_PAINT_AFTER_WINDOW_S}s-after-window" >>"$KIOSK_LOG" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+      return 0
+    fi
     sleep 0.5
   done
+}
+
+# Item 34: if the gateway is not serving yet, open a dark local page that waits for it
+# and then loads the desktop, instead of Chromium's white "can't reach" page.
+LOADING_PAGE="${STICKLLM_KIOSK_LOADING_PAGE:-/opt/stickllm/ui/loading.html}"
+home_url() {
+  if wait_gateway_ready || [[ ! -f "$LOADING_PAGE" ]]; then
+    url="$BASE/"
+    url_kind=base
+  else
+    url="file://${LOADING_PAGE}#${BASE}/"
+    url_kind=loading
+    echo "STICKLLM_KIOSK_LOADING gateway-not-ready" >>"$KIOSK_LOG" 2>/dev/null || true
+  fi
 }
 
 case "$id" in
@@ -228,23 +261,23 @@ case "$id" in
     # the desktop window borderless with no buttons.
     start_splash
     system_frame_pref
-    wait_gateway_ready || true
+    home_url
     # SSH OSD is stickllm-ssh-osd.service only (one launcher; no duplicate here).
     while true; do
       build_common
       _log_from=$(( $(stat -c%s "$CHROME_LOG_FILE" 2>/dev/null || echo 0) + 1 ))
-      "$BROWSER" "${common[@]}" --class=stickllm-desktop --start-maximized --app="$BASE/" \
+      "$BROWSER" "${common[@]}" --class=stickllm-desktop --start-maximized --app="$url" \
         >>"${CHROME_LOG_FILE}" 2>&1 &
       pid=$!
-      schedule_home_reload "$pid"
-      watch_first_paint "$pid" "$_log_from" &
+      [[ "$url_kind" == base ]] && schedule_home_reload "$pid"
+      watch_first_paint "$pid" "$_log_from" "$url_kind" &
       dress_desktop
-      _wid="$(wmctrl -lx 2>/dev/null | awk 'tolower($3) ~ /stickllm-desktop/ {print $1; exit}')"
+      _wid="$(desktop_window_id)"
       [[ -n "$_wid" ]] && { keep_desktop_bare "$_wid" "$pid" & }
       wait "$pid"
       sleep 2
       system_frame_pref
-      wait_gateway_ready || true
+      home_url
     done ;;
   browser)
     bp="${XDG_RUNTIME_DIR:-/tmp}/stickllm-web"

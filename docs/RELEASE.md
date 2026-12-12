@@ -2,7 +2,7 @@
 
 Maintainer-only. Never overwrite a published tag, R2 download object, or checksum file with different contents. Rolling window: [RESTORE.md](RESTORE.md). Bake loop: [DEV-WORKFLOW.md](DEV-WORKFLOW.md) · [BUILD.md](BUILD.md).
 
-Current **N** = **v0.8.18** · **N-1** = **v0.8.15** · next cut = **v0.8.19** ([NEXT-0.8.19.md](NEXT-0.8.19.md)).
+Current **N** = **v0.8.18** · **N-1** = **v0.8.15** · next cut = **v0.8.27** ([NEXT-0.8.27.md](NEXT-0.8.27.md)).
 
 ## Before bake
 
@@ -26,10 +26,18 @@ STICKLLM_VERSION=X.Y.Z ./scripts/build.sh
 - [ ] Record SHA-256 into `checksums/vX.Y.Z.sha256` (new file).
 - [ ] Spot-check size / integrity (do not flash truncated hybrids).
 
+### Or: promote the tested lab twin (ISS-312 / PROMO1)
+
+When the lab-key bake of X.Y.Z already passed the hardware test, `scripts/promote-to-prod.py` makes the production bake folder from those exact bytes instead of a second bake: only the update key (and, for `--target-kind release`, the build-kind label and release marker) change, proven file by file in `PROMOTE-PROOF.json`. Runbook: [UPDATE-SIGNING-KEY.md section 8](UPDATE-SIGNING-KEY.md#8-promote-a-tested-lab-image-to-the-production-key-no-rebake). Its `SHA256SUMS` becomes the new `checksums/vX.Y.Z.sha256`; the hardware smoke below still runs on the promoted IMG.
+
 ## Hardware gate
 
 - [ ] Flash a lab stick (Rufus DD or maintainer safe-flash + **full readback**) — [FLASH.md](FLASH.md).
 - [ ] Smoke: boot menu, kiosk, baked model or NInfer path, vault unlock, Agent Zero if in scope.
+- [ ] Model ready after load (ISS-308 / WARM1, item 38), on the stick (copy `scripts/selftest-model-warmup.py` over; read-only):
+  1. Settings → Startup model: Load at startup = Yes. Reboot, unlock the vault, then run `python3 selftest-model-warmup.py boot` → **PASS** (or WARN with a visible warmup error): footer shows the model name with no load bar within 60 s of llama `model loaded`; `llama-warmup.json` is `ready` (never stuck at `waiting`).
+  2. Models → Load another model, run `python3 selftest-model-warmup.py manual` right before clicking → same result.
+- [ ] NVIDIA driver (item 39): `bake-report.json` shows the driver + CUDA next to the IMG hash, `freshness` current (or a recorded `--allow-old-driver` reason); self-test HW-10 PASS on the RTX 3090 and HW-11 PASS on every box (HW-10 SKIP on the RX 570 is expected).
 - [ ] Only after confirm: publish.
 
 ## Publish (immutable once done)
@@ -49,7 +57,7 @@ A version tag is created **once**, by hand, and only when all of these hold:
 3. Verify the tag does not exist, locally and on GitHub: `git rev-parse -q --verify refs/tags/vX.Y.Z` prints nothing and `git ls-remote --tags origin vX.Y.Z` prints nothing. If either prints a line, **stop**.
 4. Create and push only that tag: `git tag -a vX.Y.Z <stamp commit> -m "..."` then `git push origin refs/tags/vX.Y.Z` (never `--tags`, never `-f`).
 5. **Never move, delete or re-push a tag once pushed.** If a tag turns out wrong, leave it and record the facts in NEXT/ISSUES (example: `v0.8.25` sits on merge `c8c421b`, while the image is stamped `7ff7e50`; the only difference is `checksums/v0.8.25.sha256` + 2 docs files; kept as is, Nink 2026-12-10).
-- [ ] GitHub Release for `vX.Y.Z` (notes + R2 download link; GitHub 2 GB asset limit).
+- [ ] GitHub Release for `vX.Y.Z` (notes from `docs/RELEASE-NOTES-X.Y.Z.md` when it exists, e.g. [RELEASE-NOTES-0.8.27.md](RELEASE-NOTES-0.8.27.md), incl. its known limits; + R2 download link; GitHub 2 GB asset limit).
 - [ ] Publish via `scripts/publish-downloads.py` to `downloads/vX.Y.Z/` + `downloads/latest.json`; verify against `checksums/vX.Y.Z.sha256`.
 - [ ] Do **not** replace an existing `downloads/vN/…` object with a different digest.
 

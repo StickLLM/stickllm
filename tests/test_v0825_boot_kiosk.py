@@ -107,6 +107,7 @@ def _watch(tmp_path: Path, ready: bool, chrome_log: str) -> str:
         f'SW_GL_MARK="{mark}"', f'SPLASH_PID="{tmp_path}/splash.pid"',
         "GPU_FAIL_RE=" + re.search(r"^GPU_FAIL_RE=(.*)$", XFCE_OPEN.read_text(encoding="utf-8"), re.M).group(1),
         _fn(XFCE_OPEN, "sw_gl_wanted"), _fn(XFCE_OPEN, "stop_splash"),
+        "NO_PAINT_AFTER_WINDOW_S=20", "desktop_window_id() { :; }",
         _fn(XFCE_OPEN, "watch_first_paint").replace("sleep 0.5", "sleep 0.01"),
         "sleep 30 & p=$!; watch_first_paint $p 1; if [ -e \"$SW_GL_MARK\" ]; then wait $p; echo killed rc=$?; else kill $p; echo alive; fi",
     ])
@@ -129,7 +130,8 @@ def test_gpu_errors_without_paint_restart_in_software_mode(tmp_path):
 def test_splash_until_first_paint_and_dark_page_background():
     text = XFCE_OPEN.read_text(encoding="utf-8")
     home = text.split("  home)", 1)[1]
-    assert home.index("start_splash") < home.index("wait_gateway_ready")
+    assert home.index("start_splash") < home.index("home_url")
+    assert "wait_gateway_ready" in _fn(XFCE_OPEN, "home_url")
     assert "stop_splash" in _fn(XFCE_OPEN, "watch_first_paint")
     html = (ROOT / "overlay/opt/stickllm/ui/index.html").read_text(encoding="utf-8")
     head = html.split("</head>", 1)[0]
