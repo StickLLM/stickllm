@@ -14,17 +14,27 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-318 — Break-glass signed grant for Nink-only maintenance (pin / hotfix / boxed root)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Short id** | BG1 |
+| **Mode** | lab (default on via flag / `stickllm.ssh`); release default off |
+| **Problem** | No shared root password by design; `stickllm-test` sudoers omit `stickllm-hotfix`; release has no maintenance SSH. After R2 published qwengine add-ons, a filled pin could not be installed on a live lab stick without a rebake or widening sudoers/livepatch. |
+| **Fix** | Signed short-lived per-stick grant (`stickllm-break-glass-v1`) verified with baked `update-pubkey.json` (`stickllm_ed25519` + `stickllm_updater.canonical`, same as livepatch). Helper `stickllm-break-glass` (root); library `stickllm_break_glass.py`; signer `scripts/sign-break-glass.py --seed-file` (never prints seed). Actions: `install_allowlisted_file` → only `/usr/local/lib/stickllm-qwengine.pin` (PINHF1 validate + backup); `run_named_maintenance` → only `stickllm-hotfix` with `SRC=/tmp/stickllm-hotfix`; `root_shell_boxed` ≤ remaining TTL, max 900 s. stick_id = `/etc/machine-id` (About + CLI). Lab bake writes empty `etc/stickllm/break-glass-enabled`; release does not (opt-in flag or `stickllm.breakglass=1`). Nonce store `/var/lib/stickllm/break-glass/used/`; log `/var/log/stickllm-break-glass.log`. F10 unchanged. Tests: `tests/test_break_glass.py`. Design: `docs/design/BREAK-GLASS-GRANT.md`. |
 
 ### ISS-316 — Driver 620.85.02 drops Maxwell / Pascal / Volta NVIDIA GPUs; no legacy 580 path (item 41)
 
 | | |
 |---|---|
 | **Date** | 2026-12-11 |
-| **Status** | Open — not in v0.8.27; later release (fix-list item 41). Agreed scope only, no code |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`). Unit tests only; Maxwell/Pascal/Volta load not proven (lab has RTX 3090 + RX 570) |
 | **Short id** | LEG580 |
 | **Mode** | all (NVIDIA Maxwell / Pascal / Volta) |
 | **Problem** | v0.8.27 pins NVIDIA 620.85.02 (R620, ISS-309 / DRV1). R620 has no support for Maxwell, Pascal or Volta GPUs (GTX 9xx, GTX 10xx, TITAN X/Xp, TITAN V, Tesla V100); NVIDIA keeps them on the legacy 580.xx branch. On those boxes v0.8.27 loads no NVIDIA driver (the installer also disables nouveau): llama.cpp uses Vulkan on another GPU if there is one, otherwise the CPU, and the screen runs on the basic framebuffer. Not tested on such a card. Earlier images (575.57.08) worked on them. |
-| **Fix** | Proposed for item 41: ship a second, legacy 580.xx kernel module set (or a separate legacy image) and pick it at boot from the PCI device id, with the CUDA runtime that 580 supports; driver-freshness gate (ISS-310) learns a "legacy branch" pin so it does not demand R620 for it. Until then, release notes for v0.8.27 say plainly that these GPUs are dropped. |
+| **Fix** | Bake both sets from `live-build/nvidia-driver.pin`: main `VERSION=620.85.02` (active default under `updates/dkms`) and `LEGACY_*=580.119.02` modules under `/lib/modules/<kver>/stickllm-nvidia/<ver>/` plus prefixed userspace `/usr/lib/stickllm/nvidia/580.119.02/`. Boot `stickllm-nvidia-select` maps PCI device id → legacy (Maxwell/Pascal/Volta) or main (Turing+), loads preferred, falls back to the other, else CPU/Vulkan; status `/run/stickllm/nvidia-driver.json`. About + bootstatus surface the loaded driver. Freshness (ISS-310) still judges VERSION only; LEGACY_* is a recorded exception. Release notes: `docs/RELEASE-NOTES-0.8.28.md`. Tests: `tests/test_nvidia_legacy_580_select.py`. |
 
 ### ISS-315 — Promote's ISO repack silently degrades the ISO structure; first real run needed gate fixes (item 36 follow-up)
 

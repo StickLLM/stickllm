@@ -391,8 +391,14 @@ print(f"[stickllm] build manifest: NVIDIA {nvidia['driver_version']} CUDA {nvidi
 PY
 if [[ "$KIND" == "release" ]]; then
   : > config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
+  # Break-glass (ISS-318 / BG1): release default OFF — no enablement flag.
+  # Opt-in: bake-time empty etc/stickllm/break-glass-enabled, or boot cmdline stickllm.breakglass=1.
+  rm -f config/includes.chroot/etc/stickllm/break-glass-enabled
 else
   rm -f config/includes.chroot/etc/stickllm/release-no-maintenance-ssh
+  # Lab twin: empty enablement flag (inverse of release-no-maintenance-ssh). Twin vs release
+  # squashfs diff will show this file as the known addition beyond SSH/sudoers/build-kind.
+  : > config/includes.chroot/etc/stickllm/break-glass-enabled
 fi
 
 # ISS-135 / EN1: no StickLink credential is baked into the image. First boot enrolls with an

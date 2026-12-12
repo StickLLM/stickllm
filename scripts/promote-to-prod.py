@@ -11,8 +11,9 @@ DIR holds the tested lab bake: StickLLM-vX.Y.Z.img and StickLLM-vX.Y.Z-ab-source
 records their sha256 (the bytes that were flashed and tested). NEW_DIR receives a bake folder of the
 same shape that Update Admin signs from, plus SHA256SUMS, PROMOTE-PROOF.json and PROMOTE-DIFF.txt.
 
-Only update-pubkey.json (and for --target-kind release the build-kind label and the
-release-no-maintenance-ssh marker) change. Anything else differing refuses the promotion.
+Only update-pubkey.json (and for --target-kind release the build-kind label, the
+release-no-maintenance-ssh marker, and removal of etc/stickllm/break-glass-enabled) change.
+Anything else differing refuses the promotion.
 This script never signs, uploads, tags or reads a signing seed; signing stays in Update Admin
 (docs/UPDATE-SHIP.md). Runbook: docs/UPDATE-SIGNING-KEY.md section 8.
 """

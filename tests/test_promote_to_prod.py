@@ -40,6 +40,7 @@ def lab_tree(root: Path) -> Path:
     files = {
         P.PUBKEY_REL: json.dumps(LAB, indent=2) + "\n",
         P.KIND_REL: "lab\n",
+        P.BG_FLAG_REL: "",  # ISS-318 / BG1: lab-only empty enablement flag
         P.VERSION_REL: json.dumps({"version": "0.8.26", "commit": "abc1234"}) + "\n",
         "etc/stickllm/profile.toml": "x=1\n",
         "usr/bin/tool": "#!/bin/sh\n",
@@ -203,10 +204,11 @@ def test_release_promotion_changes_only_key_kind_and_marker(tmp_path):
     after = P.tree_manifest(tree)
     diffs = P.diff_manifests(before, after)
     assert P.gate(diffs, P.allowed_squash("release"), "squashfs") == []
-    assert {d["path"] for d in diffs} == {P.PUBKEY_REL, P.KIND_REL, P.MARKER_REL}
+    assert {d["path"] for d in diffs} == {P.PUBKEY_REL, P.KIND_REL, P.MARKER_REL, P.BG_FLAG_REL}
     assert (tree / P.PUBKEY_REL).read_bytes() == PROD_BYTES
     assert (tree / P.KIND_REL).read_text() == "release\n"
     assert (tree / P.MARKER_REL).read_bytes() == b""
+    assert not (tree / P.BG_FLAG_REL).exists()
     assert after["etc/stickllm"] == before["etc/stickllm"], "parent directory mtime kept"
     assert after[P.MARKER_REL]["mtime"] == before[P.KIND_REL]["mtime"]
     assert info["lab_key_id"] == "lab-2026-12" and info["new_key_id"] == "prod-2026-12"
@@ -343,6 +345,7 @@ def test_lln_listing_gate():
     lab = ("Parallel unsquashfs: Using 8 processors\n"
            "drwxr-xr-x 0/0                64 2026-12-10 12:00 squashfs-root\n"
            "drwxr-xr-x 0/0                96 2026-12-10 12:00 squashfs-root/etc/stickllm\n"
+           "-rw-r--r-- 0/0                 0 2026-12-10 12:00 squashfs-root/etc/stickllm/break-glass-enabled\n"
            "-rw-r--r-- 0/0                 4 2026-12-10 12:00 squashfs-root/etc/stickllm/build-kind\n"
            "-rw-r--r-- 0/0               190 2026-12-10 12:00 squashfs-root/usr/local/share/stickllm/update-pubkey.json\n"
            "crw-rw-rw- 0/0           1,    3 2026-12-10 12:00 squashfs-root/dev/null\n"
@@ -352,6 +355,8 @@ def test_lln_listing_gate():
     new = (lab.replace("96 2026", "128 2026").replace(" 4 2026-12-10 12:00 squashfs-root/etc/stickllm/build-kind",
                                                        " 8 2026-12-10 12:00 squashfs-root/etc/stickllm/build-kind")
            .replace("190 2026", "205 2026")
+           .replace("-rw-r--r-- 0/0                 0 2026-12-10 12:00 squashfs-root/etc/stickllm/break-glass-enabled\n",
+                    "")
            + "-rw-r--r-- 0/0                 0 2026-12-10 12:00 squashfs-root/etc/stickllm/release-no-maintenance-ssh\n")
     rules = P.listing_rules(P.allowed_squash("release"))
     assert P.gate(P.listing_diffs(lab, new), rules, "listing") == []
@@ -646,7 +651,7 @@ def test_proof_gates_pass_on_a_clean_release_promotion(tmp_path):
     proof = fake_proof(tmp_path)
     problems, diffs, lines = T.proof_gates(proof, "release", PROD_BYTES)
     assert problems == [], problems
-    assert {d["path"] for d in diffs["squashfs"]} == {P.PUBKEY_REL, P.KIND_REL, P.MARKER_REL}
+    assert {d["path"] for d in diffs["squashfs"]} == {P.PUBKEY_REL, P.KIND_REL, P.MARKER_REL, P.BG_FLAG_REL}
     assert any("squashfs repacked with the lab options" in x for x in lines)
     assert any("vmlinuz and initrd.img byte-identical" in x for x in lines)
     assert any("ISO structure unchanged: Joliet Rock_Ridge, session start [0]" in x for x in lines)

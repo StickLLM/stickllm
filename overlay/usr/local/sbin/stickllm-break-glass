@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Redeem a Nink-signed break-glass grant (must run as root for redeem).
+
+Usage:
+  stickllm-break-glass --stick-id
+  stickllm-break-glass --help
+  stickllm-break-glass redeem <token.json|->
+  stickllm-break-glass <token.json>          # same as redeem
+
+Token kind: stickllm-break-glass-v1. Signed with the update seed; verified
+against /usr/local/share/stickllm/update-pubkey.json (same as livepatch).
+Sign offline with: scripts/sign-break-glass.py --seed-file <outside repo> ...
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+LIB = Path("/usr/local/lib")
+if str(LIB) not in sys.path:
+    sys.path.insert(0, str(LIB))
+
+import stickllm_break_glass as bg  # noqa: E402
+
+
+def die(msg: str, code: int = 1) -> None:
+    sys.stderr.write("stickllm-break-glass: %s\n" % " ".join(str(msg).split()))
+    sys.exit(code)
+
+
+def usage() -> int:
+    stick = "(unavailable)"
+    try:
+        stick = bg.read_stick_id()
+    except bg.BreakGlassError:
+        pass
+    ver = "(unavailable)"
+    try:
+        ver = bg.read_version()
+    except bg.BreakGlassError:
+        pass
+    kind = "(unavailable)"
+    try:
+        kind = bg.read_build_kind()
+    except bg.BreakGlassError:
+        pass
+    enabled = "yes" if bg.is_enabled() else "no"
+    sys.stdout.write(
+        "stickllm-break-glass — redeem a signed break-glass grant (root).\n"
+        "\n"
+        "  stickllm-break-glass --stick-id\n"
+        "  stickllm-break-glass redeem <token.json|->\n"
+        "\n"
+        "This stick:\n"
+        "  stick_id    = %s\n"
+        "  version     = %s\n"
+        "  build_kind  = %s\n"
+        "  enabled     = %s\n"
+        "\n"
+        "Sign offline (Nink USB seed, never printed):\n"
+        "  python scripts/sign-break-glass.py --seed-file <path> \\\n"
+        "    --stick-id %s --version %s --build-kind %s \\\n"
+        "    --action install_allowlisted_file \\\n"
+        "    --arg path=/usr/local/lib/stickllm-qwengine.pin\n"
+        "\n"
+        "Stage pin at /tmp/stickllm-break-glass/stickllm-qwengine.pin before redeem.\n"
+        "F10 / stickllm-test SSH is unchanged; this is Nink-only elevation.\n"
+        % (stick, ver, kind, enabled, stick, ver, kind)
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help", "help"):
+        return usage()
+    if args[0] in ("--stick-id", "stick-id"):
+        try:
+            sys.stdout.write(bg.read_stick_id() + "\n")
+        except bg.BreakGlassError as exc:
+            die(str(exc))
+        return 0
+
+    redeem_args = args
+    if args[0] == "redeem":
+        redeem_args = args[1:]
+    if len(redeem_args) != 1:
+        die("usage: stickllm-break-glass redeem <token.json|->")
+
+    if os.geteuid() != 0:
+        die("must run as root (sudo stickllm-break-glass …)")
+
+    target = redeem_args[0]
+    try:
+        if target == "-":
+            raw = sys.stdin.buffer.read(bg.MAX_TOKEN_BYTES + 1)
+        else:
+            p = Path(target)
+            if ".." in p.parts:
+                die("rejected path with '..'")
+            raw = p.read_bytes()
+        if len(raw) > bg.MAX_TOKEN_BYTES:
+            die("token too large")
+        result = bg.redeem(raw)
+    except bg.BreakGlassError as exc:
+        die(str(exc))
+    except OSError as exc:
+        die(str(exc))
+    sys.stdout.write(result + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

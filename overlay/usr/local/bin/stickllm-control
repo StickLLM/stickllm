@@ -4373,12 +4373,19 @@ def system_info() -> dict:
             )
     except Exception:
         active_engine = "llama.cpp"
+    # ISS-318 / BG1: machine-id is the break-glass stick_id (shown in About).
+    stick_id = ""
+    try:
+        stick_id = Path("/etc/machine-id").read_text(encoding="utf-8").strip()
+    except OSError:
+        stick_id = ""
     return {
         "ram_total_gb": round(total, 1),
         "driver": driver,
         "data_free_gb": free_gb,
         "llama_version": llama,
         "active_engine": active_engine,
+        "stick_id": stick_id,
     }
 
 

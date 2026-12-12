@@ -7,7 +7,8 @@ Shared by scripts/promote-to-prod.py (host) and the offline tools container it s
       --target-kind release|lab --version X.Y.Z --out DIR --work DIR
 
 The container replaces ONLY usr/local/share/stickllm/update-pubkey.json (and, for a release
-target, the build-kind label + release-no-maintenance-ssh marker) in the lab squashfs, repacks
+target, the build-kind label + release-no-maintenance-ssh marker, and removes the lab-only
+etc/stickllm/break-glass-enabled flag) in the lab squashfs, repacks
 it with the lab squashfs's own compression options, maps it into a copy of the lab ISO and
 rewrites OS-A of a copy of the lab IMG (same offset, size, label and UUID). It writes file
 manifests of lab and promoted trees into OUT/proof; the host re-runs every gate from them.
@@ -38,6 +39,8 @@ from ab_image_tool import SLOT_FILES, sha256_file, write_slot_manifest  # noqa: 
 PUBKEY_REL = "usr/local/share/stickllm/update-pubkey.json"
 KIND_REL = "etc/stickllm/build-kind"
 MARKER_REL = "etc/stickllm/release-no-maintenance-ssh"
+# ISS-318 / BG1: lab-only empty enablement flag; release images must not keep it.
+BG_FLAG_REL = "etc/stickllm/break-glass-enabled"
 VERSION_REL = "opt/stickllm/ui/stickllm.json"
 ISO_SQUASH_REL = "live/filesystem.squashfs"
 OSA_LABEL = "STICKLLM-OSA"
@@ -183,6 +186,7 @@ def allowed_squash(target_kind: str) -> dict:
     if target_kind == "release":
         allowed[KIND_REL] = ("changed", CONTENT)
         allowed[MARKER_REL] = ("added", frozenset())
+        allowed[BG_FLAG_REL] = ("removed", frozenset())
     return allowed
 
 
@@ -629,7 +633,7 @@ def osa_manifest(root_ls: list[dict], live_ls: list[dict], dumped: Path) -> dict
 # --------------------------------------------------------------------------- promotion edit
 
 def apply_promotion(tree: Path, key_bytes: bytes, target_kind: str) -> dict:
-    """Edit an unpacked lab squashfs in place: key (and for release: kind label + marker).
+    """Edit an unpacked lab squashfs in place: key (and for release: kind label + marker − BG flag).
 
     Files are rewritten in place and every touched file and parent directory keeps its mode,
     owner and mtime, so the only manifest differences are the allowed ones.
@@ -640,6 +644,7 @@ def apply_promotion(tree: Path, key_bytes: bytes, target_kind: str) -> dict:
     pub = tree / PUBKEY_REL
     kind = tree / KIND_REL
     marker = tree / MARKER_REL
+    bg_flag = tree / BG_FLAG_REL
     if not pub.is_file() or pub.is_symlink():
         raise PromoteError(f"{PUBKEY_REL} is missing or not a regular file in the lab squashfs")
     lab_key = parse_pubkey(pub.read_text(encoding="utf-8"), f"lab {PUBKEY_REL}")
@@ -660,6 +665,11 @@ def apply_promotion(tree: Path, key_bytes: bytes, target_kind: str) -> dict:
 
     rewrite(pub, key_bytes)
     if target_kind == "release":
+        if not bg_flag.is_file() or bg_flag.is_symlink():
+            raise PromoteError(
+                f"lab squashfs missing {BG_FLAG_REL} (empty break-glass enablement flag); "
+                "v0.8.28+ lab images bake it — refuse promote without a known lab→release diff"
+            )
         kst = os.stat(kind)
         parent = os.stat(kind.parent)
         rewrite(kind, b"release\n")
@@ -669,6 +679,7 @@ def apply_promotion(tree: Path, key_bytes: bytes, target_kind: str) -> dict:
         if hasattr(os, "chown"):
             os.chown(marker, kst.st_uid, kst.st_gid)
         os.utime(marker, ns=(kst.st_atime_ns, kst.st_mtime_ns))
+        bg_flag.unlink()
         os.utime(kind.parent, ns=(parent.st_atime_ns, parent.st_mtime_ns))
     return {"lab_key_id": lab_key["key_id"], "lab_public_key": lab_key["public_key"],
             "new_key_id": new_key["key_id"], "target_kind": target_kind}
