@@ -24,8 +24,8 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Mode** | First boot / A/B image |
 | **Problem** | A/B ships A0 as a compressed DATA bundle and `docker load`s on first boot (`STICKLLM_A0_SEED=0`). On USB 2 that unpack is ~20 minutes and surfaces false errors; power-cut mid-load corrupts layers (ISS-254). Nink: pre-install A0 in the stick image; compress the upload instead. |
 | **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). |
-| **Fix (Agreed)** | Keep OS-only squashfs. Put A0 on Data at assemble time; skip first-boot `docker load` when ready. **Nink 2026-12-12:** flash A0 allocation ≈ **5 GiB** (not 14–18); keep `DATA_FLASH_MIB` at 12 GiB; IMG stays ~26.58 GB. Expanded 8.6 GB Docker graph does not fit that budget — flash form must stay ≤5 GiB (compressed/bindable); growth on grown Data. Pair with UPLOADZ1. |
-| **Open** | Packaging that starts without load inside 5 GiB; Data-side A0 upgrade when pin changes (OTA today only updates OS); free-space gate → ~2.5 GiB when preinstalled. Design: Project store `internal/a0-preinstall-design.md` §§4–5. |
+| **Fix (Agreed)** | Field sticks only get A/B **OS slot** OTAs (Data never rewritten). Deliver A0 as a **squashfs seed in the OS slot** (re-enable seed for ab; RO-bind onto Data). Skip first-boot `docker load` when binds work. **~5 GiB** is a **slot** budget: preferred 5 GiB **does not fit 6 GiB slots** with ~2.17 GiB OS (~3.5 GiB left); compressed ~3.2 GB class may fit; 10 GiB legacy slots can hold 5 GiB. Expanded 8.6 GB graph fits neither. Data/IMG layout unchanged (~26.58 GB). Pair with UPLOADZ1. |
+| **Open** | Measure compressed seed in squashfs vs 6 GiB; re-enable `STICKLLM_A0_SEED` for ab; updater slot-capacity gate; digest-change bind/wipe rules on rollback. Design: `internal/a0-preinstall-design.md` §§4–7. |
 | **Tests (helpers only)** | `tests/test_a0pre1_data_sizing.py` |
 
 ### ISS-331 — R2 upload should ship compressed A/B IMG (.img.zst) with dual sha256 (UPLOADZ1)
