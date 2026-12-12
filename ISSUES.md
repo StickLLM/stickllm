@@ -14,6 +14,30 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-329 — Boot screen shows unit names / raw NVIDIA reasons / checkmark on failure (BOOTCLEAN1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | BOOTCLEAN1 |
+| **Mode** | Local / desktop splash |
+| **Problem** | Loading splash painted systemd unit names (`! Problem: …service`), raw NVIDIA `reason` strings (Errno / paths), and a checkmark next to “NVIDIA driver not loaded (…)”. |
+| **Cause** | `stickllm-bootstatus` forwarded `systemctl --failed` unit ids and `nvidia-driver.json` reason verbatim; `draw_plain` always prefixed the NVIDIA line with ✓. |
+| **Fix** | Map failed units through `plain_failed_unit` (plain sentences only). NVIDIA line uses `ok|` / `err|` tags: success keeps ✓ + version; real load failure shows `! Graphics driver could not start` (no reason); `no_nvidia_pci` stays silent. Tests: `tests/test_bootstatus_clean_errors.py`. |
+
+### ISS-328 — False “NVIDIA driver not loaded” from ETXTBSY overwrite (NVSEL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | NVSEL1 |
+| **Mode** | Local / NVIDIA boot |
+| **Problem** | Boot splash / status can say NVIDIA driver not loaded even when the module is (or would be) fine — false failure after LEG580 select. |
+| **Cause** | `stickllm-nvidia-select` `install_modules_from_stash` always `shutil.copy2` into `/lib/modules/$KVER/updates/dkms/*.ko`. If udev/modprobe already mapped those inodes, copy hits ETXTBSY → `*_activate_failed` → `branch: none`. Unit was `Before=modules-load` only, not before udev. |
+| **Fix** | Skip when stash and active bytes match; otherwise sibling temp + `os.replace` (unlink+rename if replace still ETXTBSY). `Before=` also lists `systemd-udevd.service`. Helpers in `stickllm_nvidia_select.py`. Tests: `tests/test_nvidia_select_nvsel1.py`. **Not verified on a stick this pass.** |
+
 ### ISS-327 — qwengine: Models list has no entry / no settings (QWMOD1)
 
 | | |
