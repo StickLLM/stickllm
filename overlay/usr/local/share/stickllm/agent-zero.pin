@@ -13,6 +13,6 @@ config_digest=sha256:6eca4f3190ab7cafe9b49703dc98f184acddfbd44130f64396213f3f57b
 # run scripts/build-a0-data-seed.sh on the bake host (D:\stickllm-build), upload
 # to downloads/a0-data-seed/<version>/, then set sha256/bytes/url below.
 # Empty sha256 is an intentional hard fail (same pattern as ADDON1).
-data_seed_sha256=
-data_seed_bytes=
-data_seed_url=
+data_seed_sha256=277fcf79f814491abc7951cba841ba7bef97a980e0de12b80f90fe4e04939111
+data_seed_bytes=2727546880
+data_seed_url=https://updates.stickllm.com/downloads/a0-data-seed/v2.15/a0-data-seed-6eca4f3190ab7caf.squashfs

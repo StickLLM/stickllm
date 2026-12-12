@@ -120,11 +120,16 @@ def test_gate_fail_sha_mismatch_on_download(tmp_path):
         httpd.shutdown()
 
 
-def test_repo_pin_empty_sha_fails_skip_download():
-    # Committed pin intentionally empty until seed is published — bake must refuse.
+def test_repo_pin_data_seed_fields_filled():
+    # After A0PRE1 publish: pin carries sha/bytes/url; skip_download still checks shape.
     pin = ROOT / "overlay" / "usr" / "local" / "share" / "stickllm" / "agent-zero.pin"
-    with pytest.raises(G.GateError, match="data_seed_sha256 is empty"):
-        G.check_pin(pin, skip_download=True)
+    meta = G.parse_pin(pin)
+    sha = (meta.get("data_seed_sha256") or "").lower().removeprefix("sha256:")
+    assert G.HEX64.match(sha), "data_seed_sha256 must be 64 hex after publish"
+    assert int(meta.get("data_seed_bytes") or 0) > 0
+    assert (meta.get("data_seed_url") or "").startswith("https://")
+    assert (meta.get("config_digest") or "").startswith("sha256:")
+    G.check_pin(pin, skip_download=True)
 
 
 def test_build_sh_wires_a0_seed_gate():
