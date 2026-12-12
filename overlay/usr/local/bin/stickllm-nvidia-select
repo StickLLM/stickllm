@@ -46,21 +46,18 @@ def stash_present(version: str) -> bool:
 
 
 def install_modules_from_stash(version: str) -> str:
-    stash = sel.module_stash_path(KVER, version, MODULES_ROOT)
+    # ISS-328 / NVSEL1: never shutil.copy2 into a mapped updates/dkms .ko (ETXTBSY
+    # → false "NVIDIA driver not loaded"). Skip identical bytes; else temp+rename.
+    stash, actions = sel.install_modules_from_stash(
+        version,
+        kver=KVER,
+        modules_root=MODULES_ROOT,
+        required=REQUIRED,
+    )
     ACTIVE_DIR.mkdir(parents=True, exist_ok=True)
-    for name in REQUIRED:
-        src = stash / name
-        if not src.is_file():
-            raise FileNotFoundError(f"missing {src}")
-        dst = ACTIVE_DIR / name
-        shutil.copy2(src, dst)
-    # Optional peermem
-    peer = stash / "nvidia-peermem.ko"
-    if peer.is_file():
-        shutil.copy2(peer, ACTIVE_DIR / "nvidia-peermem.ko")
-    if not DRY_RUN:
+    if not DRY_RUN and any(a.endswith(":installed") for a in actions):
         _run(["depmod", "-a", KVER], timeout=120)
-    return str(stash)
+    return stash
 
 
 def activate_userspace(branch: str, version: str) -> str:

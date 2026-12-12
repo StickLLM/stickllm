@@ -220,7 +220,10 @@ def test_hook_installs_both_and_layout():
     assert SELECT_PY.is_file() and SELECT_BIN.is_file()
     unit = ROOT / "overlay/etc/systemd/system/stickllm-nvidia-select.service"
     assert unit.is_file()
-    assert "Before=systemd-modules-load.service" in unit.read_text(encoding="utf-8")
+    unit_txt = unit.read_text(encoding="utf-8")
+    assert "Before=systemd-modules-load.service" in unit_txt
+    # ISS-328 / NVSEL1: also before udev so cold-plug does not map .ko first.
+    assert "systemd-udevd.service" in unit_txt
     docker = DOCKER.read_text(encoding="utf-8")
     assert "nvidia_userspace_installer_args.sh" in docker
 

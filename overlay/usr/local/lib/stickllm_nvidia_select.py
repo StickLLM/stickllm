@@ -30,9 +30,11 @@ stickllm-nvidia-select.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -313,6 +315,91 @@ def module_stash_path(kver: str, version: str, modules_root: str | Path = "/lib/
 
 def userspace_prefix(version: str, root: str | Path = "/usr/lib/stickllm/nvidia") -> Path:
     return Path(root) / version
+
+
+def files_identical(src: Path, dst: Path) -> bool:
+    """True when dst exists and matches src size + bytes (ISS-328 / NVSEL1)."""
+    try:
+        if not src.is_file() or not dst.is_file():
+            return False
+        if src.stat().st_size != dst.stat().st_size:
+            return False
+    except OSError:
+        return False
+    # Compare in chunks so large .ko files do not need a full read into memory.
+    with src.open("rb") as a, dst.open("rb") as b:
+        while True:
+            ca = a.read(1024 * 1024)
+            cb = b.read(1024 * 1024)
+            if ca != cb:
+                return False
+            if not ca:
+                return True
+
+
+def install_ko_atomic(src: Path, dst: Path) -> str:
+    """Install one .ko without writing into a busy destination inode (NVSEL1).
+
+    ``shutil.copy2(src, dst)`` opens *dst* for write and hits ETXTBSY when the
+    module is already mapped. Skip when bytes match; otherwise write a sibling
+    temp file and ``os.replace`` into place (rename does not rewrite the busy
+    inode). If replace still raises ETXTBSY, unlink the directory entry then
+    rename (mapped inode stays until unload).
+
+    Returns ``skipped_identical`` or ``installed``.
+    """
+    if not src.is_file():
+        raise FileNotFoundError(f"missing {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if files_identical(src, dst):
+        return "skipped_identical"
+
+    tmp = dst.with_name(dst.name + ".stickllm-new")
+    try:
+        if tmp.exists():
+            tmp.unlink()
+        shutil.copy2(src, tmp)
+        try:
+            os.replace(tmp, dst)
+        except OSError as exc:
+            if getattr(exc, "errno", None) != errno.ETXTBSY:
+                raise
+            try:
+                dst.unlink()
+            except FileNotFoundError:
+                pass
+            os.replace(tmp, dst)
+        return "installed"
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def install_modules_from_stash(
+    version: str,
+    *,
+    kver: str,
+    modules_root: str | Path = "/lib/modules",
+    required: Iterable[str] = ("nvidia.ko", "nvidia-modeset.ko", "nvidia-drm.ko", "nvidia-uvm.ko"),
+) -> tuple[str, list[str]]:
+    """Copy stash → updates/dkms via atomic install. Returns (active_dir, actions)."""
+    stash = module_stash_path(kver, version, modules_root)
+    active = Path(modules_root) / kver / "updates" / "dkms"
+    active.mkdir(parents=True, exist_ok=True)
+    actions: list[str] = []
+    for name in required:
+        src = stash / name
+        act = install_ko_atomic(src, active / name)
+        actions.append(f"{name}:{act}")
+    peer_src = stash / "nvidia-peermem.ko"
+    if peer_src.is_file():
+        act = install_ko_atomic(peer_src, active / "nvidia-peermem.ko")
+        actions.append(f"nvidia-peermem.ko:{act}")
+    return str(stash), actions
+
 
 
 def version_for_branch(plan: SelectPlan, branch: str) -> str:
