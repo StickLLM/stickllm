@@ -28,4 +28,17 @@ STRATA_CUDA12_MIN=575.51
 # (pci_resize_resource arity). Always use proprietary for this pin.
 # R620 proprietary modules cover Turing, Ampere, Ada, Hopper (README kernel_open.html); Blackwell
 # needs the open modules. Maxwell / Pascal / Volta (GTX 9xx/10xx, TITAN V, P40/P100) moved to the
-# legacy 580.xx branch and get no NVIDIA driver from this pin (supportedchips.html).
+# legacy 580.xx branch (ISS-316 / LEG580): bake installs a second module+userspace set; boot
+# selects 580 vs 620 by PCI device id (see stickllm_nvidia_select.py). Freshness (item 39)
+# still judges VERSION only — LEGACY_* is a recorded exception, not the production-branch pin.
+#
+# Legacy Unix branch (last to support Maxwell / Pascal / Volta). CUDA Version reported by
+# nvidia-smi on 580.119.02 is 13.0. SHA256 from NVIDIA's published .run.sha256sum; size from
+# the driver details page (397.79 MB).
+LEGACY_VERSION=580.119.02
+LEGACY_DRIVER_BRANCH=R580
+LEGACY_URL=https://download.nvidia.com/XFree86/Linux-x86_64/580.119.02/NVIDIA-Linux-x86_64-580.119.02.run
+LEGACY_SHA256=8020f5dfd3ee88aee7a38990d0c3d2afe54751e9a170ba9eadd7ea670138ecd7
+LEGACY_SIZE_BYTES=397786077
+LEGACY_CUDA_DRIVER_API=13.0
+LEGACY_MODULE_TYPE=proprietary

@@ -136,14 +136,21 @@ install -m 644 /stickllm/scripts/lib/nvidia_bake_gate.py \
 # Same install script as the isolated proof (0120 calls this exact file).
 install -m 755 /stickllm/scripts/lib/nvidia-run-pin-install.sh \
   config/includes.chroot/usr/local/lib/stickllm/nvidia-run-pin-install.sh
-# Prefer a previously downloaded .run under OUT_DIR/cache (saves ~390 MiB fetch).
+# Prefer previously downloaded .run files under OUT_DIR/cache (main + legacy LEG580).
+mkdir -p config/includes.chroot/tmp/stickllm-nvidia-pin-staged
 NV_VER="$(grep '^VERSION=' /stickllm/live-build/nvidia-driver.pin | head -n1 | cut -d= -f2 | tr -d '\r')"
 NV_RUN="NVIDIA-Linux-x86_64-${NV_VER}.run"
 if [[ -n "$NV_VER" && -f "/stickllm-out/cache/${NV_RUN}" ]]; then
-  mkdir -p config/includes.chroot/tmp/stickllm-nvidia-pin-staged
   cp -f "/stickllm-out/cache/${NV_RUN}" \
     "config/includes.chroot/tmp/stickllm-nvidia-pin-staged/${NV_RUN}"
   echo "[stickllm] staged cached ${NV_RUN} into chroot for 0120 hook"
+fi
+NV_LEGACY_VER="$(grep '^LEGACY_VERSION=' /stickllm/live-build/nvidia-driver.pin | head -n1 | cut -d= -f2 | tr -d '\r')"
+NV_LEGACY_RUN="NVIDIA-Linux-x86_64-${NV_LEGACY_VER}.run"
+if [[ -n "$NV_LEGACY_VER" && -f "/stickllm-out/cache/${NV_LEGACY_RUN}" ]]; then
+  cp -f "/stickllm-out/cache/${NV_LEGACY_RUN}" \
+    "config/includes.chroot/tmp/stickllm-nvidia-pin-staged/${NV_LEGACY_RUN}"
+  echo "[stickllm] staged cached legacy ${NV_LEGACY_RUN} into chroot for 0120 hook (ISS-316)"
 fi
 echo "[stickllm] staged nvidia-driver.pin + filebrowser-quantum.pin + nvidia_bake_gate.py + nvidia-run-pin-install.sh for chroot hooks"
 

@@ -1,0 +1,15 @@
+[Unit]
+Description=StickLLM NVIDIA driver branch select (legacy 580 vs R620)
+Documentation=file:/usr/share/stickllm/nvidia-driver-layout.txt
+DefaultDependencies=no
+After=local-fs.target
+Before=systemd-modules-load.service stickllm-nvidia.service nvidia-persistenced.service
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/stickllm-nvidia-select
+
+[Install]
+WantedBy=sysinit.target

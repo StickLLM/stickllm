@@ -73,8 +73,44 @@ def read_pin(path: Path | str = PIN) -> dict:
     return doc
 
 
+def legacy_pin_problems(pin: dict) -> list[str]:
+    """LEGACY_* shape checks (ISS-316). Never compared to the production-branch lookup."""
+    bad: list[str] = []
+    # Absent LEGACY_* is OK for older pins; when any LEGACY key is present, require the set.
+    legacy_keys = [k for k in pin if k.startswith("LEGACY_")]
+    if not legacy_keys:
+        return bad
+    for key in ("LEGACY_VERSION", "LEGACY_URL", "LEGACY_SHA256", "LEGACY_DRIVER_BRANCH", "LEGACY_CUDA_DRIVER_API"):
+        if not pin.get(key):
+            bad.append(f"nvidia-driver.pin: {key} missing")
+    leg = parse_version(pin.get("LEGACY_VERSION"))
+    if pin.get("LEGACY_VERSION") and not leg:
+        bad.append("nvidia-driver.pin: LEGACY_VERSION missing or not a version")
+    if pin.get("LEGACY_SHA256") and not re.fullmatch(r"[0-9a-f]{64}", pin["LEGACY_SHA256"]):
+        bad.append("nvidia-driver.pin: LEGACY_SHA256 is not 64 lowercase hex")
+    if leg and pin.get("LEGACY_URL") and pin["LEGACY_VERSION"] not in pin["LEGACY_URL"]:
+        bad.append("nvidia-driver.pin: LEGACY_URL does not name LEGACY_VERSION")
+    branch = re.fullmatch(r"R(\d+)", pin.get("LEGACY_DRIVER_BRANCH", ""))
+    if pin.get("LEGACY_DRIVER_BRANCH") and not branch:
+        bad.append("nvidia-driver.pin: LEGACY_DRIVER_BRANCH must look like R580")
+    elif branch and leg and int(branch.group(1)) != leg[0]:
+        bad.append(
+            f"nvidia-driver.pin: LEGACY_DRIVER_BRANCH {pin['LEGACY_DRIVER_BRANCH']} "
+            f"is not the branch of driver {pin['LEGACY_VERSION']}"
+        )
+    if pin.get("LEGACY_SIZE_BYTES") and not re.fullmatch(r"\d+", pin["LEGACY_SIZE_BYTES"]):
+        bad.append("nvidia-driver.pin: LEGACY_SIZE_BYTES must be an integer byte count")
+    # Do NOT require LEGACY_VERSION == latest production branch (recorded exception).
+    return bad
+
+
 def pin_problems(pin: dict) -> list[str]:
-    """Pin consistency: always enforced, --allow-old-driver does not skip these."""
+    """Pin consistency: always enforced, --allow-old-driver does not skip these.
+
+    Freshness (latest production branch) applies to VERSION only. LEGACY_* is a
+    recorded exception for Maxwell/Pascal/Volta (ISS-316 / LEG580) and must not
+    fail the bake because 580 != latest PB.
+    """
     bad = []
     drv = parse_version(pin.get("VERSION"))
     if not drv:
@@ -103,6 +139,7 @@ def pin_problems(pin: dict) -> list[str]:
     dig = pin.get("CUDA_DEVEL_IMAGE_DIGEST", "")
     if dig and not re.fullmatch(r"sha256:[0-9a-f]{64}", dig):
         bad.append("nvidia-driver.pin: CUDA_DEVEL_IMAGE_DIGEST is not sha256:<64 hex>")
+    bad.extend(legacy_pin_problems(pin))
     return bad
 
 
@@ -184,6 +221,16 @@ def evaluate(pin: dict, *, reason: str = "", fixture: str | None = None, url: st
         "cuda_runtime": pin.get("CUDA_RUNTIME", ""),
         "cuda_driver_api": pin.get("CUDA_DRIVER_API", ""),
         "cuda_devel_image": pin.get("CUDA_DEVEL_IMAGE", ""),
+        # ISS-316 / LEG580: recorded exception — not judged against latest PB.
+        "legacy_driver_version": pin.get("LEGACY_VERSION", ""),
+        "legacy_driver_branch": pin.get("LEGACY_DRIVER_BRANCH", ""),
+        "legacy_cuda_driver_api": pin.get("LEGACY_CUDA_DRIVER_API", ""),
+        "legacy_exception": (
+            "ISS-316/LEG580: Maxwell/Pascal/Volta use LEGACY_* (580); "
+            "freshness applies to VERSION (production branch) only"
+            if pin.get("LEGACY_VERSION")
+            else ""
+        ),
         "latest_production_branch": "",
         "latest_released": "",
         "latest_source": "",

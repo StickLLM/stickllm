@@ -450,6 +450,7 @@ refresh_failed() {
   u="$(systemctl --failed --no-legend --no-pager --plain 2>/dev/null \
     | awk 'NF && $1 !~ /^UNIT$/ \
       && $1 !~ /nvidia-persistenced/ \
+      && $1 !~ /stickllm-nvidia-select/ \
       && $1 !~ /stickllm-usb/ \
       && $1 !~ /stickllm-gpu-skip/ \
       && $1 !~ /plymouth/ \
@@ -463,10 +464,26 @@ refresh_failed() {
   fi
   # Clear sticky optional/noisy failed units so the console stays product-focused.
   systemctl reset-failed nvidia-persistenced.service 2>/dev/null || true
+  systemctl reset-failed stickllm-nvidia-select.service 2>/dev/null || true
   systemctl reset-failed systemd-modules-load.service 2>/dev/null || true
   # USB DATA claim is best-effort - never dominate the product loading screen.
   systemctl reset-failed stickllm-usb.service 2>/dev/null || true
   systemctl reset-failed stickllm-gpu-skip.service 2>/dev/null || true
+}
+
+nvidia_driver_line() {
+  # ISS-316 / LEG580: surface which baked driver stickllm-nvidia-select activated.
+  local f="$RUN/nvidia-driver.json" ver branch reason
+  [[ -f "$f" ]] || return 0
+  ver="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("version") or "")' "$f" 2>/dev/null || true)"
+  branch="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("branch") or "")' "$f" 2>/dev/null || true)"
+  reason="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("reason") or "")' "$f" 2>/dev/null || true)"
+  case "$branch" in
+    main) [[ -n "$ver" ]] && echo "NVIDIA driver ${ver} (R620)" ;;
+    legacy) [[ -n "$ver" ]] && echo "NVIDIA driver ${ver} (legacy 580)" ;;
+    none) echo "NVIDIA driver not loaded (${reason:-cpu/vulkan})" ;;
+    *) [[ -n "$ver" ]] && echo "NVIDIA driver ${ver}" ;;
+  esac
 }
 
 probe_services() {
@@ -901,6 +918,8 @@ draw_plain() {
   if [[ -n "${ip:-}" ]]; then center "${ok} Network ${ip}"; fi
   ml="$(model_status_line)"
   [[ -n "$ml" ]] && center "${ok} ${ml}"
+  nd="$(nvidia_driver_line)"
+  [[ -n "$nd" ]] && center "${ok} ${nd}"
   refresh_failed
   if [[ -n "${last_failed:-}" ]]; then center "! Problem: $last_failed"; fi
   local usbw

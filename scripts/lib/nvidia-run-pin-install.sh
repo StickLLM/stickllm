@@ -11,15 +11,31 @@
 # Optional:
 #   STICKLLM_SHIPPED_KVER     default 6.12.121+deb13-amd64 (exact; no newest-kernel fallback)
 #   STICKLLM_NVIDIA_WORKDIR   default /tmp/stickllm-nvidia-pin
+#   STICKLLM_NVIDIA_INSTALL_MODE  full (default) | modules-stash
+#       full: userspace to system paths + modules to updates/dkms (main R620 path)
+#       modules-stash: build modules into a versioned tree; optional userspace prefix
+#                     (legacy 580 second install — does not own updates/dkms)
+#   STICKLLM_NVIDIA_MODULE_STASH  default /lib/modules/$KVER/stickllm-nvidia/$VERSION
+#   STICKLLM_NVIDIA_USERSPACE_PREFIX  if set (modules-stash), install userspace under this prefix
+#   STICKLLM_NVIDIA_SKIP_USERSPACE=1  modules only (no nvidia-installer userspace)
+#   STICKLLM_NVIDIA_SKIP_ACTIVE=1     do not install into updates/dkms (stash only)
 set -euo pipefail
 
 VERSION="${STICKLLM_NVIDIA_VERSION:?STICKLLM_NVIDIA_VERSION required}"
 SHA256="${STICKLLM_NVIDIA_SHA256:?STICKLLM_NVIDIA_SHA256 required}"
 RUN_FILE="${STICKLLM_NVIDIA_RUN:?STICKLLM_NVIDIA_RUN required}"
 MODULE_TYPE="${STICKLLM_NVIDIA_MODULE_TYPE:-proprietary}"
+INSTALL_MODE="${STICKLLM_NVIDIA_INSTALL_MODE:-full}"
 # Exact shipped kernel — never uname -r, never "newest installed".
 KVER="${STICKLLM_SHIPPED_KVER:-6.12.121+deb13-amd64}"
 WORKDIR="${STICKLLM_NVIDIA_WORKDIR:-/tmp/stickllm-nvidia-pin}"
+MODULE_STASH="${STICKLLM_NVIDIA_MODULE_STASH:-/lib/modules/${KVER}/stickllm-nvidia/${VERSION}}"
+USERSPACE_PREFIX="${STICKLLM_NVIDIA_USERSPACE_PREFIX:-}"
+SKIP_USERSPACE="${STICKLLM_NVIDIA_SKIP_USERSPACE:-0}"
+SKIP_ACTIVE="${STICKLLM_NVIDIA_SKIP_ACTIVE:-0}"
+if [[ "${INSTALL_MODE}" == "modules-stash" ]]; then
+  SKIP_ACTIVE=1
+fi
 
 IMAGE_PKG="linux-image-${KVER}"
 HEADERS_PKG="linux-headers-${KVER}"
@@ -120,30 +136,68 @@ if [[ -f "${KERNEL_SRC_DIR}/dkms.conf" ]] && grep -q '__VERSION_STRING\|__DKMS_M
   echo "STICKLLM NVIDIA install: raw dkms.conf is an unfilled template — building with make SYSSRC/SYSOUT instead"
 fi
 
-echo "STICKLLM NVIDIA install: userspace (--no-kernel-module)"
-"${NVROOT}/nvidia-installer" \
-  --silent \
-  --accept-license \
-  --no-questions \
-  --ui=none \
-  --no-x-check \
-  --no-nouveau-check \
-  --no-kernel-module \
-  --install-libglvnd \
-  --no-cc-version-check \
-  --disable-nouveau \
-  --tmpdir="${WORKDIR}/tmp" \
-  || {
-    ec=$?
-    echo "STICKLLM NVIDIA install: userspace exit=${ec}"
-    if [[ -x /usr/bin/nvidia-smi ]] || [[ -e /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]]; then
-      echo "STICKLLM NVIDIA install: userspace present (chroot load warnings OK)"
-    else
-      echo "STICKLLM ERROR: NVIDIA userspace install failed" >&2
-      tail -n 80 /var/log/nvidia-installer.log || true
-      exit 1
+if [[ "${SKIP_USERSPACE}" != "1" ]]; then
+  echo "STICKLLM NVIDIA install: userspace (--no-kernel-module) mode=${INSTALL_MODE}"
+  US_ARGS=(
+    --silent
+    --accept-license
+    --no-questions
+    --ui=none
+    --no-x-check
+    --no-nouveau-check
+    --no-kernel-module
+    --no-cc-version-check
+    --tmpdir="${WORKDIR}/tmp"
+  )
+  if [[ -n "${USERSPACE_PREFIX}" ]]; then
+    mkdir -p "${USERSPACE_PREFIX}/lib" "${USERSPACE_PREFIX}/bin"
+    US_ARGS+=(
+      --no-install-libglvnd
+      --utility-prefix="${USERSPACE_PREFIX}"
+      --installer-prefix="${USERSPACE_PREFIX}"
+      --opengl-prefix="${USERSPACE_PREFIX}"
+      --compat32-prefix="${USERSPACE_PREFIX}"
+      --library-path-prefix="${USERSPACE_PREFIX}/lib"
+      --documentation-prefix="${USERSPACE_PREFIX}"
+      --application-profile-path="${USERSPACE_PREFIX}/share"
+    )
+  else
+    US_ARGS+=(--install-libglvnd --disable-nouveau)
+  fi
+  "${NVROOT}/nvidia-installer" "${US_ARGS[@]}" \
+    || {
+      ec=$?
+      echo "STICKLLM NVIDIA install: userspace exit=${ec}"
+      if [[ -n "${USERSPACE_PREFIX}" ]]; then
+        if [[ -x "${USERSPACE_PREFIX}/bin/nvidia-smi" ]] || [[ -e "${USERSPACE_PREFIX}/lib/libcuda.so.${VERSION}" ]] \
+          || ls "${USERSPACE_PREFIX}/lib"/libcuda.so.* >/dev/null 2>&1; then
+          echo "STICKLLM NVIDIA install: prefixed userspace present (chroot load warnings OK)"
+        else
+          echo "STICKLLM ERROR: NVIDIA prefixed userspace install failed under ${USERSPACE_PREFIX}" >&2
+          tail -n 80 /var/log/nvidia-installer.log || true
+          exit 1
+        fi
+      elif [[ -x /usr/bin/nvidia-smi ]] || [[ -e /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]]; then
+        echo "STICKLLM NVIDIA install: userspace present (chroot load warnings OK)"
+      else
+        echo "STICKLLM ERROR: NVIDIA userspace install failed" >&2
+        tail -n 80 /var/log/nvidia-installer.log || true
+        exit 1
+      fi
+    }
+  # Stash a copy of the system main userspace helpers for boot restore (LEG580).
+  if [[ -z "${USERSPACE_PREFIX}" && "${INSTALL_MODE}" == "full" ]]; then
+    MAIN_STASH="/usr/lib/stickllm/nvidia/${VERSION}"
+    mkdir -p "${MAIN_STASH}/bin" "${MAIN_STASH}/lib"
+    if [[ -x /usr/bin/nvidia-smi ]]; then
+      cp -a /usr/bin/nvidia-smi "${MAIN_STASH}/bin/nvidia-smi"
     fi
-  }
+    # Record that system paths own this version (active by default).
+    printf '%s\n' "${VERSION}" >"${MAIN_STASH}/VERSION"
+  fi
+else
+  echo "STICKLLM NVIDIA install: skipping userspace (STICKLLM_NVIDIA_SKIP_USERSPACE=1)"
+fi
 
 echo "STICKLLM NVIDIA install: make modules SYSSRC=${HEADERS_COMMON} SYSOUT=${KERNEL_BUILD}"
 JOBS="$(nproc 2>/dev/null || echo 4)"
@@ -152,8 +206,6 @@ make -C "${KERNEL_SRC_DIR}" -j"${JOBS}" \
   SYSOUT="${KERNEL_BUILD}" \
   modules
 
-MODDIR="/lib/modules/${KVER}/updates/dkms"
-mkdir -p "${MODDIR}"
 # Collect built .ko (layout varies slightly by driver version).
 mapfile -t BUILT_KOS < <(find "${KERNEL_SRC_DIR}" -maxdepth 3 -type f \( -name 'nvidia.ko' -o -name 'nvidia-uvm.ko' -o -name 'nvidia-modeset.ko' -o -name 'nvidia-drm.ko' -o -name 'nvidia-peermem.ko' \) | sort -u)
 if [[ ${#BUILT_KOS[@]} -eq 0 ]]; then
@@ -161,32 +213,56 @@ if [[ ${#BUILT_KOS[@]} -eq 0 ]]; then
   find "${KERNEL_SRC_DIR}" -name '*.ko' | head -40 >&2 || true
   exit 1
 fi
+
+# Always keep a versioned stash so boot can autoselect 580 vs 620 (ISS-316).
+mkdir -p "${MODULE_STASH}"
 for ko in "${BUILT_KOS[@]}"; do
   base="$(basename "${ko}")"
-  install -m 644 "${ko}" "${MODDIR}/${base}"
-  echo "STICKLLM NVIDIA install: installed ${MODDIR}/${base}"
+  install -m 644 "${ko}" "${MODULE_STASH}/${base}"
+  echo "STICKLLM NVIDIA install: stashed ${MODULE_STASH}/${base}"
 done
+printf '%s\n' "${VERSION}" >"${MODULE_STASH}/VERSION"
 
-echo "STICKLLM NVIDIA install: depmod ${KVER}"
-depmod -a "${KVER}"
+MODDIR="/lib/modules/${KVER}/updates/dkms"
+if [[ "${SKIP_ACTIVE}" != "1" ]]; then
+  mkdir -p "${MODDIR}"
+  for ko in "${BUILT_KOS[@]}"; do
+    base="$(basename "${ko}")"
+    install -m 644 "${ko}" "${MODDIR}/${base}"
+    echo "STICKLLM NVIDIA install: installed ${MODDIR}/${base}"
+  done
+  echo "STICKLLM NVIDIA install: depmod ${KVER}"
+  depmod -a "${KVER}"
+else
+  echo "STICKLLM NVIDIA install: SKIP_ACTIVE=1 — modules only under ${MODULE_STASH}"
+fi
 
-# Required modules under /lib/modules/<KVER>/
+# Required modules: active path (full) or stash (modules-stash).
 REQUIRED_MODS=(nvidia nvidia-uvm nvidia-modeset nvidia-drm)
 for mod in "${REQUIRED_MODS[@]}"; do
   found=""
-  for cand in \
-    "/lib/modules/${KVER}/updates/dkms/${mod}.ko" \
-    "/lib/modules/${KVER}/updates/dkms/${mod}.ko.xz" \
-    "/lib/modules/${KVER}/updates/dkms/${mod}.ko.zst" \
-    "/lib/modules/${KVER}/kernel/drivers/video/${mod}.ko" \
-    "/lib/modules/${KVER}/kernel/drivers/video/${mod}.ko.xz"; do
-    if [[ -f "${cand}" ]]; then found="${cand}"; break; fi
-  done
-  if [[ -z "${found}" ]]; then
-    found="$(find "/lib/modules/${KVER}" -type f \( -name "${mod}.ko" -o -name "${mod}.ko.xz" -o -name "${mod}.ko.zst" \) 2>/dev/null | head -1 || true)"
+  if [[ "${SKIP_ACTIVE}" == "1" ]]; then
+    for cand in \
+      "${MODULE_STASH}/${mod}.ko" \
+      "${MODULE_STASH}/${mod}.ko.xz" \
+      "${MODULE_STASH}/${mod}.ko.zst"; do
+      if [[ -f "${cand}" ]]; then found="${cand}"; break; fi
+    done
+  else
+    for cand in \
+      "/lib/modules/${KVER}/updates/dkms/${mod}.ko" \
+      "/lib/modules/${KVER}/updates/dkms/${mod}.ko.xz" \
+      "/lib/modules/${KVER}/updates/dkms/${mod}.ko.zst" \
+      "/lib/modules/${KVER}/kernel/drivers/video/${mod}.ko" \
+      "/lib/modules/${KVER}/kernel/drivers/video/${mod}.ko.xz"; do
+      if [[ -f "${cand}" ]]; then found="${cand}"; break; fi
+    done
+    if [[ -z "${found}" ]]; then
+      found="$(find "/lib/modules/${KVER}" -type f \( -name "${mod}.ko" -o -name "${mod}.ko.xz" -o -name "${mod}.ko.zst" \) 2>/dev/null | head -1 || true)"
+    fi
   fi
   if [[ -z "${found}" ]]; then
-    echo "STICKLLM ERROR: ${mod}.ko not found under /lib/modules/${KVER}/" >&2
+    echo "STICKLLM ERROR: ${mod}.ko not found (mode=${INSTALL_MODE} stash=${MODULE_STASH})" >&2
     find "/lib/modules/${KVER}" -iname '*nvidia*' 2>/dev/null | head -40 >&2 || true
     exit 1
   fi
@@ -199,7 +275,8 @@ for mod in "${REQUIRED_MODS[@]}"; do
   fi
 done
 
-echo "STICKLLM NVIDIA install: nvidia.ko=$(find "/lib/modules/${KVER}" -name 'nvidia.ko*' | head -1)"
+echo "STICKLLM NVIDIA install: nvidia.ko stash=${MODULE_STASH}/nvidia.ko"
 echo "STICKLLM NVIDIA install: driver_version=${VERSION}"
 echo "STICKLLM NVIDIA install: shipped_kernel=${KVER}"
+echo "STICKLLM NVIDIA install: install_mode=${INSTALL_MODE}"
 echo "STICKLLM NVIDIA install: OK"

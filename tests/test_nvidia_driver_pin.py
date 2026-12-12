@@ -40,7 +40,8 @@ def test_nvidia_driver_pin_file_committed_shape():
     assert PIN.is_file(), "live-build/nvidia-driver.pin must be in the tree"
     text = PIN.read_text(encoding="utf-8")
     for key in ("VERSION=", "URL=", "SHA256=", "MODULE_TYPE=", "DRIVER_BRANCH=", "CUDA_RUNTIME=",
-                "CUDA_DRIVER_API=", "CUDA_DEVEL_IMAGE=", "CUDA_DEVEL_IMAGE_DIGEST="):
+                "CUDA_DRIVER_API=", "CUDA_DEVEL_IMAGE=", "CUDA_DEVEL_IMAGE_DIGEST=",
+                "LEGACY_VERSION=", "LEGACY_URL=", "LEGACY_SHA256=", "LEGACY_CUDA_DRIVER_API="):
         assert key in text, key
     # DRV1 (item 37): R620 production branch + CUDA 13.5 (CUDA 13 needs driver >= 580).
     assert "VERSION=620.85.02" in text
@@ -48,6 +49,9 @@ def test_nvidia_driver_pin_file_committed_shape():
     assert "CUDA_RUNTIME=13.5.1" in text
     assert "575.51" in text
     assert "proprietary" in text
+    # ISS-316 / LEG580: dual bake of legacy 580 for Maxwell/Pascal/Volta.
+    assert "LEGACY_VERSION=580.119.02" in text
+    assert "LEGACY_DRIVER_BRANCH=R580" in text
     # Never embed the .run blob path as a committed binary expectation.
     assert ".run" in text
 
@@ -60,7 +64,8 @@ def test_nvidia_pin_hook_fails_if_pin_missing():
     assert "nvidia_bake_gate.py" in hook
     assert "--min 575.51" in hook
     assert '--expect "$VERSION"' in hook
-    for key in ("nvidia_driver_branch=", "cuda_driver_api=", "cuda_runtime_version="):
+    for key in ("nvidia_driver_branch=", "cuda_driver_api=", "cuda_runtime_version=",
+                "nvidia_legacy_driver_version="):
         assert key in hook, key
     # Prefer staged chroot path; /stickllm is invisible inside lb chroot hooks.
     assert "/usr/share/stickllm/nvidia-driver.pin" in hook
@@ -69,6 +74,9 @@ def test_nvidia_pin_hook_fails_if_pin_missing():
     assert "nvidia-run-pin-install.sh" in hook
     assert 'bash "$INSTALL_SH"' in hook
     assert "/usr/local/lib/stickllm/nvidia-run-pin-install.sh" in hook
+    # Dual install: main full + legacy modules-stash.
+    assert "modules-stash" in hook
+    assert "LEGACY_VERSION" in hook
 
 
 def test_nvidia_run_pin_install_script_pinned_kernel_and_make():
@@ -82,6 +90,10 @@ def test_nvidia_run_pin_install_script_pinned_kernel_and_make():
     assert "no newest" in text.lower() or "no fallback" in text.lower() or "Never" in text
     assert "vermagic" in text
     assert "nvidia-uvm" in text and "nvidia-modeset" in text and "nvidia-drm" in text
+    # ISS-316: dual-module stash + modules-stash mode for legacy 580.
+    assert "STICKLLM_NVIDIA_INSTALL_MODE" in text
+    assert "modules-stash" in text
+    assert "stickllm-nvidia" in text
     # Must not dkms-add the unfilled .run template.
     assert "unfilled template" in text
     assert "__VERSION_STRING" in text

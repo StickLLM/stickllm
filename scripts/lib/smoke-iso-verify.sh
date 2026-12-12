@@ -291,6 +291,23 @@ if find "$work/sq/lib/modules" "$work/sq/usr/lib/modules" \( -name 'nvidia.ko' -
 else
   bad "nvidia.ko missing from squashfs (nvidia-driver.pin bake required)"
 fi
+# ISS-316 / LEG580: both main and legacy module stashes must be in the image.
+LEGACY_VER=""
+if [[ -f "$SCRIPT_DIR/../../live-build/nvidia-driver.pin" ]]; then
+  LEGACY_VER="$(sed -n 's/^LEGACY_VERSION=//p' "$SCRIPT_DIR/../../live-build/nvidia-driver.pin" | head -n1 | tr -d '\r')"
+fi
+if [[ -n "$LEGACY_VER" ]]; then
+  if find "$work/sq/lib/modules" "$work/sq/usr/lib/modules" -path "*/stickllm-nvidia/${LEGACY_VER}/nvidia.ko" 2>/dev/null | grep -q .; then
+    pass "legacy nvidia.ko stash ${LEGACY_VER} present in squashfs"
+  else
+    bad "legacy nvidia.ko stash ${LEGACY_VER} missing (ISS-316 dual bake)"
+  fi
+  if [[ -d "$work/sq/usr/lib/stickllm/nvidia/${LEGACY_VER}" ]]; then
+    pass "legacy userspace prefix ${LEGACY_VER} present in squashfs"
+  else
+    bad "legacy userspace prefix /usr/lib/stickllm/nvidia/${LEGACY_VER} missing"
+  fi
+fi
 if [[ -f "$work/sq/usr/share/stickllm/nvidia-driver.pin.env" ]]; then
   pass "nvidia-driver.pin.env present in squashfs"
 else

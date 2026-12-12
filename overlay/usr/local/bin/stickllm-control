@@ -4206,8 +4206,38 @@ def _amd_driver_label() -> str:
     return ""
 
 
+def _nvidia_select_status() -> dict:
+    """Boot autoselect record from stickllm-nvidia-select (ISS-316 / LEG580)."""
+    path = RUN / "nvidia-driver.json"
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
 def _nvidia_driver_label() -> str:
-    """NVIDIA driver version only when nvidia-smi actually talks to a GPU."""
+    """NVIDIA driver version only when nvidia-smi actually talks to a GPU.
+
+    Prefer /run/stickllm/nvidia-driver.json (branch + version + reason) so About
+    surfaces legacy 580 vs R620 even when nvidia-smi is slow or missing.
+    """
+    st = _nvidia_select_status()
+    ver = str(st.get("version") or "").strip()
+    branch = str(st.get("branch") or "").strip()
+    if branch == "none":
+        reason = str(st.get("reason") or "no driver")
+        return f"NVIDIA driver not loaded ({reason})"
+    if ver and _looks_like_driver_version(ver):
+        tag = "legacy 580" if branch == "legacy" else ("R620" if branch == "main" else branch)
+        label = f"{ver}" + (f" ({tag})" if tag else "")
+        if st.get("fallback_from"):
+            label += f"; fallback from {st.get('fallback_from')}"
+        return label
     if not nvidia_gpu_rows():
         return ""
     if not shutil.which("nvidia-smi"):
