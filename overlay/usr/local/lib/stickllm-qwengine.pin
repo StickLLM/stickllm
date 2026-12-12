@@ -1,4 +1,4 @@
-﻿# StickLLM qwengine pins (fix-list item 40). Experimental, opt-in add-on.
+ StickLLM qwengine pins (fix-list item 40). Experimental, opt-in add-on.
 # Not baked into the base image. llama.cpp stays the shipped default and the
 # automatic fallback. Engines run natively (no containers).
 #
