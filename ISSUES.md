@@ -14,7 +14,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-### ISS-330 — Ship Agent Zero pre-installed in OS slot seed; no first-boot docker load (A0PRE1)
+### ISS-330 — Ship Agent Zero pre-installed on Data; no first-boot docker load (A0PRE1)
 
 | | |
 |---|---|
@@ -23,9 +23,9 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Short id** | A0PRE1 |
 | **Mode** | First boot / A/B image |
 | **Problem** | A/B ships A0 as a compressed DATA bundle and `docker load`s on first boot (`STICKLLM_A0_SEED=0`). On USB 2 that unpack is ~20 minutes and surfaces false errors; power-cut mid-load corrupts layers (ISS-254). Nink: pre-install A0 in the stick image; compress the upload instead. |
-| **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). |
-| **Fix (Agreed)** | Field sticks only get A/B **OS slot** OTAs (Data never rewritten). Deliver A0 as a **squashfs seed in the OS slot** (re-enable seed for ab; RO-bind onto Data). Skip first-boot `docker load` when binds work. **~5 GiB** is a **slot** budget: preferred 5 GiB **does not fit 6 GiB slots** with ~2.17 GiB OS (~3.5 GiB left); compressed ~3.2 GB class may fit; 10 GiB legacy slots can hold 5 GiB. Expanded 8.6 GB graph fits neither. Data/IMG layout unchanged (~26.58 GB). Pair with UPLOADZ1. |
-| **Open** | Measure compressed seed in squashfs vs 6 GiB; re-enable `STICKLLM_A0_SEED` for ab; updater slot-capacity gate; digest-change bind/wipe rules on rollback. Design: `internal/a0-preinstall-design.md` §§4–7. |
+| **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). Brief design pass put A0 in OS slots — **rejected** by Nink. |
+| **Fix (Agreed)** | A0 lives on **Data**, not in OS slots. Keep `STICKLLM_A0_SEED=0` for ab. Fresh flash: pre-load ≤ ~**5 GiB** A0 on Data (compressed/bindable form) so first boot skips `docker load`. Model + 5 GiB fits 12 GiB Data; IMG stays ~26.58 GB. Expanded ~8.6 GB graph does **not** fit — do not bake it. Field sticks: OS A/B OTA stays OS-only; deliver A0 changes via a **Data-side package** (stage/sha256+digest verify/switch/smoke; previous package kept for rollback; vault/chats never touched). Pair with UPLOADZ1. |
+| **Open** | Exact ≤5 GiB on-Data packaging; bake into `build-ab-image`; Data-side package channel/signing; free-space gate ~2.5 GiB; pin-mismatch UX. Design: `internal/a0-preinstall-design.md` (slot-seed §7 obsolete). |
 | **Tests (helpers only)** | `tests/test_a0pre1_data_sizing.py` |
 
 ### ISS-331 — R2 upload should ship compressed A/B IMG (.img.zst) with dual sha256 (UPLOADZ1)

@@ -6,7 +6,7 @@
 
 | ID | Item | Status |
 |----|------|--------|
-| A0PRE1 | Pre-install A0 via **OS slot squashfs seed** so field OTAs deliver it (Data never rewritten) (ISS-330). ~5 GiB preferred **does not fit 6 GiB slots** with ~2.17 GiB OS; compressed ~3.2 GB may; tip still forces `STICKLLM_A0_SEED=0`. Bake wiring not landed | Agreed → implement |
+| A0PRE1 | Pre-install ≤~5 GiB A0 on **Data** (not OS slots; keep `STICKLLM_A0_SEED=0`) so first boot skips `docker load` (ISS-330). Field: separate Data-side A0 package stage/verify/switch. Bake wiring not landed | Agreed → implement |
 | UPLOADZ1 | zstd-compress flash IMG for R2; dual sha256 (raw + `.img.zst`); publish allows `.img.zst` only (ISS-331) | In tree → bake v0.8.29 |
 | BG2 | Lab test-mode sudoers NOPASSWD for `stickllm-break-glass` only (ISS-322). Already in `cursor/release-0.8.28` (`d34c0d3a`); **not in flashed 0.8.28 lab ISO** until rebake/update | In tree → bake v0.8.29 (or rebake 0.8.28 if Nink chooses) |
 | QWLOCK1 | qwengine model-download exclusive lockfile + running-gate that sees `python3 …/stickllm-qwengine model-download` so kiosk+API cannot double-start (ISS-323) | In tree → bake v0.8.29 |
@@ -21,7 +21,7 @@
 
 | Item | Proven | Needs Nink / a stick |
 |------|--------|----------------------|
-| A0PRE1 | Unit: 5 GiB A0 too large for 6 GiB slots; fits 10 GiB legacy; gzip ~3.2 GB may fit 6 GiB; expanded 8.6 GB fits neither; IMG/Data unchanged; tip still `STICKLLM_A0_SEED=0` | Re-enable slot seed; measure squashfs; updater capacity gate; stick OTA + rollback |
+| A0PRE1 | Unit: 5 GiB A0 + model fits 12 GiB Data; expanded 8.6 GB does not; IMG ~26.58 GB; ab keeps `STICKLLM_A0_SEED=0` | Bake Data pre-load; Data-side package tooling; stick first-boot + field package switch |
 | UPLOADZ1 | Unit: zstd round-trip; dual SHA256SUMS; publish uploads `.img.zst`, refuses raw `.img`, `flash_digests` in latest | GO-4 dry-run with a real compressed IMG; PC decompress → flash verify |
 | BG2 | Unit: lab sudoers contain break-glass; hotfix/ALL absent; `_sudo_decision` NOPASSWD for redeem | Image with new bootstrap; `sudo -n stickllm-break-glass redeem` on lab SSH |
 | QWLOCK1 | Source/unit: lock path + gate scans argv for qwengine model-download | Two rapid Download presses must refuse the second |
