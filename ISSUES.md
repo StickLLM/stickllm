@@ -14,7 +14,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-### ISS-330 — Ship Agent Zero pre-installed on DATA; no first-boot docker load (A0PRE1)
+### ISS-330 — Ship Agent Zero pre-installed in OS slot seed; no first-boot docker load (A0PRE1)
 
 | | |
 |---|---|
