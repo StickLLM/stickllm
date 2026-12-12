@@ -5991,7 +5991,7 @@ def _experimental_applied_unlocks() -> dict:
 
 
 def experimental_engine_running() -> bool:
-    """True if stickllm-experimental-engine is still downloading any engine."""
+    """True if an experimental engine or qwengine model download is in flight (ISS-323)."""
     try:
         proc = subprocess.run(
             ["pgrep", "-f", "/usr/local/bin/stickllm-experimental-engine"],
@@ -6001,30 +6001,36 @@ def experimental_engine_running() -> bool:
             check=False,
         )
     except OSError:
-        return False
-    if proc.returncode != 0:
-        return False
-    for line in (proc.stdout or "").splitlines():
-        pid = (line or "").strip()
-        if not pid.isdigit():
-            continue
-        try:
-            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
-        except OSError:
-            continue
-        if "/usr/local/bin/stickllm-experimental-engine" in cmd and "--plan-only" not in cmd:
-            return True
+        proc = None
+    if proc is not None and proc.returncode == 0:
+        for line in (proc.stdout or "").splitlines():
+            pid = (line or "").strip()
+            if not pid.isdigit():
+                continue
+            try:
+                cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+            except OSError:
+                continue
+            if "/usr/local/bin/stickllm-experimental-engine" in cmd and "--plan-only" not in cmd:
+                return True
+    # Catch `python3 /usr/local/bin/stickllm-qwengine model-download …` (shebang argv0).
     try:
-        proc = subprocess.run(
-            ["pgrep", "-f", "/usr/local/bin/stickllm-qwengine model-download"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
+        for pid_dir in Path("/proc").glob("[0-9]*"):
+            try:
+                raw = (pid_dir / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            args = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+            if "model-download" not in args:
+                continue
+            if not any(a.endswith("/stickllm-qwengine") or a == "stickllm-qwengine" for a in args):
+                continue
+            return True
     except OSError:
-        return False
-    return proc.returncode == 0 and bool((proc.stdout or "").strip())
+        pass
+    return False
 
 
 def experimental_download_progress() -> dict:

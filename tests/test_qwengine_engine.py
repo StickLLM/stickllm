@@ -455,6 +455,37 @@ def test_download_file_sha_mismatch_never_lands(qw, tmp_path):
     assert (tmp_path / "w.bin.bad").exists()
 
 
+def test_download_file_drops_oversize_part(qw, tmp_path):
+    import hashlib
+
+    blob = b"abcdefghij" * 50
+    sha = hashlib.sha256(blob).hexdigest()
+    dest = tmp_path / "m" / "w.bin"
+    dest.parent.mkdir()
+    (tmp_path / "m" / "w.bin.part").write_bytes(blob + b"OVERFLOW")
+    seen = {}
+
+    def opener(req, timeout=0):
+        seen["range"] = req.get_header("Range")
+        return _Resp(blob, status=200)
+
+    qw.download_file("https://x/w.bin", dest, size=len(blob), sha256=sha, opener=opener)
+    assert seen.get("range") in (None, "")
+    assert dest.read_bytes() == blob
+    assert not (tmp_path / "m" / "w.bin.part").exists()
+
+
+def test_qwengine_model_download_uses_regular_download_model_no_aggregate():
+    src = (ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-qwengine").read_text(encoding="utf-8")
+    assert "stickllm-download-model" in src
+    assert "qwengine-model-download.lock" in src
+    assert "need = total - have + 2 * 1024**3" not in src
+    assert "LOCK_EX" in src
+    dl = (ROOT / "overlay" / "usr" / "local" / "bin" / "stickllm-download-model").read_text(encoding="utf-8")
+    assert "*.safetensors" in dl
+    assert "HF_REVISION" in dl
+
+
 # ---------------------------------------------------------------- serve plan
 
 def _server(tmp_path: Path) -> Path:

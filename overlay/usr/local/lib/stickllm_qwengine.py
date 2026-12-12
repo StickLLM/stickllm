@@ -479,8 +479,12 @@ def download_file(
         return
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.is_file() else 0
+    # Stale/corrupt .part (e.g. dual-writer oversize): drop and restart (ISS-324).
     if have > size:
-        part.unlink()
+        try:
+            part.unlink()
+        except OSError:
+            pass
         have = 0
     headers = {"User-Agent": "StickLLM-Experimental/qwengine"}
     if have:

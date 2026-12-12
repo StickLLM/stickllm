@@ -115,53 +115,200 @@ def _write_progress(doc: dict) -> None:
         return
 
 
+def _acquire_model_download_lock() -> object | None:
+    """Exclusive lock so kiosk + API cannot double-start (ISS-323 / QWLOCK1)."""
+    import fcntl
+
+    RUN.mkdir(parents=True, exist_ok=True)
+    lock_path = RUN / "qwengine-model-download.lock"
+    fh = open(lock_path, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f"{os.getpid()}\n")
+    fh.flush()
+    return fh
+
+
 def cmd_model_download(qw, pin, args) -> int:
+    """Per-file stickllm-download-model (no aggregate free-space preflight; ISS-324 / QWDL1)."""
     if not args.i_understand:
         print("Refusing without --i-understand (Cancel/Continue required).", file=sys.stderr)
         return 1
+    lock_fh = _acquire_model_download_lock()
+    if lock_fh is None:
+        err = "another qwengine model-download is already running"
+        _write_progress(
+            {
+                "id": "qwengine",
+                "engine": "qwengine",
+                "kind": "experimental_engine",
+                "name": f"qwengine model ({args.variant})",
+                "state": "failed",
+                "phase": "plan",
+                "error": err,
+                "percent": 0,
+            }
+        )
+        print(err, file=sys.stderr)
+        return 4
+    try:
+        return _cmd_model_download_body(qw, pin, args)
+    finally:
+        try:
+            import fcntl
+
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            lock_fh.close()
+        except OSError:
+            pass
+
+
+def _cmd_model_download_body(qw, pin, args) -> int:
     dest = qw.model_dir(args.models_root, pin, args.variant)
-    files = qw.model_download_plan(pin, args.variant, dest)
-    total = sum(int(f["bytes"]) for f in files)
-    have = sum(Path(f["path"]).stat().st_size for f in files if Path(f["path"]).is_file())
-    need = total - have + 2 * 1024**3
+    Path(dest).mkdir(parents=True, exist_ok=True)
+    m = (pin.get("models") or {}).get(args.variant) or {}
+    drafter = pin.get("drafter") or {}
+    jobs: list[tuple[str, str, str, int, str, Path]] = []
+    for f in m.get("files") or []:
+        jobs.append(
+            (
+                str(m["repo_id"]),
+                str(m["revision"]),
+                str(f["name"]),
+                int(f["bytes"]),
+                str(f["sha256"]).lower(),
+                Path(dest),
+            )
+        )
+    dsub = str(drafter.get("subdirectory") or "dflash2")
+    for f in drafter.get("files") or []:
+        jobs.append(
+            (
+                str(drafter["repo_id"]),
+                str(drafter["revision"]),
+                str(f["name"]),
+                int(f["bytes"]),
+                str(f["sha256"]).lower(),
+                Path(dest) / dsub,
+            )
+        )
+    total = sum(b for _r, _v, _n, b, _s, _d in jobs)
     base = {
         "id": "qwengine",
         "engine": "qwengine",
         "kind": "experimental_engine",
         "name": f"qwengine model ({args.variant})",
         "dest": str(dest),
-        "files_total": len(files),
+        "files_total": len(jobs),
         "bytes_total": total,
+        "note": "regular stickllm-download-model per file",
     }
-    free = qw.disk_free_bytes(dest)
-    if free < need:
-        err = f"not enough space in {args.models_root}: need {need / 1024**3:.0f} GB free, have {free / 1024**3:.0f} GB"
+    dl_bin = Path("/usr/local/bin/stickllm-download-model")
+    if not dl_bin.is_file():
+        err = "stickllm-download-model missing"
         _write_progress({**base, "state": "failed", "phase": "plan", "error": err, "percent": 0})
         print(err, file=sys.stderr)
         return 2
     done = 0
-    for idx, f in enumerate(files, start=1):
-        def prog(n: int, _f=f, _idx=idx) -> None:
+    for idx, (repo, rev, name, nbytes, sha, dest_dir) in enumerate(jobs, start=1):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        target = dest_dir / name
+        # Drop leftover qwengine .part from the old private downloader (stale/corrupt).
+        legacy_part = Path(str(target) + ".part")
+        if legacy_part.is_file():
+            try:
+                if legacy_part.stat().st_size != nbytes:
+                    legacy_part.unlink()
+            except OSError:
+                pass
+        if target.is_file() and target.stat().st_size == nbytes:
             _write_progress(
                 {
                     **base,
                     "state": "downloading",
-                    "phase": "download",
-                    "file": _f["name"],
-                    "file_index": _idx,
-                    "bytes_done": done + n,
-                    "percent": round(min(99.9, 100.0 * (done + n) / total), 1),
-                    "note": f"Downloading {_f['name']}",
+                    "phase": "skip",
+                    "file": name,
+                    "file_index": idx,
+                    "bytes_done": done + nbytes,
+                    "percent": round(min(99.9, 100.0 * (done + nbytes) / total), 1),
+                    "note": f"Already present {name}",
                 }
             )
-
+            done += nbytes
+            continue
+        free = qw.disk_free_bytes(dest_dir)
+        need = nbytes + 512 * 1024 * 1024
+        if free < need:
+            err = (
+                f"not enough space for {name}: need {need / 1024**3:.1f} GB free, "
+                f"have {free / 1024**3:.1f} GB"
+            )
+            _write_progress(
+                {
+                    **base,
+                    "state": "failed",
+                    "phase": "plan",
+                    "file": name,
+                    "error": err,
+                    "bytes_done": done,
+                    "percent": round(100.0 * done / total, 1) if total else 0,
+                }
+            )
+            print(err, file=sys.stderr)
+            return 2
+        _write_progress(
+            {
+                **base,
+                "state": "downloading",
+                "phase": "download",
+                "file": name,
+                "file_index": idx,
+                "bytes_done": done,
+                "percent": round(min(99.9, 100.0 * done / total), 1) if total else 0,
+                "note": f"Downloading {name} via stickllm-download-model",
+            }
+        )
+        env = os.environ.copy()
+        env["HF_REVISION"] = rev
+        cmd = [
+            str(dl_bin),
+            "--i-understand",
+            "--repo",
+            repo,
+            "--file",
+            name,
+            "--sha256",
+            sha,
+            "--bytes",
+            str(nbytes),
+            "--name",
+            f"qwengine-{args.variant}:{name}",
+            "--id",
+            f"hf:qw-{args.variant}:{Path(name).name}",
+            "--dest",
+            str(dest_dir),
+        ]
         try:
-            qw.download_file(f["url"], f["path"], size=int(f["bytes"]), sha256=f["sha256"], progress=prog)
-        except Exception as exc:
-            _write_progress({**base, "state": "failed", "phase": "download", "file": f["name"], "error": str(exc), "bytes_done": done})
-            print(f"{f['name']}: {exc}", file=sys.stderr)
+            p = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+        except OSError as exc:
+            _write_progress({**base, "state": "failed", "phase": "download", "file": name, "error": str(exc), "bytes_done": done})
+            print(f"{name}: {exc}", file=sys.stderr)
             return 3
-        done += int(f["bytes"])
+        if p.returncode != 0:
+            err = (p.stderr or p.stdout or f"download-model rc={p.returncode}").strip().splitlines()
+            err_s = err[-1] if err else f"download-model rc={p.returncode}"
+            _write_progress({**base, "state": "failed", "phase": "download", "file": name, "error": err_s, "bytes_done": done})
+            print(f"{name}: {err_s}", file=sys.stderr)
+            return 3
+        done += nbytes
     result = {
         **base,
         "state": "done",
@@ -170,7 +317,7 @@ def cmd_model_download(qw, pin, args) -> int:
         "variant": args.variant,
         "bytes_done": total,
         "percent": 100.0,
-        "note": "qwengine model downloaded and sha256-verified. Set default → qwengine to use it.",
+        "note": "qwengine model downloaded via regular stickllm-download-model (sha256 verified).",
     }
     _write_progress(result)
     print(json.dumps(result, indent=2))
