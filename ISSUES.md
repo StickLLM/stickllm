@@ -14,6 +14,33 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-330 — Ship Agent Zero pre-installed on DATA; no first-boot docker load (A0PRE1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | Agreed → implement (design + sizing helpers; bake wiring blocked on open questions) |
+| **Short id** | A0PRE1 |
+| **Mode** | First boot / A/B image |
+| **Problem** | A/B ships A0 as a compressed DATA bundle and `docker load`s on first boot (`STICKLLM_A0_SEED=0`). On USB 2 that unpack is ~20 minutes and surfaces false errors; power-cut mid-load corrupts layers (ISS-254). Nink: pre-install A0 in the stick image; compress the upload instead. |
+| **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). |
+| **Fix (Agreed)** | Keep OS-only squashfs. At `build-ab-image` time run `a0_seed` into Data as `stickllm-docker`; skip first-boot `docker load` when the graph is present. Raise flash Data MiB so model+graph fit (sizing helpers; **do not** change `DATA_FLASH_MIB` until seed `du` measured). Pair with UPLOADZ1. |
+| **Open** | Exact Data MiB (14–18); keep/delete bundle; A0 pin upgrades on existing sticks; free-space gate rewrite. Design: Project store `internal/a0-preinstall-design.md`. |
+| **Tests (helpers only)** | `tests/test_a0pre1_data_sizing.py` |
+
+### ISS-331 — R2 upload should ship compressed A/B IMG (.img.zst) with dual sha256 (UPLOADZ1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (publish tooling; no image bake required to use) |
+| **Short id** | UPLOADZ1 |
+| **Mode** | Release / downloads |
+| **Problem** | A/B flashable `.img` is ~26.6 GB; after A0PRE1 it grows further. Public download must stay manageable. Today `publish-downloads.py` refuses any IMG (ISS-304 / DL2) while FLASH/RESTORE still say prefer `.img` on R2. |
+| **Fix** | `scripts/compress-image-for-upload.py` + `scripts/lib/image_upload_compress.py`: zstd-compress the raw `.img`; publish-folder `SHA256SUMS` lists **both** decompressed flash digest and `.img.zst` digest; `publish-downloads.py` uploads `.img.zst` (and ISO) but never a raw `.img`; `latest.json` carries `flash_digests`. PC decompresses before Rufus/`dd`/flash-image-win. |
+| **Tests** | `tests/test_uploadz1_image_compress.py` |
+
+
 ### ISS-329 — Boot screen shows unit names / raw NVIDIA reasons / checkmark on failure (BOOTCLEAN1)
 
 | | |

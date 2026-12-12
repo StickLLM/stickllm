@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Publish StickLLM download artefacts to R2 under downloads/ (N and N-1 only).
 
-Uploads the verified ISO + SHA256SUMS to downloads/vX.Y.Z/, then writes
+Uploads the verified artefacts + SHA256SUMS to downloads/vX.Y.Z/, then writes
 downloads/latest.json with current (N) and previous (N-1). Release process step 14
-(docs/RELEASE-PROCESS.md, ISS-304 / DL2):
+(docs/RELEASE-PROCESS.md, ISS-304 / DL2; UPLOADZ1):
 
   --previous is required (the N being replaced, kept as N-1); there is no default.
-  Only *.iso and checksum files are uploaded; an IMG (or anything else) in SHA256SUMS
-  fails the run before any upload.
+  Uploaded names: *.iso, *.iso.zst, *.img.zst, checksum files.
+  A raw *.img is never uploaded. SHA256SUMS may still list a raw *.img digest
+  (decompressed / flash bytes) beside *.img.zst; that line is verify-only and
+  the raw file must not be present in the publish folder.
+  Prefer scripts/compress-image-for-upload.py to build that dual listing.
   Nothing is deleted unless --prune is given. With --prune the exact keys are listed
   and deleted only after the operator types DELETE at an interactive prompt; with no
   terminal, or any other answer, nothing is deleted. N and N-1 are never deleted.
@@ -81,16 +84,48 @@ def is_checksum_name(name: str) -> bool:
     return name in ("SHA256SUMS", "SHA256SUMS.txt") or name.endswith(".sha256")
 
 
+def is_raw_img_name(name: str) -> bool:
+    lower = name.lower()
+    return lower.endswith(".img") and not lower.endswith(".img.zst")
+
+
+def is_allowed_upload_name(name: str) -> bool:
+    """ISO (raw or zst), compressed IMG, or checksum listing — never a raw .img."""
+    lower = name.lower()
+    if is_checksum_name(name):
+        return True
+    if lower.endswith(".iso") or lower.endswith(".iso.zst"):
+        return True
+    if lower.endswith(".img.zst"):
+        return True
+    return False
+
+
+def is_digest_only_name(name: str) -> bool:
+    """Raw .img may appear in SHA256SUMS as the flash-bytes digest; it is never uploaded."""
+    return is_raw_img_name(name)
+
+
 def refuse_non_iso(names) -> None:
-    """Public downloads are the ISO and its checksums only; IMGs never go to R2."""
-    bad = [n for n in names if not (n.lower().endswith(".iso") or is_checksum_name(n))]
+    """Refuse names that are neither uploadable nor a digest-only raw .img companion."""
+    bad = [n for n in names if not (is_allowed_upload_name(n) or is_digest_only_name(n))]
     if bad:
-        imgs = [n for n in bad if ".img" in n.lower()]
-        what = "an IMG" if imgs else "a file that is not an ISO or checksum file"
+        what = "a file that is not an allowed ISO / .img.zst / checksum"
         raise PublishError(
             f"REFUSED: SHA256SUMS would upload {what}: {', '.join(sorted(bad))}. "
-            "Publish from a folder holding only the ISO and an ISO-only SHA256SUMS; nothing uploaded."
+            "Publish folder may hold *.iso, *.iso.zst, *.img.zst, and checksums only; "
+            "a raw *.img digest may be listed but the raw file must not be present."
         )
+    # Raw .img digest lines require a matching .img.zst upload object.
+    for name in names:
+        if not is_digest_only_name(name):
+            continue
+        zst = name + ".zst"
+        if zst not in names:
+            raise PublishError(
+                f"REFUSED: SHA256SUMS lists raw IMG {name} without companion {zst}. "
+                "Use scripts/compress-image-for-upload.py (dual digests)."
+            )
 
 
 def plan(version: str, source_dir: Path, previous: str | None) -> dict:
@@ -111,6 +146,14 @@ def plan(version: str, source_dir: Path, previous: str | None) -> dict:
     files = []
     for name, digest in digests.items():
         path = src / name
+        if is_digest_only_name(name):
+            # Flash-bytes digest only — raw .img must not sit in the publish folder.
+            if path.is_file():
+                raise PublishError(
+                    f"REFUSED: raw IMG {name} is present in the publish folder; "
+                    f"keep only {name}.zst on disk (sha256 of the raw file stays in SHA256SUMS)."
+                )
+            continue
         if not path.is_file():
             raise PublishError(f"SHA256SUMS names {name} but the file is missing")
         size = path.stat().st_size
@@ -126,7 +169,18 @@ def plan(version: str, source_dir: Path, previous: str | None) -> dict:
         "sha256": hashlib.sha256(sums_path.read_bytes()).hexdigest(),
         "key": f"{PREFIX}/v{v}/SHA256SUMS",
     })
-    return {"version": v, "previous": prev, "files": files, "prefix": version_key(v)}
+    digest_only = [
+        {"name": n, "sha256": digests[n], "role": "decompressed-flash"}
+        for n in digests
+        if is_digest_only_name(n)
+    ]
+    return {
+        "version": v,
+        "previous": prev,
+        "files": files,
+        "digest_only": digest_only,
+        "prefix": version_key(v),
+    }
 
 
 def _hash_file(path: Path) -> str:
@@ -195,6 +249,8 @@ def build_latest(plan_doc: dict, previous_doc: dict | None) -> dict:
         "current": {
             "version": plan_doc["version"],
             "files": current_files,
+            # Flash-bytes digests for .img (not uploaded); verify after decompress.
+            "flash_digests": list(plan_doc.get("digest_only") or []),
         },
         "previous": None,
         "base": f"{PUBLIC_BASE}/{PREFIX}/",
@@ -249,6 +305,12 @@ def ask_confirm(keys: list[str], stdin=None, out=None) -> bool:
 def publish(plan_doc: dict, client, log=print, do_prune: bool = False, confirm=None) -> dict:
     v = plan_doc["version"]
     refuse_non_iso(f["name"] for f in plan_doc["files"])
+    raw_uploads = [f["name"] for f in plan_doc["files"] if is_raw_img_name(f["name"])]
+    if raw_uploads:
+        raise PublishError(
+            f"REFUSED: refusing to upload raw IMG {', '.join(raw_uploads)}; "
+            "only .img.zst is published (UPLOADZ1)."
+        )
     # Small objects first so a mid-transfer drop on the large image does not block the ISO.
     ordered = sorted(plan_doc["files"], key=lambda f: f["size"])
     for f in ordered:

@@ -6,6 +6,8 @@
 
 | ID | Item | Status |
 |----|------|--------|
+| A0PRE1 | Pre-install Agent Zero docker graph on A/B Data (no first-boot `docker load`); keep `STICKLLM_A0_SEED=0` on OS (ISS-330). Sizing helpers in tree; bake/`build-ab-image` wiring waiting on Data MiB + open questions | Agreed → implement |
+| UPLOADZ1 | zstd-compress flash IMG for R2; dual sha256 (raw + `.img.zst`); publish allows `.img.zst` only (ISS-331) | In tree → bake v0.8.29 |
 | BG2 | Lab test-mode sudoers NOPASSWD for `stickllm-break-glass` only (ISS-322). Already in `cursor/release-0.8.28` (`d34c0d3a`); **not in flashed 0.8.28 lab ISO** until rebake/update | In tree → bake v0.8.29 (or rebake 0.8.28 if Nink chooses) |
 | QWLOCK1 | qwengine model-download exclusive lockfile + running-gate that sees `python3 …/stickllm-qwengine model-download` so kiosk+API cannot double-start (ISS-323) | In tree → bake v0.8.29 |
 | QWDL1 | Generic compatible-model download: per-file `stickllm-download-model` (safetensors/json/jinja + `HF_REVISION` + relative paths); drop qwengine aggregate 46 GB free-space preflight; drop oversized legacy `.part` before retry (ISS-324) | In tree → bake v0.8.29 |
@@ -19,6 +21,8 @@
 
 | Item | Proven | Needs Nink / a stick |
 |------|--------|----------------------|
+| A0PRE1 | Unit: 12 GiB Data cannot hold model+loaded A0; min 14 GiB (8.6 GB Docker) / 16 GiB (11.5 GB seed-du); A/B still forces seed off | Measure `a0_seed` du on ext4; pick Data MiB (prefer margin); bake wiring + stick first boot without `docker load` |
+| UPLOADZ1 | Unit: zstd round-trip; dual SHA256SUMS; publish uploads `.img.zst`, refuses raw `.img`, `flash_digests` in latest | GO-4 dry-run with a real compressed IMG; PC decompress → flash verify |
 | BG2 | Unit: lab sudoers contain break-glass; hotfix/ALL absent; `_sudo_decision` NOPASSWD for redeem | Image with new bootstrap; `sudo -n stickllm-break-glass redeem` on lab SSH |
 | QWLOCK1 | Source/unit: lock path + gate scans argv for qwengine model-download | Two rapid Download presses must refuse the second |
 | QWDL1 | Source/unit: no aggregate `need = Σ−have+2GiB`; download-model allows safetensors; oversize `.part` dropped | Download on host with <46 GB free but enough for one shard; corrupt `.part` self-heals |

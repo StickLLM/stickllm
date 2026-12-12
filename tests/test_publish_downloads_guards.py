@@ -1,5 +1,6 @@
-"""ISS-304 / DL2: publish-downloads.py needs --previous, uploads only ISO + checksum files,
-and deletes nothing unless --prune is given and the operator confirms the listed keys."""
+"""ISS-304 / DL2 (+ UPLOADZ1): publish-downloads.py needs --previous, uploads ISO /
+.img.zst + checksum files (never a raw .img), and deletes nothing unless --prune
+is given and the operator confirms the listed keys."""
 from __future__ import annotations
 
 import hashlib
@@ -92,24 +93,25 @@ def test_bad_or_same_previous_refused(tmp_path):
         PD.plan("0.8.26", _folder(tmp_path), "latest")
 
 
-# --- 2. ISO + checksums only; an IMG fails before any upload ---
+# --- 2. Allowed: ISO / .img.zst + checksums; raw IMG or junk fails before upload ---
 
 @pytest.mark.parametrize("extra", ["StickLLM-v0.8.26.img", "StickLLM-v0.8.26.img.xz", "notes.txt"])
-def test_plan_refuses_img_or_other_files(tmp_path, extra):
+def test_plan_refuses_raw_img_or_other_files(tmp_path, extra):
     folder = _folder(tmp_path, ("StickLLM-v0.8.26-ab-source.iso", extra))
     with pytest.raises(PD.PublishError, match="REFUSED"):
         PD.plan("0.8.26", folder, "0.8.18")
 
 
-def test_cli_img_fails_nonzero_with_no_upload(tmp_path, monkeypatch, capsys):
+def test_cli_raw_img_fails_nonzero_with_no_upload(tmp_path, monkeypatch, capsys):
     folder = _folder(tmp_path, ("StickLLM-v0.8.26-ab-source.iso", "StickLLM-v0.8.26.img"))
     monkeypatch.setattr(PD.r2_s3, "load_credentials", lambda *a, **k: pytest.fail("must fail before any upload"))
     rc = PD.main(["--version", "0.8.26", "--source-dir", str(folder), "--previous", "0.8.18"])
     assert rc == 1
-    assert "IMG" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "IMG" in err or "img" in err
 
 
-def test_publish_itself_refuses_img_plan():
+def test_publish_itself_refuses_raw_img_plan():
     client = FakeClient()
     bad = {"version": "0.8.26", "previous": "0.8.18", "files": [{"name": "StickLLM-v0.8.26.img"}]}
     with pytest.raises(PD.PublishError):
@@ -121,7 +123,7 @@ def test_iso_only_folder_uploads(tmp_path):
     client = FakeClient(KEEP)
     PD.publish(PD.plan("0.8.26", _folder(tmp_path), "0.8.18"), client, log=lambda *_: None)
     assert "downloads/v0.8.26/StickLLM-v0.8.26-ab-source.iso" in client.puts
-    assert not any(".img" in k for k in client.puts)
+    assert not any(k.endswith(".img") for k in client.puts)
 
 
 # --- 1. pruning is opt-in, listed, confirmed ---
