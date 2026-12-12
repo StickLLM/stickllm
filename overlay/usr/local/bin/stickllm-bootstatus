@@ -442,15 +442,38 @@ say() {
   serial_only "$line"
 }
 
+# ISS-329 / BOOTCLEAN1: map a failed unit to one plain user sentence — never paint
+# unit names, Errno strings, or paths on the splash.
+plain_failed_unit() {
+  case "$1" in
+    stickllm-agent*|stickllm-agent-install*)
+      echo "Agent Zero did not finish installing"
+      ;;
+    stickllm-firstboot*|stickllm-grow*|*.device|*.mount)
+      echo "Disk setup did not finish"
+      ;;
+    stickllm-llama*|stickllm-exp-engine*|stickllm-appagent-llm*)
+      echo "The AI model service did not start"
+      ;;
+    stickllm-gateway*|stickllm-ui*|nginx*|caddy*)
+      echo "StickLLM services did not start"
+      ;;
+    *)
+      echo "Something went wrong during startup"
+      ;;
+  esac
+}
+
 refresh_failed() {
   # Ignore optional/noisy units - do not scare users with nvidia/USB DATA soft-fails.
   # stickllm-gpu-skip is intentional best-effort (empty greps / no bad GPU); never
-  # paint "! Problem: stickllm-gpu-skip.service" on the StickLLM boot logo.
+  # paint a unit name on the StickLLM boot logo.
   local u
   u="$(systemctl --failed --no-legend --no-pager --plain 2>/dev/null \
     | awk 'NF && $1 !~ /^UNIT$/ \
       && $1 !~ /nvidia-persistenced/ \
       && $1 !~ /stickllm-nvidia-select/ \
+      && $1 !~ /stickllm-nvidia/ \
       && $1 !~ /stickllm-usb/ \
       && $1 !~ /stickllm-gpu-skip/ \
       && $1 !~ /plymouth/ \
@@ -458,7 +481,7 @@ refresh_failed() {
       && $1 !~ /systemd-modules-load/ \
       { print $1; exit }')"
   if [[ -n "$u" ]]; then
-    last_failed="$u"
+    last_failed="$(plain_failed_unit "$u")"
   else
     last_failed=""
   fi
@@ -471,18 +494,26 @@ refresh_failed() {
   systemctl reset-failed stickllm-gpu-skip.service 2>/dev/null || true
 }
 
+# Prints "ok|<text>" for a loaded driver, "err|<plain>" for a real load failure,
+# or nothing when there is no NVIDIA / nothing useful to show (BOOTCLEAN1).
 nvidia_driver_line() {
-  # ISS-316 / LEG580: surface which baked driver stickllm-nvidia-select activated.
+  # ISS-316 / LEG580 + ISS-329 / BOOTCLEAN1: success with version; never raw reason.
   local f="$RUN/nvidia-driver.json" ver branch reason
   [[ -f "$f" ]] || return 0
   ver="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("version") or "")' "$f" 2>/dev/null || true)"
   branch="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("branch") or "")' "$f" 2>/dev/null || true)"
   reason="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("reason") or "")' "$f" 2>/dev/null || true)"
   case "$branch" in
-    main) [[ -n "$ver" ]] && echo "NVIDIA driver ${ver} (R620)" ;;
-    legacy) [[ -n "$ver" ]] && echo "NVIDIA driver ${ver} (legacy 580)" ;;
-    none) echo "NVIDIA driver not loaded (${reason:-cpu/vulkan})" ;;
-    *) [[ -n "$ver" ]] && echo "NVIDIA driver ${ver}" ;;
+    main) [[ -n "$ver" ]] && echo "ok|NVIDIA driver ${ver} (R620)" ;;
+    legacy) [[ -n "$ver" ]] && echo "ok|NVIDIA driver ${ver} (legacy 580)" ;;
+    none)
+      # Intentional CPU/Vulkan or no NVIDIA PCI → stay silent on the splash.
+      case "$reason" in
+        no_nvidia_pci|"" ) return 0 ;;
+        *) echo "err|Graphics driver could not start" ;;
+      esac
+      ;;
+    *) [[ -n "$ver" ]] && echo "ok|NVIDIA driver ${ver}" ;;
   esac
 }
 
@@ -918,10 +949,15 @@ draw_plain() {
   if [[ -n "${ip:-}" ]]; then center "${ok} Network ${ip}"; fi
   ml="$(model_status_line)"
   [[ -n "$ml" ]] && center "${ok} ${ml}"
+  # BOOTCLEAN1: checkmark only on real success; never on "not loaded" / raw reason.
   nd="$(nvidia_driver_line)"
-  [[ -n "$nd" ]] && center "${ok} ${nd}"
+  if [[ "$nd" == ok\|* ]]; then
+    center "${ok} ${nd#ok|}"
+  elif [[ "$nd" == err\|* ]]; then
+    center "! ${nd#err|}" "1;33"
+  fi
   refresh_failed
-  if [[ -n "${last_failed:-}" ]]; then center "! Problem: $last_failed"; fi
+  if [[ -n "${last_failed:-}" ]]; then center "! ${last_failed}" "1;33"; fi
   local usbw
   usbw="$(usb_speed_check)"
   [[ -n "$usbw" ]] && center "! ${usbw}" "1;33"
@@ -970,7 +1006,9 @@ draw() {
   format_eta_line "$elapsed" "$phase"
   say "  TIMER: ${elapsed}s${ETA_LINE}"
   refresh_failed
-  if [[ -n "${last_failed:-}" ]]; then say "  FAILED: $last_failed"; fi
+  if [[ -n "${last_failed:-}" ]]; then say "  ! ${last_failed}"; fi
+  nd="$(nvidia_driver_line)"
+  if [[ "$nd" == err\|* ]]; then say "  ! ${nd#err|}"; fi
   say ""
   say "  UI/gateway: $([[ "$ui_ok" -eq 1 ]] && echo up || echo starting…)"
   # ISS-265: make an offline stick visible on the console status screen.
