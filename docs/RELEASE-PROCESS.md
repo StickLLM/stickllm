@@ -85,6 +85,15 @@
 
 ### 6. Bakes: lab twin, then release, from the same commit — Agent
 - **Budget:** 2 full bakes per release, and the twin plus the release use both, so there is **no spare**.
+- **Seed the new out dir from the previous release's cache (mandatory).** A fresh `STICKLLM_OUT_DIR` (e.g. `E:\stickllm-v0828-out`) does **not** inherit `cache/` from N-1. Before the first bake of a new version:
+  ```bash
+  # Example: 0.8.28 out seeded from 0.8.27 cache (whisper, kokoro-onnx, agent-zero, …)
+  mkdir -p "$STICKLLM_OUT_DIR/cache"
+  # Windows: robocopy E:\stickllm-v0N-1-out\cache E:\stickllm-v0N-out\cache /E
+  # Linux:   rsync -a /e/stickllm-v0N-1-out/cache/ /e/stickllm-v0N-out/cache/
+  ```
+  Seed every sha-pinned host input the bake reads from `/stickllm-out/cache/` (speech/whisper `ggml-base.en.bin`, Kokoro ONNX, MiniLM, spaCy, Agent Zero bundle, etc.). Do **not** copy versioned bake outputs (`vX.Y.Z/`, ISOs) into the new version folder. Skipping this is what made the v0.8.28 lab bake fail on a missing `ggml-base.en.bin` that already lived under `E:\stickllm-v0827-out\cache\whisper\`.
+- **Same stamps / no needless rebuilds:** pin the stamps once and use them for both bakes, so `stickllm.json` is identical. Keep `overlay/opt/stickllm/lib/cuda-runtime.env` (and the llama bins it describes) intact so the release bake logs `llama-server already built` instead of recompiling. Do **not** set `STICKLLM_FORCE_LLAMA_BUILD=1` unless the pin, CUDA runtime, or binary hash actually changed. Lab and release share the Docker volume `stickllm-lb-work` (`/work`); do not `docker volume rm` it between the twin and the release.
 - **Same stamps:** pin the stamps once and use them for both bakes, so `stickllm.json` is identical:
   ```bash
   export STICKLLM_VERSION=X.Y.Z STICKLLM_OUT_DIR=/e/stickllm-v0820-out
@@ -105,7 +114,8 @@
   - `build.sh` without `--kind`;
   - setting the kind through the environment;
   - reusing a published version name;
-  - writing into another version's `out/` folder.
+  - writing into another version's `out/` folder;
+  - starting a new version's bake with an empty `cache/` when the previous out dir still has the sha-pinned inputs.
 
 ### 7. Diff gate: release vs lab twin — Agent (before any flash)
 - **Do:**
