@@ -45,11 +45,32 @@ def exp():
 
 
 def _published_pin_text() -> str:
-    """Shipped pin with only the sm_86 add-on marked as published."""
+    """Pin text with sm_86 add-on forced to a known published digest (fixture).
+
+    Empty-pin era (pre-0.8.28 fill) rewrote blank bytes/sha256. Filled pins
+    rewrite the first artifact's bytes/sha256 to FAKE_SHA for digest asserts.
+    """
+    import re
+
     text = PIN.read_text(encoding="utf-8")
     old = "bytes =\nsha256 =\ncards = RTX 3090"
-    assert old in text
-    return text.replace(old, f"bytes = 123\nsha256 = {FAKE_SHA}\ncards = RTX 3090", 1)
+    if old in text:
+        return text.replace(old, f"bytes = 123\nsha256 = {FAKE_SHA}\ncards = RTX 3090", 1)
+    m = re.search(
+        r"(?ms)^(\[artifact\.sm_86\][^\[]*?)^bytes\s*=\s*\d+\s*\nsha256\s*=\s*[0-9a-fA-F]{64}",
+        text,
+    )
+    assert m, "expected [artifact.sm_86] bytes/sha256 in pin"
+    head, body = text[: m.start(0)], text[m.end(0) :]
+    # Rebuild from section start through end of sha256 line.
+    section = m.group(0)
+    section = re.sub(
+        r"(?m)^bytes\s*=\s*\d+\s*\nsha256\s*=\s*[0-9a-fA-F]{64}",
+        f"bytes = 123\nsha256 = {FAKE_SHA}",
+        section,
+        count=1,
+    )
+    return head + section + body
 
 
 @pytest.fixture()
@@ -87,12 +108,14 @@ def test_pin_pins_exact_commit_and_checksums(qw):
     assert 45e9 < qw.model_bytes(p, "abliterated") < 50e9
 
 
-def test_shipped_pin_has_no_published_artifact_so_download_is_blocked(qw):
+def test_shipped_pin_publishes_sm86_so_download_is_offered(qw):
+    """QW1-pin fill (0.8.28): R2 artifacts are published; gate offers on eligible GPU."""
     p = qw.load_pin(PIN)
-    assert not any(qw.artifact_published(a) for a in p["artifacts"].values())
+    assert any(qw.artifact_published(a) for a in p["artifacts"].values())
+    assert qw.artifact_published(p["artifacts"]["sm_86"])
     g = qw.gate(_rows(qw), pin=p, host_ram=64 * 1024)
-    assert g["offered"] is False
-    assert "no published StickLLM qwengine build for sm_86" in g["reason"]
+    assert g["offered"] is True
+    assert not (g.get("reason") or "").startswith("no published StickLLM qwengine build")
 
 
 def test_pin_rejects_bad_sha_and_unsafe_names(qw):
@@ -153,7 +176,6 @@ def test_preferred_bus_picks_second_eligible_card(qw, pin):
         ("0, 00000000:01:00.0, NVIDIA A100, 40960, 8.0, 610.43.02, G\n", 64 * 1024, "x86_64", "not a qwengine target"),
         ("0, 00000000:01:00.0, NVIDIA GeForce RTX 3090, 24576, 8.6, 610.43.02, G\n", 16 * 1024, "x86_64", "32 GB system RAM"),
         ("0, 00000000:01:00.0, NVIDIA GeForce RTX 3090, 24576, 8.6, 610.43.02, G\n", 64 * 1024, "aarch64", "x86_64"),
-        ("0, 00000000:01:00.0, NVIDIA GeForce RTX 4090, 24564, 8.9, 610.43.02, G\n", 64 * 1024, "x86_64", "sm_89"),
     ],
 )
 def test_gate_blocks_with_reason(qw, pin, smi, ram, machine, needle):
@@ -161,6 +183,14 @@ def test_gate_blocks_with_reason(qw, pin, smi, ram, machine, needle):
     assert g["offered"] is False
     assert needle in g["reason"]
     assert g["env"] == {}
+
+
+def test_gate_offers_sm89_when_artifact_published(qw, pin):
+    """QW1-pin fill: sm_89 is published, so a 4090 is offered (was blocked pre-fill)."""
+    smi = "0, 00000000:01:00.0, NVIDIA GeForce RTX 4090, 24564, 8.9, 610.43.02, G\n"
+    g = qw.gate(_rows(qw, smi), pin=pin, host_ram=64 * 1024)
+    assert g["offered"] is True
+    assert (g.get("card") or {}).get("arch") == "sm_89"
 
 
 def test_arch_from_name_when_compute_cap_missing(qw):
@@ -291,6 +321,8 @@ def test_install_addon_without_server_fails(qw, exp, tmp_path):
 
 
 def test_download_cli_plan_only_blocked_then_pinned(tmp_path):
+    import re as _re
+
     gpus = tmp_path / "gpus.json"
     gpus.write_text(json.dumps([
         {"bus": "0000:21:00.0", "name": "NVIDIA GeForce RTX 3090", "memory_total_mib": 24576,
@@ -302,7 +334,13 @@ def test_download_cli_plan_only_blocked_then_pinned(tmp_path):
            "STICKLLM_QWENGINE_LIB": str(LIB / "stickllm_qwengine.py"), "STICKLLM_RUN": str(tmp_path / "run"),
            "STICKLLM_MEMINFO": str(meminfo)}
     cmd = [sys.executable, str(BIN / "stickllm-experimental-engine"), "--plan-only", "--engine", "qwengine", "--gpus-json", str(gpus)]
-    p = subprocess.run(cmd, capture_output=True, text=True, env={**env, "STICKLLM_QWENGINE_PIN": str(PIN)}, timeout=60)
+    # Empty-artifact pin still blocks (pre-publish behaviour).
+    raw = PIN.read_text(encoding="utf-8")
+    blanked = _re.sub(r"(?m)^(bytes\s*=\s*)\d+\s*$", r"\1", raw)
+    blanked = _re.sub(r"(?m)^(sha256\s*=\s*)[0-9a-fA-F]{64}\s*$", r"\1", blanked)
+    empty = tmp_path / "empty.pin"
+    empty.write_text(blanked, encoding="utf-8")
+    p = subprocess.run(cmd, capture_output=True, text=True, env={**env, "STICKLLM_QWENGINE_PIN": str(empty)}, timeout=60)
     plan = json.loads(p.stdout)
     assert p.returncode == 2 and "no published StickLLM qwengine build" in plan["blocked"]
     pub = tmp_path / "pin"

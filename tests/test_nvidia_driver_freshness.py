@@ -355,6 +355,15 @@ def _run_llama_skip_logic(tmp_path, stamp: str | None, *, binaries=True):
     (work / "live-build").mkdir()
     shutil.copy(LLAMA, work / "scripts" / "build-llama-server.sh")
     shutil.copy(PIN, work / "live-build" / "nvidia-driver.pin")
+    # LLAMA1: build-llama-server.sh requires live-build/llama.cpp.pin (or env).
+    llama_pin = ROOT / "live-build" / "llama.cpp.pin"
+    if llama_pin.is_file():
+        shutil.copy(llama_pin, work / "live-build" / "llama.cpp.pin")
+    else:
+        (work / "live-build" / "llama.cpp.pin").write_text(
+            "COMMIT=9a0a0c97b0614a1ac773eb3f7a5e36392bb3fea5\n",
+            encoding="utf-8",
+        )
     lib = work / "overlay/opt/stickllm/lib"
     for d in ("overlay/opt/stickllm/bin", "overlay/opt/stickllm/lib", "overlay/opt/stickllm/lib-vulkan"):
         (work / d).mkdir(parents=True)
@@ -363,7 +372,18 @@ def _run_llama_skip_logic(tmp_path, stamp: str | None, *, binaries=True):
                   "lib/libllama-server-impl.so", "lib-vulkan/libggml-vulkan.so"):
             (work / "overlay/opt/stickllm" / f).write_bytes(b"x")
     if stamp is not None:
-        (lib / "cuda-runtime.env").write_text(f"cuda_runtime_version={stamp}\n", encoding="utf-8")
+        # LLAMA1: skip/reuse path also requires llama_cpp_commit to match the pin.
+        pin_commit = "9a0a0c97b0614a1ac773eb3f7a5e36392bb3fea5"
+        llama_pin = work / "live-build" / "llama.cpp.pin"
+        if llama_pin.is_file():
+            for line in llama_pin.read_text(encoding="utf-8").splitlines():
+                if line.startswith("COMMIT="):
+                    pin_commit = line.split("=", 1)[1].strip()
+                    break
+        (lib / "cuda-runtime.env").write_text(
+            f"cuda_runtime_version={stamp}\nllama_cpp_commit={pin_commit}\n",
+            encoding="utf-8",
+        )
     fake = tmp_path / "bin"
     fake.mkdir()
     log = tmp_path / "docker.log"
