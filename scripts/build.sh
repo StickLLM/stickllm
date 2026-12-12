@@ -87,7 +87,7 @@ PROFILE="amd-rtx3090"
 # Next unshipped bake. Override only for a *new* version name.
 # Never point this at a published or lab ISO (see refuse list below).
 # Do not rebuild under 0.7.0–0.8.14 / methodc-a / nvidia-kms — those names are cut.
-VERSION="${STICKLLM_VERSION:-0.8.28}"
+VERSION="${STICKLLM_VERSION:-0.8.29}"
 VERSION_DIR="v${VERSION}"
 # 0.8.16: STICKLLM_LAYOUT=ab (default) builds an OS-only source ISO and then the partitioned A/B
 # disk image StickLLM-vX.Y.Z.img (scripts/lib/build-ab-image.sh). STICKLLM_LAYOUT=iso keeps the
@@ -115,7 +115,7 @@ BASE_HF_REPO="XHToken/Spark-X2.6-4B-GGUF"
 VOL_WORK="stickllm-lb-work"
 
 case "$VERSION_DIR" in
-  v0.2.0|v0.2.1-local-nvidia-kbd|v0.3.0|v0.3.1|v0.3.2|v0.3.3|v0.3.4|v0.3.5|v0.3.6|v0.3.7|v0.3.8|v0.3.9|v0.4.0|v0.4.1|v0.4.2|v0.5.0|v0.5.1|v0.5.2|v0.6.4|v0.6.6|v0.6.7|v0.6.8|v0.6.9|v0.6.10|v0.6.11|v0.6.12|v0.7.0|v0.7.1|v0.7.2|v0.7.3-methodc-a|v0.7.4-nvidia-kms|v0.7.5|v0.7.6|v0.7.7|v0.7.8|v0.8.0|v0.8.1|v0.8.2|v0.8.3|v0.8.4|v0.8.5|v0.8.6|v0.8.7|v0.8.8|v0.8.9|v0.8.10|v0.8.11|v0.8.12|v0.8.13|v0.8.14|v0.8.15|v0.8.16|v0.8.17|v0.8.18|v0.8.19|v0.8.20)
+  v0.2.0|v0.2.1-local-nvidia-kbd|v0.3.0|v0.3.1|v0.3.2|v0.3.3|v0.3.4|v0.3.5|v0.3.6|v0.3.7|v0.3.8|v0.3.9|v0.4.0|v0.4.1|v0.4.2|v0.5.0|v0.5.1|v0.5.2|v0.6.4|v0.6.6|v0.6.7|v0.6.8|v0.6.9|v0.6.10|v0.6.11|v0.6.12|v0.7.0|v0.7.1|v0.7.2|v0.7.3-methodc-a|v0.7.4-nvidia-kms|v0.7.5|v0.7.6|v0.7.7|v0.7.8|v0.8.0|v0.8.1|v0.8.2|v0.8.3|v0.8.4|v0.8.5|v0.8.6|v0.8.7|v0.8.8|v0.8.9|v0.8.10|v0.8.11|v0.8.12|v0.8.13|v0.8.14|v0.8.15|v0.8.16|v0.8.17|v0.8.18|v0.8.19|v0.8.20|v0.8.21|v0.8.22|v0.8.23|v0.8.24|v0.8.25|v0.8.26|v0.8.27|v0.8.28)
     echo "REFUSE: VERSION=${VERSION} would overwrite a shipping artifact" >&2
     exit 1
     ;;
@@ -199,6 +199,21 @@ ADDON_GATE_FILE="${OUT_HOST}/${ADDON_GATE_REL}"
 if ! run_py scripts/lib/addon_publish_gate.py \
   --write "$(host_path "$ADDON_GATE_FILE")"; then
   echo "REFUSE: add-on publish gate failed (see ADDON_PUBLISH_GATE FAIL above). Nothing was built." >&2
+  exit 1
+fi
+
+# A0PRE1 / ISS-330: Data seed must be R2-published and sha256-pinned; when
+# A0_DATA_SEED is set, its config_digest (image id) must match the pin.
+echo "=== A0 Data seed gate: pin digest + published ≤5 GiB seed must match ==="
+A0_SEED_GATE_REL="${VERSION_DIR}/a0-data-seed-gate.json"
+A0_SEED_GATE_FILE="${OUT_HOST}/${A0_SEED_GATE_REL}"
+A0_SEED_GATE_ARGS=(--write "$(host_path "$A0_SEED_GATE_FILE")")
+if [[ -n "${A0_DATA_SEED:-}" ]]; then
+  A0_SEED_GATE_ARGS+=(--seed-dir "$(host_path "$A0_DATA_SEED")" --require-seed-dir)
+fi
+if ! run_py scripts/lib/a0_data_seed_gate.py "${A0_SEED_GATE_ARGS[@]}"; then
+  echo "REFUSE: A0 Data seed gate failed (see A0_DATA_SEED_GATE FAIL above). Nothing was built." >&2
+  echo "Build/upload the ≤5 GiB seed (scripts/build-a0-data-seed.sh on D:), pin data_seed_* in agent-zero.pin, set A0_DATA_SEED." >&2
   exit 1
 fi
 
