@@ -34,4 +34,12 @@ assert.ok(qwengineFallbackText(fb, "llama.cpp").includes("/health not ready"));
 assert.strictEqual(qwengineFallbackText(fb, "qwengine"), "", "no banner once qwengine is default again");
 assert.strictEqual(qwengineFallbackText({ fallback: {} }, "llama.cpp"), "");
 assert.strictEqual(qwengineFallbackText(undefined, "llama.cpp"), "");
+
+// ISS-327 / QWMOD1: Models list uses qwengine_catalog + Load/Reload + Config thinking.
+assert.ok(src.includes("qwengine_catalog"), "status → Models catalog for qwengine");
+assert.ok(src.includes("async function loadQwengineModel"), "Models Load for qwengine");
+assert.ok(src.includes('experimental_qwengine_model_activate"'), "Load posts activate with ctx");
+assert.ok(src.includes("stickllm.qwengine.thinking"), "Config Thinking → localStorage for chat");
+assert.ok(src.includes("qwengine active:"), "Models banner when qwengine is default");
+assert.ok(src.includes("$(\"#topk\").max = qweng ? 20 : 200"), "Advanced top_k max 20 under qwengine");
 console.log("qwengine_ui ok");

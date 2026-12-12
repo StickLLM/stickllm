@@ -6168,6 +6168,125 @@ def _qwengine_status(mod, qgate: dict) -> dict:
     return out
 
 
+def experimental_qwengine_model_activate(params: dict | None = None) -> dict:
+    """Reload qwengine with Models-page context (and optional variant switch). ISS-327 / QWMOD1."""
+    params = params or {}
+    qw = _qwengine_lib()
+    if qw is None:
+        return {"ok": False, "error": "qwengine helper missing", "engine": "qwengine"}
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental helper missing", "engine": "qwengine"}
+    qgate = _qwengine_gate(mod) or {}
+    if not qgate.get("offered"):
+        return {
+            "ok": False,
+            "error": qgate.get("reason") or "qwengine is not supported on this PC",
+            "engine": "qwengine",
+        }
+    try:
+        pin = qw.load_pin()
+    except Exception as exc:
+        return {"ok": False, "error": f"qwengine pin unreadable: {exc}", "engine": "qwengine"}
+    root = _qwengine_models_root()
+    if root is None:
+        return {"ok": False, "error": "models folder unavailable", "engine": "qwengine"}
+    prev = mod.read_active_engine() or {}
+    variant = str(params.get("id") or params.get("variant") or prev.get("model_key") or "").strip()
+    if variant not in (pin.get("models") or {}):
+        return {"ok": False, "error": f"unknown qwengine variant {variant!r}", "engine": "qwengine"}
+    model = qw.find_installed_model(pin, root, prefer=variant)
+    if model is None or model.get("variant") != variant:
+        return {
+            "ok": False,
+            "error": "qwengine model not downloaded",
+            "engine": "qwengine",
+            "hint": "Settings → Experimental → qwengine → Model, then Load here.",
+        }
+    prof = qw.serve_profile(pin, qgate.get("card") or {})
+    try:
+        ctx_cap = int(prof.get("ctx") or 65536)
+    except (TypeError, ValueError):
+        ctx_cap = 65536
+    if ctx_cap < 32768:
+        ctx_cap = 65536
+    try:
+        ctx_size = int(params.get("ctx_size") or params.get("ctx") or prev.get("max_context") or ctx_cap)
+    except (TypeError, ValueError):
+        ctx_size = ctx_cap
+    if ctx_size < 32768:
+        ctx_size = 32768
+    if ctx_size > ctx_cap:
+        ctx_size = ctx_cap
+    mmeta = (pin.get("models") or {}).get(variant) or {}
+    display = str(mmeta.get("label") or mmeta.get("directory") or variant)
+    model_id = str((pin.get("engine") or {}).get("model_id") or "qwen4-35b-a3b")
+    try:
+        info = (mod.scan_installed_engines() or {}).get("qwengine") or {}
+    except Exception:
+        info = {}
+    dest = Path(str(info.get("dest") or prev.get("dest") or ""))
+    ready = mod.ensure_engine_ready("qwengine", dest) if dest.is_dir() else {"ok": False, "error": "engine not installed"}
+    if not ready.get("ok"):
+        return {"ok": False, "error": ready.get("error") or "qwengine add-on not ready", "engine": "qwengine", "detail": ready}
+    card = qgate.get("card") or {}
+    note = (
+        f"qwengine serving {display} on :8080 ({card.get('name')} at {card.get('bus')}, "
+        f"ctx {ctx_size}). Sampling knobs apply on the next chat turn."
+    )
+    doc = mod.write_active_engine(
+        {
+            "engine": "qwengine",
+            "tag": info.get("tag") or prev.get("tag") or "",
+            "dest": str(dest),
+            "root": ready.get("root") or prev.get("root") or "",
+            "model_dir": model["dir"],
+            "model_key": variant,
+            "max_context": ctx_size,
+            "card_bus": card.get("bus") or prev.get("card_bus") or "",
+            "note": note,
+        }
+    )
+    qw.clear_fallback()
+    env_txt = (
+        f"STICKLLM_MODEL={model['dir']}\n"
+        f"STICKLLM_MODEL_ID={model_id}\n"
+        f"STICKLLM_MODEL_NAME={display}\n"
+        f"STICKLLM_ENGINE=qwengine\n"
+        f"STICKLLM_QWENGINE_VARIANT={variant}\n"
+        f"STICKLLM_CTX={ctx_size}\n"
+        f"STICKLLM_CTX_SIZE={ctx_size}\n"
+    )
+    try:
+        (RUN / "model.env").write_text(env_txt, encoding="utf-8")
+        try:
+            os.chmod(RUN / "model.env", 0o644)
+        except OSError:
+            pass
+    except OSError as e:
+        return {"ok": False, "error": f"cannot write model.env: {e}", "engine": "qwengine"}
+    sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
+    r = sh(["systemctl", "restart", "stickllm-exp-engine.service"], timeout=120)
+    started = bool(isinstance(r, dict) and r.get("ok"))
+    if not started:
+        st = sh(["systemctl", "is-active", "stickllm-exp-engine.service"], timeout=15)
+        active = ((st.get("stdout") or "") if isinstance(st, dict) else "").strip()
+        started = active in ("active", "activating")
+    return {
+        "ok": True,
+        "engine": "qwengine",
+        "id": variant,
+        "name": display,
+        "model_id": model_id,
+        "ctx_size": ctx_size,
+        "ctx_max": ctx_cap,
+        "started": started,
+        "healthy": False,
+        "note": note,
+        "detail": doc,
+    }
+
+
 def experimental_qwengine_model_download(params: dict | None = None) -> dict:
     """Download pinned qwengine weights (~47 GB) into the StickLLM models folder after Continue."""
     params = params or {}
@@ -6238,6 +6357,13 @@ def _experimental_set_default_qwengine(mod) -> dict:
         f"qwengine is now the StickLLM engine on :8080 ({card.get('name')} at {card.get('bus')}, "
         f"{model['variant']} weights). If it fails to start, StickLLM switches back to llama.cpp."
     )
+    prof = qw.serve_profile(pin, card)
+    try:
+        ctx_default = int(prof.get("ctx") or 65536)
+    except (TypeError, ValueError):
+        ctx_default = 65536
+    if ctx_default < 32768:
+        ctx_default = 65536
     doc = mod.write_active_engine(
         {
             "engine": "qwengine",
@@ -6246,6 +6372,7 @@ def _experimental_set_default_qwengine(mod) -> dict:
             "root": ready.get("root") or "",
             "model_dir": model["dir"],
             "model_key": model["variant"],
+            "max_context": ctx_default,
             "card_bus": card.get("bus") or "",
             "note": note,
         }
@@ -6269,6 +6396,8 @@ def _experimental_set_default_qwengine(mod) -> dict:
             f"STICKLLM_MODEL_NAME={display}\n"
             f"STICKLLM_ENGINE=qwengine\n"
             f"STICKLLM_QWENGINE_VARIANT={model['variant']}\n"
+            f"STICKLLM_CTX={ctx_default}\n"
+            f"STICKLLM_CTX_SIZE={ctx_default}\n"
         )
         env_path.write_text(env_txt, encoding="utf-8")
         try:
@@ -14510,6 +14639,7 @@ def _handle_action(action: str, params: dict) -> dict:
         strata_catalog: list = []
         strata_dl = {}
         strata_status: dict = {}
+        qwengine_catalog: list = []
         try:
             _emod = _experimental_mod()
             if _emod is not None and hasattr(_emod, "read_active_engine"):
@@ -14522,6 +14652,35 @@ def _handle_action(action: str, params: dict) -> dict:
                         active_key=str(_adoc.get("model_key") or ""),
                         serving=_healthy,
                     )
+                elif active_engine == "qwengine":
+                    _healthy, _ = llama_health_ok()
+                    qw = _qwengine_lib(_emod)
+                    if qw is not None:
+                        try:
+                            _pin = qw.load_pin()
+                            _qgate = _qwengine_gate(_emod) or {}
+                            try:
+                                _actx = int(_adoc.get("max_context") or 0)
+                            except (TypeError, ValueError):
+                                _actx = 0
+                            qwengine_catalog = qw.catalog_rows(
+                                _pin,
+                                _qwengine_models_root(),
+                                active_key=str(_adoc.get("model_key") or ""),
+                                serving=_healthy,
+                                active_ctx=_actx,
+                                card=_qgate.get("card") if isinstance(_qgate, dict) else None,
+                            )
+                            if _healthy and qwengine_catalog:
+                                _hit = next((r for r in qwengine_catalog if r.get("active")), qwengine_catalog[0])
+                                loaded = {
+                                    "id": str(_hit.get("id") or ""),
+                                    "name": str(_hit.get("name") or ""),
+                                    "path": str(_hit.get("path") or ""),
+                                    "engine": "qwengine",
+                                }
+                        except Exception:
+                            qwengine_catalog = []
                 elif active_engine == "strata" and hasattr(_emod, "strata_catalog_rows"):
                     _healthy, _ = llama_health_ok()
                     _snat = _emod.strata_host_native(timeout=2.5) if hasattr(_emod, "strata_host_native") else None
@@ -14726,12 +14885,13 @@ def _handle_action(action: str, params: dict) -> dict:
             "strata_catalog": strata_catalog,
             "strata_download": strata_dl if isinstance(strata_dl, dict) else {},
             "strata_status": strata_status if isinstance(strata_status, dict) else {},
+            "qwengine_catalog": qwengine_catalog,
             "download": dl_prog,
             "download_queue": dl_queue,
             "watchdog": watchdog,
             "llama_service": llama_service_snapshot(),
             "stage": stage_progress_for_status(),
-            "offload": {} if active_engine in ("ninfer-all", "strata") else read_json(RUN / "llama-fit.json"),
+            "offload": {} if active_engine in ("ninfer-all", "strata", "qwengine") else read_json(RUN / "llama-fit.json"),
             "models_dirs": [str(p) for p in model_dirs()],
             "download_dir": str(dl_dir) if dl_dir else (str(preferred) if preferred else ""),
             "models_dir_preferred": str(preferred) if preferred else "",
@@ -14972,6 +15132,8 @@ def _handle_action(action: str, params: dict) -> dict:
         return experimental_engine_delete(params)
     if action == "qwengine_model_download":
         return experimental_qwengine_model_download(params)
+    if action == "experimental_qwengine_model_activate":
+        return experimental_qwengine_model_activate(params)
     if action == "qwengine_fallback_clear":
         qw = _qwengine_lib()
         if qw is not None:

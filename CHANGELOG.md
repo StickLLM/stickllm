@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **qwengine Models entry + settings (ISS-327 / QWMOD1).** When qwengine is default, Models lists installed NVFP4 weights (`qwengine_catalog`); Load/Reload applies Context (`--ctx`, VRAM-capped); Advanced sampling + Config Thinking match other engines (top_k max 20).
 - **Direct Chat top_k under qwengine (ISS-326 / QWTOPK1).** Gateway clamps UI `top_k` to qwengine’s [0,20] (default 40 was a 400 `invalid_request_error`).
 - **System Monitor wrong name under qwengine (ISS-325 / MONQW1).** Set-default writes `model.env` with the pin label; monitor recognizes qwengine’s unit and never falls back to a leftover llama GGUF path for the Model card.
 - **qwengine regular per-file download + stale .part heal (ISS-324 / QWDL1).** Model download uses `stickllm-download-model` per pinned file (safetensors/json/jinja, `HF_REVISION`, relative paths); drops the aggregate “need 46 GB” preflight; removes oversized legacy `.part` before retry.

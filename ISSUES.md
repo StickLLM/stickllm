@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-327 — qwengine: Models list has no entry / no settings (QWMOD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | QWMOD1 |
+| **Mode** | Models / Experimental |
+| **Problem** | With qwengine Set-default, Models shows no card for the loaded Qwen4 NVFP4 weights, so Context / Advanced / Config (thinking) cannot be changed like other engines. |
+| **Cause** | Status only filled `ninfer_catalog` / `strata_catalog` / GGUF `catalog`. When `active_engine=qwengine`, UI fell through to the GGUF catalog (empty for NVFP4). Serve used pin VRAM profile `--ctx` only; no Models Load path. |
+| **Fix** | `stickllm_qwengine.catalog_rows` + status `qwengine_catalog`; UI uses that catalog with engine-agnostic Preset/Context/Advanced/Config. Load/Reload → `experimental_qwengine_model_activate` writes `max_context` + `model.env` CTX and restarts serve with `--ctx` (capped by VRAM profile). Sampling still via Advanced (top_k max 20); Thinking via Config → `localStorage stickllm.qwengine.thinking`. Tests: `tests/test_qwengine_engine.py`, `tests/qwengine_ui.test.js`. |
+| **0.8.28 workaround** | Context not changeable in UI. Sampling: Models → Advanced (temp/top_p/top_k≤20) still applies to Direct Chat if the Advanced panel is reachable with a selected GGUF row — otherwise use Chat chrome if present; Thinking not exposed in Direct Chat. Prefer hotfix/bake for real Models entry. |
+
 ### ISS-326 — Direct Chat fails under qwengine: UI top_k=40 rejected (QWTOPK1)
 
 | | |

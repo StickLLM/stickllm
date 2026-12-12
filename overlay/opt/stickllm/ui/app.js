@@ -135,7 +135,7 @@ const state = {
   mode: "ephemeral", vaultOpen: false, web: "auto", theme: "dark",
   chats: [], ephemeral: [], current: null, attach: [],
   mtab: "browse", ablAck: false, kv: "q8",
-  // llama.cpp | ninfer-all | strata — Models catalog follows active engine (ISS-041).
+  // llama.cpp | ninfer-all | strata | qwengine — Models catalog follows active engine (ISS-041 / ISS-327).
   activeEngine: "llama.cpp",
   mf: { target: "this", fits: false, ctx: 32768, trust: ALL_TRUST(), abl: "include", quant: "any", lic: "any", vis: "any", q: "", sort: "fit" },
   policy: { verifiedOnly: false, hideUnc: false },
@@ -3119,6 +3119,11 @@ async function runSend(gen, abort, prev) {
       base.max_tokens = holdVoice ? VOICE_CHAT_TOKENS : Math.max(64, Math.min(CHAT_TOKENS_MAX, Math.round(t.max_tokens) || CHAT_TOKENS));
     }
     if (holdVoice) base.chat_template_kwargs = { enable_thinking: false };
+    else if (state.activeEngine === "qwengine") {
+      // Config → Thinking; qwengine defaults to high effort when omitted.
+      const thinkOn = localStorage.getItem("stickllm.qwengine.thinking") === "1";
+      base.chat_template_kwargs = { enable_thinking: thinkOn };
+    }
     const onShown = (shown) => {
       if (gen !== sendGen || userStopGen === gen) return;
       pend.t = shown;
@@ -4016,21 +4021,30 @@ function showLoadTune() {
 function syncEngineTuneChrome(ninferMode) {
   const ninfer = ninferMode === true || state.activeEngine === "ninfer-all";
   const strata = state.activeEngine === "strata";
-  const disableKv = ninfer || strata;
-  // KV cache type is llama.cpp-only; NInfer and Strata manage KV natively.
+  const qweng = state.activeEngine === "qwengine";
+  const disableKv = ninfer || strata || qweng;
+  // KV cache type is llama.cpp-only; NInfer / Strata / qwengine manage KV natively.
   $$("#kvSeg button").forEach((b) => {
     b.disabled = disableKv;
     b.title = strata
       ? "KV cache type is llama.cpp-only; Strata manages KV cache natively"
+      : qweng
+        ? "KV cache type is llama.cpp-only; qwengine uses its own NVFP4 KV"
       : ninfer
         ? "KV cache type is llama.cpp-only; NInfer uses context size for KV capacity"
         : "";
   });
   if ($("#kvSeg")) $("#kvSeg").classList.toggle("disabled", disableKv);
+  if ($("#topk")) {
+    $("#topk").max = qweng ? 20 : 200;
+    if (qweng && +$("#topk").value > 20) $("#topk").value = 20;
+  }
   const note = $("#tuneApplies");
   if (note) {
     note.textContent = strata
       ? "Context size applies on the next Load (Strata --max-context; Reload with these settings). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed)."
+      : qweng
+        ? "Context size applies on the next Load / Reload (qwengine --ctx; capped by VRAM profile). Temperature, Top-p, Top-k (max 20), Repeat penalty and Max reply tokens apply to Chat. Thinking Off/On is on Config. KV cache type is llama.cpp-only (greyed)."
       : ninfer
         ? "Context size applies on the next Load (NInfer --max-context, floor 32K). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed). Agent Zero uses its own settings."
         : "Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).";
@@ -4038,6 +4052,8 @@ function syncEngineTuneChrome(ninferMode) {
   const ctxNote = $("#ctxNote");
   if (ctxNote && strata) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. Change the slider, then Load / Reload — Strata restarts with the new --max-context.";
+  } else if (ctxNote && qweng) {
+    ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. qwengine Load / Reload restarts with the new --ctx (max is the card’s serve profile: 64K on 24 GB, 256K on ≥32 GB).";
   } else if (ctxNote && ninfer) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. NInfer Load passes this as --max-context / --kv-capacity.";
   } else if (ctxNote && !ninfer) {
@@ -4209,6 +4225,7 @@ function renderModelsList() {
   if (!list) return;
   const ninferMode = state.activeEngine === "ninfer-all";
   const strataMode = state.activeEngine === "strata";
+  const qwMode = state.activeEngine === "qwengine";
   $$(".tabs [data-tab]").forEach((b) => {
     const on = b.dataset.tab === state.mtab;
     b.classList.toggle("on", on);
@@ -4247,6 +4264,9 @@ function renderModelsList() {
     if (strataMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>Strata active:</b> On this machine and on Hugging Face, only Strata models are listed (Ornith, Inkling-2-Mini, Qwen3.6). Other GGUF stays under llama.cpp.</span>`;
+    } else if (qwMode) {
+      $("#policyBanner").hidden = false;
+      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>qwengine active:</b> Installed Qwen4-35B-A3B NVFP4 weights are listed here. Use <b>Load / Reload</b> for context. Download or switch base/abliterated in Settings → Experimental. GGUF stays under llama.cpp.</span>`;
     } else if (ninferMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>NInfer active:</b> Browse searches Hugging Face for <b>.ninfer</b> files (plus the 3 official Qwen pins). GGUF stays under llama.cpp.</span>`;
@@ -4265,6 +4285,9 @@ function renderModelsList() {
       $("#browseNote").textContent = searching
         ? (hfBusy ? "Searching Hugging Face for Strata models…" : "Hugging Face · Strata models only")
         : "Strata catalog · type to search Hugging Face for Strata models";
+    } else if (qwMode) {
+      $("#browseNote").textContent =
+        "qwengine · installed NVFP4 weights (download/switch in Settings → Experimental)";
     } else if (ninferMode) {
       $("#browseNote").textContent = searching
         ? (hfBusy ? "Searching Hugging Face for .ninfer…" : "Hugging Face · .ninfer only")
@@ -4297,7 +4320,9 @@ function renderModelsList() {
     return;
   }
   if (!source.length && !searching) {
-    list.innerHTML = '<div class="emptyCards">No catalog entries. Pair this browser, then Refresh.</div>';
+    list.innerHTML = qwMode
+      ? '<div class="emptyCards">No qwengine weights installed yet. Settings → Experimental → qwengine → Model (base or abliterated), then Refresh.</div>'
+      : '<div class="emptyCards">No catalog entries. Pair this browser, then Refresh.</div>';
     syncModelActions();
     return;
   }
@@ -4549,6 +4574,10 @@ function renderModelsList() {
       loadNinferModel(id, m?.name || id);
       return;
     }
+    if (state.activeEngine === "qwengine") {
+      loadQwengineModel(id, m?.name || id);
+      return;
+    }
     // Paint Loading on this card immediately (before activate network call).
     beginModelLoadUi(id, m?.name || id);
     // Yield a frame so the badge/status line paint before the long activate await.
@@ -4606,10 +4635,13 @@ function syncModelActions() {
   // #ctx.min === #ctx.max so the Advanced context slider could not move (ISS-072).
   const ninferRow = state.activeEngine === "ninfer-all"
     || state.activeEngine === "strata"
+    || state.activeEngine === "qwengine"
     || m.engine === "ninfer-all"
     || m.engine === "strata"
+    || m.engine === "qwengine"
     || m.format === "ninfer"
-    || m.format === "strata";
+    || m.format === "strata"
+    || m.format === "qwengine";
   const max = Number(m.ctx_max || m.ctxMax || m.max_context || (ninferRow ? 131072 : 32768));
   try { updateDynamicPresets(m); } catch (_) {}
   if ($("#ctx")) {
@@ -4795,6 +4827,8 @@ async function refreshModelsNow(opts) {
     lastCatalog = st.ninfer_catalog;
   } else if (state.activeEngine === "strata") {
     lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
+  } else if (state.activeEngine === "qwengine") {
+    lastCatalog = Array.isArray(st.qwengine_catalog) ? st.qwengine_catalog : [];
   } else {
     lastCatalog = st.catalog || [];
   }
@@ -4850,7 +4884,8 @@ async function refreshModelsNow(opts) {
   // NInfer / Strata default + no model selected: do not show parked GGUF as "loading …".
   const ninferEng = state.activeEngine === "ninfer-all";
   const strataEng = state.activeEngine === "strata";
-  const expEng = ninferEng || strataEng;
+  const qwEng = state.activeEngine === "qwengine";
+  const expEng = ninferEng || strataEng || qwEng;
   const loadedPath = String(st.loaded?.path || "");
   const loadedIsGguf = /\.gguf$/i.test(loadedPath);
   const expHasProfile = !!(st.loaded?.id) && !loadedIsGguf;
@@ -5828,6 +5863,34 @@ function paintSoon() {
   return new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   });
+}
+
+async function loadQwengineModel(id, name) {
+  beginModelLoadUi(id, name || id);
+  if (!loadPollTimer) startLoadPoll();
+  await paintSoon();
+  try {
+    const ctxSize = Math.max(LLAMA_CTX_FLOOR, Math.round(Number($("#ctx")?.value) || LLAMA_CTX_FLOOR));
+    const r = await control("experimental_qwengine_model_activate", { id, ctx_size: ctxSize });
+    if (r && r.ok === false) throw new Error(r.error || r.hint || "Load failed");
+    loadActivateSettled = true;
+    loadSawNotOk = true;
+    toast((r && r.note) || ("Loading " + (name || id) + "…"), { ms: 15000 });
+    if (r && r.healthy) {
+      finishLoadSuccess(r.name || name || id);
+    } else {
+      setChipLoad(true, shownLoadPct(), requestedLoadName(), "Loading qwengine weights…");
+      if (!loadPollTimer) startLoadPoll();
+    }
+  } catch (err) {
+    loadActivateSettled = true;
+    loadingModelId = null;
+    loadActivateSettled = false;
+    stopLoadPoll();
+    setChipLoad(false, 0, null);
+    toast(plainError(err.message || String(err)) || String(err));
+  }
+  refreshModelsNow();
 }
 
 async function loadNinferModel(id, name) {
@@ -11015,7 +11078,14 @@ async function openModelConfig(id) {
   if ($("#mcfgTopP")) $("#mcfgTopP").value = st.top_p ?? "";
   if ($("#mcfgMinP")) $("#mcfgMinP").value = st.min_p ?? "";
   if ($("#mcfgPresence")) $("#mcfgPresence").value = st.presence_penalty ?? "";
-  if ($("#mcfgThinking")) $("#mcfgThinking").value = st.thinking === false ? "0" : (st.thinking === true ? "1" : "");
+  if ($("#mcfgThinking")) {
+    let think = st.thinking === false ? "0" : (st.thinking === true ? "1" : "");
+    if (!think && (state.activeEngine === "qwengine" || m.engine === "qwengine")) {
+      const ls = localStorage.getItem("stickllm.qwengine.thinking");
+      if (ls === "0" || ls === "1") think = ls;
+    }
+    $("#mcfgThinking").value = think;
+  }
   mcfgPaintMeasured(st);
   const err = $("#mcfgErr");
   if (err) {
@@ -11091,7 +11161,27 @@ if ($("#modelCfg")) {
   $("#mcfgSave") && ($("#mcfgSave").onclick = async () => {
     if (!mcfgId) return;
     try {
-      const j = await control("load_settings_set", { id: mcfgId, settings: mcfgCollect() });
+      const settings = mcfgCollect();
+      if (state.activeEngine === "qwengine" || (findModel(mcfgId) || {}).engine === "qwengine") {
+        if (settings.thinking === false) localStorage.setItem("stickllm.qwengine.thinking", "0");
+        else if (settings.thinking === true) localStorage.setItem("stickllm.qwengine.thinking", "1");
+        if (settings.top_k != null) {
+          const k = Math.max(0, Math.min(20, Math.round(Number(settings.top_k) || 0)));
+          if ($("#topk")) $("#topk").value = String(k);
+          try { applyTune({ ...tuneNow(), top_k: k }); } catch (_) {}
+        }
+        if (settings.temp != null || settings.top_p != null) {
+          try {
+            const t = tuneNow();
+            applyTune({
+              ...t,
+              temp: settings.temp != null ? settings.temp : t.temp,
+              top_p: settings.top_p != null ? settings.top_p : t.top_p,
+            });
+          } catch (_) {}
+        }
+      }
+      const j = await control("load_settings_set", { id: mcfgId, settings });
       if (j && j.ok === false) throw new Error(j.error || "Could not save");
       toast(j.note || "Saved. Reload the model to use it.");
       if ($("#mcfgMsg")) $("#mcfgMsg").textContent = j.note || "Saved.";
@@ -11103,6 +11193,22 @@ if ($("#modelCfg")) {
     try {
       if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "Saving and loading…";
       const settings = mcfgCollect();
+      const qwRow = state.activeEngine === "qwengine" || (findModel(mcfgId) || {}).engine === "qwengine";
+      if (qwRow) {
+        if (settings.thinking === false) localStorage.setItem("stickllm.qwengine.thinking", "0");
+        else if (settings.thinking === true) localStorage.setItem("stickllm.qwengine.thinking", "1");
+        await control("load_settings_set", { id: mcfgId, settings }).catch(() => {});
+        const ctxSize = Math.max(LLAMA_CTX_FLOOR, Math.round(Number(settings.ctx) || Number($("#ctx")?.value) || LLAMA_CTX_FLOOR));
+        const j = await control("experimental_qwengine_model_activate", { id: mcfgId, ctx_size: ctxSize });
+        if (j && j.ok === false) throw new Error(j.error || j.hint || "Test load failed");
+        const note = j.note || "Load started";
+        if ($("#mcfgMsg")) $("#mcfgMsg").textContent = note;
+        toast(note);
+        await openModelConfig(mcfgId);
+        loadingModelId = mcfgId;
+        renderModelsList();
+        return;
+      }
       const j = await control("load_settings_test", { id: mcfgId, settings });
       if (j && j.ok === false) throw new Error(j.error || j.fit_warn || "Test load failed");
       const note = j.fit_warn || j.ctx_note || j.note || "Load started";

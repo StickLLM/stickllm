@@ -82,7 +82,21 @@ def cmd_serve(qw, pin, args) -> int:
     g = _gate(qw, pin, preferred_bus=str(doc.get("card_bus") or ""))
     server = qw.find_server(doc["root"]) if doc.get("root") else None
     model = _resolve_model(qw, pin, doc)
-    plan = qw.serve_plan(pin=pin, g=g, server=server, model=model)
+    ctx_override = None
+    try:
+        ctx_override = int(doc.get("max_context") or 0) or None
+    except (TypeError, ValueError):
+        ctx_override = None
+    if not ctx_override:
+        try:
+            for line in (RUN / "model.env").read_text(encoding="utf-8").splitlines():
+                if line.startswith(("STICKLLM_CTX=", "STICKLLM_CTX_SIZE=")):
+                    ctx_override = int(line.split("=", 1)[1].strip() or 0) or None
+                    if ctx_override:
+                        break
+        except (OSError, ValueError):
+            ctx_override = None
+    plan = qw.serve_plan(pin=pin, g=g, server=server, model=model, ctx_override=ctx_override)
     if args.print:
         shown = {k: v for k, v in plan.items() if k != "env"}
         if plan.get("env"):

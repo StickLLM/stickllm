@@ -450,6 +450,77 @@ def find_installed_model(pin: dict[str, Any], models_root: str | Path, prefer: s
     return None
 
 
+def catalog_rows(
+    pin: dict[str, Any],
+    models_root: str | Path | None,
+    *,
+    active_key: str = "",
+    serving: bool = False,
+    active_ctx: int = 0,
+    card: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Models-page rows when qwengine is the active engine (ISS-327 / QWMOD1).
+
+    Only installed variants appear. Context max follows the serve profile for
+    the gated card (64K on 24 GB, 256K on ≥32 GB). ``active_ctx`` is what the
+    last Load / Set-default chose.
+    """
+    rows: list[dict[str, Any]] = []
+    if not models_root:
+        return rows
+    prof = serve_profile(pin, card or {})
+    try:
+        ctx_max = int(prof.get("ctx") or 65536)
+    except (TypeError, ValueError):
+        ctx_max = 65536
+    if ctx_max < 32768:
+        ctx_max = 65536
+    try:
+        cur_ctx = int(active_ctx or 0)
+    except (TypeError, ValueError):
+        cur_ctx = 0
+    if cur_ctx < 32768:
+        cur_ctx = ctx_max
+    if cur_ctx > ctx_max:
+        cur_ctx = ctx_max
+    mid = str((pin.get("engine") or {}).get("model_id") or "qwen4-35b-a3b")
+    for variant, m in (pin.get("models") or {}).items():
+        d = model_dir(models_root, pin, variant)
+        if not verify_model_dir(pin, variant, d)["ok"]:
+            continue
+        selected = bool(active_key and active_key == variant)
+        label = str(m.get("label") or m.get("directory") or variant)
+        size_gb = round(model_bytes(pin, variant) / (1024**3), 1)
+        rows.append(
+            {
+                "id": variant,
+                "name": label,
+                "approx_size_gb": size_gb,
+                "size_gb": size_gb,
+                "installed": True,
+                "path": str(d),
+                "engine": ENGINE_ID,
+                "format": "qwengine",
+                "quant": "nvfp4",
+                "ctx_max": ctx_max,
+                "max_context": ctx_max,
+                "ctx_size": cur_ctx if selected else ctx_max,
+                "model_id": mid,
+                "recommended": variant == "abliterated",
+                "deletable": False,
+                "runnable": True,
+                "running": bool(selected and serving),
+                "active": selected,
+                "fits": True,
+                "trust": "verified",
+                "note": "qwengine NVFP4 weights. Context and sampling apply on Load / Reload. Download / switch variants in Settings → Experimental.",
+                "source": "qwengine",
+                "vision": False,
+            }
+        )
+    return rows
+
+
 def _sha256_file(path: str, chunk: int = 4 * 1024 * 1024) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -538,6 +609,7 @@ def serve_plan(
     server: str | Path | None,
     model: dict[str, Any] | None,
     base_env: dict[str, str] | None = None,
+    ctx_override: int | None = None,
 ) -> dict[str, Any]:
     if not g.get("offered"):
         return {"ok": False, "error": g.get("reason") or "qwengine not supported on this PC"}
@@ -546,13 +618,25 @@ def serve_plan(
     if not model:
         return {"ok": False, "error": "qwengine model is not downloaded (Experimental → qwengine → Model)"}
     prof = serve_profile(pin, g["card"])
+    try:
+        ctx_default = int(prof["ctx"])
+    except (TypeError, ValueError):
+        ctx_default = 65536
+    ctx = ctx_default
+    if ctx_override is not None:
+        try:
+            want = int(ctx_override)
+        except (TypeError, ValueError):
+            want = 0
+        if want >= 32768:
+            ctx = min(want, ctx_default) if ctx_default > 0 else want
     mdir = Path(model["dir"])
     argv = [
         str(server),
         "--model-dir", str(mdir),
         "--host", prof["host"],
         "--port", str(prof["port"]),
-        "--ctx", str(prof["ctx"]),
+        "--ctx", str(ctx),
         "--kv", prof["kv"],
         "--prefill-chunk", str(prof["prefill_chunk"]),
         "--spec", prof["spec"],

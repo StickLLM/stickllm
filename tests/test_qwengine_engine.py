@@ -521,6 +521,62 @@ def test_serve_profile_large_card_gets_256k(qw, pin):
     assert prof["ctx"] == "262144" and prof["prefill_chunk"] == "4096"
 
 
+def test_serve_plan_honors_ctx_override_capped(qw, pin, tmp_path):
+    """ISS-327 / QWMOD1: Models Load can lower --ctx; never above the VRAM profile."""
+    g = qw.gate(_rows(qw), pin=pin, host_ram=64 * 1024)
+    mdir = tmp_path / "model"
+    mdir.mkdir()
+    server = _server(tmp_path)
+    plan = qw.serve_plan(
+        pin=pin,
+        g=g,
+        server=server,
+        model={"variant": "base", "dir": str(mdir)},
+        base_env={},
+        ctx_override=49152,
+    )
+    assert plan["ok"] is True
+    a = plan["argv"]
+    assert a[a.index("--ctx") + 1] == "49152"
+    # 24 GB profile caps at 65536 — asking for more must clamp.
+    plan_hi = qw.serve_plan(
+        pin=pin,
+        g=g,
+        server=server,
+        model={"variant": "base", "dir": str(mdir)},
+        base_env={},
+        ctx_override=200000,
+    )
+    assert plan_hi["argv"][plan_hi["argv"].index("--ctx") + 1] == "65536"
+
+
+def test_catalog_rows_lists_installed_with_engine_settings(qw, tmp_path):
+    """ISS-327 / QWMOD1: Models page gets a real row (not empty / not GGUF fallthrough)."""
+    pin, data, draft = _tiny_pin(qw)
+    _materialize(qw, pin, tmp_path, "abliterated", data, draft)
+    rows = qw.catalog_rows(
+        pin,
+        tmp_path,
+        active_key="abliterated",
+        serving=True,
+        active_ctx=49152,
+        card={"memory_total_mib": 24576},
+    )
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["id"] == "abliterated"
+    assert r["engine"] == "qwengine"
+    assert r["format"] == "qwengine"
+    assert r["installed"] is True and r["active"] is True and r["running"] is True
+    assert r["ctx_max"] == 65536
+    assert r["ctx_size"] == 49152
+    assert r["max_context"] == 65536
+    # Uninstalled base must not appear.
+    assert all(x["id"] != "base" for x in rows)
+    empty = qw.catalog_rows(pin, tmp_path / "missing", active_key="", serving=False)
+    assert empty == []
+
+
 @pytest.mark.parametrize("missing", ["gate", "server", "model"])
 def test_serve_plan_refuses_with_reason(qw, pin, tmp_path, missing):
     g = qw.gate(_rows(qw), pin=pin, host_ram=64 * 1024)
@@ -814,7 +870,49 @@ def test_control_set_default_switches_engine(ctl, monkeypatch, exp, qw, pin, tmp
     env_txt = (tmp_path / "run" / "model.env").read_text(encoding="utf-8")
     assert "STICKLLM_ENGINE=qwengine" in env_txt
     assert "STICKLLM_MODEL_NAME=" in env_txt and "STICKLLM_MODEL=" in env_txt
+    assert "STICKLLM_CTX=" in env_txt and "STICKLLM_CTX_SIZE=" in env_txt
+    assert written.get("max_context"), "Set-default must record max_context for Load / serve"
     assert "/m/x.gguf" not in env_txt, "monitor must not keep the parked GGUF path as the active name"
+
+
+def test_control_qwengine_model_activate_writes_ctx(ctl, monkeypatch, exp, qw, pin, tmp_path):
+    """ISS-327 / QWMOD1: Models Load/Reload restarts with chosen --ctx."""
+    pin_t, data, draft = _tiny_pin(qw)
+    root = tmp_path / "models"
+    _materialize(qw, pin_t, root, "base", data, draft)
+    real_qw = qw
+    monkeypatch.setattr(real_qw, "load_pin", lambda *a, **k: pin_t)
+    monkeypatch.setattr(exp, "qwengine_mod", lambda: real_qw)
+    monkeypatch.setattr(ctl, "_experimental_mod", lambda: exp)
+    monkeypatch.setattr(ctl, "_qwengine_lib", lambda mod=None: real_qw)
+    monkeypatch.setattr(ctl, "_qwengine_gate", lambda mod=None: qw.gate(_rows(qw), pin=pin, host_ram=64 * 1024))
+    monkeypatch.setattr(
+        exp,
+        "scan_installed_engines",
+        lambda *a, **k: {"qwengine": {"dest": str(tmp_path / "dest"), "tag": "c1a62a3-sm86"}},
+    )
+    monkeypatch.setattr(exp, "ensure_engine_ready", lambda e, d: {"ok": True, "root": str(tmp_path / "root")})
+    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: root)
+    written = {}
+    monkeypatch.setattr(
+        exp,
+        "read_active_engine",
+        lambda *a: {"engine": "qwengine", "model_key": "base", "dest": str(tmp_path / "dest")},
+    )
+    monkeypatch.setattr(exp, "write_active_engine", lambda d, *a: written.update(d) or d)
+    monkeypatch.setattr(real_qw, "clear_fallback", lambda *a: None)
+    monkeypatch.setattr(ctl, "RUN", tmp_path / "run")
+    (tmp_path / "run").mkdir()
+    (tmp_path / "dest").mkdir()
+    calls = []
+    monkeypatch.setattr(ctl, "sh", lambda cmd, timeout=0: calls.append(cmd) or {"ok": True, "stdout": "active"})
+    out = ctl.experimental_qwengine_model_activate({"id": "base", "ctx_size": 49152})
+    assert out["ok"] is True
+    assert out["ctx_size"] == 49152
+    assert written["max_context"] == 49152
+    env_txt = (tmp_path / "run" / "model.env").read_text(encoding="utf-8")
+    assert "STICKLLM_CTX=49152" in env_txt
+    assert ["systemctl", "restart", "stickllm-exp-engine.service"] in calls
 
 
 def test_control_download_refuses_when_gate_blocks(ctl, monkeypatch):
