@@ -14,12 +14,34 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-324 — qwengine aggregate free-space check + private downloader (not regular catalog flow) (QWDL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | QWDL1 |
+| **Mode** | Experimental / Models |
+| **Problem** | Stock `stickllm-qwengine model-download` refused with “need 46 GB free” (`Σ bytes − have + 2 GiB`) before any shard. Stick DATA (~44G) can never pass; host with ~41G free also failed while a corrupt oversized `.part` sat on disk. Private `download_file` path diverged from catalog `stickllm-download-model` (no safetensors allow-list / revision / relative paths). |
+| **Fix** | Per-file downloads via `stickllm-download-model` (allow `*.safetensors|*.json|*.jinja`, `HF_REVISION`, keep relative paths). Per-file free check = that file + 512 MiB. Drop leftover oversized legacy `.part` before each file; keep `download_file` oversize unlink for any remaining private path. Nink direction: install engine → filter compatible models → regular download. Tests: `tests/test_qwengine_engine.py`. |
+
+### ISS-323 — qwengine model-download can double-start (kiosk + API); no lockfile (QWLOCK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | QWLOCK1 |
+| **Mode** | Experimental |
+| **Problem** | Control gate `experimental_engine_running()` returned false when only a qwengine model-download was live (early return when experimental-engine pgrep missed; shebang argv0 is `python3`). Kiosk Download + control API both started helpers writing the same `.part` → size mismatch corruption. |
+| **Fix** | Exclusive flock on `/run/stickllm/qwengine-model-download.lock` in `stickllm-qwengine model-download`. Gate walks `/proc` for argv containing `stickllm-qwengine` + `model-download` even when experimental-engine is idle. Tests: source asserts in `tests/test_qwengine_engine.py`. |
+
 ### ISS-322 — Lab break-glass redeem needs root; stickllm-test cannot sudo the helper (BG2)
 
 | | |
 |---|---|
 | **Date** | 2026-12-12 |
-| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Status** | In tree → bake v0.8.29 (also on `cursor/release-0.8.28`; **not in flashed 0.8.28 lab ISO**) |
 | **Short id** | BG2 |
 | **Mode** | lab SSH (`stickllm.ssh`); release unchanged |
 | **Problem** | v0.8.28 baked break-glass (ISS-318) as CLI-only. Helper requires root; test-mode sudoers omitted it; kiosk Terminal has no sudo. Signed grants could be staged as `stickllm-test` but not redeemed → chicken-and-egg on already-flashed lab sticks. |

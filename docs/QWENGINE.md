@@ -32,7 +32,7 @@ Cards are ordered by PCI bus id and the engine is pinned to the chosen one with 
 ## Flow on a stick
 
 1. **Download** (Experimental → qwengine → Download). `stickllm-experimental-engine --engine qwengine` fetches the pinned tarball for the card's arch, checks bytes + sha256, extracts it safely (no `..`, no absolute paths, no links out) into `/var/lib/stickllm/experimental/qwengine/c1a62a3-<arch>/root`, and requires `bin/qwengine-serve`.
-2. **Model** (Model: base / Model: abliterated). Opt-in, typed confirmation, ~47 GB. `stickllm-qwengine model-download` fetches each pinned file from Hugging Face at the pinned revision into the models folder (vault folder when unlocked), resumes `.part` files, and moves a sha256 mismatch aside as `.bad`.
+2. **Model** (Model: base / Model: abliterated). Opt-in, typed confirmation, ~47 GB. `stickllm-qwengine model-download` (v0.8.29+: ISS-324) fetches each pinned file via the regular `stickllm-download-model` path at the pinned revision into the models folder (per-file free-space check; no aggregate 46 GB preflight). Exclusive lockfile (ISS-323) prevents a second Download start. Oversized legacy `.part` files are dropped before retry.
 3. **Set default**. Control checks gate, add-on, model; writes the active engine; parks `model.env` as `model.env.gguf-prev`; stops `stickllm-llama`; starts `stickllm-exp-engine` → `stickllm-experimental-serve` → `stickllm-qwengine serve`.
 4. **Serve**. The supervisor runs `qwengine-serve` as `stickllm-llama` (groups video/render) on `127.0.0.1:8080` (same port the gateway already uses for llama.cpp). Profile: 24 GB card → `--ctx 65536 --kv k8v8 --prefill-chunk 2048`; ≥ 32 GB → `--ctx 262144 --prefill-chunk 4096`. `--dflash-dir` when the drafter is present.
 
