@@ -24,8 +24,8 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Mode** | First boot / A/B image |
 | **Problem** | A/B ships A0 as a compressed DATA bundle and `docker load`s on first boot (`STICKLLM_A0_SEED=0`). On USB 2 that unpack is ~20 minutes and surfaces false errors; power-cut mid-load corrupts layers (ISS-254). Nink: pre-install A0 in the stick image; compress the upload instead. |
 | **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). |
-| **Fix (Agreed)** | Keep OS-only squashfs. At `build-ab-image` time run `a0_seed` into Data as `stickllm-docker`; skip first-boot `docker load` when the graph is present. Raise flash Data MiB so model+graph fit (sizing helpers; **do not** change `DATA_FLASH_MIB` until seed `du` measured). Pair with UPLOADZ1. |
-| **Open** | Exact Data MiB (14–18); keep/delete bundle; A0 pin upgrades on existing sticks; free-space gate rewrite. Design: Project store `internal/a0-preinstall-design.md`. |
+| **Fix (Agreed)** | Keep OS-only squashfs. Put A0 on Data at assemble time; skip first-boot `docker load` when ready. **Nink 2026-12-12:** flash A0 allocation ≈ **5 GiB** (not 14–18); keep `DATA_FLASH_MIB` at 12 GiB; IMG stays ~26.58 GB. Expanded 8.6 GB Docker graph does not fit that budget — flash form must stay ≤5 GiB (compressed/bindable); growth on grown Data. Pair with UPLOADZ1. |
+| **Open** | Packaging that starts without load inside 5 GiB; Data-side A0 upgrade when pin changes (OTA today only updates OS); free-space gate → ~2.5 GiB when preinstalled. Design: Project store `internal/a0-preinstall-design.md` §§4–5. |
 | **Tests (helpers only)** | `tests/test_a0pre1_data_sizing.py` |
 
 ### ISS-331 — R2 upload should ship compressed A/B IMG (.img.zst) with dual sha256 (UPLOADZ1)
