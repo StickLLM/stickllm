@@ -51,6 +51,80 @@ function Assert-Path([string]$Path, [string]$What) {
     }
 }
 
+function ConvertTo-UnixLf([string]$Text) {
+    # PowerShell here-strings are CRLF on Windows; bash -s / remote scripts need LF only.
+    $lf = ($Text -replace "`r`n", "`n") -replace "`r", "`n"
+    if (-not $lf.EndsWith("`n")) { $lf += "`n" }
+    return $lf
+}
+
+function Write-UnixScriptFile([string]$Path, [string]$Text) {
+    $lf = ConvertTo-UnixLf $Text
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($Path, $lf, $utf8)
+}
+
+function Invoke-RemoteBashS {
+    <#
+      Feed a remote script on stdin via `ssh … bash -s`.
+      Writes LF-only bytes to ssh stdin (BaseStream) — never pass multi-line
+      as an ssh -c argument (PS quoting/CRLF breaks $(…) and parentheses).
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string[]]$SshArgs,
+        [Parameter(Mandatory = $true)][string]$StickHost,
+        [Parameter(Mandatory = $true)][string]$ScriptText
+    )
+    $tmp = Join-Path $env:TEMP ('stick-bash-s-{0}.sh' -f [guid]::NewGuid().ToString('N'))
+    try {
+        Write-UnixScriptFile $tmp $ScriptText
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'ssh'
+        # Build argv: ssh [opts…] host bash -s
+        $argList = New-Object System.Collections.Generic.List[string]
+        foreach ($a in $SshArgs) { [void]$argList.Add([string]$a) }
+        [void]$argList.Add($StickHost)
+        [void]$argList.Add('bash')
+        [void]$argList.Add('-s')
+        # ProcessStartInfo.Arguments: quote each token that has spaces
+        $psi.Arguments = ($argList | ForEach-Object {
+            if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+        }) -join ' '
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        foreach ($key in @('SSH_ASKPASS', 'SSH_ASKPASS_REQUIRE', 'DISPLAY', 'PATH', 'SystemRoot', 'USERPROFILE', 'HOME')) {
+            $val = [Environment]::GetEnvironmentVariable($key)
+            if (-not [string]::IsNullOrEmpty($val)) {
+                $psi.EnvironmentVariables[$key] = $val
+            }
+        }
+        $p = New-Object System.Diagnostics.Process
+        $p.StartInfo = $psi
+        [void]$p.Start()
+        $bytes = [System.IO.File]::ReadAllBytes($tmp)
+        $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $p.StandardInput.BaseStream.Flush()
+        $p.StandardInput.Close()
+        $stdout = $p.StandardOutput.ReadToEnd()
+        $stderr = $p.StandardError.ReadToEnd()
+        $p.WaitForExit()
+        $combined = $stdout
+        if (-not [string]::IsNullOrEmpty($stderr)) {
+            if ([string]::IsNullOrEmpty($combined)) { $combined = $stderr }
+            else { $combined = $combined.TrimEnd() + "`n" + $stderr }
+        }
+        return @{ ExitCode = $p.ExitCode; Output = $combined }
+    }
+    finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Write-Host '=== A0SYM1 break-glass repair (lab) ==='
 
 Assert-Path $Python 'Python'
@@ -185,39 +259,40 @@ try {
     & scp @sshBase $minilmTar "${Stick}:/tmp/stickllm-hotfix/minilm-bundle.tar"
     if ($LASTEXITCODE -ne 0) { Fail "scp MiniLM tar failed ($LASTEXITCODE)" }
     Write-Host 'Extracting + sha256-verifying MiniLM on stick...'
-    # Single-quoted here-string: keep $ for remote bash; inject pin via Replace.
-    $remoteVerify = @'
+    # Never pass multi-line as ssh -c (PS quoting/CRLF breaks parentheses).
+    # LF-only stdin via bash -s. Backticks instead of $(…) for dash-safe parsing.
+    $remoteMinilm = @'
 set -euo pipefail
 mkdir -p /tmp/stickllm-hotfix/minilm
 tar xf /tmp/stickllm-hotfix/minilm-bundle.tar -C /tmp/stickllm-hotfix/minilm
 test -f /tmp/stickllm-hotfix/minilm/files/model.safetensors
 test -f /tmp/stickllm-hotfix/minilm/minilm.json
-got=$(sha256sum /tmp/stickllm-hotfix/minilm/files/model.safetensors | awk '{print $1}')
 want='__MINILM_SHA__'
-sz=$(stat -c%s /tmp/stickllm-hotfix/minilm/files/model.safetensors)
+want_sz='__MINILM_SIZE__'
+got=`sha256sum /tmp/stickllm-hotfix/minilm/files/model.safetensors | cut -d' ' -f1`
+sz=`stat -c%s /tmp/stickllm-hotfix/minilm/files/model.safetensors`
 echo "remote_minilm_sha=$got size=$sz"
 if [ "$got" != "$want" ]; then
   echo "ERROR: MiniLM sha256 mismatch on stick (got=$got want=$want) — upload corrupted; abort" >&2
   exit 2
 fi
-if [ "$sz" != '__MINILM_SIZE__' ]; then
-  echo "ERROR: MiniLM size mismatch on stick (got=$sz want=__MINILM_SIZE__)" >&2
+if [ "$sz" != "$want_sz" ]; then
+  echo "ERROR: MiniLM size mismatch on stick (got=$sz want=$want_sz)" >&2
   exit 2
 fi
 ls -l /tmp/stickllm-hotfix/minilm/files/model.safetensors
 rm -f /tmp/stickllm-hotfix/minilm-bundle.tar
 echo MINILM_STAGED_OK
 '@
-    $remoteVerify = $remoteVerify.Replace('__MINILM_SHA__', $MinilmSha).Replace('__MINILM_SIZE__', [string]$MinilmSize)
-    $verifyOut = & ssh @sshBase $Stick $remoteVerify
-    if ($LASTEXITCODE -ne 0) {
-        Fail "staged MiniLM extract/sha256 failed ($LASTEXITCODE): $($verifyOut | Out-String)"
+    $remoteMinilm = $remoteMinilm.Replace('__MINILM_SHA__', $MinilmSha).Replace('__MINILM_SIZE__', [string]$MinilmSize)
+    $minilmRes = Invoke-RemoteBashS -SshArgs $sshBase -StickHost $Stick -ScriptText $remoteMinilm
+    Write-Host $minilmRes.Output.Trim()
+    if ($minilmRes.ExitCode -ne 0) {
+        Fail "staged MiniLM extract/sha256 failed ($($minilmRes.ExitCode)): $($minilmRes.Output)"
     }
-    $verifyText = ($verifyOut | Out-String)
-    if ($verifyText -notmatch 'MINILM_STAGED_OK') {
-        Fail "staged MiniLM missing OK marker: $verifyText"
+    if ($minilmRes.Output -notmatch 'MINILM_STAGED_OK') {
+        Fail "staged MiniLM missing OK marker: $($minilmRes.Output)"
     }
-    Write-Host $verifyText.Trim()
 
     Write-Host 'Redeeming grant (repair only; verify is separate — grant is single-use)...'
     # sudoers NOPASSWD is ONLY: /usr/local/sbin/stickllm-break-glass (any args).
@@ -227,7 +302,7 @@ set -euo pipefail
 chmod 755 /tmp/stick-repair-overlay2-l.sh
 test -f /tmp/grant.json
 test -x /usr/local/sbin/stickllm-break-glass
-redeem_log=$(mktemp)
+redeem_log=`mktemp`
 set +e
 printf '%s\n' \
   'set -e' \
@@ -256,18 +331,19 @@ rm -f "$redeem_log"
 echo REDEEM_OK
 '@
 
-    $redeemOut = $remoteRedeem | & ssh @sshBase $Stick 'bash -s' 2>&1
-    $redeemOut | ForEach-Object { Write-Host $_ }
-    if ($LASTEXITCODE -ne 0) {
-        $joined = ($redeemOut | Out-String)
+    $redeemRes = Invoke-RemoteBashS -SshArgs $sshBase -StickHost $Stick -ScriptText $remoteRedeem
+    Write-Host $redeemRes.Output.TrimEnd()
+    if ($redeemRes.ExitCode -ne 0) {
+        $joined = $redeemRes.Output
         if ($joined -match 'a password is required') {
             Fail 'sudo NOPASSWD mismatch — must be exactly sudo -n /usr/local/sbin/stickllm-break-glass redeem …'
         }
         if ($joined -match '(?i)expired|ttl|invalid|reject|nonce') {
             Fail 'grant rejected (TTL/nonce). Re-run this script to mint a fresh grant.'
         }
-        Fail "remote redeem/repair failed (exit $LASTEXITCODE)"
+        Fail "remote redeem/repair failed (exit $($redeemRes.ExitCode))"
     }
+    $redeemOut = $redeemRes.Output -split "`n"
 
     Write-Host 'Verify (no grant / no redeem — stickllm-test only)...'
     $remoteVerify = @'
@@ -327,13 +403,17 @@ docker logs --tail 80 stickllm-agent-zero 2>&1 || echo "(no container logs)"
 journalctl -u stickllm-agent -n 30 --no-pager 2>/dev/null | tail -35 || true
 echo VERIFY_DONE
 '@
-    $verifyOut = $remoteVerify | & ssh @sshBase $Stick 'bash -s' 2>&1
-    $verifyOut | ForEach-Object { Write-Host $_ }
-    $logText = "=== REDEEM ===`n" + (($redeemOut | ForEach-Object { "$_" }) -join "`n") + "`n=== VERIFY ===`n" + (($verifyOut | ForEach-Object { "$_" }) -join "`n") + "`n"
+    $verifyRes = Invoke-RemoteBashS -SshArgs $sshBase -StickHost $Stick -ScriptText $remoteVerify
+    Write-Host $verifyRes.Output.TrimEnd()
+    $verifyOut = $verifyRes.Output -split "`n"
+    $logText = "=== REDEEM ===`n" + (($redeemOut | ForEach-Object { "$_" }) -join "`n") + "`n=== VERIFY ===`n" + $verifyRes.Output + "`n"
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutFile) | Out-Null
     Set-Content -LiteralPath $OutFile -Value $logText -Encoding utf8
     Write-Host "Wrote $OutFile"
-    if (($verifyOut | Out-String) -notmatch 'a0_http=ok') {
+    if ($verifyRes.ExitCode -ne 0) {
+        Write-Host "WARNING: verify remote exit $($verifyRes.ExitCode)" -ForegroundColor Yellow
+    }
+    if ($verifyRes.Output -notmatch 'a0_http=ok') {
         Write-Host 'WARNING: :5099 not up after retries — see journal / docker logs above.' -ForegroundColor Yellow
         exit 2
     }

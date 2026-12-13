@@ -38,7 +38,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Problem** | After A0BIN1, container starts then exit-loops. Journal: transformers `OSError` can't reach huggingface.co / no cache; `MiniLM download failed…`; restart ×4; `:5099` never up. |
 | **Cause** | A0PRE1 A/B (`STICKLLM_A0_SEED=0`) left MiniLM only on ISO9660 `/stickllm/agent-zero/minilm`; partitioned IMG has no that medium, and squashfs never got `agent-zero-minilm`. Lab 17:26: `squashfs_minilm=NO`, `MiniLM bundle missing…`. Empty cache + `HF_HUB_OFFLINE=1` → main container embed load fails → restart×4. |
 | **Fix (live)** | Break-glass packs bake-cache MiniLM (sha256 `53aa5117…`), stages to stick, installs `/mnt/stickllm-data/stickllm/agent-zero/minilm` + seeds `ADDON/cache/hf`. |
-| **Lab note (17:34 ET)** | First upload used PowerShell `tar \| ssh` — PS re-encodes native stdout as text → `tar: Skipping to next header`. Fixed: local `.tar` + `scp` (same ASKPASS as grant) + remote `tar xf` + **sha256 abort on mismatch**. Never pipe binary through PS. |
+| **Lab note (17:34–17:37 ET)** | (1) PowerShell `tar \| ssh` re-encodes binary → `tar: Skipping to next header`. Fixed: local `.tar` + `scp` + remote extract + sha256 abort. (2) Multi-line verify as ssh `-c` arg → `syntax error near unexpected token (` (CRLF/quoting). Fixed: LF-only stdin via `ssh … bash -s` (`Invoke-RemoteBashS`); same for redeem/final verify. Never pass multi-line remote scripts as one ssh argument. |
 | **Fix (next bake)** | Always copy MiniLM into squashfs; stage onto Data in `build-ab-image.sh`; refuse bake if missing. |
 
 ### ISS-340 — A0 smoke: /bin/sh missing after successful reseed (A0BIN1)
