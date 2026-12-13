@@ -176,14 +176,12 @@ def test_docker_root_prefers_existing_ssd_then_the_stick(tmp_path, monkeypatch):
 
 
 def test_a0space1_need_bytes_and_broken_cleanup(tmp_path, monkeypatch):
-    """ISS-343: drop .broken.* before free check; 1 GiB when seed+graph present."""
+    """ISS-343: drop .broken.* before free check; 1 GiB whenever A0PRE1 seed is ready."""
     a = _load(AGENT, "stickllm_agent_a0space1")
     monkeypatch.delenv("STICKLLM_DOCKER_DIR", raising=False)
     data = tmp_path / "data"
     docker = data / "stickllm-docker"
-    (docker / "overlay2" / "l").mkdir(parents=True)
-    # Plain file stands in for a shortlink (Windows may lack symlink privilege).
-    (docker / "overlay2" / "l" / "SHORT").write_text("link", encoding="utf-8")
+    docker.mkdir(parents=True)
     broken = data / "stickllm-docker.broken.20261213T220949Z"
     broken.mkdir()
     (broken / "junk").write_text("x", encoding="utf-8")
@@ -191,11 +189,12 @@ def test_a0space1_need_bytes_and_broken_cleanup(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "choose_docker_root", lambda **k: docker)
     monkeypatch.setattr(a, "seed_ready", lambda: True)
     monkeypatch.setattr(a, "free_bytes", lambda p: 3 * 1024**3)  # 3 GiB — fails 8 GiB, passes 1 GiB
+    # Seed ready → 1 GiB even with empty writable graph (hardlink attach, not unpack).
     assert a.docker_root_need_bytes(docker) == 1 * 1024**3
     root, err = a.docker_root_or_explain()
     assert root == docker and err == ""
     assert not broken.exists(), "quarantined broken docker root must be removed before measuring"
-    # Cold path (no seed): still 8 GiB floor.
+    # No seed (legacy unpack): still 8 GiB floor.
     monkeypatch.setattr(a, "seed_ready", lambda: False)
     assert a.docker_root_need_bytes(docker) == 8 * 1024**3
     monkeypatch.setattr(a, "free_bytes", lambda p: 5 * 1024**3)

@@ -23,8 +23,8 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Status** | In tree → bake next (no rebake) |
 | **Short id** | A0SPACE1 |
 | **Problem** | Lab 17:42: after MiniLM repair, agent logged `Not enough free space… (5.9 GB free; need about 8 GB)` / `Mount a drive for Agent Zero`; `:5099` down. Nink was re-downloading qwengine (~47 GB) onto **the same** STICKLLM-DATA (`models-dir` → `/mnt/stickllm-data/models`). |
-| **Cause** | Hardcoded 8 GiB floor in `docker_root_or_explain` did not drop quarantined `stickllm-docker.broken.*` before measuring, and did not account for A0PRE1 (seed+hardlinked graph already present). Concurrent large model downloads on DATA race A0 for the same free bytes. Host SSD (`Basic-data-partition`, ~71 GiB free) is the right landing for qwengine. |
-| **Fix (in tree)** | Delete `.broken.*` before the free check; when `seed_ready()` and docker `overlay2/l` already has shortlinks, need = 1 GiB headroom; else keep 8 GiB. Error text mentions pausing large downloads / Models › Change… to host SSD. Lab: start-only script (no model deletes). |
+| **Cause** | Start always calls `docker-dir` → `docker_root_or_explain` (not the “needs install” path). Hardcoded **8 GiB** was leftover from ISO-bundle unpack; A0PRE1 `ensure_seeded` only hardlinks/binds. Bash then prints generic `Mount a drive for Agent Zero` whenever `docker-dir` fails — same line as a true missing-drive case. Concurrent qwengine download on DATA dropped free to 5.9 GiB and tripped the floor. |
+| **Fix (in tree)** | Delete `.broken.*` before measuring; when `seed_ready()` need = **1 GiB** headroom (else 8 GiB). Error text mentions pausing large downloads / Models › Change… to host SSD. Lab: `a0-start-only.ps1` (no model deletes). |
 | **Later (product)** | Prefer refusing/warning qwengine download onto DATA when remaining free would leave A0 under its floor; default Models location to host SSD when one is mounted. |
 
 ### ISS-342 — qwengine Set-default: model already downloaded, “not found” (QWLOC1)

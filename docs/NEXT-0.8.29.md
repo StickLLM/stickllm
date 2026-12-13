@@ -27,7 +27,7 @@
 | A0BIN1 | Smoke after reseed: `/bin/sh` missing (ISS-340). **Confirmed** seed `diff_bin_symlink_to_dir=0` / `paths_bin_sh=0` while `usr/bin/sh→dash`. Live: repair creates bin→usr/bin then wipe graph; proper: rebuild seed + gate (needs GO) | In tree → lab hotfix; bake next needs GO |
 | A0ML1 | A0 starts then exits: MiniLM absent on A/B IMG (ISS-341). Live: PC bake-cache → Data + HF seed; bake: squashfs+Data MiniLM + refuse if missing | In tree → lab hotfix; bake next (no GO) |
 | QWLOC1 | qwengine Set-default “model not downloaded” after download (ISS-342): sticky-pin models root on download; scan candidate roots on Set-default/Load (low priority; no rebake) | In tree → bake next |
-| A0SPACE1 | A0 free-space refuse while qwengine fills DATA (ISS-343): drop `.broken.*` before check; 1 GiB need when seed+graph present; message points to host SSD for ~47 GB downloads (no rebake) | In tree → bake next |
+| A0SPACE1 | A0 free-space refuse while qwengine fills DATA (ISS-343): drop `.broken.*` before check; 1 GiB need whenever `seed_ready()` (A0PRE1 hardlink, not unpack); message points to host SSD for ~47 GB downloads (no rebake) | In tree → bake next |
 
 ## Truth table
 
@@ -51,4 +51,4 @@
 | A0BIN1 | Diag 17:14 seed usr-merge dump; repair creates bin→usr/bin; seed gate in tree | Live repair + seed rebuild (GO) |
 | A0ML1 | Lab 17:26 squashfs MiniLM absent; bake-cache sha pinned; repair scp `.tar` + remote sha256 (no PS binary pipe) | After repair: A0 stays up offline; next bake refuses missing MiniLM |
 | QWLOC1 | Unit: Set-default recovers weights on other root + re-pins; download without dest pins preferred | After bake/hotfix: Set-default finds prior download without re-fetch |
-| A0SPACE1 | Unit: need=1 GiB when seed+graph; deletes `.broken.*`; message mentions qwengine/host SSD | After bake: A0 starts with graph present under 8 GiB free; DATA+qwengine race called out |
+| A0SPACE1 | Unit: need=1 GiB when seed ready (even empty graph); deletes `.broken.*`; message mentions qwengine/host SSD | After bake: A0 starts with healthy seed under 8 GiB free; DATA+qwengine race called out |

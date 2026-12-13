@@ -2670,18 +2670,16 @@ def _docker_graph_link_count(root: Path) -> int:
 def docker_root_need_bytes(root: Path | None = None) -> int:
     """Free-space floor before Agent Zero may use ``root`` (ISS-343 / A0SPACE1).
 
-    Legacy bundle unpack needed ~8 GiB unique. A0PRE1 seeds hardlink onto Data:
-    when the seed is ready and the docker graph already has overlay2/l shortlinks,
-    only a small headroom is required. Otherwise keep the 8 GiB floor so a cold
-    ensure-seeded / unpack cannot start into a nearly-full DATA volume (e.g.
-    while a ~47 GiB qwengine download is landing on the same partition).
+    Legacy ISO-bundle unpack needed ~8 GiB unique. A0PRE1 keeps a preinstalled
+    seed on Data; ``ensure_seeded`` hardlinks/binds layers (no full unpack), so
+    when ``seed_ready()`` a 1 GiB headroom is enough — whether or not the
+    writable graph already has overlay2/l shortlinks. Keep the 8 GiB floor only
+    when there is no seed (old pull/unpack path).
     """
     floor = 8 * 1024**3
     headroom = 1 * 1024**3
-    if root is None:
-        return floor
     try:
-        if seed_ready() and _docker_graph_link_count(Path(root)) > 0:
+        if seed_ready():
             return headroom
     except Exception:
         pass
