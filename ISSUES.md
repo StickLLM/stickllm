@@ -14,6 +14,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-340 — A0 smoke: /bin/sh missing after successful reseed (A0BIN1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | A0 seed layer diffs / smoke |
+| **Status** | Agreed → prove on stick (diag), then seed rebuild / gate |
+| **Short id** | A0BIN1 |
+| **Problem** | Lab 17:09: reseed `ok:true` mounts=23, `docker_l=23`, image ref `stickllm/agent-zero:v2.15`, then smoke `exec: "/bin/sh": stat /bin/sh: no such file or directory` (rc=125). |
+| **Cause (likely)** | Same class as A0SYM1: `os.walk` drops **symlink-to-dir** in layer diffs (Debian usr-merge `/bin` → `usr/bin`). Runtime `overlay2/l` repair does not restore those. `overlay_bash_state` **skips symlinks** and accepts `usr/bin/bash`, so graph looks fine while Docker entrypoint `/bin/sh` fails. |
+| **Next** | Read-only diag probe of seed/docker `diff/bin` + `usr/bin/sh`; if seed lacks `bin`→`usr/bin`, rebuild A0 data seed with current `copy_tree_preserving_hardlinks` + gate counting diff `bin` symlinks. |
+
 ### ISS-339 — Update Admin needs Break-glass grant UI (UABG1)
 
 | | |

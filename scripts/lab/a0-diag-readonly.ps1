@@ -111,6 +111,70 @@ else
 fi
 echo "broken_graphs:"
 ls -d /mnt/stickllm-data/stickllm-docker.broken.* 2>/dev/null | tail -5 || echo "(none)"
+echo "=== BIN/SH / usr-merge probe (seed + live graph) ==="
+# Lab 17:09: reseed ok mounts=23 docker_l=23 but smoke: exec /bin/sh missing.
+# Same class as A0SYM1: symlink-to-dir (e.g. bin -> usr/bin) dropped in layer diffs.
+probe_bin_sh() {
+  local label="$1" root="$2"
+  echo "--- $label root=$root ---"
+  if [ ! -d "$root/overlay2" ]; then
+    echo "no overlay2 (missing or unreadable)"
+    return 0
+  fi
+  echo -n "diff_bin_symlink_to_dir="; find "$root/overlay2" -mindepth 2 -maxdepth 3 -type l -name bin 2>/dev/null | wc -l
+  echo -n "diff_bin_real_dir="; find "$root/overlay2" -mindepth 2 -maxdepth 3 -type d -name bin 2>/dev/null | wc -l
+  echo -n "paths_bin_sh="; find "$root/overlay2" -path '*/diff/bin/sh' 2>/dev/null | wc -l
+  echo -n "paths_usr_bin_sh="; find "$root/overlay2" -path '*/diff/usr/bin/sh' 2>/dev/null | wc -l
+  echo -n "paths_usr_bin_bash="; find "$root/overlay2" -path '*/diff/usr/bin/bash' 2>/dev/null | wc -l
+  echo "per-layer (only layers that have bin/ or usr/bin/sh|bash):"
+  for d in "$root/overlay2"/*/diff; do
+    [ -d "$d" ] || continue
+    layer="$(basename "$(dirname "$d")")"
+    [ "$layer" = "l" ] && continue
+    has=0
+    line="  $layer:"
+    if [ -L "$d/bin" ]; then
+      line="$line bin->$(readlink "$d/bin" 2>/dev/null)"
+      has=1
+    elif [ -d "$d/bin" ]; then
+      line="$line bin=DIR"
+      has=1
+    elif [ -e "$d/bin" ]; then
+      line="$line bin=OTHER:$(ls -ld "$d/bin" 2>/dev/null | awk '{print $1,$3,$4,$5,$9}')"
+      has=1
+    fi
+    if [ -e "$d/bin/sh" ] || [ -L "$d/bin/sh" ]; then
+      line="$line bin/sh=$(ls -ld "$d/bin/sh" 2>/dev/null | awk '{print $1,$NF}')"
+      [ -L "$d/bin/sh" ] && line="$line sh->$(readlink "$d/bin/sh" 2>/dev/null)"
+      has=1
+    fi
+    if [ -e "$d/usr/bin/sh" ] || [ -L "$d/usr/bin/sh" ]; then
+      line="$line usr/bin/sh=$(ls -ld "$d/usr/bin/sh" 2>/dev/null | awk '{print $1,$NF}')"
+      [ -L "$d/usr/bin/sh" ] && line="$line usr_sh->$(readlink "$d/usr/bin/sh" 2>/dev/null)"
+      has=1
+    fi
+    if [ -e "$d/usr/bin/bash" ] || [ -L "$d/usr/bin/bash" ]; then
+      line="$line usr/bin/bash=yes"
+      has=1
+    fi
+    [ "$has" -eq 1 ] && echo "$line"
+  done
+}
+probe_bin_sh seed /mnt/stickllm-data/stickllm/a0-seed
+probe_bin_sh docker /mnt/stickllm-data/stickllm-docker
+if [ -d /opt/stickllm/docker/overlay2 ]; then
+  probe_bin_sh iso_opt /opt/stickllm/docker
+fi
+echo "=== docker image inspect (best-effort; needs dockerd) ==="
+if command -v docker >/dev/null 2>&1; then
+  DOCKER_HOST="${DOCKER_HOST:-unix:///run/stickllm/agent-docker.sock}"
+  export DOCKER_HOST
+  docker images 2>&1 | head -n 20 || true
+  docker image inspect stickllm/agent-zero:v2.15 --format 'Id={{.Id}} GraphDriver={{.GraphDriver.Name}} Layers={{len .RootFS.Layers}}' 2>&1 || true
+  docker image inspect stickllm/agent-zero:v2.15 --format '{{range .RootFS.Layers}}{{.}}{{"\n"}}{{end}}' 2>&1 | head -n 40 || true
+else
+  echo "docker CLI missing"
+fi
 echo "=== PYTHON graph-corrupt-reason (read-only) ==="
 python3 /usr/local/lib/stickllm_agent.py graph-corrupt-reason 2>&1
 echo "graph_corrupt_exit=$?"

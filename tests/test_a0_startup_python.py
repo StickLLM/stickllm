@@ -118,7 +118,13 @@ def test_lab_a0_diag_readonly_script_exists():
     assert "_copy_special_file" in text
     assert "nodev" in text
     assert "stickllm-kiosk" in text and "seatd" in text
+    assert "BIN/SH" in text or "usr-merge" in text
+    assert "diff_bin_symlink_to_dir" in text
     assert "no grant" in text.lower() or "no sudo" in text.lower()
+    # Document why graph can look fine while docker entrypoint /bin/sh fails.
+    lib = (ROOT / "overlay/usr/local/lib/stickllm_agent.py").read_text(encoding="utf-8")
+    assert "if path.is_symlink():" in lib
+    assert "diff/usr/bin/bash" in lib
     repair = (ROOT / "scripts/lab/stick-repair-overlay2-l.sh").read_text(encoding="utf-8")
     assert "kiosk / ui / seatd BEFORE" in repair
     assert "restart stickllm-kiosk.service" in repair

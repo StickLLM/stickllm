@@ -196,6 +196,38 @@ set -u
 echo "=== verify (no redeem) ==="
 echo -n "seed_l="; ls /mnt/stickllm-data/stickllm/a0-seed/overlay2/l 2>/dev/null | wc -l
 echo -n "docker_l="; ls /mnt/stickllm-data/stickllm-docker/overlay2/l 2>/dev/null | wc -l
+echo "=== BIN/SH / usr-merge probe (A0BIN1) ==="
+probe_bin_sh() {
+  local label="$1" root="$2"
+  echo "--- $label root=$root ---"
+  if [ ! -d "$root/overlay2" ]; then echo "no overlay2"; return 0; fi
+  echo -n "diff_bin_symlink_to_dir="; find "$root/overlay2" -mindepth 2 -maxdepth 3 -type l -name bin 2>/dev/null | wc -l
+  echo -n "diff_bin_real_dir="; find "$root/overlay2" -mindepth 2 -maxdepth 3 -type d -name bin 2>/dev/null | wc -l
+  echo -n "paths_bin_sh="; find "$root/overlay2" -path '*/diff/bin/sh' 2>/dev/null | wc -l
+  echo -n "paths_usr_bin_sh="; find "$root/overlay2" -path '*/diff/usr/bin/sh' 2>/dev/null | wc -l
+  echo -n "paths_usr_bin_bash="; find "$root/overlay2" -path '*/diff/usr/bin/bash' 2>/dev/null | wc -l
+  for d in "$root/overlay2"/*/diff; do
+    [ -d "$d" ] || continue
+    layer="$(basename "$(dirname "$d")")"
+    [ "$layer" = "l" ] && continue
+    line=""
+    [ -L "$d/bin" ] && line="$line bin->$(readlink "$d/bin" 2>/dev/null)"
+    [ -d "$d/bin" ] && [ ! -L "$d/bin" ] && line="$line bin=DIR"
+    if [ -e "$d/bin/sh" ] || [ -L "$d/bin/sh" ]; then
+      line="$line bin/sh=$(ls -ld "$d/bin/sh" 2>/dev/null | awk '{print $1,$NF}')"
+      [ -L "$d/bin/sh" ] && line="$line sh->$(readlink "$d/bin/sh" 2>/dev/null)"
+    fi
+    if [ -e "$d/usr/bin/sh" ] || [ -L "$d/usr/bin/sh" ]; then
+      line="$line usr/bin/sh=$(ls -ld "$d/usr/bin/sh" 2>/dev/null | awk '{print $1,$NF}')"
+    fi
+    if [ -e "$d/usr/bin/bash" ] || [ -L "$d/usr/bin/bash" ]; then
+      line="$line usr/bin/bash=yes"
+    fi
+    [ -n "$line" ] && echo "  $layer:$line"
+  done
+}
+probe_bin_sh seed /mnt/stickllm-data/stickllm/a0-seed
+probe_bin_sh docker /mnt/stickllm-data/stickllm-docker
 systemctl is-active stickllm-agent.service stickllm-dockerd.service 2>/dev/null || true
 ok=0
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do

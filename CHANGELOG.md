@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **A0 smoke /bin/sh missing after reseed (ISS-340 / A0BIN1).** Lab: reseed ok + docker_l=23 then `stat /bin/sh: no such file`. Likely usr-merge `bin`→`usr/bin` symlink-to-dir lost in seed diffs (A0SYM1 class); `overlay_bash_state` skips symlinks. Diag probes seed/docker `diff/bin` + `usr/bin/sh`.
 - **A0 post-reseed ready + lab diag (ISS-338 follow-on).** After corrupt-graph reseed, `a0_post_reseed_ready` re-runs ensure-seeded with dockerd up, waits for the local image tag, and **logs** smoke/`run_ref` failures (lab 16:53: reseed `ok:true` then quiet `exit 0`). Reseed JSON errors surfaced when stderr empty; wipe `volumes/` on in-place reseed; lab repair installs agent + wrapper, always wipes `stickllm-docker`. Read-only dump: `scripts/lab/a0-diag-readonly.ps1`.
 - **Update Admin Break-glass panel (ISS-339 / UABG1).** Same confirmed USB seed path as update signing mints `grant.json` (actions + TTL), shows scp/`sudo -n … redeem` steps and the lab one-shot PS1, and appends a no-secrets grant log under `%LOCALAPPDATA%\StickLLM\`. Host tool only (no ISO bake).
 - **Runtime A0 ensure/reseed recreates Docker device nodes (ISS-338 / A0DEV2).** `_copy_tree_small` no longer `copy2`s `volumes/backingFsBlockDev` / whiteouts (lab reseed `Errno 6` after A0SYM1). Uses `mknod` / `mkfifo` like bake A0DEV1.
