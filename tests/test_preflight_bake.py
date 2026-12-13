@@ -34,3 +34,9 @@ def test_preflight_mentions_last_found_hint():
 def test_preflight_checks_data_flash_headroom():
     assert "Data flash budget" in PRE or "DATA−1 GiB" in PRE or "DATA-1 GiB" in PRE
     assert "staged_data_fits" in PRE or "data_flash_usable_bytes" in PRE
+
+
+def test_preflight_sets_msys_no_pathconv_before_docker_gguf():
+    # Git Bash path conversion false-fails the Docker Spark GGUF bind check.
+    assert "MSYS_NO_PATHCONV" in PRE
+    assert PRE.index("MSYS_NO_PATHCONV") < PRE.index("Docker bind-mount sees Spark GGUF")

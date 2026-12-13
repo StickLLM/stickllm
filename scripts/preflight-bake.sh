@@ -12,9 +12,23 @@
 # build.sh sets STICKLLM_PREFLIGHT_SKIP_GATES=1 (it runs those gates itself).
 # STICKLLM_PREFLIGHT_SKIP_NVIDIA=1  — do not require NVIDIA .run in cache
 set -euo pipefail
+# Git Bash otherwise rewrites docker -v //d/... paths and the Spark GGUF check false-fails.
+export MSYS_NO_PATHCONV="${MSYS_NO_PATHCONV:-1}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+
+pick_py() {
+  if [[ -x /c/Python314/python.exe ]]; then
+    echo /c/Python314/python.exe
+  elif command -v python3 >/dev/null 2>&1; then
+    command -v python3
+  elif command -v python >/dev/null 2>&1; then
+    command -v python
+  else
+    return 1
+  fi
+}
 
 OUT="${STICKLLM_OUT_DIR:-}"
 if [[ -z "$OUT" ]]; then
@@ -174,12 +188,11 @@ if command -v docker >/dev/null 2>&1; then
   fi
 fi
 # Expanded tree that assemble actually stages: size ≤15 GiB + manifest hash.
-if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
-  PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
+if PY="$(pick_py)"; then
   EXPAND_CHECK="$($PY - <<'PY' 2>/dev/null || true
 import json, os, sys
 sys.path.insert(0, "scripts/lib")
-from a0_data_seed import verify_seed_tree, parse_pin, A0_FLASH_ALLOC_BYTES, SeedErro
+from a0_data_seed import verify_seed_tree, parse_pin, A0_FLASH_ALLOC_BYTES, SeedError
 from pathlib import Path
 pin = parse_pin(Path("overlay/usr/local/share/stickllm/agent-zero.pin"))
 # Prefer host bind if set; else probe docker volume via a temp note.
@@ -255,8 +268,7 @@ if command -v df >/dev/null 2>&1; then
 fi
 
 # --- Data flash payload budget (seed+model must leave ≥1 GiB in DATA_FLASH_MIB)
-if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
-  PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
+if PY="$(pick_py)"; then
   DATA_BUDGET="$($PY - <<'PY' 2>/dev/null || true
 import sys
 from pathlib import Path
@@ -297,7 +309,6 @@ fi
 if [[ "${STICKLLM_PREFLIGHT_SKIP_GATES:-0}" == "1" ]]; then
   note "driver/addon/A0 gates skipped (build.sh runs them)"
 else
-  export MSYS_NO_PATHCONV="${MSYS_NO_PATHCONV:-1}"
   export STICKLLM_OUT_DIR="$OUT"
   export STICKLLM_ALLOW_LAB_KEY="${STICKLLM_ALLOW_LAB_KEY:-1}"
   mkdir -p "$OUT/v${STICKLLM_VERSION:-0.8.29}"
@@ -306,8 +317,7 @@ else
   else
     bad "NVIDIA driver gate"
   fi
-  if [[ -x /c/Python314/python.exe ]]; then PY=(/c/Python314/python.exe)
-  elif command -v python3 >/dev/null 2>&1; then PY=(python3)
+  if PY_BIN="$(pick_py)"; then PY=("$PY_BIN")
   else PY=(python); fi
   GATE_OUT="$OUT/preflight-gates"
   mkdir -p "$GATE_OUT"
