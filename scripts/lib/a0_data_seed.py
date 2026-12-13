@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat as statmod
 import sys
 from pathlib import Path
 
@@ -166,6 +167,11 @@ def copy_tree_preserving_hardlinks(src: Path, dst: Path) -> dict:
     Unlike ``shutil.copytree`` (default ``copy2``), a second name for the same
     ``(st_dev, st_ino)`` becomes ``os.link`` to the first copied path. Symlinks
     are recreated as symlinks (not followed).
+
+    Overlay2 whiteouts and Docker ``volumes/backingFsBlockDev`` are character /
+    block devices — ``shutil.copy2`` EPERMs on them (ISS-336 / A0DEV1). Recreate
+    with ``os.mknod`` (assemble container needs ``CAP_MKNOD``). FIFOs use
+    ``os.mkfifo``; sockets are skipped.
     """
     src = Path(src)
     dst = Path(dst)
@@ -178,6 +184,9 @@ def copy_tree_preserving_hardlinks(src: Path, dst: Path) -> dict:
     copied = 0
     linked = 0
     symlinked = 0
+    devices = 0
+    fifos = 0
+    skipped = 0
     for root, _dirs, files in os.walk(src, followlinks=False):
         rel_root = Path(root).relative_to(src)
         dest_root = dst / rel_root
@@ -194,29 +203,58 @@ def copy_tree_preserving_hardlinks(src: Path, dst: Path) -> dict:
                 symlinked += 1
                 continue
             try:
-                st = s_path.stat(follow_symlinks=False)
+                st = s_path.lstat()
             except OSError as exc:
                 raise SeedError(f"stat failed for {s_path}: {exc}") from exc
-            key = (st.st_dev, st.st_ino)
-            first = inode_first.get(key)
-            if first is not None:
+            mode = st.st_mode
+            if statmod.S_ISREG(mode):
+                key = (st.st_dev, st.st_ino)
+                first = inode_first.get(key)
+                if first is not None:
+                    try:
+                        os.link(first, d_path)
+                    except OSError as exc:
+                        raise SeedError(
+                            f"hardlink failed {first} → {d_path}: {exc}"
+                        ) from exc
+                    linked += 1
+                    continue
+                shutil.copy2(s_path, d_path, follow_symlinks=False)
+                inode_first[key] = d_path
+                copied += 1
+                continue
+            if statmod.S_ISCHR(mode) or statmod.S_ISBLK(mode):
                 try:
-                    os.link(first, d_path)
+                    os.mknod(d_path, mode, st.st_rdev)
                 except OSError as exc:
                     raise SeedError(
-                        f"hardlink failed {first} → {d_path}: {exc}"
+                        f"mknod failed for {s_path} → {d_path} "
+                        f"(need CAP_MKNOD in assemble container): {exc}"
                     ) from exc
-                linked += 1
+                try:
+                    os.chmod(d_path, statmod.S_IMODE(mode))
+                except OSError:
+                    pass
+                devices += 1
                 continue
-            shutil.copy2(s_path, d_path, follow_symlinks=False)
-            inode_first[key] = d_path
-            copied += 1
+            if statmod.S_ISFIFO(mode):
+                try:
+                    os.mkfifo(d_path, statmod.S_IMODE(mode))
+                except OSError as exc:
+                    raise SeedError(f"mkfifo failed for {s_path}: {exc}") from exc
+                fifos += 1
+                continue
+            # Sockets / unknown: skip (not required for A0 data-root bind).
+            skipped += 1
     return {
         "src": str(src),
         "dst": str(dst),
         "copied_files": copied,
         "hardlinks_recreated": linked,
         "symlinks": symlinked,
+        "devices_mknod": devices,
+        "fifos": fifos,
+        "skipped_special": skipped,
     }
 
 

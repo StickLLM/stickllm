@@ -179,3 +179,34 @@ def test_build_ab_image_mentions_hardlink_gate():
     assert "shutil.copytree(seed_dir, dest_seed)" not in (
         ROOT / "scripts" / "lib" / "a0_data_seed.py"
     ).read_text(encoding="utf-8")
+    build_sh = (ROOT / "scripts" / "build.sh").read_text(encoding="utf-8")
+    assert "--cap-add MKNOD" in build_sh
+
+
+def test_copy_recreates_overlay_whiteout_and_skips_copy2_on_devices(tmp_path):
+    """ISS-336 / A0DEV1: whiteouts are char 0,0; must mknod, not copy2."""
+    import stat as statmod
+
+    src = tmp_path / "src"
+    (src / "volumes").mkdir(parents=True)
+    (src / "overlay2" / "L" / "diff").mkdir(parents=True)
+    (src / "image").mkdir(parents=True)
+    (src / "stickllm-docker.json").write_text("{}", encoding="utf-8")
+    (src / "overlay2" / "L" / "diff" / "regular.txt").write_text("ok\n", encoding="utf-8")
+    whiteout = src / "overlay2" / "L" / "diff" / "removed-file"
+    blockdev = src / "volumes" / "backingFsBlockDev"
+    try:
+        os.mknod(whiteout, statmod.S_IFCHR | 0o000, os.makedev(0, 0))
+        os.mknod(blockdev, statmod.S_IFBLK | 0o600, os.makedev(8, 48))
+    except (OSError, AttributeError, PermissionError) as exc:
+        pytest.skip(f"mknod unavailable here: {exc}")
+
+    dst = tmp_path / "dst"
+    stats = S.copy_tree_preserving_hardlinks(src, dst)
+    assert stats["devices_mknod"] >= 2
+    assert stats["copied_files"] >= 1
+    w2 = dst / "overlay2" / "L" / "diff" / "removed-file"
+    b2 = dst / "volumes" / "backingFsBlockDev"
+    assert statmod.S_ISCHR(w2.lstat().st_mode)
+    assert os.major(w2.lstat().st_rdev) == 0 and os.minor(w2.lstat().st_rdev) == 0
+    assert statmod.S_ISBLK(b2.lstat().st_mode)

@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-336 — A0 seed hardlink copy EPERM on Docker whiteouts / backingFsBlockDev (A0DEV1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Status** | In tree → bake v0.8.29 |
+| **Short id** | A0DEV1 |
+| **Mode** | A/B assemble / Data seed |
+| **Problem** | v0.8.29 lab bake 1/2 (tip `17d07cee`) built the ISO, then A/B staging failed: `PermissionError: [Errno 1] Operation not permitted: '.../volumes/backingFsBlockDev'`. Overlay2 whiteouts are char devices `0,0`; Docker also stores `volumes/backingFsBlockDev` as a block device. `copy_tree_preserving_hardlinks` treated them as regular files and `shutil.copy2` EPERMed (ro volume or no mknod). |
+| **Fix** | Recreate char/block with `os.mknod`, FIFOs with `os.mkfifo`; skip sockets. `build.sh` A/B `docker run` adds `--cap-add MKNOD`. |
+| **Open** | Bake 1/2 counted (ISO green, IMG missing). Bake 2 = lab from tip with this fix; release needs a new GO (same-commit twin budget). |
+| **Tests** | `tests/test_a0_seed_hardlink_stage.py` (whiteout/mknod); Docker proof vs seed volume |
+
 ### ISS-335 — A0PRE1 stage used shutil.copytree and expanded overlay2 hardlinks (A0HL1)
 
 | | |

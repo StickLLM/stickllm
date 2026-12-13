@@ -8,6 +8,7 @@
 |----|------|--------|
 | A0PRE1 | Pre-expanded A0 on **Data** (ISS-330). Stage expanded tree (≤15 GiB unique); **no** compressed bundle when seed present; boot skips unpack/`docker load`; `DATA_FLASH_MIB=14 GiB` (≥1 GiB headroom); IMG ~26.75 GiB; min stick 32 GB; pin squashfs `277fcf79…` | In tree → bake v0.8.29 |
 | A0HL1 | Preserve overlay2 hardlinks when staging A0 seed (ISS-335). `copy_tree_preserving_hardlinks` + post-copy unique/path-sum gate; GO4 lab 1/2 stopped after `copytree` expansion | In tree → bake v0.8.29 (GO-1 given 2026-12-13) |
+| A0DEV1 | Recreate overlay whiteouts + `backingFsBlockDev` via `mknod` during seed stage; assemble `--cap-add MKNOD` (ISS-336). Lab bake 1/2 ISO OK, IMG failed EPERM | In tree → bake v0.8.29 |
 | UPLOADZ1 | zstd-compress flash IMG for R2; dual sha256 (raw + `.img.zst`); publish allows `.img.zst` only (ISS-331) | In tree → bake v0.8.29 |
 | BG2 | Lab test-mode sudoers NOPASSWD for `stickllm-break-glass` only (ISS-322). Already in `cursor/release-0.8.28` (`d34c0d3a`); **not in flashed 0.8.28 lab ISO** until rebake/update | In tree → bake v0.8.29 (or rebake 0.8.28 if Nink chooses) |
 | QWLOCK1 | qwengine model-download exclusive lockfile + running-gate that sees `python3 …/stickllm-qwengine model-download` so kiosk+API cannot double-start (ISS-323) | In tree → bake v0.8.29 |
@@ -27,6 +28,7 @@
 |------|--------|----------------------|
 | A0PRE1 | Unit: sizing, seed/package, **seed gate pass+fail**, Ed25519 package sign/verify; seed build script exits 2 without Docker here | Bake host Docker seed ≤5 GiB → R2 `downloads/a0-data-seed/v2.15/` → fill pin → `$A0_DATA_SEED` → bake |
 | A0HL1 | Unit: hardlink stage unique==source; gate catches copytree; build-ab mentions A0HL1; Linux prove script for mke2fs -d | Nink OK → next lab bake only (GO4 1/2 already used) |
+| A0DEV1 | Unit: mknod whiteout+blockdev; build.sh `--cap-add MKNOD`; Docker proof vs real seed volume | Lab bake 2 from tip with fix; release needs new GO after bake 1 EPERM |
 | UPLOADZ1 | Unit: zstd round-trip; dual SHA256SUMS; publish uploads `.img.zst`, refuses raw `.img`, `flash_digests` in latest | GO-4 dry-run with a real compressed IMG; PC decompress → flash verify |
 | BG2 | Unit: lab sudoers contain break-glass; hotfix/ALL absent; `_sudo_decision` NOPASSWD for redeem | Image with new bootstrap; `sudo -n stickllm-break-glass redeem` on lab SSH |
 | QWLOCK1 | Source/unit: lock path + gate scans argv for qwengine model-download | Two rapid Download presses must refuse the second |

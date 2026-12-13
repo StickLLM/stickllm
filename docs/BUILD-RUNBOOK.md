@@ -40,7 +40,7 @@ Between bakes on C:: `docker builder prune` / `docker image prune`, remove idle 
 | Published squashfs + bundle | `D:\stickllm-build\a0-data-seed\v2.15\` (`a0-data-seed-*.squashfs`, `MANIFEST.json`, `bundle/`). Pin in `overlay/usr/local/share/stickllm/agent-zero.pin` (`data_seed_sha256` / `bytes` / `url`). |
 | Rebuild / extract | Prefer **reuse** that squashfs. Expand into Docker volume `stickllm-a0-seed-work` at `build/work/seed-tree` (ext4 hardlinks). Do **not** extract seed from an old Docker VHDX when the D: artifacts exist. |
 | Bake mount | `A0_DATA_SEED_VOLUME=stickllm-a0-seed-work` (default in-volume path `/a0-seed-vol/build/work/seed-tree`). Host NTFS binds lose hardlinks — use the volume. |
-| Stage code | `scripts/lib/a0_data_seed.py` → `copy_tree_preserving_hardlinks` + post-copy unique/path-sum gate (ISS-335 / A0HL1). **Never** `shutil.copytree` for overlay2 trees. |
+| Stage code | `scripts/lib/a0_data_seed.py` → `copy_tree_preserving_hardlinks` + post-copy unique/path-sum gate (ISS-335 / A0HL1). **Never** `shutil.copytree` for overlay2 trees. Recreate overlay whiteouts / `volumes/backingFsBlockDev` with `os.mknod` (ISS-336 / A0DEV1); `build.sh` A/B `docker run` needs `--cap-add MKNOD`. |
 | Size gate | Unique-inode budget ≤ **15 GiB** (`A0_FLASH_ALLOC_BYTES`); Data partition `DATA_FLASH_MIB=14 GiB` with ≥1 GiB headroom for seed+Spark. Bad copy expands ~8.6 GiB unique → ~55–59 GiB and fails the gate. |
 | Proof | `scripts/prove-a0-seed-hardlinks.sh` (or `prove_a0_seed_hardlinks.py` in Debian) before a counting bake when A0HL1 changed. |
 

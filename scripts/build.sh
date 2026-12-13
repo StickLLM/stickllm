@@ -347,8 +347,12 @@ if [[ "$LAYOUT" == "ab" ]]; then
   # Host A0_DATA_SEED is for the bake-host gate (may be a Windows stub with
   # stickllm-docker.json). Overlay2 trees need ext4: set A0_DATA_SEED_VOLUME to a
   # Docker volume that already holds the seed (default path inside stickllm-a0-seed-work).
+  # CAP_MKNOD: A0 seed trees include overlay2 whiteouts (char 0,0) and
+  # volumes/backingFsBlockDev; copy_tree_preserving_hardlinks recreates them
+  # with mknod (ISS-336 / A0DEV1). Without the cap, assemble EPERMs on copy2.
   AB_DOCKER_ARGS=(
     run --rm --network "$DOCKER_NET"
+    --cap-add MKNOD
     -e "MODEL_GGUF=${BASE_GGUF_1}"
     -v "${ROOT}:/stickllm:ro"
     -v "${OUT_HOST}:/stickllm-out"
