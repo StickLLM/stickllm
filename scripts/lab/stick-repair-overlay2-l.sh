@@ -1,6 +1,6 @@
 #!/bin/bash
-# A0SYM1 on-stick repair: rebuild overlay2/l from each layer's ``link`` file.
-# Run as root. No host tarball required — link files survived the bake.
+# A0SYM1/A0DEV2 on-stick repair: rebuild overlay2/l, install patched agent,
+# wipe corrupt writable docker graph, restart. Run as root.
 set -euo pipefail
 repair_one() {
   local root="$1"
@@ -33,27 +33,52 @@ repair_one() {
   done
   echo "$root l_count=$(ls "$ldir" | wc -l) created=$created"
 }
+
+echo "=== mount / disk ==="
+findmnt -T /mnt/stickllm-data -o TARGET,SOURCE,FSTYPE,OPTIONS 2>/dev/null || mount | grep stickllm-data || true
+OPTS="$(findmnt -T /mnt/stickllm-data -n -o OPTIONS 2>/dev/null || true)"
+case ",${OPTS}," in
+  *,nodev,*) echo "WARNING: stickllm-data is mounted nodev — mknod(backingFsBlockDev) will fail" ;;
+esac
+df -h /mnt/stickllm-data 2>/dev/null || true
+
 systemctl stop stickllm-agent.service 2>/dev/null || true
 systemctl stop stickllm-dockerd.service 2>/dev/null || true
-repair_one /mnt/stickllm-data/stickllm/a0-seed
+# Best-effort lazy umount of any leftover overlay binds before wipe.
 if [ -d /mnt/stickllm-data/stickllm-docker/overlay2 ]; then
-  repair_one /mnt/stickllm-data/stickllm-docker
+  for d in /mnt/stickllm-data/stickllm-docker/overlay2/*/diff; do
+    [ -d "$d" ] || continue
+    umount -l "$d" 2>/dev/null || true
+  done
 fi
-sync
-# If a patched agent was staged for stickllm-hotfix / break-glass, install it
-# before restart so ensure_seeded can mknod volumes/backingFsBlockDev (ISS-338).
+
+repair_one /mnt/stickllm-data/stickllm/a0-seed
+
+# Install patched agent BEFORE wiping/restarting so reseed uses A0DEV2 mknod.
 if [ -f /tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py ]; then
   install -m 644 /tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py \
     /usr/local/lib/stickllm_agent.py
   echo "installed patched stickllm_agent.py"
+else
+  echo "WARNING: no staged /tmp/stickllm-hotfix/.../stickllm_agent.py"
 fi
-# Empty/half-written docker root after a failed reseed — drop it so ensure_seeded
-# rebuilds from a0-seed (seed overlay2/l must already be repaired above).
-if [ -d /mnt/stickllm-data/stickllm-docker ] && \
-   [ ! -d /mnt/stickllm-data/stickllm-docker/overlay2 ]; then
-  echo "removing empty stickllm-docker for clean ensure_seeded"
+if ! grep -q '_copy_special_file' /usr/local/lib/stickllm_agent.py 2>/dev/null; then
+  echo "ERROR: /usr/local/lib/stickllm_agent.py missing A0DEV2 _copy_special_file — abort" >&2
+  exit 1
+fi
+echo -n "agent_has_mknod="; grep -c 'os.mknod' /usr/local/lib/stickllm_agent.py || true
+
+# Always drop the writable docker graph so ensure_seeded/reseed starts clean.
+# (Previously only removed when overlay2 was missing — a corrupt graph with
+# empty overlay2/l or half-copied volumes/ was left in place.)
+if [ -d /mnt/stickllm-data/stickllm-docker ]; then
+  echo "removing stickllm-docker for clean ensure_seeded"
   rm -rf /mnt/stickllm-data/stickllm-docker
 fi
+sync
+echo -n "seed_l="; ls /mnt/stickllm-data/stickllm/a0-seed/overlay2/l 2>/dev/null | wc -l
+echo -n "docker_exists="; test -d /mnt/stickllm-data/stickllm-docker && echo yes || echo no
+
 systemctl reset-failed stickllm-agent.service stickllm-dockerd.service 2>/dev/null || true
 systemctl start stickllm-agent.service
 # :5099 often needs >10s after docker graph attach; retry, do not touch the grant.
@@ -68,7 +93,23 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   fi
 done
 systemctl is-active stickllm-agent.service || true
-journalctl -u stickllm-agent -n 25 --no-pager || true
+echo "=== journal (stickllm-agent, last 40) ==="
+journalctl -u stickllm-agent -n 40 --no-pager || true
+echo "=== reseed json (if any) ==="
+if [ -f /tmp/stickllm-a0-reseed.json ]; then
+  cat /tmp/stickllm-a0-reseed.json
+  echo
+else
+  echo "(no /tmp/stickllm-a0-reseed.json)"
+fi
+if [ -f /tmp/stickllm-a0-reseed.err ]; then
+  echo "=== reseed err ==="
+  cat /tmp/stickllm-a0-reseed.err
+  echo
+fi
+echo -n "docker_l="; ls /mnt/stickllm-data/stickllm-docker/overlay2/l 2>/dev/null | wc -l
 if [ "$ok" -ne 1 ]; then
   echo "a0_http=fail (not up after retries)"
+  exit 2
 fi
+echo "a0_http=ok"

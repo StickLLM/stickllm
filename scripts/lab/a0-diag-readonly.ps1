@@ -1,0 +1,170 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Read-only A0 / reseed diagnostic for stickllm-test@10.0.0.165 (no sudo, no grant).
+
+.DESCRIPTION
+  One password prompt, one SSH session (Keep-SSH-open / ControlMaster so the
+  password is only asked once even if the transport reconnects). Dumps journal
+  around reseed, mount options (nodev), df, docker graph/overlay2/l, whether
+  stickllm_agent.py has A0DEV2/A0SYM1 markers, and /tmp/stickllm-a0-reseed.json.
+
+  Does not redeem break-glass, does not write the stick, does not start services.
+
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\peter\stickllm-v056-wt\scripts\lab\a0-diag-readonly.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\a0-diag-readonly.ps1
+#>
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$Stick = 'stickllm-test@10.0.0.165'
+$ControlPath = Join-Path $env:TEMP ('stick-a0-diag-cm-{0}' -f [guid]::NewGuid().ToString('N'))
+
+function Fail([string]$Message) {
+    Write-Host "ERROR: $Message" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host '=== A0 read-only diagnostic (stickllm-test, no sudo) ==='
+
+$secure = Read-Host -AsSecureString 'stickllm-test SSH password (once)'
+if ($null -eq $secure -or $secure.Length -eq 0) {
+    Fail 'empty password'
+}
+$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+try {
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+} finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+}
+$askPassFile = Join-Path $env:TEMP ('stick-a0-diag-askpass-{0}.cmd' -f [guid]::NewGuid().ToString('N'))
+$passFile = Join-Path $env:TEMP ('stick-a0-diag-pass-{0}.txt' -f [guid]::NewGuid().ToString('N'))
+try {
+    Set-Content -LiteralPath $passFile -Value $plain -NoNewline -Encoding Ascii
+    $plain = $null
+    Set-Content -LiteralPath $askPassFile -Value ('@type "' + $passFile + '"') -Encoding Ascii
+
+    $env:SSH_ASKPASS = $askPassFile
+    $env:SSH_ASKPASS_REQUIRE = 'force'
+    $env:DISPLAY = '1'
+    $sshBase = @(
+        '-o', 'PreferredAuthentications=password',
+        '-o', 'PubkeyAuthentication=no',
+        '-o', 'NumberOfPasswordPrompts=1',
+        '-o', 'StrictHostKeyChecking=accept-new',
+        '-o', 'ConnectTimeout=20',
+        '-o', 'ControlMaster=auto',
+        '-o', ('ControlPath={0}' -f $ControlPath),
+        '-o', 'ControlPersist=60'
+    )
+
+    # Single remote script — one password, one logical session.
+    $remote = @'
+set -u
+echo "=== HOST / TIME ==="
+hostname
+date
+whoami
+echo "=== SERVICE ==="
+systemctl is-active stickllm-agent.service stickllm-dockerd.service 2>&1 || true
+systemctl show stickllm-agent.service -p Result -p ExecMainStatus -p ExecMainCode -p NRestarts --no-pager 2>&1 || true
+echo "=== DF ==="
+df -h /mnt/stickllm-data / /usr 2>&1 || true
+echo "=== MOUNT (nodev?) ==="
+findmnt -T /mnt/stickllm-data -o TARGET,SOURCE,FSTYPE,OPTIONS 2>&1 || mount | grep stickllm-data || true
+OPTS="$(findmnt -T /mnt/stickllm-data -n -o OPTIONS 2>/dev/null || true)"
+echo "OPTIONS_RAW=$OPTS"
+echo "$OPTS" | tr ',' '\n' | grep -E '^(nodev|nosuid|noexec)$' || echo "(no nodev/nosuid/noexec flag)"
+echo "=== AGENT PATCH MARKERS (/usr/local/lib/stickllm_agent.py) ==="
+AGENT=/usr/local/lib/stickllm_agent.py
+ls -la "$AGENT" 2>&1 || true
+echo -n "has_copy_special_file="; grep -c '_copy_special_file' "$AGENT" 2>/dev/null || echo 0
+echo -n "has_os_mknod="; grep -c 'os.mknod' "$AGENT" 2>/dev/null || echo 0
+echo -n "has_backingFsBlockDev_comment="; grep -c 'backingFsBlockDev' "$AGENT" 2>/dev/null || echo 0
+echo -n "has_repair_overlay2_link_farm="; grep -c 'def repair_overlay2_link_farm' "$AGENT" 2>/dev/null || echo 0
+echo -n "has_overlay_link_farm_broken="; grep -c 'def overlay_link_farm_broken' "$AGENT" 2>/dev/null || echo 0
+echo "=== STAGED HOTFIX? ==="
+ls -la /tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py 2>&1 || echo "(no staged hotfix agent)"
+echo "=== SEED / DOCKER GRAPH ==="
+echo -n "seed_dir="; test -d /mnt/stickllm-data/stickllm/a0-seed && echo yes || echo no
+echo -n "seed_overlay2="; test -d /mnt/stickllm-data/stickllm/a0-seed/overlay2 && echo yes || echo no
+echo -n "seed_l="; ls /mnt/stickllm-data/stickllm/a0-seed/overlay2/l 2>/dev/null | wc -l
+echo -n "seed_layer_dirs="; ls -d /mnt/stickllm-data/stickllm/a0-seed/overlay2/*/ 2>/dev/null | grep -v '/l/$' | wc -l
+echo -n "seed_link_files="; find /mnt/stickllm-data/stickllm/a0-seed/overlay2 -mindepth 2 -maxdepth 2 -type f -name link 2>/dev/null | wc -l
+echo -n "docker_dir="; test -d /mnt/stickllm-data/stickllm-docker && echo yes || echo no
+echo -n "docker_overlay2="; test -d /mnt/stickllm-data/stickllm-docker/overlay2 && echo yes || echo no
+echo -n "docker_l="; ls /mnt/stickllm-data/stickllm-docker/overlay2/l 2>/dev/null | wc -l
+echo -n "docker_layer_dirs="; ls -d /mnt/stickllm-data/stickllm-docker/overlay2/*/ 2>/dev/null | grep -v '/l/$' | wc -l
+echo -n "docker_volumes="; test -d /mnt/stickllm-data/stickllm-docker/volumes && echo yes || echo no
+echo -n "docker_backingFsBlockDev=";
+if [ -e /mnt/stickllm-data/stickllm-docker/volumes/backingFsBlockDev ]; then
+  ls -l /mnt/stickllm-data/stickllm-docker/volumes/backingFsBlockDev 2>&1
+else
+  echo MISSING
+fi
+echo -n "seed_backingFsBlockDev=";
+if [ -e /mnt/stickllm-data/stickllm/a0-seed/volumes/backingFsBlockDev ]; then
+  ls -l /mnt/stickllm-data/stickllm/a0-seed/volumes/backingFsBlockDev 2>&1
+else
+  echo MISSING
+fi
+echo "broken_graphs:"
+ls -d /mnt/stickllm-data/stickllm-docker.broken.* 2>/dev/null | tail -5 || echo "(none)"
+echo "=== PYTHON graph-corrupt-reason (read-only) ==="
+python3 /usr/local/lib/stickllm_agent.py graph-corrupt-reason 2>&1
+echo "graph_corrupt_exit=$?"
+echo "=== RESEED JSON / ERR ==="
+if [ -f /tmp/stickllm-a0-reseed.json ]; then
+  echo "--- /tmp/stickllm-a0-reseed.json ---"
+  cat /tmp/stickllm-a0-reseed.json
+  echo
+else
+  echo "(no /tmp/stickllm-a0-reseed.json)"
+fi
+if [ -f /tmp/stickllm-a0-reseed.err ]; then
+  echo "--- /tmp/stickllm-a0-reseed.err ---"
+  cat /tmp/stickllm-a0-reseed.err
+  echo
+else
+  echo "(no /tmp/stickllm-a0-reseed.err)"
+fi
+if [ -f /tmp/stickllm-a0-ensure.json ]; then
+  echo "--- /tmp/stickllm-a0-ensure.json ---"
+  cat /tmp/stickllm-a0-ensure.json
+  echo
+fi
+echo "=== JOURNAL around reseed (today) ==="
+journalctl -u stickllm-agent --since "2026-12-13 16:45:00" --no-pager 2>/dev/null | grep -nE 'reseed|smoke|corrupt|Errno|Error|Traceback|backingFs|mknod|nodev|Deactivated|failed|ensure.seed|overlay2|OSError|A0DEV|installed patched' | head -120
+echo "=== JOURNAL full tail (80) ==="
+journalctl -u stickllm-agent -n 80 --no-pager 2>/dev/null || true
+echo "=== :5099 ==="
+curl -sS -o /dev/null -w "http_code=%{http_code}\n" --max-time 3 http://127.0.0.1:5099/ 2>&1 || echo "http_code=000"
+echo DIAG_DONE
+'@
+
+    Write-Host "ssh $Stick (ControlMaster single session)..."
+    $out = $remote | & ssh @sshBase $Stick 'bash -s' 2>&1
+    $code = $LASTEXITCODE
+    $out | ForEach-Object { Write-Host $_ }
+    if ($code -ne 0) {
+        Fail "ssh failed (exit $code). Wrong password or stick unreachable?"
+    }
+    if (($out | Out-String) -notmatch 'DIAG_DONE') {
+        Fail 'remote script did not finish (no DIAG_DONE)'
+    }
+    Write-Host '=== finished ===' -ForegroundColor Green
+}
+finally {
+    # Close multiplexed master if still up.
+    & ssh -o ("ControlPath={0}" -f $ControlPath) -O exit $Stick 2>$null
+    Remove-Item -LiteralPath $passFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $askPassFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $ControlPath -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue
+    Remove-Item Env:SSH_ASKPASS_REQUIRE -ErrorAction SilentlyContinue
+    Remove-Item Env:DISPLAY -ErrorAction SilentlyContinue
+}

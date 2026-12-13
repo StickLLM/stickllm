@@ -36,7 +36,8 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Problem** | After A0SYM1 repaired `a0-seed/overlay2/l` (23 links), agent started, `ensure-seeded` mounted 23 layers, then smoke failed and reseed quarantined `stickllm-docker`. Reseed then failed: `Errno 6 No such device or address` copying `a0-seed/volumes/backingFsBlockDev` (block device `8,48`). Left `stickllm-docker` without `overlay2/` (`docker_l=0`); A0 inactive; `:5099` down. |
 | **Cause (known)** | `_copy_tree_small` used `shutil.copytree`/`copy2`, which cannot recreate block/char devices (same class as bake A0DEV1). |
 | **Fix** | `_copy_special_file` + `_copy_tree_small` recreate chr/blk via `os.mknod`, FIFOs via `mkfifo`, symlinks via `symlink`. Lab one-shot repair installs patched `stickllm_agent.py` before restart. |
-| **Lab** | Exact reseed err in `/tmp/stickllm-a0-reseed.json` (2026-12-13 16:48 ET). Need Nink fresh break-glass to re-run fixed repair. |
+| **Lab** | 16:48 ET: reseed JSON Errno 6 on `backingFsBlockDev`. 16:53 ET one-shot: redeem OK; smoke → reseed (`smoke_bash`); service **Deactivated successfully** (~5s) — wrapper `exit 0` on reseed/post-smoke failure (systemd looks clean). Journal often shows `reseed failed: reseed failed` because stderr empty; real reason in `/tmp/stickllm-a0-reseed.json`. Old repair only wiped docker root when `overlay2` missing. Read-only dump: `scripts/lab/a0-diag-readonly.ps1`. |
+| **Follow-on (in tree)** | Surface JSON error in `a0_reseed_corrupt`; wipe `volumes` on in-place reseed; redo half-copied `volumes/`; always wipe `stickllm-docker` in lab repair; abort if A0DEV2 markers missing after install. |
 | **Tests** | extend hardlink/device stage coverage where mknod available |
 
 ### ISS-337 — A0 seed stage drops overlay2/l symlink-to-dir shortlinks (A0SYM1)

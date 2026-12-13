@@ -60,9 +60,17 @@ a0_reseed_corrupt() {
   sleep 1
   if ! "$PYBIN" "$LIB" reseed-corrupt-graph --reason "$reason" >/tmp/stickllm-a0-reseed.json 2>/tmp/stickllm-a0-reseed.err; then
     local err
+    # ensure_seeded puts the real reason in JSON stdout; stderr is often empty
+    # (Nink saw "reseed failed: reseed failed" with no exception text).
     err="$(tr '\n' ' ' </tmp/stickllm-a0-reseed.err 2>/dev/null | cut -c1-200)"
+    if [[ -z "${err// /}" && -f /tmp/stickllm-a0-reseed.json ]]; then
+      err="$("$PYBIN" -c 'import json; d=json.load(open("/tmp/stickllm-a0-reseed.json")); print((d.get("error") or d.get("still_corrupt") or "")[:200])' 2>/dev/null || true)"
+    fi
     err="${err:-reseed failed}"
     echo "stickllm-agent: reseed failed: $err" >&2
+    if [[ -f /tmp/stickllm-a0-reseed.json ]]; then
+      echo "stickllm-agent: reseed json: $(tr '\n' ' ' </tmp/stickllm-a0-reseed.json | cut -c1-400)" >&2
+    fi
     "$PYBIN" "$LIB" write-status --state error --image_present true \
       --message "Agent image on DATA is damaged and could not be repaired. ${err}" >/dev/null || true
     return 1

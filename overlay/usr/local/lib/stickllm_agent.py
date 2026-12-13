@@ -1265,7 +1265,12 @@ def reseed_corrupt_graph(root: Path | None = None, *, reason: str = "") -> dict:
     except OSError as exc:
         # In-place wipe when rename fails (e.g. cross-device / busy name).
         out["rename_error"] = f"{exc.__class__.__name__}: {exc}"[:200]
-        for name in ("overlay2", "image", "containers", "containerd", "runtimes", "tmp"):
+        # Include volumes/network/… — a half-copied volumes/ (Errno 6 mid-copy)
+        # would otherwise be skipped by ensure_seeded's ``not dst.exists()`` gate.
+        for name in (
+            "overlay2", "image", "containers", "containerd", "runtimes", "tmp",
+            "volumes", "network", "plugins", "buildkit", "trust", "swarm",
+        ):
             path = root / name
             if not path.exists():
                 continue
@@ -2318,6 +2323,16 @@ def ensure_seeded(root: Path | None = None) -> dict:
             dst = root / name
             if src.exists() and not dst.exists():
                 _copy_tree_small(src, dst)
+            elif (
+                name == "volumes"
+                and src.exists()
+                and dst.is_dir()
+                and (src / "backingFsBlockDev").exists()
+                and not (dst / "backingFsBlockDev").exists()
+            ):
+                # Half-copied volumes/ from a prior Errno 6 — wipe and redo (A0DEV2).
+                shutil.rmtree(dst, ignore_errors=True)
+                _copy_tree_small(src, dst)
             else:
                 dst.mkdir(parents=True, exist_ok=True)
         # image metadata (small) — refresh when missing
@@ -2377,10 +2392,11 @@ def ensure_seeded(root: Path | None = None) -> dict:
                     else:
                         dst_child = layer / child.name
                         if not dst_child.exists():
-                            if child.is_dir():
-                                shutil.copytree(child, dst_child, symlinks=True)
+                            # A0DEV2: work/ may hold whiteouts; never copy2 devices.
+                            if child.is_dir() and not child.is_symlink():
+                                _copy_tree_small(child, dst_child)
                             else:
-                                shutil.copy2(child, dst_child)
+                                _copy_special_file(child, dst_child)
         out["ok"] = (root / "image").is_dir()
         out["mounted"] = mounts > 0
         out["mounts"] = mounts

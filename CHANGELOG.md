@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **A0 reseed error surfacing + lab diag (ISS-338 follow-on).** `stickllm-agent` prints `/tmp/stickllm-a0-reseed.json` error when stderr is empty (lab showed `reseed failed: reseed failed`). Reseed in-place wipe includes `volumes/`; half-copied `volumes/` without `backingFsBlockDev` is redone. Lab repair always wipes `stickllm-docker` and refuses if A0DEV2 markers missing. Read-only dump: `scripts/lab/a0-diag-readonly.ps1`.
 - **Update Admin Break-glass panel (ISS-339 / UABG1).** Same confirmed USB seed path as update signing mints `grant.json` (actions + TTL), shows scp/`sudo -n … redeem` steps and the lab one-shot PS1, and appends a no-secrets grant log under `%LOCALAPPDATA%\StickLLM\`. Host tool only (no ISO bake).
 - **Runtime A0 ensure/reseed recreates Docker device nodes (ISS-338 / A0DEV2).** `_copy_tree_small` no longer `copy2`s `volumes/backingFsBlockDev` / whiteouts (lab reseed `Errno 6` after A0SYM1). Uses `mknod` / `mkfifo` like bake A0DEV1.
 - **A0 seed stage keeps overlay2/l shortlinks (ISS-337 / A0SYM1).** `copy_tree_preserving_hardlinks` now recreates symlink-to-dir entries that `os.walk` parks in `dirs` (Docker `overlay2/l/*`). Post-copy gate refuses empty/short `l/` vs source. Runtime `ensure_seeded` rebuilds missing shortlinks from each layer’s `link` file; empty `l/` counts as corrupt graph.

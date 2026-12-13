@@ -61,6 +61,9 @@ def test_agent_reseeds_corrupt_graph_and_fails_step6_honestly():
     assert "reseed-corrupt-graph" in src
     assert "corrupt-graph-error" in src
     assert "Agent image on DATA is damaged" in src
+    # Surface JSON error when stderr empty (lab: "reseed failed: reseed failed").
+    assert 'stickllm-a0-reseed.json' in src
+    assert 'd.get("error")' in src or "d.get('error')" in src
     # Step 6 only after docker run succeeds (not armed before a failed run).
     assert "Step 6 only after the container exists" in src or "do NOT arm step-6" in src
     ready = (ROOT / "overlay/usr/local/lib/stickllm_a0_readiness.py").read_text(encoding="utf-8")
@@ -69,6 +72,19 @@ def test_agent_reseeds_corrupt_graph_and_fails_step6_honestly():
     assert "def graph_corrupt_reason(" in lib
     assert "def reseed_corrupt_graph(" in lib
     assert "def looks_like_corrupt_graph_error(" in lib
+    assert "def _copy_special_file(" in lib
+    assert "backingFsBlockDev" in lib
+
+
+def test_lab_a0_diag_readonly_script_exists():
+    diag = ROOT / "scripts/lab/a0-diag-readonly.ps1"
+    assert diag.is_file()
+    text = diag.read_text(encoding="utf-8")
+    assert "ControlMaster" in text
+    assert "stickllm-a0-reseed.json" in text
+    assert "_copy_special_file" in text
+    assert "nodev" in text
+    assert "break-glass" not in text.lower() or "no grant" in text.lower()
 
 
 def test_overlay_link_farm_empty_and_repair(tmp_path, monkeypatch):
