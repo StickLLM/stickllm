@@ -2656,20 +2656,62 @@ def drive_status() -> dict:
 
 
 
+def _docker_graph_link_count(root: Path) -> int:
+    """Count Docker overlay2/l shortlinks when the graph is already present."""
+    link_dir = Path(root) / "overlay2" / "l"
+    try:
+        if not link_dir.is_dir():
+            return 0
+        return sum(1 for _ in link_dir.iterdir())
+    except OSError:
+        return 0
+
+
+def docker_root_need_bytes(root: Path | None = None) -> int:
+    """Free-space floor before Agent Zero may use ``root`` (ISS-343 / A0SPACE1).
+
+    Legacy bundle unpack needed ~8 GiB unique. A0PRE1 seeds hardlink onto Data:
+    when the seed is ready and the docker graph already has overlay2/l shortlinks,
+    only a small headroom is required. Otherwise keep the 8 GiB floor so a cold
+    ensure-seeded / unpack cannot start into a nearly-full DATA volume (e.g.
+    while a ~47 GiB qwengine download is landing on the same partition).
+    """
+    floor = 8 * 1024**3
+    headroom = 1 * 1024**3
+    if root is None:
+        return floor
+    try:
+        if seed_ready() and _docker_graph_link_count(Path(root)) > 0:
+            return headroom
+    except Exception:
+        pass
+    return floor
+
+
 def docker_root_or_explain(**kwargs) -> tuple[Path | None, str]:
     """0.6.3: pick docker data-root or a clear free-space / mount error."""
     root = choose_docker_root(**kwargs)
     if root is None:
         return None, "Mount a drive for Agent Zero (host SSD or the StickLLM stick DATA partition)."
     parent = root.parent if root.name == DOCKER_DIR_NAME else root
+    # Drop quarantined stickllm-docker.broken.* before measuring (ISS-343).
+    try:
+        _delete_broken_docker_roots(parent)
+    except Exception:
+        pass
     free = free_bytes(parent)
-    # Bundle + unpack headroom (~8 GiB min)
-    need = 8 * 1024**3
+    need = docker_root_need_bytes(root)
     if free is not None and free < need:
         gb = round(free / (1024**3), 1)
+        gb_need = round(need / (1024**3), 1)
+        hint = (
+            " Free space on this drive, pause large model downloads that land here "
+            "(qwengine is ~47 GB — use Models › Change… to a host SSD), "
+            "or pick another drive in Setup."
+        )
         return None, (
             f"Not enough free space for Agent Zero at {root} "
-            f"({gb} GB free; need about 8 GB). Free space or pick another drive in Setup."
+            f"({gb} GB free; need about {gb_need} GB).{hint}"
         )
     return root, ""
 

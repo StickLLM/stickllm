@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-343 — A0 free-space refuse while qwengine download fills DATA (A0SPACE1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero start / DATA free space |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | A0SPACE1 |
+| **Problem** | Lab 17:42: after MiniLM repair, agent logged `Not enough free space… (5.9 GB free; need about 8 GB)` / `Mount a drive for Agent Zero`; `:5099` down. Nink was re-downloading qwengine (~47 GB) onto **the same** STICKLLM-DATA (`models-dir` → `/mnt/stickllm-data/models`). |
+| **Cause** | Hardcoded 8 GiB floor in `docker_root_or_explain` did not drop quarantined `stickllm-docker.broken.*` before measuring, and did not account for A0PRE1 (seed+hardlinked graph already present). Concurrent large model downloads on DATA race A0 for the same free bytes. Host SSD (`Basic-data-partition`, ~71 GiB free) is the right landing for qwengine. |
+| **Fix (in tree)** | Delete `.broken.*` before the free check; when `seed_ready()` and docker `overlay2/l` already has shortlinks, need = 1 GiB headroom; else keep 8 GiB. Error text mentions pausing large downloads / Models › Change… to host SSD. Lab: start-only script (no model deletes). |
+| **Later (product)** | Prefer refusing/warning qwengine download onto DATA when remaining free would leave A0 under its floor; default Models location to host SSD when one is mounted. |
+
 ### ISS-342 — qwengine Set-default: model already downloaded, “not found” (QWLOC1)
 
 | | |

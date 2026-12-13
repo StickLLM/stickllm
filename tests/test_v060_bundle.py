@@ -175,6 +175,34 @@ def test_docker_root_prefers_existing_ssd_then_the_stick(tmp_path, monkeypatch):
     assert a.choose_docker_root(mounts_text="", ssd_root=None, pref="auto") is None
 
 
+def test_a0space1_need_bytes_and_broken_cleanup(tmp_path, monkeypatch):
+    """ISS-343: drop .broken.* before free check; 1 GiB when seed+graph present."""
+    a = _load(AGENT, "stickllm_agent_a0space1")
+    monkeypatch.delenv("STICKLLM_DOCKER_DIR", raising=False)
+    data = tmp_path / "data"
+    docker = data / "stickllm-docker"
+    (docker / "overlay2" / "l").mkdir(parents=True)
+    # Plain file stands in for a shortlink (Windows may lack symlink privilege).
+    (docker / "overlay2" / "l" / "SHORT").write_text("link", encoding="utf-8")
+    broken = data / "stickllm-docker.broken.20261213T220949Z"
+    broken.mkdir()
+    (broken / "junk").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(a, "DATA_MNT", data)
+    monkeypatch.setattr(a, "choose_docker_root", lambda **k: docker)
+    monkeypatch.setattr(a, "seed_ready", lambda: True)
+    monkeypatch.setattr(a, "free_bytes", lambda p: 3 * 1024**3)  # 3 GiB — fails 8 GiB, passes 1 GiB
+    assert a.docker_root_need_bytes(docker) == 1 * 1024**3
+    root, err = a.docker_root_or_explain()
+    assert root == docker and err == ""
+    assert not broken.exists(), "quarantined broken docker root must be removed before measuring"
+    # Cold path (no seed): still 8 GiB floor.
+    monkeypatch.setattr(a, "seed_ready", lambda: False)
+    assert a.docker_root_need_bytes(docker) == 8 * 1024**3
+    monkeypatch.setattr(a, "free_bytes", lambda p: 5 * 1024**3)
+    root2, err2 = a.docker_root_or_explain()
+    assert root2 is None and "need about 8" in err2 and "qwengine" in err2.lower()
+
+
 def test_installer_loads_the_bundle_before_any_pull():
     sh = AGENT_SH.read_text()
     install = sh[sh.index("cmd_install() {"):sh.index("# stickllm-agent.service owns the container")]
