@@ -14,6 +14,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-334 — Bake host preflight missing cache / NVIDIA / A0 inputs (PREFLIGHT1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 |
+| **Short id** | PREFLIGHT1 |
+| **Mode** | Bake host |
+| **Problem** | v0.8.29 bake attempts failed mid-run on missing Spark (junction), Kokoro ONNX, and incomplete host cache. Failures burned the 2-bake budget. |
+| **Fix** | `scripts/preflight-bake.sh` checks every cache input, Spark via Docker bind-mount (no junctions), A0 seed squashfs + `stickllm-a0-seed-work` volume, NVIDIA `.run` sha256 vs pin, free space, and driver/add-on/A0 gates. Prints the missing path and last-found hint. `build.sh` calls it first and refuses to start the container unless green. |
+| **Tests** | `tests/test_preflight_bake.py` |
+
 ### ISS-332 — qwengine: Models Download missing uninstalled NVFP4 rows (QWLIST1)
 
 | | |

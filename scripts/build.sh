@@ -174,6 +174,15 @@ host_path() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
 }
 
+# Cache/host preflight before any container work (Kokoro, Spark GGUF Docker visibility,
+# NVIDIA .run sha, A0 volume, free space). Gates below still run; skip them here.
+echo "=== Preflight: host/cache inputs (scripts/preflight-bake.sh) ==="
+export STICKLLM_OUT_DIR="${OUT_HOST}"
+if ! STICKLLM_PREFLIGHT_SKIP_GATES=1 ./scripts/preflight-bake.sh; then
+  echo "REFUSE: preflight-bake.sh failed (missing cache/host inputs). Nothing was built." >&2
+  exit 1
+fi
+
 # Item 39 / DRVGATE1: before any work. Offline/tests: STICKLLM_NVIDIA_PB_FIXTURE=<saved lookup JSON>.
 echo "=== NVIDIA driver gate: live-build/nvidia-driver.pin vs NVIDIA's latest Linux production branch ==="
 mkdir -p "${OUT_HOST}/${VERSION_DIR}"

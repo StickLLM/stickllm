@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# Pre-flight before any StickLLM bake container starts.
+# Checks every host/cache input, Docker-visible Spark GGUF, A0 seed, NVIDIA .run
+# sha256 vs pin, free space, and (unless skipped) driver/add-on/A0 gates.
+# Does NOT start a bake. Exit 0 only when every required check PASS.
+#
+# Usage (Git Bash):
+#   export STICKLLM_OUT_DIR=/d/stickllm-build/outs/v0.8.29
+#   export A0_DATA_SEED=/d/stickllm-build/a0-data-seed/gate-stub   # optional host stub
+#   ./scripts/preflight-bake.sh
+#
+# build.sh sets STICKLLM_PREFLIGHT_SKIP_GATES=1 (it runs those gates itself).
+# STICKLLM_PREFLIGHT_SKIP_NVIDIA=1  — do not require NVIDIA .run in cache
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+OUT="${STICKLLM_OUT_DIR:-}"
+if [[ -z "$OUT" ]]; then
+  echo "FAIL: set STICKLLM_OUT_DIR (e.g. /d/stickllm-build/outs/v0.8.29)" >&2
+  exit 2
+fi
+if command -v cygpath >/dev/null 2>&1; then
+  OUT="$(cygpath -u "$OUT" 2>/dev/null || printf '%s' "$OUT")"
+fi
+
+# Hints when a file is missing (never delete/move these; copy into OUT/cache).
+HINT_ROOTS=(
+  "E:/stickllm-v0828-out/cache"
+  "E:/stickllm-v0827-out/cache"
+  "E:/stickllm-v0820-out/cache"
+  "E:/stickllm-bake-cache"
+  "D:/stickllm-build/bake-cache"
+)
+
+pass=0
+fail=0
+warn=0
+
+ok() { echo "PASS  $*"; pass=$((pass + 1)); }
+bad() { echo "FAIL  $*"; fail=$((fail + 1)); }
+note() { echo "WARN  $*"; warn=$((warn + 1)); }
+
+last_found() {
+  local rel="$1" root cand
+  for root in "${HINT_ROOTS[@]}"; do
+    cand="${root}/${rel}"
+    # Also try Windows path via /e/...
+    if [[ -f "$cand" || -d "$cand" ]]; then
+      echo "$cand"
+      return 0
+    fi
+    if [[ -f "/e/${root#E:/}/${rel}" ]]; then
+      echo "/e/${root#E:/}/${rel}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+need_file() {
+  local p="$1" label="${2:-$1}" hint_rel="${3:-}"
+  if [[ -f "$p" ]]; then
+    ok "$label"
+    return 0
+  fi
+  local where=""
+  if [[ -n "$hint_rel" ]] && where="$(last_found "$hint_rel")"; then
+    bad "missing file: $label  (last found: $where — robocopy into \$STICKLLM_OUT_DIR/cache/)"
+  else
+    bad "missing file: $label  (not in OUT cache; check E:\\stickllm-v0828-out\\cache\\)"
+  fi
+}
+
+need_dir() {
+  local p="$1" label="${2:-$1}" hint_rel="${3:-}"
+  if [[ -d "$p" ]]; then
+    ok "$label"
+    return 0
+  fi
+  local where=""
+  if [[ -n "$hint_rel" ]] && where="$(last_found "$hint_rel")"; then
+    bad "missing dir: $label  (last found: $where)"
+  else
+    bad "missing dir: $label"
+  fi
+}
+
+parse_pin() {
+  # stdout: key=value lines we care about from nvidia-driver.pin
+  local pin="$ROOT/live-build/nvidia-driver.pin"
+  awk -F= '/^(VERSION|SHA256|LEGACY_VERSION|LEGACY_SHA256)=/{print}' "$pin"
+}
+
+echo "=== preflight-bake ==="
+echo "ROOT=$ROOT"
+echo "OUT=$OUT"
+echo
+
+# --- Spark GGUF (real file/hardlink — Docker does not follow Windows junctions)
+GGUF="$ROOT/models/appagent/Spark-X2.6-4B-Q8_0.gguf"
+need_file "$GGUF" "models/appagent/Spark-X2.6-4B-Q8_0.gguf"
+if [[ -f "$GGUF" ]] && command -v docker >/dev/null 2>&1; then
+  WT_DOCKER="$ROOT"
+  if [[ "$ROOT" =~ ^/([a-z])/(.*)$ ]]; then
+    WT_DOCKER="//${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+  fi
+  if docker run --rm -v "${WT_DOCKER}:/stickllm:ro" debian:bookworm \
+      test -f /stickllm/models/appagent/Spark-X2.6-4B-Q8_0.gguf; then
+    ok "Docker bind-mount sees Spark GGUF"
+  else
+    bad "Docker cannot see Spark GGUF (models/ must not be a Windows junction; use hardlink/copy)"
+  fi
+fi
+
+# --- Kokoro ONNX
+need_file "$OUT/cache/kokoro-onnx/onnx/model_quantized.onnx" \
+  "cache/kokoro-onnx/onnx/model_quantized.onnx" "kokoro-onnx/onnx/model_quantized.onnx"
+need_file "$OUT/cache/kokoro-onnx/tokenizer.json" \
+  "cache/kokoro-onnx/tokenizer.json" "kokoro-onnx/tokenizer.json"
+for v in am_adam af_heart af_bella am_michael bf_emma; do
+  need_file "$OUT/cache/kokoro-onnx/voices/${v}.bin" \
+    "cache/kokoro-onnx/voices/${v}.bin" "kokoro-onnx/voices/${v}.bin"
+done
+
+# --- Kokoro HF + spaCy
+KOKORO_SHA=f3ff3571791e39611d31c381e3a41a3af07b4987
+KOKORO_PTH_SHA=496dba118d1a58f5f3db2efc88dbdc216e0483fc89fe6e47ee1f2c53f18ad1e4
+PTH="$OUT/cache/kokoro/models--hexgrad--Kokoro-82M/snapshots/${KOKORO_SHA}/kokoro-v1_0.pth"
+need_file "$PTH" "cache/kokoro/.../kokoro-v1_0.pth" \
+  "kokoro/models--hexgrad--Kokoro-82M/snapshots/${KOKORO_SHA}/kokoro-v1_0.pth"
+need_file "$OUT/cache/kokoro/models--hexgrad--Kokoro-82M/snapshots/${KOKORO_SHA}/voices/am_adam.pt" \
+  "cache/kokoro/.../voices/am_adam.pt" \
+  "kokoro/models--hexgrad--Kokoro-82M/snapshots/${KOKORO_SHA}/voices/am_adam.pt"
+if [[ -f "$PTH" ]] && command -v sha256sum >/dev/null 2>&1; then
+  got="$(sha256sum "$PTH" | awk '{print $1}')"
+  if [[ "$got" == "$KOKORO_PTH_SHA" ]]; then
+    ok "kokoro-v1_0.pth sha256 matches bake-voice-seed pin"
+  else
+    bad "kokoro-v1_0.pth sha256 mismatch (got $got want $KOKORO_PTH_SHA)"
+  fi
+fi
+need_file "$OUT/cache/spacy/en_core_web_sm-3.8.0-py3-none-any.whl" \
+  "cache/spacy/en_core_web_sm wheel" "spacy/en_core_web_sm-3.8.0-py3-none-any.whl"
+
+# --- Speech / whispe
+if [[ -f "$OUT/cache/whisper/ggml-base.en.bin" || -f "$ROOT/models/speech/ggml-base.en.bin" ]]; then
+  ok "ggml-base.en.bin"
+else
+  bad "ggml-base.en.bin missing (last found hint: E:/stickllm-v0828-out/cache/whisper/)"
+fi
+if [[ -f "$OUT/cache/speech/ggml-tiny.en.bin" || -f "$ROOT/models/speech/ggml-tiny.en.bin" || -f "$OUT/cache/whisper/ggml-tiny.en.bin" ]]; then
+  ok "ggml-tiny.en.bin"
+else
+  bad "ggml-tiny.en.bin missing"
+fi
+if [[ -f "$OUT/cache/speech/whisper.cpp-v1.8.7.tar.gz" || -f "$ROOT/models/speech/whisper.cpp-v1.8.7.tar.gz" || -f "$OUT/cache/whisper/whisper.cpp-v1.8.7.tar.gz" ]]; then
+  ok "whisper.cpp-v1.8.7.tar.gz"
+else
+  bad "whisper.cpp-v1.8.7.tar.gz missing"
+fi
+
+# --- A0
+need_dir "$OUT/cache/agent-zero" "cache/agent-zero" "agent-zero"
+need_dir "$OUT/cache/minilm" "cache/minilm" "minilm"
+SEED_SQ="${STICKLLM_A0_SEED_SQUASHFS:-/d/stickllm-build/build-cache/v0.8.29/a0-data-seed-6eca4f3190ab7caf.squashfs}"
+need_file "$SEED_SQ" "A0 data seed squashfs"
+if command -v docker >/dev/null 2>&1; then
+  if docker volume inspect stickllm-a0-seed-work >/dev/null 2>&1; then
+    ok "docker volume stickllm-a0-seed-work"
+  else
+    bad "docker volume stickllm-a0-seed-work missing (A0_DATA_SEED_VOLUME)"
+  fi
+fi
+
+# --- NVIDIA .run + sha256 vs pin
+eval "$(parse_pin | sed 's/^/PIN_/')"
+NV_MAIN="$OUT/cache/nvidia/NVIDIA-Linux-x86_64-${PIN_VERSION}.run"
+NV_LEG="$OUT/cache/nvidia/NVIDIA-Linux-x86_64-${PIN_LEGACY_VERSION}.run"
+# Also accept flat cache layout from older outs
+[[ -f "$NV_MAIN" ]] || NV_MAIN="$OUT/cache/NVIDIA-Linux-x86_64-${PIN_VERSION}.run"
+[[ -f "$NV_LEG" ]] || NV_LEG="$OUT/cache/NVIDIA-Linux-x86_64-${PIN_LEGACY_VERSION}.run"
+
+if [[ "${STICKLLM_PREFLIGHT_SKIP_NVIDIA:-0}" == "1" ]]; then
+  note "NVIDIA .run checks skipped"
+else
+  need_file "$NV_MAIN" "NVIDIA ${PIN_VERSION}.run" "NVIDIA-Linux-x86_64-${PIN_VERSION}.run"
+  need_file "$NV_LEG" "NVIDIA ${PIN_LEGACY_VERSION}.run" "NVIDIA-Linux-x86_64-${PIN_LEGACY_VERSION}.run"
+  if [[ -f "$NV_MAIN" ]] && command -v sha256sum >/dev/null 2>&1; then
+    got="$(sha256sum "$NV_MAIN" | awk '{print $1}')"
+    if [[ "${got,,}" == "${PIN_SHA256,,}" ]]; then
+      ok "NVIDIA ${PIN_VERSION}.run sha256 matches pin"
+    else
+      bad "NVIDIA ${PIN_VERSION}.run sha256 mismatch (got $got want $PIN_SHA256)"
+    fi
+  fi
+  if [[ -f "$NV_LEG" ]] && command -v sha256sum >/dev/null 2>&1; then
+    got="$(sha256sum "$NV_LEG" | awk '{print $1}')"
+    if [[ "${got,,}" == "${PIN_LEGACY_SHA256,,}" ]]; then
+      ok "NVIDIA ${PIN_LEGACY_VERSION}.run sha256 matches pin"
+    else
+      bad "NVIDIA ${PIN_LEGACY_VERSION}.run sha256 mismatch (got $got want $PIN_LEGACY_SHA256)"
+    fi
+  fi
+fi
+
+# --- Free space
+if command -v df >/dev/null 2>&1; then
+  avail_kb="$(df -Pk "$OUT" | awk 'NR==2{print $4}')"
+  if [[ -n "$avail_kb" && "$avail_kb" -ge 50000000 ]]; then
+    ok "free space at OUT: ${avail_kb} KiB (≥ 50 GiB)"
+  else
+    bad "free space at OUT: ${avail_kb:-unknown} KiB (want ≥ 50000000 ≈ 50 GiB)"
+  fi
+fi
+
+# --- Gates (standalone); build.sh skips these via STICKLLM_PREFLIGHT_SKIP_GATES=1
+if [[ "${STICKLLM_PREFLIGHT_SKIP_GATES:-0}" == "1" ]]; then
+  note "driver/addon/A0 gates skipped (build.sh runs them)"
+else
+  export MSYS_NO_PATHCONV="${MSYS_NO_PATHCONV:-1}"
+  export STICKLLM_OUT_DIR="$OUT"
+  export STICKLLM_ALLOW_LAB_KEY="${STICKLLM_ALLOW_LAB_KEY:-1}"
+  mkdir -p "$OUT/v${STICKLLM_VERSION:-0.8.29}"
+  if ./scripts/build.sh --kind lab --check-driver-only; then
+    ok "NVIDIA driver gate (--check-driver-only)"
+  else
+    bad "NVIDIA driver gate"
+  fi
+  if [[ -x /c/Python314/python.exe ]]; then PY=(/c/Python314/python.exe)
+  elif command -v python3 >/dev/null 2>&1; then PY=(python3)
+  else PY=(python); fi
+  GATE_OUT="$OUT/preflight-gates"
+  mkdir -p "$GATE_OUT"
+  write_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
+  if "${PY[@]}" scripts/lib/addon_publish_gate.py --write "$(write_path "$GATE_OUT/addon-publish-gate.json")"; then
+    ok "add-on publish gate"
+  else
+    bad "add-on publish gate"
+  fi
+  A0_ARGS=(--write "$(write_path "$GATE_OUT/a0-data-seed-gate.json")")
+  if [[ -n "${A0_DATA_SEED:-}" ]]; then
+    SEED_HOST="$A0_DATA_SEED"
+    if command -v cygpath >/dev/null 2>&1; then SEED_HOST="$(cygpath -m "$A0_DATA_SEED")"; fi
+    A0_ARGS+=(--seed-dir "$SEED_HOST" --require-seed-dir)
+  fi
+  if "${PY[@]}" scripts/lib/a0_data_seed_gate.py "${A0_ARGS[@]}"; then
+    ok "A0 Data seed gate"
+  else
+    bad "A0 Data seed gate"
+  fi
+fi
+
+echo
+echo "=== summary: PASS=$pass FAIL=$fail WARN=$warn ==="
+if [[ "$fail" -gt 0 ]]; then
+  echo "PREFLIGHT FAIL — fix missing inputs before any bake GO"
+  exit 1
+fi
+echo "PREFLIGHT PASS"
+exit 0

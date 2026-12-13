@@ -18,6 +18,7 @@
 | QWENDEL1 | Engine Delete also removes models + `.part`; confirm shows size freed (item 55 / ISS-333) | In tree → bake v0.8.29 |
 | NVSEL1 | False “NVIDIA driver not loaded” from ETXTBSY overwrite of mapped `updates/dkms` .ko (ISS-328, item 43): skip identical; temp+atomic rename; select Before=udevd | In tree → bake v0.8.29 |
 | BOOTCLEAN1 | Boot splash: only real errors in plain words — no unit names, no raw NVIDIA reasons, no ✓ on not-loaded (ISS-329, item 44) | In tree → bake v0.8.29 |
+| PREFLIGHT1 | Permanent bake-host preflight: `scripts/preflight-bake.sh` + `build.sh` refuse before container start; unit test (ISS-334) | In tree → bake v0.8.29 |
 
 ## Truth table
 
@@ -35,3 +36,4 @@
 | QWENDEL1 | Unit: preview bytes; Delete removes `models/<engine>/` + `.part` + engine tree; UI shows GB freed | After bake: Delete qwengine frees models; confirm text includes size |
 | NVSEL1 | Unit: skip-identical + temp/`os.replace` (no open-dst-for-write); unit Before=udevd; select bin uses helper | NVIDIA boot: no false “not loaded” when modules already mapped; Maxwell/Pascal still unproven |
 | BOOTCLEAN1 | Unit/bash: `ok|`/`err|` NVIDIA lines; `plain_failed_unit`; no `.service` / Errno on splash | HDMI splash after bake: only plain `!` lines for real faults |
+| PREFLIGHT1 | Unit: fail on missing Spark/Kokoro/NVIDIA sha mismatch; pass fixture tree; `build.sh` invokes script | Host: `./scripts/preflight-bake.sh` all green before bake |
