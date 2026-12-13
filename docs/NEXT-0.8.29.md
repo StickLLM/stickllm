@@ -26,6 +26,7 @@
 | UABG1 | Update Admin Break-glass panel: mint grant with same USB `read_seed` as updates; show redeem steps; log grants without secrets (ISS-339) | In tree → no ISO bake (host tool) |
 | A0BIN1 | Smoke after reseed: `/bin/sh` missing (ISS-340). **Confirmed** seed `diff_bin_symlink_to_dir=0` / `paths_bin_sh=0` while `usr/bin/sh→dash`. Live: repair creates bin→usr/bin then wipe graph; proper: rebuild seed + gate (needs GO) | In tree → lab hotfix; bake next needs GO |
 | A0ML1 | A0 starts then exits: MiniLM absent on A/B IMG (ISS-341). Live: PC bake-cache → Data + HF seed; bake: squashfs+Data MiniLM + refuse if missing | In tree → lab hotfix; bake next (no GO) |
+| QWLOC1 | qwengine Set-default “model not downloaded” after download (ISS-342): sticky-pin models root on download; scan candidate roots on Set-default/Load (low priority; no rebake) | In tree → bake next |
 
 ## Truth table
 
@@ -46,3 +47,6 @@
 | NVSEL1 | Unit: skip-identical + temp/`os.replace` (no open-dst-for-write); unit Before=udevd; select bin uses helper | NVIDIA boot: no false “not loaded” when modules already mapped; Maxwell/Pascal still unproven |
 | BOOTCLEAN1 | Unit/bash: `ok|`/`err|` NVIDIA lines; `plain_failed_unit`; no `.service` / Errno on splash | HDMI splash after bake: only plain `!` lines for real faults |
 | PREFLIGHT1 | Unit: fail on missing Spark/Kokoro/NVIDIA sha mismatch; pass fixture tree; `build.sh` invokes script | Host: `./scripts/preflight-bake.sh` all green before bake |
+| A0BIN1 | Diag 17:14 seed usr-merge dump; repair creates bin→usr/bin; seed gate in tree | Live repair + seed rebuild (GO) |
+| A0ML1 | Lab 17:26 squashfs MiniLM absent; bake-cache sha pinned; repair scp `.tar` + remote sha256 (no PS binary pipe) | After repair: A0 stays up offline; next bake refuses missing MiniLM |
+| QWLOC1 | Unit: Set-default recovers weights on other root + re-pins; download without dest pins preferred | After bake/hotfix: Set-default finds prior download without re-fetch |

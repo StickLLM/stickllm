@@ -837,12 +837,47 @@ def test_control_set_default_needs_model(ctl, monkeypatch, exp, qw, pin, tmp_pat
     monkeypatch.setattr(exp, "scan_installed_engines", lambda *a, **k: {"qwengine": {"dest": str(tmp_path), "tag": "c1a62a3-sm86"}})
     monkeypatch.setattr(exp, "ensure_engine_ready", lambda e, d: {"ok": True, "root": str(tmp_path)})
     monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: tmp_path)
+    monkeypatch.setattr(ctl, "_qwengine_model_search_roots", lambda: [tmp_path])
     monkeypatch.setattr(exp, "read_active_engine", lambda *a: {"engine": "llama.cpp"})
     calls = []
     monkeypatch.setattr(ctl, "sh", lambda cmd, timeout=0: calls.append(cmd) or {"ok": True})
     out = ctl.experimental_engine_set_default({"engine": "qwengine", "confirmed": True})
     assert out["ok"] is False and out["error"] == "qwengine model not downloaded"
     assert calls == []
+
+
+def test_qwloc1_set_default_recovers_weights_on_other_root(ctl, monkeypatch, exp, qw, pin, tmp_path):
+    """ISS-342: Set-default finds weights under a prior download root, not only free-space pick."""
+    pin_t, data, draft = _tiny_pin(qw)
+    wrong = tmp_path / "empty-models"
+    wrong.mkdir()
+    good = tmp_path / "host-models"
+    _materialize(qw, pin_t, good, "base", data, draft)
+    real_qw = qw
+    monkeypatch.setattr(real_qw, "load_pin", lambda *a, **k: pin_t)
+    monkeypatch.setattr(exp, "qwengine_mod", lambda: real_qw)
+    monkeypatch.setattr(ctl, "_qwengine_lib", lambda mod=None: real_qw)
+    monkeypatch.setattr(ctl, "_experimental_mod", lambda: exp)
+    monkeypatch.setattr(ctl, "_qwengine_gate", lambda mod=None: qw.gate(_rows(qw), pin=pin, host_ram=64 * 1024))
+    monkeypatch.setattr(exp, "scan_installed_engines", lambda *a, **k: {"qwengine": {"dest": str(tmp_path), "tag": "c1a62a3-sm86"}})
+    monkeypatch.setattr(exp, "ensure_engine_ready", lambda e, d: {"ok": True, "root": str(tmp_path / "root")})
+    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: wrong)
+    monkeypatch.setattr(ctl, "_qwengine_model_search_roots", lambda: [wrong, good])
+    pinned = {}
+    monkeypatch.setattr(ctl, "set_preferred_models_dir", lambda p: pinned.update(path=p) or {"ok": True, "path": p})
+    written = {}
+    monkeypatch.setattr(exp, "read_active_engine", lambda *a: {"engine": "llama.cpp"})
+    monkeypatch.setattr(exp, "write_active_engine", lambda d, *a: written.update(d) or d)
+    monkeypatch.setattr(real_qw, "clear_fallback", lambda *a: None)
+    monkeypatch.setattr(ctl, "RUN", tmp_path / "run")
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "model.env").write_text("STICKLLM_MODEL=/m/x.gguf\n")
+    calls = []
+    monkeypatch.setattr(ctl, "sh", lambda cmd, timeout=0: calls.append(cmd) or {"ok": True})
+    out = ctl.experimental_engine_set_default({"engine": "qwengine", "confirmed": True})
+    assert out["ok"] is True and out["active_engine"] == "qwengine", out
+    assert pinned.get("path") == str(good)
+    assert written.get("model_key") == "base"
 
 
 def test_control_set_default_switches_engine(ctl, monkeypatch, exp, qw, pin, tmp_path):
@@ -986,7 +1021,8 @@ def test_control_model_download_location_and_free_space(ctl, monkeypatch, exp, q
     )
     assert out["ok"] is False
     assert "Not enough free space" in out["error"]
-    assert set_calls == [str(models)]
+    # dest_param + QWLOC1 sticky pin of the resolved root
+    assert set_calls == [str(models), str(models)]
     monkeypatch.setattr(ctl, "_free_bytes", lambda p: 10**12)
     pops = []
     monkeypatch.setattr(
@@ -999,16 +1035,20 @@ def test_control_model_download_location_and_free_space(ctl, monkeypatch, exp, q
     orig_is_file = Path.is_file
 
     def fake_is_file(self):
-        if str(self) == "/usr/local/bin/stickllm-qwengine":
+        # Windows Path("/usr/...") stringifies with backslashes.
+        if str(self).replace("\\", "/").endswith("/stickllm-qwengine"):
             return True
         return orig_is_file(self)
 
     monkeypatch.setattr(Path, "is_file", fake_is_file)
+    set_calls.clear()
     out2 = ctl.experimental_qwengine_model_download({"id": "abliterated", "confirmed": True})
-    assert out2["ok"] is True and out2["started"] is True
+    assert out2["ok"] is True and out2["started"] is True, out2
     assert out2["variant"] == "abliterated"
     assert out2["download_dir"] == str(models)
     assert pops and "--models-root" in pops[0] and str(models) in pops[0]
+    # ISS-342 / QWLOC1: even without dest, download pins the resolved models root.
+    assert set_calls == [str(models)]
 
 
 def test_reclaim_and_delete_models_tree_cleans_parts(qw, tmp_path):

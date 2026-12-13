@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-342 — qwengine Set-default: model already downloaded, “not found” (QWLOC1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Experimental qwengine / Models data location |
+| **Status** | In tree → bake next (low priority; no rebake) |
+| **Short id** | QWLOC1 |
+| **Problem** | Nink (lab stick, 17:34 ET): Qwen engine weights already downloaded; **Set default** failed with model-not-found / `qwengine model not downloaded`, so he re-downloaded. |
+| **Cause** | Experimental → Model download often ran **without** Models › Change…, so `_qwengine_models_root` followed `vault_download_models_dir()` free-space ranking and **never sticky-pinned** that folder. Set-default / Load then looked only at the current pick — which can change after disk free-space shifts (host SSD vs DATA) — while weights stayed under the prior path. Same class of data-location mismatch as mount/seed path bugs; not a missing pin or incomplete DFlash2 layout. |
+| **Fix (in tree)** | Always `set_preferred_models_dir` when a qwengine model download starts; Set-default / Load / status scan sticky + host SSD + DATA + last download progress dest via `_qwengine_resolve_installed` / `_qwengine_model_search_roots` and re-pin when recovered. Error includes `looked_in`. Tests: recover-from-other-root + download pins preferred. |
+| **Notes** | Separate from A0 repair run. No rebake / sign / publish / tag. |
+
 ### ISS-341 — A0 exits: MiniLM not seeded offline (A0ML1)
 
 | | |
@@ -25,6 +38,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Problem** | After A0BIN1, container starts then exit-loops. Journal: transformers `OSError` can't reach huggingface.co / no cache; `MiniLM download failed…`; restart ×4; `:5099` never up. |
 | **Cause** | A0PRE1 A/B (`STICKLLM_A0_SEED=0`) left MiniLM only on ISO9660 `/stickllm/agent-zero/minilm`; partitioned IMG has no that medium, and squashfs never got `agent-zero-minilm`. Lab 17:26: `squashfs_minilm=NO`, `MiniLM bundle missing…`. Empty cache + `HF_HUB_OFFLINE=1` → main container embed load fails → restart×4. |
 | **Fix (live)** | Break-glass packs bake-cache MiniLM (sha256 `53aa5117…`), stages to stick, installs `/mnt/stickllm-data/stickllm/agent-zero/minilm` + seeds `ADDON/cache/hf`. |
+| **Lab note (17:34 ET)** | First upload used PowerShell `tar \| ssh` — PS re-encodes native stdout as text → `tar: Skipping to next header`. Fixed: local `.tar` + `scp` (same ASKPASS as grant) + remote `tar xf` + **sha256 abort on mismatch**. Never pipe binary through PS. |
 | **Fix (next bake)** | Always copy MiniLM into squashfs; stage onto Data in `build-ab-image.sh`; refuse bake if missing. |
 
 ### ISS-340 — A0 smoke: /bin/sh missing after successful reseed (A0BIN1)

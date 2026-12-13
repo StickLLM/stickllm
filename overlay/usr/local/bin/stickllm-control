@@ -6139,6 +6139,94 @@ def _qwengine_models_root() -> Path | None:
     return Path(pref) if pref is not None else None
 
 
+def _qwengine_model_search_roots() -> list[Path]:
+    """Candidate models folders for qwengine weights (ISS-342 / QWLOC1).
+
+    Download without Models › Change… used free-space ranking and did not pin
+    the chosen folder. Set-default then looked at a different root after space
+    shifted → 'qwengine model not downloaded' despite weights already on disk.
+    """
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path | None) -> None:
+        if p is None:
+            return
+        try:
+            key = str(Path(p))
+        except Exception:
+            return
+        if not key or key in seen:
+            return
+        seen.add(key)
+        roots.append(Path(p))
+
+    _add(get_preferred_models_dir())
+    _add(_qwengine_models_root())
+    for d in _host_ssd_models_candidates():
+        _add(d)
+    vroot = vault_host_root()
+    if vroot:
+        rp = Path(vroot)
+        if _path_is_dir(rp) and rp.name.lower() == "models":
+            _add(rp)
+        else:
+            _add(rp / "models")
+    if _path_is_dir(MNT):
+        _add(MNT / "models")
+    # Last qwengine download progress dest is …/qwengine/<variant-dir>.
+    try:
+        prog = experimental_download_progress() or {}
+        dest = str(prog.get("dest") or "").strip()
+        eng = str(prog.get("engine") or prog.get("id") or "").strip()
+        if dest and eng == "qwengine":
+            p = Path(dest)
+            if p.parent.name == "qwengine":
+                _add(p.parent.parent)
+            elif "qwengine" in p.parts:
+                idx = list(p.parts).index("qwengine")
+                if idx > 0:
+                    _add(Path(*p.parts[:idx]))
+    except Exception:
+        pass
+    return roots
+
+
+def _qwengine_resolve_installed(
+    pin: dict,
+    *,
+    prefer: str = "",
+    pin_preferred: bool = True,
+) -> tuple[Path | None, dict | None]:
+    """Find installed qwengine weights across sticky + candidate roots (QWLOC1)."""
+    qw = _qwengine_lib()
+    if qw is None:
+        return None, None
+    primary = _qwengine_models_root()
+    ordered: list[Path] = []
+    if primary is not None:
+        ordered.append(primary)
+    for cand in _qwengine_model_search_roots():
+        if primary is None or cand != primary:
+            ordered.append(cand)
+    for root in ordered:
+        try:
+            model = qw.find_installed_model(pin, root, prefer=prefer)
+        except Exception:
+            model = None
+        if model is None:
+            continue
+        if prefer and model.get("variant") != prefer:
+            continue
+        if pin_preferred and (primary is None or root != primary):
+            try:
+                set_preferred_models_dir(str(root))
+            except Exception:
+                pass
+        return root, model
+    return primary, None
+
+
 def _qwengine_status(mod, qgate: dict) -> dict:
     qw = _qwengine_lib(mod)
     out: dict = {
@@ -6157,13 +6245,23 @@ def _qwengine_status(mod, qgate: dict) -> dict:
     except Exception:
         return out
     out["commit"] = str((pin.get("engine") or {}).get("commit") or "")
-    root = _qwengine_models_root()
+    roots = _qwengine_model_search_roots()
+    primary = _qwengine_models_root()
+    if primary is not None and primary not in roots:
+        roots = [primary] + roots
     for variant, m in (pin.get("models") or {}).items():
         row = {"label": m.get("label") or variant, "bytes": qw.model_bytes(pin, variant), "installed": False, "dir": ""}
-        if root is not None:
-            d = qw.model_dir(root, pin, variant)
-            row["dir"] = str(d)
-            row["installed"] = bool(qw.verify_model_dir(pin, variant, d)["ok"])
+        for root in roots:
+            try:
+                d = qw.model_dir(root, pin, variant)
+            except Exception:
+                continue
+            if not row["dir"]:
+                row["dir"] = str(d)
+            if qw.verify_model_dir(pin, variant, d)["ok"]:
+                row["dir"] = str(d)
+                row["installed"] = True
+                break
         out["models"][variant] = row
     return out
 
@@ -6188,19 +6286,20 @@ def experimental_qwengine_model_activate(params: dict | None = None) -> dict:
         pin = qw.load_pin()
     except Exception as exc:
         return {"ok": False, "error": f"qwengine pin unreadable: {exc}", "engine": "qwengine"}
-    root = _qwengine_models_root()
-    if root is None:
-        return {"ok": False, "error": "models folder unavailable", "engine": "qwengine"}
     prev = mod.read_active_engine() or {}
     variant = str(params.get("id") or params.get("variant") or prev.get("model_key") or "").strip()
     if variant not in (pin.get("models") or {}):
         return {"ok": False, "error": f"unknown qwengine variant {variant!r}", "engine": "qwengine"}
-    model = qw.find_installed_model(pin, root, prefer=variant)
+    # ISS-342 / QWLOC1: scan sticky + candidate roots (not only current free-space pick).
+    root, model = _qwengine_resolve_installed(pin, prefer=variant, pin_preferred=True)
+    if root is None:
+        return {"ok": False, "error": "models folder unavailable", "engine": "qwengine"}
     if model is None or model.get("variant") != variant:
         return {
             "ok": False,
             "error": "qwengine model not downloaded",
             "engine": "qwengine",
+            "looked_in": str(root),
             "hint": "Settings → Experimental → qwengine → Model, then Load here.",
         }
     prof = qw.serve_profile(pin, qgate.get("card") or {})
@@ -6311,6 +6410,11 @@ def experimental_qwengine_model_download(params: dict | None = None) -> dict:
             "ok": False,
             "error": "choose a data location (Models › Change…) before downloading",
         }
+    # ISS-342 / QWLOC1: always pin the chosen root so Set-default does not chase
+    # a later free-space ranking after Experimental download (no Models › Change…).
+    pin_r = set_preferred_models_dir(str(root))
+    if not pin_r.get("ok"):
+        return {"ok": False, "error": pin_r.get("error") or "could not pin data location"}
     qw = _qwengine_lib()
     if qw is None:
         return {"ok": False, "error": "qwengine helper missing"}
@@ -6394,12 +6498,19 @@ def _experimental_set_default_qwengine(mod) -> dict:
     if not ready.get("ok"):
         return {"ok": False, "error": ready.get("error") or "qwengine add-on not ready", "engine": "qwengine", "detail": ready}
     pin = qw.load_pin()
-    root = _qwengine_models_root()
     prev = mod.read_active_engine() or {}
-    model = qw.find_installed_model(pin, root, prefer=str(prev.get("model_key") or "")) if root is not None else None
+    # ISS-342 / QWLOC1: recover weights that landed under a prior free-space pick.
+    root, model = _qwengine_resolve_installed(
+        pin, prefer=str(prev.get("model_key") or ""), pin_preferred=True
+    )
     if model is None:
-        return {"ok": False, "error": "qwengine model not downloaded", "engine": "qwengine",
-                "hint": "Experimental → qwengine → Model (base or abliterated), then Set default."}
+        return {
+            "ok": False,
+            "error": "qwengine model not downloaded",
+            "engine": "qwengine",
+            "looked_in": str(root) if root is not None else "",
+            "hint": "Experimental → qwengine → Model (base or abliterated), then Set default.",
+        }
     card = qgate.get("card") or {}
     note = (
         f"qwengine is now the StickLLM engine on :8080 ({card.get('name')} at {card.get('bus')}, "
@@ -14848,9 +14959,15 @@ def _handle_action(action: str, params: dict) -> dict:
                                 _actx = int(_adoc.get("max_context") or 0)
                             except (TypeError, ValueError):
                                 _actx = 0
+                            # ISS-342 / QWLOC1: catalog against a root that already has weights.
+                            _qroot, _ = _qwengine_resolve_installed(
+                                _pin, prefer="", pin_preferred=False
+                            )
+                            if _qroot is None:
+                                _qroot = _qwengine_models_root()
                             qwengine_catalog = qw.catalog_rows(
                                 _pin,
-                                _qwengine_models_root(),
+                                _qroot,
                                 active_key=str(_adoc.get("model_key") or ""),
                                 serving=_healthy,
                                 active_ctx=_actx,

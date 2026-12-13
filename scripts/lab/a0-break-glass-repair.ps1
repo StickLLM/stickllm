@@ -168,18 +168,56 @@ try {
         Fail "MiniLM sha256 $hash != pinned $MinilmSha"
     }
     Write-Host "MiniLM OK size=$MinilmSize sha256=$MinilmSha"
-    Write-Host 'Uploading MiniLM bundle -> /tmp/stickllm-hotfix/minilm (tar|ssh)...'
-    & ssh @sshBase $Stick 'rm -rf /tmp/stickllm-hotfix/minilm; mkdir -p /tmp/stickllm-hotfix/minilm'
-    if ($LASTEXITCODE -ne 0) { Fail "mkdir remote minilm failed ($LASTEXITCODE)" }
-    # Streaming tar avoids scp -r directory-name ambiguity on Windows OpenSSH.
-    # Note: splat (@sshBase) is only valid as a command argument, not inside an
-    # expression — build the arg array with $sshBase + @(…).
-    $tarArgs = [string[]]@('-cf', '-', '-C', $MinilmBundle, '.')
-    $sshTar = [string[]]($sshBase + @($Stick, 'tar xf - -C /tmp/stickllm-hotfix/minilm'))
-    & tar @tarArgs | & ssh @sshTar
-    if ($LASTEXITCODE -ne 0) { Fail "tar|ssh MiniLM upload failed ($LASTEXITCODE)" }
-    & ssh @sshBase $Stick 'test -f /tmp/stickllm-hotfix/minilm/files/model.safetensors && test -f /tmp/stickllm-hotfix/minilm/minilm.json && ls -l /tmp/stickllm-hotfix/minilm/files/model.safetensors && echo MINILM_STAGED_OK'
-    if ($LASTEXITCODE -ne 0) { Fail "staged MiniLM missing on stick ($LASTEXITCODE)" }
+    # Never pipe binary through PowerShell — PS re-encodes native stdout as text
+    # and corrupts tar ("Skipping to next header"). Same pattern as grant scp:
+    # write a local .tar, scp the file, extract on the stick, then sha256-verify.
+    $minilmTar = 'D:\stickllm-build\minilm-bundle.tar'
+    if (Test-Path -LiteralPath $minilmTar) {
+        Remove-Item -LiteralPath $minilmTar -Force
+    }
+    Write-Host "Creating $minilmTar (local tar; no PS pipe)..."
+    & tar -cf $minilmTar -C $MinilmBundle .
+    if ($LASTEXITCODE -ne 0) { Fail "local MiniLM tar create failed ($LASTEXITCODE)" }
+    Assert-Path $minilmTar 'minilm-bundle.tar'
+    Write-Host 'Uploading MiniLM via scp (binary-safe) -> /tmp/stickllm-hotfix/minilm-bundle.tar'
+    & ssh @sshBase $Stick 'rm -rf /tmp/stickllm-hotfix/minilm /tmp/stickllm-hotfix/minilm-bundle.tar; mkdir -p /tmp/stickllm-hotfix'
+    if ($LASTEXITCODE -ne 0) { Fail "mkdir remote hotfix failed ($LASTEXITCODE)" }
+    & scp @sshBase $minilmTar "${Stick}:/tmp/stickllm-hotfix/minilm-bundle.tar"
+    if ($LASTEXITCODE -ne 0) { Fail "scp MiniLM tar failed ($LASTEXITCODE)" }
+    Write-Host 'Extracting + sha256-verifying MiniLM on stick...'
+    # Single-quoted here-string: keep $ for remote bash; inject pin via Replace.
+    $remoteVerify = @'
+set -euo pipefail
+mkdir -p /tmp/stickllm-hotfix/minilm
+tar xf /tmp/stickllm-hotfix/minilm-bundle.tar -C /tmp/stickllm-hotfix/minilm
+test -f /tmp/stickllm-hotfix/minilm/files/model.safetensors
+test -f /tmp/stickllm-hotfix/minilm/minilm.json
+got=$(sha256sum /tmp/stickllm-hotfix/minilm/files/model.safetensors | awk '{print $1}')
+want='__MINILM_SHA__'
+sz=$(stat -c%s /tmp/stickllm-hotfix/minilm/files/model.safetensors)
+echo "remote_minilm_sha=$got size=$sz"
+if [ "$got" != "$want" ]; then
+  echo "ERROR: MiniLM sha256 mismatch on stick (got=$got want=$want) — upload corrupted; abort" >&2
+  exit 2
+fi
+if [ "$sz" != '__MINILM_SIZE__' ]; then
+  echo "ERROR: MiniLM size mismatch on stick (got=$sz want=__MINILM_SIZE__)" >&2
+  exit 2
+fi
+ls -l /tmp/stickllm-hotfix/minilm/files/model.safetensors
+rm -f /tmp/stickllm-hotfix/minilm-bundle.tar
+echo MINILM_STAGED_OK
+'@
+    $remoteVerify = $remoteVerify.Replace('__MINILM_SHA__', $MinilmSha).Replace('__MINILM_SIZE__', [string]$MinilmSize)
+    $verifyOut = & ssh @sshBase $Stick $remoteVerify
+    if ($LASTEXITCODE -ne 0) {
+        Fail "staged MiniLM extract/sha256 failed ($LASTEXITCODE): $($verifyOut | Out-String)"
+    }
+    $verifyText = ($verifyOut | Out-String)
+    if ($verifyText -notmatch 'MINILM_STAGED_OK') {
+        Fail "staged MiniLM missing OK marker: $verifyText"
+    }
+    Write-Host $verifyText.Trim()
 
     Write-Host 'Redeeming grant (repair only; verify is separate — grant is single-use)...'
     # sudoers NOPASSWD is ONLY: /usr/local/sbin/stickllm-break-glass (any args).

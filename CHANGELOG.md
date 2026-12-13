@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **qwengine Set-default misses already-downloaded weights (ISS-342 / QWLOC1).** Experimental model download now sticky-pins the models folder; Set-default / Load / status scan candidate roots (preferred, host SSD, DATA, last download dest) instead of only the current free-space pick. Low priority; no rebake.
 - **A0 MiniLM absent on A/B IMG (ISS-341 / A0ML1).** Lab 17:26 `squashfs_minilm=NO` — A0PRE1 left MiniLM only on ISO9660. Lab repair ships bake-cache MiniLM (sha256-pinned) onto Data + `cache/hf`. Next bake: always squashfs+Data MiniLM; refuse if missing.
 - **A0 smoke /bin/sh missing after reseed (ISS-340 / A0BIN1).** Diag 17:14 confirmed seed `diff_bin_symlink_to_dir=0` / `paths_bin_sh=0` with `usr/bin/sh→dash`. Lab repair restores usr-merge tops on seed then wipe graph; seed gate refuses missing `bin`→`usr/bin` (rebuild needs GO).
 - **A0 post-reseed ready + lab diag (ISS-338 follow-on).** After corrupt-graph reseed, `a0_post_reseed_ready` re-runs ensure-seeded with dockerd up, waits for the local image tag, and **logs** smoke/`run_ref` failures (lab 16:53: reseed `ok:true` then quiet `exit 0`). Reseed JSON errors surfaced when stderr empty; wipe `volumes/` on in-place reseed; lab repair installs agent + wrapper, always wipes `stickllm-docker`. Read-only dump: `scripts/lab/a0-diag-readonly.ps1`.
