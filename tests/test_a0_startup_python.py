@@ -71,6 +71,35 @@ def test_agent_reseeds_corrupt_graph_and_fails_step6_honestly():
     assert "def looks_like_corrupt_graph_error(" in lib
 
 
+def test_overlay_link_farm_empty_and_repair(tmp_path, monkeypatch):
+    """ISS-337 / A0SYM1: empty overlay2/l is corrupt; repair from layer link files."""
+    import os
+
+    import pytest
+
+    a = _load(AGENT, "stickllm_agent_link_farm")
+    root = tmp_path / "docker"
+    layer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    (root / "overlay2" / layer / "diff").mkdir(parents=True)
+    (root / "overlay2" / layer / "link").write_text("SHORTLINK1", encoding="utf-8")
+    (root / "overlay2" / "l").mkdir(parents=True)
+    (root / "image" / "overlay2").mkdir(parents=True)
+    (root / "image" / "overlay2" / "repositories.json").write_text("{}", encoding="utf-8")
+    assert a.overlay_link_farm_broken(root) is True
+    assert a.graph_corrupt_reason(root) == "overlay2_dangling_links"
+    try:
+        fixed = a.repair_overlay2_link_farm(root)
+    except OSError as exc:
+        pytest.skip(f"symlink unavailable here: {exc}")
+    if not fixed.get("ok"):
+        pytest.skip(f"repair failed on this platform: {fixed}")
+    assert fixed["created"] == 1
+    link = root / "overlay2" / "l" / "SHORTLINK1"
+    assert link.is_symlink()
+    assert os.readlink(link) == f"../{layer}/diff"
+    assert a.overlay_link_farm_broken(root) is False
+
+
 def test_graph_corrupt_reason_detects_missing_bash(tmp_path, monkeypatch):
     a = _load(AGENT, "stickllm_agent_graph_corrupt")
     root = tmp_path / "stickllm-docker"

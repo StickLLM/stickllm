@@ -891,16 +891,100 @@ def overlay_bash_state(root: Path | None = None) -> str:
     return "not_exec"
 
 
+def repair_overlay2_link_farm(root: Path | None = None) -> dict:
+    """Recreate ``overlay2/l/<short>`` → ``../<layer>/diff`` from each layer ``link`` file.
+
+    A0SYM1 / ISS-337: bake copy can drop symlink-to-dir shortlinks while leaving
+    layer dirs + their ``link`` files intact. Dockerd then fails readlink on
+    ``overlay2/l/…``. Safe to call repeatedly; never overwrites a good symlink.
+    """
+    root = Path(root) if root is not None else Path(SEED_DIR)
+    overlay = root / "overlay2"
+    out: dict = {"ok": False, "created": 0, "skipped": 0, "root": str(root)}
+    if not overlay.is_dir():
+        out["error"] = "overlay2_missing"
+        return out
+    link_dir = overlay / "l"
+    try:
+        link_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        out["error"] = f"mkdir_l_failed:{exc}"
+        return out
+    try:
+        for ent in overlay.iterdir():
+            if ent.name == "l" or not ent.is_dir() or ent.is_symlink():
+                continue
+            meta = ent / "link"
+            diff = ent / "diff"
+            if not meta.is_file() or not diff.is_dir():
+                continue
+            try:
+                short = meta.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if not short or "/" in short or short in (".", ".."):
+                continue
+            dest = link_dir / short
+            target = f"../{ent.name}/diff"
+            if dest.is_symlink():
+                try:
+                    if os.readlink(dest) == target:
+                        out["skipped"] += 1
+                        continue
+                except OSError:
+                    pass
+                try:
+                    dest.unlink()
+                except OSError as exc:
+                    out["error"] = f"unlink_failed:{dest}:{exc}"
+                    return out
+            elif dest.exists():
+                out["skipped"] += 1
+                continue
+            try:
+                dest.symlink_to(target)
+            except OSError as exc:
+                out["error"] = f"symlink_failed:{dest}:{exc}"
+                return out
+            out["created"] += 1
+    except OSError as exc:
+        out["error"] = f"walk_failed:{exc}"
+        return out
+    out["ok"] = True
+    return out
+
+
 def overlay_link_farm_broken(root: Path | None = None) -> bool:
-    """True when ``overlay2/l`` has dangling symlinks (dockerd readlink fails)."""
+    """True when ``overlay2/l`` is empty/missing links or has dangling symlinks.
+
+    Empty ``l/`` (A0SYM1 bake drop) makes dockerd fail ``readlink …/overlay2/l/…``
+    the same way dangling targets do — treat both as a broken link farm.
+    """
     root = root or SEED_DIR
     link_dir = Path(root) / "overlay2" / "l"
+    overlay = Path(root) / "overlay2"
+    if not overlay.is_dir():
+        return False
+    # Layer dirs present but no shortlink farm → unusable graph (A0SYM1 / ISS-337).
+    layer_dirs = 0
+    try:
+        for ent in overlay.iterdir():
+            if ent.name == "l":
+                continue
+            if ent.is_dir() and not ent.is_symlink():
+                layer_dirs += 1
+    except OSError:
+        return True
+    if layer_dirs > 0 and (not link_dir.is_dir()):
+        return True
     if not link_dir.is_dir():
         return False
+    saw_symlink = False
     try:
         for link in link_dir.iterdir():
             if not link.is_symlink():
                 continue
+            saw_symlink = True
             try:
                 target = Path(os.readlink(link))
             except OSError:
@@ -910,6 +994,8 @@ def overlay_link_farm_broken(root: Path | None = None) -> bool:
             if not resolved.exists():
                 return True
     except OSError:
+        return True
+    if layer_dirs > 0 and not saw_symlink:
         return True
     return False
 
@@ -2167,6 +2253,10 @@ def ensure_seeded(root: Path | None = None) -> dict:
         return out
     root.mkdir(parents=True, exist_ok=True)
     try:
+        # A0SYM1: rebuild empty/broken overlay2/l from layer ``link`` files before
+        # bind-mounting. Seed and writable root both need a complete shortlink farm.
+        if overlay_link_farm_broken(seed):
+            out["seed_link_farm_repair"] = repair_overlay2_link_farm(seed)
         for name in (
             "containerd", "containers", "network", "plugins", "runtimes",
             "swarm", "tmp", "trust", "volumes", "buildkit",
@@ -2213,6 +2303,8 @@ def ensure_seeded(root: Path | None = None) -> dict:
                     continue
                 if link.is_symlink():
                     dest.symlink_to(os.readlink(link))
+        if overlay_link_farm_broken(root):
+            out["root_link_farm_repair"] = repair_overlay2_link_farm(root)
         mounts = 0
         if seed_overlay.is_dir():
             for ent in seed_overlay.iterdir():

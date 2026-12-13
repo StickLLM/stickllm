@@ -14,6 +14,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-337 — A0 seed stage drops overlay2/l symlink-to-dir shortlinks (A0SYM1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Status** | In tree → bake v0.8.30 (lab twin v0.8.29 flashed; A0 dead until hotfix/rebake) |
+| **Short id** | A0SYM1 |
+| **Mode** | A/B assemble / Data seed / stick boot |
+| **Problem** | Lab twin v0.8.29 shipped the preinstalled A0 seed (`PREINSTALLED.json` `skips_docker_load=true`, seed **8.6G**, **479** devices, **71636** hardlinks) but Agent Zero never started. Journal: `agent image is not installed`. Stick `a0-seed/overlay2/l` and `stickllm-docker/overlay2/l` were **empty** (0 entries) while the host seed volume still has **23** shortlinks (e.g. `PZY7U5ENRZ72SERNWROP7NLKY6` → `../71bc88…/diff`). |
+| **Cause (known)** | `copy_tree_preserving_hardlinks` walked with `os.walk` and only processed `files`. Docker `overlay2/l/*` entries are **symlink-to-directory**; `os.walk` classifies them as `dirs`, and with `followlinks=False` they are never recursed into and never recreated → empty `l/`. Hardlinks + mknod whiteouts were fine (not A0HL1 / A0DEV1). ISS-075 dangling-link detection also missed **empty** `l/` (only checked existing dangling targets). |
+| **Fix** | (1) Recreate symlink-to-dir entries from `dirs` in `copy_tree_preserving_hardlinks` and strip them so walk does not enter targets. (2) Post-copy gate: refuse when `dst overlay2/l` symlink count &lt; source. (3) Runtime: `overlay_link_farm_broken` treats empty `l/` as corrupt; `repair_overlay2_link_farm` rebuilds shortlinks from each layer’s `link` file inside `ensure_seeded`. |
+| **Lab** | stickllm-test@10.0.0.165 (v0.8.29 lab). Hotfix scripts staged: `/tmp/stick-repair-overlay2-l.sh`, `/tmp/a0-overlay2-l-fix.tgz` — need root (break-glass / Nink) because DATA is root-owned and sudoers has no write path for overlay2. |
+| **Tests** | `tests/test_a0_seed_hardlink_stage.py` (symlink-to-dir + empty-l gate) |
+
 ### ISS-336 — A0 seed hardlink copy EPERM on Docker whiteouts / backingFsBlockDev (A0DEV1)
 
 | | |

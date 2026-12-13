@@ -183,6 +183,45 @@ def test_build_ab_image_mentions_hardlink_gate():
     assert "--cap-add MKNOD" in build_sh
 
 
+def test_copy_preserves_overlay2_l_symlink_to_dir(tmp_path):
+    """ISS-337 / A0SYM1: overlay2/l shortlinks are symlink-to-dir; must not drop."""
+    src = tmp_path / "src"
+    layer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    (src / "overlay2" / layer / "diff" / "usr" / "bin").mkdir(parents=True)
+    (src / "overlay2" / layer / "diff" / "usr" / "bin" / "bash").write_bytes(b"bash")
+    (src / "overlay2" / "l").mkdir(parents=True)
+    short = "PZY7U5ENRZ72SERNWROP7NLKY6"
+    try:
+        os.symlink(f"../{layer}/diff", src / "overlay2" / "l" / short)
+    except OSError as exc:
+        pytest.skip(f"os.symlink unavailable here: {exc}")
+    (src / "image").mkdir(parents=True)
+    (src / "stickllm-docker.json").write_text("{}\n", encoding="utf-8")
+    # Prove os.walk would classify the shortlink as a dir (the bug class).
+    for _root, dirs, files in os.walk(src / "overlay2" / "l", followlinks=False):
+        assert short in dirs
+        assert short not in files
+        break
+
+    dst = tmp_path / "dst"
+    stats = S.copy_tree_preserving_hardlinks(src, dst)
+    assert stats["symlinks"] >= 1
+    link = dst / "overlay2" / "l" / short
+    assert link.is_symlink()
+    assert os.readlink(link) == f"../{layer}/diff"
+    gate = S.assert_seed_copy_not_expanded(src, dst)
+    assert gate["dst_overlay2_l_symlinks"] == 1
+
+    # Empty l/ must fail the gate when source had shortlinks.
+    bad = tmp_path / "bad"
+    S.copy_tree_preserving_hardlinks(src, bad)
+    # Simulate the pre-fix drop: wipe shortlinks after copy.
+    for p in (bad / "overlay2" / "l").iterdir():
+        p.unlink()
+    with pytest.raises(S.SeedError, match="overlay2/l symlinks|A0SYM1"):
+        S.assert_seed_copy_not_expanded(src, bad)
+
+
 def test_copy_recreates_overlay_whiteout_and_skips_copy2_on_devices(tmp_path):
     """ISS-336 / A0DEV1: whiteouts are char 0,0; must mknod, not copy2."""
     import stat as statmod

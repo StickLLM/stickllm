@@ -187,7 +187,10 @@ def copy_tree_preserving_hardlinks(src: Path, dst: Path) -> dict:
     devices = 0
     fifos = 0
     skipped = 0
-    for root, _dirs, files in os.walk(src, followlinks=False):
+    # os.walk classifies symlink-to-dir entries as dirs (DirEntry.is_dir() follows
+    # by default). Docker overlay2/l shortlinks are exactly that — recreate them
+    # as symlinks and strip them from dirs so we never walk into the target.
+    for root, dirs, files in os.walk(src, followlinks=False):
         rel_root = Path(root).relative_to(src)
         dest_root = dst / rel_root
         dest_root.mkdir(parents=True, exist_ok=True)
@@ -195,6 +198,16 @@ def copy_tree_preserving_hardlinks(src: Path, dst: Path) -> dict:
             shutil.copystat(root, dest_root, follow_symlinks=False)
         except OSError:
             pass
+        keep_dirs: list[str] = []
+        for name in dirs:
+            s_path = Path(root) / name
+            if s_path.is_symlink():
+                d_path = dest_root / name
+                os.symlink(os.readlink(s_path), d_path)
+                symlinked += 1
+            else:
+                keep_dirs.append(name)
+        dirs[:] = keep_dirs
         for name in files:
             s_path = Path(root) / name
             d_path = dest_root / name
@@ -308,8 +321,35 @@ def assert_seed_copy_not_expanded(
             f"staged seed path-sum bytes {dst_paths} exceed source path-sum "
             f"{src_paths} (limit {path_limit}) — copy inflated the tree"
         )
+    # A0SYM1: Docker overlay2/l shortlinks are symlink-to-dir; a walk that only
+    # copies "files" leaves an empty l/ and dockerd fails readlink on first start.
+    src_l = _overlay2_l_symlink_count(src)
+    dst_l = _overlay2_l_symlink_count(dst)
+    report["src_overlay2_l_symlinks"] = src_l
+    report["dst_overlay2_l_symlinks"] = dst_l
+    if src_l > 0 and dst_l < src_l:
+        raise SeedError(
+            f"staged seed overlay2/l symlinks {dst_l} < source {src_l} — "
+            f"symlink-to-dir shortlinks were dropped (A0SYM1); fix "
+            f"copy_tree_preserving_hardlinks"
+        )
     report["ok"] = True
     return report
+
+
+def _overlay2_l_symlink_count(seed_dir: Path) -> int:
+    """Count symlink entries under ``overlay2/l`` (0 if the farm is absent)."""
+    link_dir = Path(seed_dir) / "overlay2" / "l"
+    if not link_dir.is_dir():
+        return 0
+    n = 0
+    try:
+        for ent in link_dir.iterdir():
+            if ent.is_symlink():
+                n += 1
+    except OSError:
+        return 0
+    return n
 
 
 def seed_tree_manifest_hash(seed_dir: Path) -> str:
