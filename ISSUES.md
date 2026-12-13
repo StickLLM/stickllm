@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-335 — A0PRE1 stage used shutil.copytree and expanded overlay2 hardlinks (A0HL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Status** | In tree → bake v0.8.29 (do **not** bake until Nink says; GO4 lab bake 1/2 stopped) |
+| **Short id** | A0HL1 |
+| **Mode** | A/B assemble / Data seed |
+| **Problem** | `a0_data_seed.stage` copied the expanded A0 seed with `shutil.copytree` (default `copy2`). Overlay2 seeds share layer blobs via hardlinks (~**8.6 GiB** unique). `copytree` rewrote each name as a new file (~**55–59 GiB** staged). That cannot fit **14 GiB** Data; VHDX ballooned for hours. GO4 lab evidence: source `du -xsh` **8.6G**; console stuck after `[ab-image] A0PRE1 staging…`; code line was `shutil.copytree(seed_dir, dest_seed)`. |
+| **Fix** | `copy_tree_preserving_hardlinks` (inode→first-path `os.link` map); `assert_seed_copy_not_expanded` post-copy gate (unique + path-sum vs source / 15 GiB budget); `build-ab-image.sh` A0HL1 re-check + Data unique vs path_sum log. Isolated proof: `tests/test_a0_seed_hardlink_stage.py` + `scripts/prove-a0-seed-hardlinks.sh` (mke2fs -d). |
+| **Open** | Nink must OK the next bake; GO4 bake 1/2 consumed by stopped lab; no bake 2 until ordered. |
+| **Tests** | `tests/test_a0_seed_hardlink_stage.py`; optional Linux `scripts/prove-a0-seed-hardlinks.sh` |
+
 ### ISS-334 — Bake host preflight missing cache / NVIDIA / A0 inputs (PREFLIGHT1)
 
 | | |

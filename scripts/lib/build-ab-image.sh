@@ -77,6 +77,28 @@ if [[ -n "${A0_DATA_SEED:-}" ]]; then
     echo "ERROR: compressed A0 bundle parts present under Data while expanded seed was staged" >&2
     exit 1
   fi
+  # Fast fail: dest unique must stay near source (A0HL1). Printed for bake logs.
+  # (stage() already asserts; this re-checks and logs sizes for the console.)
+  export AB_REPO_ROOT="$REPO"
+  export AB_SEED_SRC="$A0_DATA_SEED"
+  export AB_SEED_DST="$WORK/data/stickllm/a0-seed"
+  python3 - <<'PY'
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(os.environ["AB_REPO_ROOT"]) / "scripts" / "lib"))
+from a0_data_seed import assert_seed_copy_not_expanded, seed_tree_bytes, seed_tree_path_sum_bytes
+
+seed = Path(os.environ["AB_SEED_SRC"])
+dest = Path(os.environ["AB_SEED_DST"])
+gate = assert_seed_copy_not_expanded(seed, dest)
+print(
+    f"[ab-image] A0HL1 seed unique src={gate['src_unique_bytes']} "
+    f"dst={gate['dst_unique_bytes']} path_sum src={gate['src_path_sum_bytes']} "
+    f"dst={gate['dst_path_sum_bytes']}"
+)
+PY
 fi
 test -f "${REPO}/models/appagent/${MODEL_GGUF}"
 cp -f "${REPO}/models/appagent/${MODEL_GGUF}" "$WORK/data/stickllm/models/appagent/${MODEL_GGUF}"
@@ -96,14 +118,17 @@ from a0_data_preinstall import (
     data_flash_usable_bytes,
     staged_data_fits,
 )
+from a0_data_seed import seed_tree_bytes, seed_tree_path_sum_bytes
 
 data = Path(os.environ["AB_DATA_ROOT"])
 total = 0
 seen: set[tuple[int, int]] = set()
+path_sum = 0
 for p in data.rglob("*"):
-    if not p.is_file():
+    if not p.is_file() or p.is_symlink():
         continue
     st = p.stat()
+    path_sum += st.st_size
     key = (st.st_dev, st.st_ino)
     if key in seen:
         continue
@@ -111,8 +136,9 @@ for p in data.rglob("*"):
     total += st.st_size
 usable = data_flash_usable_bytes()
 print(
-    f"[ab-image] Data staged unique bytes={total} usable={usable} "
-    f"(DATA_FLASH_MIB={CURRENT_DATA_FLASH_MIB} headroom={DATA_FLASH_HEADROOM_BYTES})"
+    f"[ab-image] Data staged unique bytes={total} path_sum={path_sum} "
+    f"usable={usable} (DATA_FLASH_MIB={CURRENT_DATA_FLASH_MIB} "
+    f"headroom={DATA_FLASH_HEADROOM_BYTES})"
 )
 if not staged_data_fits(total):
     print(
@@ -121,6 +147,20 @@ if not staged_data_fits(total):
         file=sys.stderr,
     )
     sys.exit(1)
+# Fail fast if unique ≈ path_sum and huge — hardlinks were expanded into real copies.
+seed = data / "stickllm" / "a0-seed"
+if seed.is_dir():
+    su = seed_tree_bytes(seed)
+    sp = seed_tree_path_sum_bytes(seed)
+    if su > (1 << 30) and sp > 0 and su * 100 >= sp * 90:
+        # unique within 10% of path-sum on a multi-GiB tree ⇒ almost no hardlinks left
+        if su > 20 * (1 << 30):
+            print(
+                f"ERROR: a0-seed looks hardlink-expanded "
+                f"(unique={su} path_sum={sp})",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 PY
 chmod -R u=rwX,go=rX "$WORK/data" "$WORK/osa"
 

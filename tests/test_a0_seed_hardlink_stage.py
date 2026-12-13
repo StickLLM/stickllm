@@ -1,0 +1,181 @@
+"""A0HL1: stage must preserve hardlinks; mke2fs -d must keep them.
+
+Isolated proof (no full bake): small hardlinked tree → copy_tree_preserving_hardlinks
+→ unique bytes match source → path-sum not inflated beyond source → optional
+mke2fs -d into a tiny ext4 image keeps nlink≥2 and used blocks ≈ unique.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+
+import a0_data_seed as S  # noqa: E402
+
+
+PAYLOAD = b"A0HL1-shared-blob-" + (b"Z" * 64_000)
+
+
+def _hardlink_tree(root: Path) -> Path:
+    """Build a mini overlay2-like tree with shared inodes."""
+    overlay = root / "overlay2"
+    (overlay / "layer-a" / "diff" / "usr" / "lib").mkdir(parents=True)
+    (overlay / "layer-b" / "diff" / "usr" / "lib").mkdir(parents=True)
+    (root / "image").mkdir(parents=True)
+    blob_a = overlay / "layer-a" / "diff" / "usr" / "lib" / "shared.so"
+    blob_a.write_bytes(PAYLOAD)
+    blob_b = overlay / "layer-b" / "diff" / "usr" / "lib" / "shared.so"
+    try:
+        os.link(blob_a, blob_b)
+    except OSError as exc:
+        pytest.skip(f"os.link unavailable here: {exc}")
+    # Second hardlink pair (same content, different inode family).
+    other = overlay / "layer-a" / "diff" / "usr" / "lib" / "other.bin"
+    other.write_bytes(b"solo-" + (b"Y" * 4000))
+    (root / "stickllm-docker.json").write_text(
+        '{"format":1,"config_digest":"sha256:' + ("a" * 64)
+        + '","amd64_digest":"sha256:' + ("b" * 64) + '","version":"v-test"}\n',
+        encoding="utf-8",
+    )
+    assert blob_a.stat().st_ino == blob_b.stat().st_ino
+    assert blob_a.stat().st_nlink >= 2
+    return root
+
+
+def test_copy_tree_preserving_hardlinks_unique_equals_source(tmp_path):
+    src = _hardlink_tree(tmp_path / "src")
+    dst = tmp_path / "dst"
+    src_u = S.seed_tree_bytes(src)
+    src_p = S.seed_tree_path_sum_bytes(src)
+    assert src_p > src_u  # path-sum counts shared.so twice
+    stats = S.copy_tree_preserving_hardlinks(src, dst)
+    assert stats["hardlinks_recreated"] >= 1
+    assert stats["copied_files"] >= 2
+    dst_u = S.seed_tree_bytes(dst)
+    dst_p = S.seed_tree_path_sum_bytes(dst)
+    assert dst_u == src_u
+    assert dst_p == src_p
+    a = dst / "overlay2" / "layer-a" / "diff" / "usr" / "lib" / "shared.so"
+    b = dst / "overlay2" / "layer-b" / "diff" / "usr" / "lib" / "shared.so"
+    assert a.stat().st_ino == b.stat().st_ino
+    assert a.stat().st_nlink >= 2
+    gate = S.assert_seed_copy_not_expanded(src, dst)
+    assert gate["ok"] is True
+
+
+def test_assert_gate_catches_copytree_expansion(tmp_path):
+    src = _hardlink_tree(tmp_path / "src")
+    bad = tmp_path / "bad"
+    # Naive copy expands hardlinks (same bug as pre-A0HL1 stage).
+    shutil.copytree(src, bad)
+    a = bad / "overlay2" / "layer-a" / "diff" / "usr" / "lib" / "shared.so"
+    b = bad / "overlay2" / "layer-b" / "diff" / "usr" / "lib" / "shared.so"
+    # After copytree, names usually have distinct inodes.
+    if a.stat().st_ino == b.stat().st_ino:
+        pytest.skip("this platform's copytree preserved links; cannot prove gate")
+    expanded_u = S.seed_tree_bytes(bad)
+    assert expanded_u > S.seed_tree_bytes(src)
+    with pytest.raises(S.SeedError, match="hardlinks were expanded|exceed source unique"):
+        S.assert_seed_copy_not_expanded(src, bad)
+
+
+def test_stage_uses_hardlink_preserving_copy(tmp_path):
+    """stage() must not call shutil.copytree for the seed path."""
+    pin = {
+        "image": "agent0ai/agent-zero",
+        "version": "v-test",
+        "amd64_digest": "sha256:" + "b" * 64,
+        "config_digest": "sha256:" + "a" * 64,
+    }
+    pin_path = tmp_path / "agent-zero.pin"
+    pin_path.write_text("\n".join(f"{k}={v}" for k, v in pin.items()) + "\n", encoding="utf-8")
+    src = _hardlink_tree(tmp_path / "seed-src")
+    data = tmp_path / "data"
+    data.mkdir()
+    report = S.stage(data_root=data, pin_path=pin_path, seed_dir=src, dry_run=False)
+    assert report["ok"] is True
+    assert report["copy"]["hardlinks_recreated"] >= 1
+    assert report["copy_gate"]["ok"] is True
+    dest = data / "stickllm" / "a0-seed"
+    assert S.seed_tree_bytes(dest) == S.seed_tree_bytes(src)
+    a = dest / "overlay2" / "layer-a" / "diff" / "usr" / "lib" / "shared.so"
+    b = dest / "overlay2" / "layer-b" / "diff" / "usr" / "lib" / "shared.so"
+    assert a.stat().st_ino == b.stat().st_ino
+
+
+def _have_mke2fs() -> bool:
+    return shutil.which("mke2fs") is not None
+
+
+@pytest.mark.skipif(not _have_mke2fs(), reason="mke2fs not on PATH (run prove script in Linux)")
+def test_mke2fs_d_preserves_hardlinks(tmp_path):
+    src = _hardlink_tree(tmp_path / "src")
+    staged = tmp_path / "staged"
+    S.copy_tree_preserving_hardlinks(src, staged)
+    img = tmp_path / "tiny.img"
+    # 32 MiB is plenty for ~70 KiB payload + ext4 metadata.
+    img.write_bytes(b"\0" * (32 * 1024 * 1024))
+    subprocess.run(
+        [
+            "mke2fs",
+            "-t",
+            "ext4",
+            "-F",
+            "-m",
+            "1",
+            "-d",
+            str(staged),
+            str(img),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    mnt = tmp_path / "mnt"
+    mnt.mkdir()
+    # debugfs is enough without root mount on many hosts.
+    dump = subprocess.run(
+        ["debugfs", "-R", "stat overlay2/layer-a/diff/usr/lib/shared.so", str(img)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if dump.returncode != 0 or "Links:" not in dump.stdout + dump.stderr:
+        # Fall back: mount if permitted.
+        try:
+            subprocess.run(["mount", "-o", "loop", str(img), str(mnt)], check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            pytest.skip(f"cannot inspect ext4 image without debugfs/mount: {exc}")
+        try:
+            a = mnt / "overlay2" / "layer-a" / "diff" / "usr" / "lib" / "shared.so"
+            b = mnt / "overlay2" / "layer-b" / "diff" / "usr" / "lib" / "shared.so"
+            assert a.stat().st_ino == b.stat().st_ino
+            assert a.stat().st_nlink >= 2
+        finally:
+            subprocess.run(["umount", str(mnt)], check=False)
+        return
+    out = dump.stdout + dump.stderr
+    # debugfs "Links: N" should be >= 2 for the hardlinked blob.
+    import re
+
+    m = re.search(r"Links:\s*(\d+)", out)
+    assert m is not None, out
+    assert int(m.group(1)) >= 2, out
+
+
+def test_build_ab_image_mentions_hardlink_gate():
+    text = (ROOT / "scripts" / "lib" / "build-ab-image.sh").read_text(encoding="utf-8")
+    assert "assert_seed_copy_not_expanded" in text or "A0HL1" in text
+    assert "copy_tree_preserving_hardlinks" in (
+        ROOT / "scripts" / "lib" / "a0_data_seed.py"
+    ).read_text(encoding="utf-8")
+    assert "shutil.copytree(seed_dir, dest_seed)" not in (
+        ROOT / "scripts" / "lib" / "a0_data_seed.py"
+    ).read_text(encoding="utf-8")

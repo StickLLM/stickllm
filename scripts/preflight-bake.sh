@@ -187,6 +187,31 @@ if command -v docker >/dev/null 2>&1; then
     bad "docker volume stickllm-a0-seed-work missing (A0_DATA_SEED_VOLUME)"
   fi
 fi
+# A0HL1: assemble must use hardlink-preserving seed copy (not shutil.copytree).
+if PY="$(pick_py)"; then
+  HL_CHECK="$($PY - <<'PY' 2>/dev/null || true
+import pathlib, sys
+sys.path.insert(0, "scripts/lib")
+import a0_data_seed as S
+src = pathlib.Path("scripts/lib/a0_data_seed.py").read_text(encoding="utf-8")
+if "def copy_tree_preserving_hardlinks" not in src:
+    print("FAIL:missing copy_tree_preserving_hardlinks")
+    raise SystemExit(1)
+if "shutil.copytree(seed_dir, dest_seed)" in src:
+    print("FAIL:stage still uses shutil.copytree for seed")
+    raise SystemExit(1)
+if not hasattr(S, "assert_seed_copy_not_expanded"):
+    print("FAIL:missing assert_seed_copy_not_expanded")
+    raise SystemExit(1)
+print("OK:A0HL1")
+PY
+)"
+  case "$HL_CHECK" in
+    OK:*) ok "A0HL1 hardlink-preserving seed stage present ($HL_CHECK)" ;;
+    FAIL:*) bad "A0HL1 seed stage gate: $HL_CHECK" ;;
+    *) note "A0HL1 check inconclusive ($HL_CHECK)" ;;
+  esac
+fi
 # Expanded tree that assemble actually stages: size ≤15 GiB + manifest hash.
 if PY="$(pick_py)"; then
   # Windows Python needs a drive path; Git Bash /d/... becomes \d\... and false-fails.

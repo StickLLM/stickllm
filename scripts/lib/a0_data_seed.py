@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -35,6 +36,10 @@ BUNDLE_REL = Path("stickllm/agent-zero")
 SEED_REL = Path("stickllm/a0-seed")
 PREINSTALLED_NAME = "PREINSTALLED.json"
 MARKER_FORMAT = 1
+# Post-copy: dest unique must stay within this fraction of source unique
+# (catches shutil.copytree-style hardlink expansion before hours of write).
+_HARDLINK_EXPAND_RATIO = 1.05
+_HARDLINK_EXPAND_SLACK_BYTES = 1 << 20  # 1 MiB
 
 
 class SeedError(RuntimeError):
@@ -123,7 +128,7 @@ def seed_tree_bytes(seed_dir: Path) -> int:
     total = 0
     seen: set[tuple[int, int]] = set()
     for path in seed_dir.rglob("*"):
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
             continue
         try:
             st = path.stat()
@@ -135,6 +140,138 @@ def seed_tree_bytes(seed_dir: Path) -> int:
         seen.add(key)
         total += st.st_size
     return total
+
+
+def seed_tree_path_sum_bytes(seed_dir: Path) -> int:
+    """Sum of ``st_size`` over every regular-file path (hardlinks counted per name).
+
+    Used with :func:`seed_tree_bytes` to detect expansion: a healthy overlay2
+    seed has path-sum ≫ unique; a ``copytree``-expanded tree has path-sum ≈ unique
+    and both huge.
+    """
+    total = 0
+    for path in seed_dir.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            total += path.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def copy_tree_preserving_hardlinks(src: Path, dst: Path) -> dict:
+    """Recursively copy ``src`` → ``dst``, recreating hardlinks via inode map.
+
+    Unlike ``shutil.copytree`` (default ``copy2``), a second name for the same
+    ``(st_dev, st_ino)`` becomes ``os.link`` to the first copied path. Symlinks
+    are recreated as symlinks (not followed).
+    """
+    src = Path(src)
+    dst = Path(dst)
+    if not src.is_dir():
+        raise SeedError(f"seed source is not a directory: {src}")
+    if dst.exists():
+        raise SeedError(f"seed dest already exists: {dst}")
+    dst.mkdir(parents=True, exist_ok=False)
+    inode_first: dict[tuple[int, int], Path] = {}
+    copied = 0
+    linked = 0
+    symlinked = 0
+    for root, _dirs, files in os.walk(src, followlinks=False):
+        rel_root = Path(root).relative_to(src)
+        dest_root = dst / rel_root
+        dest_root.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copystat(root, dest_root, follow_symlinks=False)
+        except OSError:
+            pass
+        for name in files:
+            s_path = Path(root) / name
+            d_path = dest_root / name
+            if s_path.is_symlink():
+                os.symlink(os.readlink(s_path), d_path)
+                symlinked += 1
+                continue
+            try:
+                st = s_path.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise SeedError(f"stat failed for {s_path}: {exc}") from exc
+            key = (st.st_dev, st.st_ino)
+            first = inode_first.get(key)
+            if first is not None:
+                try:
+                    os.link(first, d_path)
+                except OSError as exc:
+                    raise SeedError(
+                        f"hardlink failed {first} → {d_path}: {exc}"
+                    ) from exc
+                linked += 1
+                continue
+            shutil.copy2(s_path, d_path, follow_symlinks=False)
+            inode_first[key] = d_path
+            copied += 1
+    return {
+        "src": str(src),
+        "dst": str(dst),
+        "copied_files": copied,
+        "hardlinks_recreated": linked,
+        "symlinks": symlinked,
+    }
+
+
+def assert_seed_copy_not_expanded(
+    src: Path,
+    dst: Path,
+    *,
+    budget: int = A0_FLASH_ALLOC_BYTES,
+) -> dict:
+    """Fail fast if staged dest unique bytes blew past source / A0 budget.
+
+    Catches a bad non-hardlink-preserving copy after the copy returns (minutes
+    for a correct link-preserving copy; hours if someone reverts to copytree).
+    """
+    src_u = seed_tree_bytes(src)
+    dst_u = seed_tree_bytes(dst)
+    dst_paths = seed_tree_path_sum_bytes(dst)
+    src_paths = seed_tree_path_sum_bytes(src)
+    report = {
+        "src_unique_bytes": src_u,
+        "dst_unique_bytes": dst_u,
+        "src_path_sum_bytes": src_paths,
+        "dst_path_sum_bytes": dst_paths,
+        "budget_bytes": int(budget),
+    }
+    if dst_u > int(budget):
+        raise SeedError(
+            f"staged seed unique bytes {dst_u} exceed A0 flash budget "
+            f"{budget} — refuse (likely hardlink expansion)"
+        )
+    # Slack scales down for tiny proof trees (1 MiB would hide a 64 KiB expansion).
+    slack = min(
+        _HARDLINK_EXPAND_SLACK_BYTES,
+        max(8192, src_u // 100 if src_u else 8192),
+    )
+    limit = int(src_u * _HARDLINK_EXPAND_RATIO) + slack
+    if src_u > 0 and dst_u > limit:
+        raise SeedError(
+            f"staged seed unique bytes {dst_u} exceed source unique {src_u} "
+            f"(limit {limit}) — hardlinks were expanded; use "
+            f"copy_tree_preserving_hardlinks"
+        )
+    # Path-sum should track source when links are preserved (both count names).
+    path_slack = min(
+        _HARDLINK_EXPAND_SLACK_BYTES,
+        max(8192, src_paths // 100 if src_paths else 8192),
+    )
+    path_limit = int(src_paths * _HARDLINK_EXPAND_RATIO) + path_slack
+    if src_paths > 0 and dst_paths > path_limit:
+        raise SeedError(
+            f"staged seed path-sum bytes {dst_paths} exceed source path-sum "
+            f"{src_paths} (limit {path_limit}) — copy inflated the tree"
+        )
+    report["ok"] = True
+    return report
 
 
 def seed_tree_manifest_hash(seed_dir: Path) -> str:
@@ -291,7 +428,12 @@ def stage(
         dest_seed = data_root / SEED_REL
         if dest_seed.exists():
             shutil.rmtree(dest_seed)
-        shutil.copytree(seed_dir, dest_seed)
+        # Must preserve overlay2 hardlinks — shutil.copytree expands them
+        # (~8.6 GiB unique → ~55–59 GiB) and blows the 14 GiB Data partition.
+        report["copy"] = copy_tree_preserving_hardlinks(Path(seed_dir), dest_seed)
+        report["copy_gate"] = assert_seed_copy_not_expanded(
+            Path(seed_dir), dest_seed, budget=A0_FLASH_ALLOC_BYTES
+        )
         report["seed"] = verify_seed_tree(dest_seed, pin)
         report["bundle_staged"] = False
         seed_or_bundle = report["seed"]
