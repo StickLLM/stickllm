@@ -29,3 +29,8 @@ def test_build_sh_calls_preflight_before_docker_gates():
 
 def test_preflight_mentions_last_found_hint():
     assert "last found" in PRE.lower() or "HINT_ROOTS" in PRE
+
+
+def test_preflight_checks_data_flash_headroom():
+    assert "Data flash budget" in PRE or "DATA−1 GiB" in PRE or "DATA-1 GiB" in PRE
+    assert "staged_data_fits" in PRE or "data_flash_usable_bytes" in PRE

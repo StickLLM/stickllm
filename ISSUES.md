@@ -55,12 +55,12 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | | |
 |---|---|
 | **Date** | 2026-12-12 |
-| **Status** | In tree → bake v0.8.29 (expanded seed on Data; 15 GiB budget; 17 GiB Data flash; 32 GB min stick) |
+| **Status** | In tree → bake v0.8.29 (expanded seed on Data; 15 GiB budget; 14 GiB Data flash; no compressed bundle when seed present; 32 GB min stick) |
 | **Short id** | A0PRE1 |
 | **Mode** | First boot / A/B image |
 | **Problem** | A/B ships A0 as a compressed DATA bundle and `docker load`s on first boot (`STICKLLM_A0_SEED=0`). On USB 2 that unpack is ~20 minutes and surfaces false errors; power-cut mid-load corrupts layers (ISS-254). Nink: pre-install A0 in the stick image; compress the upload instead. |
-| **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). Brief design pass put A0 in OS slots — **rejected** by Nink. Seed squashfs built + published 2026-12-12 (`277fcf79…`, image id `6eca4f31…`). Mid-bake-run: `build.sh` A/B docker run did not pass `$A0_DATA_SEED` into the assemble container (NTFS also cannot hold overlay2); fixed with `A0_DATA_SEED_VOLUME` / `A0_DATA_SEED_DOCKER_PATH`. GO2 lab bake failed staging expanded tree under old 5 GiB budget (tree ~8.6–14 GiB). |
-| **Fix (Agreed)** | A0 on **Data** only; keep `STICKLLM_A0_SEED=0`. Stage the **fully expanded** bindable seed (unique-inode ≤**15 GiB** + manifest hash) from the pinned squashfs; write `PREINSTALLED.json` with `skips_docker_load`. Boot uses `stickllm/a0-seed` directly (no first-boot unpack/`docker load`). `DATA_FLASH_MIB=17 GiB`; min stick **32 GB**. Field: `a0_data_package.py` stage/verify/switch/rollback. Pair with UPLOADZ1 / `.img.xz`. |
+| **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). Brief design pass put A0 in OS slots — **rejected** by Nink. Seed squashfs built + published 2026-12-12 (`277fcf79…`, image id `6eca4f31…`). Mid-bake-run: `build.sh` A/B docker run did not pass `$A0_DATA_SEED` into the assemble container (NTFS also cannot hold overlay2); fixed with `A0_DATA_SEED_VOLUME` / `A0_DATA_SEED_DOCKER_PATH`. GO2 lab bake failed staging expanded tree under old 5 GiB budget (tree ~8.6–14 GiB). Option 2 (Nink): when expanded seed is present, **do not** stage the compressed `stickllm/agent-zero` tar.parts; `DATA_FLASH_MIB=14 GiB` (seed+model + ≥1 GiB headroom). |
+| **Fix (Agreed)** | A0 on **Data** only; keep `STICKLLM_A0_SEED=0`. Stage the **fully expanded** bindable seed (unique-inode ≤**15 GiB** + manifest hash) from the pinned squashfs; write `PREINSTALLED.json` with `skips_docker_load`; **omit** compressed bundle when seed is staged. Boot uses `stickllm/a0-seed` directly (no first-boot unpack/`docker load`). `DATA_FLASH_MIB=14 GiB`; IMG ~26.75 GiB; min stick **32 GB**; bake/preflight refuse staged Data payload above Data−1 GiB. Field: `a0_data_package.py` stage/verify/switch/rollback. Pair with UPLOADZ1 / `.img.xz`. |
 | **Open** | Stick proof after lab twin flash. |
 | **Tests** | `tests/test_a0pre1_data_sizing.py`, `tests/test_a0pre1_data_seed_and_package.py`, `tests/test_a0_data_seed_gate.py` (pass+fail), `tests/test_a0_data_package_sign.py`, `tests/test_a0_data_seed_ab_wire.py` |
 
@@ -72,7 +72,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Status** | In tree → bake v0.8.29 (publish tooling; no image bake required to use) |
 | **Short id** | UPLOADZ1 |
 | **Mode** | Release / downloads |
-| **Problem** | A/B flashable `.img` is ~26.6 GB; after A0PRE1 it grows further. Public download must stay manageable. Today `publish-downloads.py` refuses any IMG (ISS-304 / DL2) while FLASH/RESTORE still say prefer `.img` on R2. |
+| **Problem** | A/B flashable `.img` is ~26.75 GiB after A0PRE1 (14 GiB Data). Public download must stay manageable. Today `publish-downloads.py` refuses any IMG (ISS-304 / DL2) while FLASH/RESTORE still say prefer `.img` on R2. Agreed consumer upload form: `.img.xz` (Rufus/Etcher); tooling may still use zstd internally until wired. |
 | **Fix** | `scripts/compress-image-for-upload.py` + `scripts/lib/image_upload_compress.py`: zstd-compress the raw `.img`; publish-folder `SHA256SUMS` lists **both** decompressed flash digest and `.img.zst` digest; `publish-downloads.py` uploads `.img.zst` (and ISO) but never a raw `.img`; `latest.json` carries `flash_digests`. PC decompresses before Rufus/`dd`/flash-image-win. |
 | **Tests** | `tests/test_uploadz1_image_compress.py` |
 

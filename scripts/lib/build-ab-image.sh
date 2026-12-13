@@ -47,30 +47,81 @@ find "$WORK/osa/live" -mindepth 1 -maxdepth 1 \
   ! -name vmlinuz ! -name initrd.img ! -name filesystem.squashfs -exec rm -rf {} +
 $TOOL slot-manifest "$WORK/osa" "$VERSION"
 
-echo "[ab-image] extracting Agent Zero bundle"
-xorriso -osirrox on -indev "$ISO" -extract /stickllm/agent-zero "$WORK/data/stickllm/agent-zero" 2>&1 | tail -n 2
-test -f "$WORK/data/stickllm/agent-zero/bundle.json"
-# A0PRE1 (ISS-330): A0 stays on Data (≤5 GiB). Verify bundle, write PREINSTALLED
-# marker; stage expanded Data seed from $A0_DATA_SEED when it fits the 15 GiB
-# budget (skips first-boot docker load / unpack). Never re-enable OS squashfs seed.
+# A0PRE1: when $A0_DATA_SEED is set, stage the expanded tree only (no compressed
+# agent-zero tar.parts on Data). Otherwise extract the ISO bundle for docker load.
 PIN_FILE="${REPO}/overlay/usr/local/share/stickllm/agent-zero.pin"
 SEED_ARGS=()
+BUNDLE_ARGS=()
 if [[ -n "${A0_DATA_SEED:-}" ]]; then
   if [[ ! -d "$A0_DATA_SEED" ]]; then
     echo "ERROR: A0_DATA_SEED=$A0_DATA_SEED is not a directory" >&2
     exit 1
   fi
   SEED_ARGS=(--seed "$A0_DATA_SEED")
-  echo "[ab-image] A0PRE1 staging Data seed from ${A0_DATA_SEED}"
+  echo "[ab-image] A0PRE1 staging expanded Data seed from ${A0_DATA_SEED} (no compressed bundle)"
+else
+  echo "[ab-image] extracting Agent Zero compressed bundle"
+  xorriso -osirrox on -indev "$ISO" -extract /stickllm/agent-zero "$WORK/data/stickllm/agent-zero" 2>&1 | tail -n 2
+  test -f "$WORK/data/stickllm/agent-zero/bundle.json"
+  BUNDLE_ARGS=(--bundle "$WORK/data/stickllm/agent-zero")
 fi
 python3 "${REPO}/scripts/lib/a0_data_seed.py" stage \
   --data-root "$WORK/data" \
   --pin "$PIN_FILE" \
-  --bundle "$WORK/data/stickllm/agent-zero" \
+  "${BUNDLE_ARGS[@]}" \
   "${SEED_ARGS[@]}"
 test -f "$WORK/data/stickllm/agent-zero/PREINSTALLED.json"
+# Refuse if expanded seed path still left tar.parts on Data.
+if [[ -n "${A0_DATA_SEED:-}" ]]; then
+  if compgen -G "$WORK/data/stickllm/agent-zero/agent-zero.tar.part-*" >/dev/null 2>&1; then
+    echo "ERROR: compressed A0 bundle parts present under Data while expanded seed was staged" >&2
+    exit 1
+  fi
+fi
 test -f "${REPO}/models/appagent/${MODEL_GGUF}"
 cp -f "${REPO}/models/appagent/${MODEL_GGUF}" "$WORK/data/stickllm/models/appagent/${MODEL_GGUF}"
+# Staged Data payload must leave ≥1 GiB headroom in DATA_FLASH_MIB.
+export AB_DATA_ROOT="$WORK/data"
+export AB_REPO_ROOT="$REPO"
+python3 - <<'PY'
+import os
+import sys
+from pathlib import Path
+
+repo = Path(os.environ["AB_REPO_ROOT"])
+sys.path.insert(0, str(repo / "scripts" / "lib"))
+from a0_data_preinstall import (
+    CURRENT_DATA_FLASH_MIB,
+    DATA_FLASH_HEADROOM_BYTES,
+    data_flash_usable_bytes,
+    staged_data_fits,
+)
+
+data = Path(os.environ["AB_DATA_ROOT"])
+total = 0
+seen: set[tuple[int, int]] = set()
+for p in data.rglob("*"):
+    if not p.is_file():
+        continue
+    st = p.stat()
+    key = (st.st_dev, st.st_ino)
+    if key in seen:
+        continue
+    seen.add(key)
+    total += st.st_size
+usable = data_flash_usable_bytes()
+print(
+    f"[ab-image] Data staged unique bytes={total} usable={usable} "
+    f"(DATA_FLASH_MIB={CURRENT_DATA_FLASH_MIB} headroom={DATA_FLASH_HEADROOM_BYTES})"
+)
+if not staged_data_fits(total):
+    print(
+        f"ERROR: staged Data payload {total} exceeds usable flash "
+        f"{usable} (DATA_FLASH_MIB minus 1 GiB headroom)",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+PY
 chmod -R u=rwX,go=rX "$WORK/data" "$WORK/osa"
 
 eval "$($TOOL offsets)"

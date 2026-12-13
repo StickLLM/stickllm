@@ -254,6 +254,45 @@ if command -v df >/dev/null 2>&1; then
   fi
 fi
 
+# --- Data flash payload budget (seed+model must leave ≥1 GiB in DATA_FLASH_MIB)
+if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
+  PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
+  DATA_BUDGET="$($PY - <<'PY' 2>/dev/null || true
+import sys
+from pathlib import Path
+sys.path.insert(0, "scripts/lib")
+sys.path.insert(0, "overlay/usr/local/lib")
+from a0_data_preinstall import (
+    A0_EXPANDED_TREE_BYTES_V215,
+    CURRENT_DATA_FLASH_MIB,
+    DATA_FLASH_HEADROOM_BYTES,
+    DEFAULT_MODEL_BYTES,
+    data_flash_usable_bytes,
+    staged_data_fits,
+)
+from stickllm_layout import DATA_FLASH_MIB, image_bytes
+payload = A0_EXPANDED_TREE_BYTES_V215 + DEFAULT_MODEL_BYTES
+usable = data_flash_usable_bytes()
+img = image_bytes()
+ok = staged_data_fits(payload) and DATA_FLASH_MIB == CURRENT_DATA_FLASH_MIB == 14 * 1024
+print(("OK" if ok else "FAIL") + ":" +
+      f"payload={payload} usable={usable} DATA_FLASH_MIB={DATA_FLASH_MIB} "
+      f"headroom={DATA_FLASH_HEADROOM_BYTES} image_bytes={img}")
+PY
+)"
+  case "$DATA_BUDGET" in
+    OK:*)
+      ok "Data flash budget (seed+model ≤ DATA−1 GiB): ${DATA_BUDGET#OK:}"
+      ;;
+    FAIL:*)
+      bad "Data flash budget: ${DATA_BUDGET#FAIL:}"
+      ;;
+    *)
+      note "Data flash budget check skipped (no python result)"
+      ;;
+  esac
+fi
+
 # --- Gates (standalone); build.sh skips these via STICKLLM_PREFLIGHT_SKIP_GATES=1
 if [[ "${STICKLLM_PREFLIGHT_SKIP_GATES:-0}" == "1" ]]; then
   note "driver/addon/A0 gates skipped (build.sh runs them)"

@@ -105,7 +105,32 @@ def test_stage_writes_preinstalled_marker(tmp_path):
 def test_stage_data_seed_skips_load_and_fits_budget(tmp_path):
     pin = _write_pin(tmp_path / "agent-zero.pin")
     data = tmp_path / "data"
-    bundle = _make_bundle(data / "stickllm" / "agent-zero")
+    seed = _make_seed(tmp_path / "seed-src")
+    report = S.stage(
+        data_root=data,
+        pin_path=pin,
+        seed_dir=seed,
+        dry_run=False,
+    )
+    assert report["form"] == "data-seed"
+    assert report["skips_docker_load"] is True
+    assert report["bundle_staged"] is False
+    assert (data / "stickllm" / "a0-seed" / "overlay2").is_dir()
+    # PREINSTALLED only — no compressed tar.parts on Data when seed is present.
+    az = data / "stickllm" / "agent-zero"
+    assert (az / "PREINSTALLED.json").is_file()
+    assert not (az / "bundle.json").exists()
+    assert list(az.glob("agent-zero.tar.part-*")) == []
+    pre = S.read_preinstalled(data)
+    assert S.skips_docker_load(pre) is True
+    assert pre.get("bundle_staged") is False
+
+
+def test_stage_expanded_seed_does_not_copy_provided_bundle(tmp_path):
+    """Even if a bundle dir is passed, expanded seed path must not stage tar.parts."""
+    pin = _write_pin(tmp_path / "agent-zero.pin")
+    data = tmp_path / "data"
+    bundle = _make_bundle(tmp_path / "bundle-src")
     seed = _make_seed(tmp_path / "seed-src")
     report = S.stage(
         data_root=data,
@@ -114,11 +139,10 @@ def test_stage_data_seed_skips_load_and_fits_budget(tmp_path):
         seed_dir=seed,
         dry_run=False,
     )
-    assert report["form"] == "data-seed"
-    assert report["skips_docker_load"] is True
-    assert (data / "stickllm" / "a0-seed" / "overlay2").is_dir()
-    pre = S.read_preinstalled(data)
-    assert S.skips_docker_load(pre) is True
+    assert report["bundle_staged"] is False
+    az = data / "stickllm" / "agent-zero"
+    assert list(az.glob("agent-zero.tar.part-*")) == []
+    assert not (az / "bundle.json").exists()
 
 
 def test_oversized_seed_refused(tmp_path, monkeypatch):

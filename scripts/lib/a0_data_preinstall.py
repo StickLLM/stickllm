@@ -8,9 +8,10 @@ Nink decision (2026-12-12, revised for v0.8.29):
 * Fresh flash: stage the **fully expanded** bindable seed tree on Data (from the
   pinned squashfs). Refuse ceiling **15 GiB**. Boot uses the tree directly —
   no first-boot unpack / ``docker load`` when ``PREINSTALLED`` + ``a0-seed`` exist.
-* Minimum stick **32 GB** (~29.8 GiB usable). Data flash raised to **17 GiB** so
-  expanded A0 (~8.6 GiB unique) + Spark model (~4.1 GiB) + headroom fit; OS slots
-  stay 6+6 GiB.
+* Minimum stick **32 GB** (~29.8 GiB usable). Data flash **14 GiB**: expanded A0
+  (~8.02 GiB unique) + Spark (~4.08 GiB) with ≥1 GiB headroom; compressed
+  ``agent-zero`` bundle is **not** staged when the expanded seed is present.
+  OS slots stay 6+6 GiB. IMG ~26.75 GiB.
 * Field sticks: OS A/B OTA stays OS-only; A0 changes need a **separate Data-side
   package** (stage / verify / switch). OS OTA never rewrites Data.
 """
@@ -44,9 +45,12 @@ A0_PREFERRED_ALLOC_BYTES = A0_FLASH_ALLOC_BYTES
 # Layout (Confirmed stickllm_layout / ISS-232; Data raised for expanded A0 + 32 GB sticks).
 OS_SLOT_MIB_NEW = 6 * 1024
 OS_SLOT_MIB_LEGACY = 10 * 1024
-CURRENT_DATA_FLASH_MIB = 17 * 1024  # ~17 GiB; leaves room on a 32 GB stick
+CURRENT_DATA_FLASH_MIB = 14 * 1024  # expanded A0 + Spark + ≥1 GiB headroom (no compressed bundle)
 # FS overhead allowance inside Data for ext4 metadata around model + A0.
 DATA_FS_OVERHEAD_MIB = 512
+# Bake/preflight: staged Data payload must leave at least this much free in the flash Data size.
+DATA_FLASH_HEADROOM_MIB = 1024
+DATA_FLASH_HEADROOM_BYTES = DATA_FLASH_HEADROOM_MIB * MIB
 
 # Free-space gates on Data.
 LOAD_GATE_FIXED_MIB = int(0.5 * 1024)
@@ -73,15 +77,30 @@ def data_payload_bytes(
     return int(model_bytes) + int(a0_bytes) + int(overhead_mib) * MIB
 
 
+def data_flash_usable_bytes(data_flash_mib: int = CURRENT_DATA_FLASH_MIB) -> int:
+    """Bytes available for staged payload after reserved headroom."""
+    return int(data_flash_mib) * MIB - DATA_FLASH_HEADROOM_BYTES
+
+
+def staged_data_fits(
+    payload_bytes: int,
+    *,
+    data_flash_mib: int = CURRENT_DATA_FLASH_MIB,
+) -> bool:
+    return int(payload_bytes) <= data_flash_usable_bytes(data_flash_mib)
+
+
 def a0_fits_data_flash(
     a0_bytes: int = A0_LAYOUT_BYTES,
     *,
     data_flash_mib: int = CURRENT_DATA_FLASH_MIB,
     model_bytes: int = DEFAULT_MODEL_BYTES,
+    require_headroom: bool = True,
 ) -> bool:
-    return data_payload_bytes(model_bytes=model_bytes, a0_bytes=a0_bytes) <= int(
-        data_flash_mib
-    ) * MIB
+    payload = data_payload_bytes(model_bytes=model_bytes, a0_bytes=a0_bytes)
+    if require_headroom:
+        return staged_data_fits(payload, data_flash_mib=data_flash_mib)
+    return payload <= int(data_flash_mib) * MIB
 
 
 def recommend_data_flash_mib(
@@ -91,8 +110,8 @@ def recommend_data_flash_mib(
     current_mib: int = CURRENT_DATA_FLASH_MIB,
     step_mib: int = 1024,
 ) -> int:
-    """Smallest Data flash MiB (stepped) that holds model + A0; never shrink."""
-    need = data_payload_bytes(model_bytes=model_bytes, a0_bytes=a0_bytes)
+    """Smallest Data flash MiB (stepped) that holds model + A0 + 1 GiB headroom."""
+    need = data_payload_bytes(model_bytes=model_bytes, a0_bytes=a0_bytes) + DATA_FLASH_HEADROOM_BYTES
     need_mib = math.ceil(need / MIB)
     stepped = int(math.ceil(need_mib / step_mib) * step_mib)
     return max(int(current_mib), stepped)
@@ -150,13 +169,14 @@ def size_report() -> dict:
         "os_slot_mib_legacy": OS_SLOT_MIB_LEGACY,
         "a0_flash_alloc_bytes": A0_FLASH_ALLOC_BYTES,
         "a0_layout_bytes": A0_LAYOUT_BYTES,
-        "a0_expanded_fits_17gib_data": expanded_ok,
+        "a0_expanded_fits_14gib_data": expanded_ok,
         "a0_15gib_ceiling_plus_model_fits_data": ceiling_ok,
         "gzip_bundle_fits_data": gzip_ok,
         "layout_typical_fits_data": layout_ok,
         "data_flash_mib_current": CURRENT_DATA_FLASH_MIB,
         "data_flash_mib_recommended": rec,
         "data_flash_raise_needed": rec > CURRENT_DATA_FLASH_MIB,
+        "data_flash_headroom_bytes": DATA_FLASH_HEADROOM_BYTES,
         "model_on_data_bytes": DEFAULT_MODEL_BYTES,
         "data_payload_with_layout_a0": data_payload_bytes(),
         "current_image_bytes": image_bytes_for_data_mib(CURRENT_DATA_FLASH_MIB),
@@ -168,14 +188,14 @@ def size_report() -> dict:
         "docker_loaded_bytes_historical": AGENT_ZERO_LOADED_BYTES,
         "os_seed_reenable": False,
         "flags": [
-            "15 GiB refuse ceiling for expanded seed; layout sizes ~8.6 GiB + model into 17 GiB Data",
-            "IMG ~29.75 GiB; minimum stick 32 GB",
+            "15 GiB refuse ceiling for expanded seed; stage seed+model only (no compressed bundle) into 14 GiB Data",
+            "IMG ~26.75 GiB; minimum stick 32 GB; ≥1 GiB Data headroom required at bake",
             "do not re-enable STICKLLM_A0_SEED for ab — A0 stays on Data pre-expanded",
             "field A0 upgrades need Data-side package, not OS slot payload",
         ],
         "note": (
-            "Fresh flash: stage expanded A0 seed tree on Data (≤15 GiB). "
-            "Boot binds a0-seed; skip docker load. Keep OS slots OS-only."
+            "Fresh flash: stage expanded A0 seed tree on Data (≤15 GiB); omit compressed "
+            "agent-zero bundle when seed is present. Boot binds a0-seed; skip docker load."
         ),
     }
 

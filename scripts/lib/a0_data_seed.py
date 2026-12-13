@@ -2,13 +2,15 @@
 
 Fresh-flash path for ``build-ab-image.sh``:
 
-* Always verify + keep the compressed registry bundle under
-  ``stickllm/agent-zero/`` (today ~3.2 GB; must be ≤ ``A0_FLASH_ALLOC``).
-* Stage a **Data-side bindable docker seed** from ``$A0_DATA_SEED`` / ``--seed``
-  into ``stickllm/a0-seed/`` when that **expanded** tree is ≤ **15 GiB**
-  (unique-inode bytes) and matches the pin. Boot uses the tree directly —
-  first boot skips ``docker load`` / unpack when ``PREINSTALLED`` is present.
-* Never touches OS squashfs; leave ``STICKLLM_A0_SEED=0`` for ab.
+* When ``--seed`` / ``$A0_DATA_SEED`` is present: stage the expanded tree into
+  ``stickllm/a0-seed/`` (≤ **15 GiB** unique-inode + pin match) and write only
+  ``PREINSTALLED.json`` under ``stickllm/agent-zero/`` — **do not** stage
+  compressed ``agent-zero.tar.part-*`` on Data.
+* Without a seed: keep the historical compressed registry bundle under
+  ``stickllm/agent-zero/`` for first-boot ``docker load``.
+* Boot uses ``a0-seed`` directly when ``PREINSTALLED`` + seed are present
+  (skips unpack / ``docker load``). Never touches OS squashfs; leave
+  ``STICKLLM_A0_SEED=0`` for ab.
 
 Dry-run mode plans and verifies without copying.
 """
@@ -233,18 +235,25 @@ def plan(
         "data_payload_bytes_layout_a0": data_payload_bytes(),
         "reference_bundle_bytes": AGENT_ZERO_BUNDLE_BYTES,
     }
-    bundle_info = verify_bundle(bundle, pin)
-    report["bundle"] = bundle_info
-    form = "compressed-bundle"
     seed_info = None
     if seed_dir is not None:
+        # Expanded seed path: do not require/stage the compressed bundle on Data.
         seed_info = verify_seed_tree(Path(seed_dir), pin)
         report["seed"] = seed_info
-        form = "data-seed"
-    report["form"] = form
-    report["skips_docker_load"] = form == "data-seed"
+        report["form"] = "data-seed"
+        report["skips_docker_load"] = True
+        report["bundle_staged"] = False
+        report["dest_bundle"] = str(data_root / BUNDLE_REL)  # PREINSTALLED.json only
+        report["dest_seed"] = str(data_root / SEED_REL)
+        return report
+
+    bundle_info = verify_bundle(bundle, pin)
+    report["bundle"] = bundle_info
+    report["form"] = "compressed-bundle"
+    report["skips_docker_load"] = False
+    report["bundle_staged"] = True
     report["dest_bundle"] = str(data_root / BUNDLE_REL)
-    report["dest_seed"] = str(data_root / SEED_REL) if form == "data-seed" else None
+    report["dest_seed"] = None
     return report
 
 
@@ -262,7 +271,7 @@ def stage(
     report = plan(
         data_root=data_root,
         pin=pin,
-        bundle_dir=bundle_src,
+        bundle_dir=bundle_src if seed_dir is None else None,
         seed_dir=seed_dir,
     )
     report["dry_run"] = bool(dry_run)
@@ -272,24 +281,32 @@ def stage(
         return report
 
     dest_bundle = data_root / BUNDLE_REL
-    dest_bundle.mkdir(parents=True, exist_ok=True)
-    # Bundle may already be extracted in place (build-ab-image).
-    if bundle_src.resolve() != dest_bundle.resolve():
+    form = report["form"]
+
+    if form == "data-seed" and seed_dir is not None:
+        # Minimal agent-zero/ for PREINSTALLED.json only — no tar.part staging.
         if dest_bundle.exists():
             shutil.rmtree(dest_bundle)
-        shutil.copytree(bundle_src, dest_bundle)
-        # Re-verify after copy.
-        report["bundle"] = verify_bundle(dest_bundle, pin)
-
-    form = report["form"]
-    if form == "data-seed" and seed_dir is not None:
+        dest_bundle.mkdir(parents=True, exist_ok=True)
         dest_seed = data_root / SEED_REL
         if dest_seed.exists():
             shutil.rmtree(dest_seed)
         shutil.copytree(seed_dir, dest_seed)
         report["seed"] = verify_seed_tree(dest_seed, pin)
+        report["bundle_staged"] = False
+        seed_or_bundle = report["seed"]
+    else:
+        dest_bundle.mkdir(parents=True, exist_ok=True)
+        if bundle_src.resolve() != dest_bundle.resolve():
+            if dest_bundle.exists():
+                shutil.rmtree(dest_bundle)
+            shutil.copytree(bundle_src, dest_bundle)
+            report["bundle"] = verify_bundle(dest_bundle, pin)
+        else:
+            report["bundle"] = verify_bundle(dest_bundle, pin)
+        report["bundle_staged"] = True
+        seed_or_bundle = report["bundle"]
 
-    seed_or_bundle = report.get("seed") or report["bundle"]
     marker_doc = {
         "form": form,
         "skips_docker_load": form == "data-seed",
@@ -301,6 +318,7 @@ def stage(
         "image": pin["image"],
         "bundle_rel": str(BUNDLE_REL),
         "seed_rel": str(SEED_REL) if form == "data-seed" else None,
+        "bundle_staged": bool(report.get("bundle_staged")),
         "a0_flash_budget_bytes": A0_FLASH_ALLOC_BYTES,
     }
     marker = write_preinstalled(dest_bundle, marker_doc)
