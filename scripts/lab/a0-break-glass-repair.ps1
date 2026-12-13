@@ -172,8 +172,10 @@ try {
     & ssh @sshBase $Stick 'rm -rf /tmp/stickllm-hotfix/minilm; mkdir -p /tmp/stickllm-hotfix/minilm'
     if ($LASTEXITCODE -ne 0) { Fail "mkdir remote minilm failed ($LASTEXITCODE)" }
     # Streaming tar avoids scp -r directory-name ambiguity on Windows OpenSSH.
-    $tarArgs = @('-cf', '-', '-C', $MinilmBundle, '.')
-    $sshTar = @sshBase + @($Stick, 'tar xf - -C /tmp/stickllm-hotfix/minilm')
+    # Note: splat (@sshBase) is only valid as a command argument, not inside an
+    # expression — build the arg array with $sshBase + @(…).
+    $tarArgs = [string[]]@('-cf', '-', '-C', $MinilmBundle, '.')
+    $sshTar = [string[]]($sshBase + @($Stick, 'tar xf - -C /tmp/stickllm-hotfix/minilm'))
     & tar @tarArgs | & ssh @sshTar
     if ($LASTEXITCODE -ne 0) { Fail "tar|ssh MiniLM upload failed ($LASTEXITCODE)" }
     & ssh @sshBase $Stick 'test -f /tmp/stickllm-hotfix/minilm/files/model.safetensors && test -f /tmp/stickllm-hotfix/minilm/minilm.json && ls -l /tmp/stickllm-hotfix/minilm/files/model.safetensors && echo MINILM_STAGED_OK'

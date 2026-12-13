@@ -132,6 +132,9 @@ def test_lab_a0_diag_readonly_script_exists():
     bg = (ROOT / "scripts/lab/a0-break-glass-repair.ps1").read_text(encoding="utf-8")
     assert "minilm-bundle" in bg or "MinilmBundle" in bg
     assert "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db" in bg
+    # PowerShell: splat (@var) is invalid inside expressions — use $sshBase + @(…).
+    assert "@sshBase +" not in bg and "@sshBase+" not in bg
+    assert "$sshBase + @(" in bg or "$sshBase+" in bg
     live = (ROOT / "scripts/lib/docker-build-live.sh").read_text(encoding="utf-8")
     assert "A0ML1" in live and "agent-zero-minilm" in live
     ab = (ROOT / "scripts/lib/build-ab-image.sh").read_text(encoding="utf-8")
