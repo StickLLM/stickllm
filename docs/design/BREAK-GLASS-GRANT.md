@@ -54,6 +54,16 @@ sudo -n stickllm-break-glass redeem /tmp/grant.json
 
 Lab `stickllm.ssh` boots write NOPASSWD for `/usr/local/sbin/stickllm-break-glass` only (not `stickllm-hotfix`, not `ALL`). The **signed grant** remains the privilege boundary. Release images never install test-mode sudoers.
 
+### Lab helper: A0SYM1 one-shot repair (maintainer PC)
+
+For the v0.8.29 lab twin empty-`overlay2/l` case (ISS-337), Nink can run a single PowerShell script that signs a fresh `root_shell_boxed` grant, scps it, redeems non-interactively (sets `STICKLLM_BREAK_GLASS_SHELL` to a wrapper that execs `/tmp/stick-repair-overlay2-l.sh` — `root_shell_boxed` always appends `-i`), and prints `:5099` / `l` counts. Password is typed once via `Read-Host` (SSH askpass); the signing seed is never printed.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\a0-break-glass-repair.ps1
+```
+
+Repo copy (same script): `scripts/lab/a0-break-glass-repair.ps1`. Requires USB seed at `G:\stickllm-update-key-prod-2026-12\update-signing-seed.bin` (change only the drive letter if needed) and host files under `out/stick-repair-overlay2-l.sh` + `out/a0-overlay2-l-fix.tgz`.
+
 ## 1. Goal
 
 Give **only Nink** a way to perform a narrow, audited maintenance action on a specific stick for a few minutes, without:
