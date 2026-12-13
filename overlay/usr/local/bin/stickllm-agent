@@ -44,6 +44,49 @@ a0_ensure_seed() {
   fi
 }
 
+# After a successful reseed: dockerd up, re-attach seed, wait for image ref,
+# smoke again. Echo failures to journal (lab 16:53: reseed ok then quiet exit 0).
+# Returns 0 when smoke passes; 1 when the image is still unusable.
+a0_post_reseed_ready() {
+  local reason="${1:-reseed}" ref="" smoke_err="" attempt
+  ensure_dockerd agent
+  # Re-run ensure-seeded after dockerd is up so binds are in the live graph.
+  if ! "$PYBIN" "$LIB" ensure-seeded >/tmp/stickllm-a0-ensure-post-reseed.json \
+      2>/tmp/stickllm-a0-ensure-post-reseed.err; then
+    echo "stickllm-agent: ensure-seeded after ${reason} failed" >&2
+    if [[ -f /tmp/stickllm-a0-ensure-post-reseed.json ]]; then
+      echo "stickllm-agent: ensure json: $(tr '\n' ' ' </tmp/stickllm-a0-ensure-post-reseed.json | cut -c1-400)" >&2
+    fi
+    return 1
+  fi
+  for attempt in 1 2 3 4 5 6; do
+    if ref="$(run_ref)"; then
+      break
+    fi
+    ref=""
+    echo "stickllm-agent: post-${reason} waiting for image ref (try ${attempt}/6)" >&2
+    sleep 2
+  done
+  if [[ -z "$ref" ]]; then
+    echo "stickllm-agent: no image ref after ${reason}" >&2
+    docker_cli images 2>&1 | head -n 30 >&2 || true
+    "$PYBIN" "$LIB" graph-corrupt-reason 2>&1 | head -n 5 >&2 || true
+    "$PYBIN" "$LIB" write-status --state error --image_present true \
+      --message "Agent image missing after ${reason} (docker has no local tag)." >/dev/null || true
+    return 1
+  fi
+  echo "stickllm-agent: post-${reason} smoke ref=${ref}" >&2
+  if smoke_err="$(smoke_image "$ref" 2>&1)"; then
+    return 0
+  fi
+  smoke_err="${smoke_err:-smoke failed after ${reason}}"
+  smoke_err="$(printf '%s' "$smoke_err" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-280)"
+  echo "stickllm-agent: smoke failed after ${reason}: ${smoke_err}" >&2
+  "$PYBIN" "$LIB" write-status --state error --image_present true \
+    --message "Agent image on DATA is damaged after ${reason} (${smoke_err})." >/dev/null || true
+  return 1
+}
+
 # ISS-075: quarantine broken DATA graph and re-bind from ISO seed.
 # Caller must not hold dockerd open (we halt it). Returns 0 on success.
 a0_reseed_corrupt() {
@@ -1037,17 +1080,9 @@ cmd_run_container() {
     if printf '%s' "$smoke_err" | "$PYBIN" "$LIB" corrupt-graph-error; then
       echo "stickllm-agent: smoke failed on corrupt graph; reseeding" >&2
       if a0_reseed_corrupt "smoke_bash"; then
-        ensure_dockerd agent
-        a0_ensure_seed
-        ref="$(run_ref)" || ref=""
-        smoke_err=""
-        if [[ -n "$ref" ]] && smoke_err="$(smoke_image "$ref" 2>&1)"; then
-          :
+        if a0_post_reseed_ready "smoke_bash"; then
+          ref="$(run_ref)" || ref=""
         else
-          smoke_err="${smoke_err:-smoke failed after reseed}"
-          smoke_err="$(printf '%s' "$smoke_err" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-280)"
-          "$PYBIN" "$LIB" write-status --state error --image_present true \
-            --message "Agent image on DATA is damaged (${smoke_err}). Retry after free space, or reflash." >/dev/null || true
           exit 0
         fi
       else
@@ -1236,8 +1271,9 @@ cmd_run_container() {
       reseeded_run=1
       stop_container || true
       if a0_reseed_corrupt "docker_run"; then
-        ensure_dockerd agent
-        a0_ensure_seed
+        if ! a0_post_reseed_ready "docker_run"; then
+          exit 0
+        fi
         ref="$(run_ref)" || true
         ensure_network
         start_step starting 5 "starting the container (after repair)"

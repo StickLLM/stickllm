@@ -64,6 +64,11 @@ def test_agent_reseeds_corrupt_graph_and_fails_step6_honestly():
     # Surface JSON error when stderr empty (lab: "reseed failed: reseed failed").
     assert 'stickllm-a0-reseed.json' in src
     assert 'd.get("error")' in src or "d.get('error')" in src
+    # Lab 16:53: reseed ok then quiet exit — must log post-reseed smoke/ref.
+    assert "a0_post_reseed_ready" in src
+    assert "no image ref after" in src
+    assert "smoke failed after" in src
+    assert "post-reseed waiting for image ref" in src or "waiting for image ref" in src
     # Step 6 only after docker run succeeds (not armed before a failed run).
     assert "Step 6 only after the container exists" in src or "do NOT arm step-6" in src
     ready = (ROOT / "overlay/usr/local/lib/stickllm_a0_readiness.py").read_text(encoding="utf-8")
@@ -74,6 +79,26 @@ def test_agent_reseeds_corrupt_graph_and_fails_step6_honestly():
     assert "def looks_like_corrupt_graph_error(" in lib
     assert "def _copy_special_file(" in lib
     assert "backingFsBlockDev" in lib
+
+
+def test_graph_corrupt_reason_permission_denied(tmp_path, monkeypatch):
+    """Lab diag as stickllm-test must not Traceback on root-only docker roots."""
+    from pathlib import Path as PathType
+
+    a = _load(AGENT, "stickllm_agent_perm")
+    root = tmp_path / "stickllm-docker"
+    root.mkdir()
+    (root / "image").mkdir()
+    real_is_dir = PathType.is_dir
+
+    def fake_is_dir(self):
+        s = str(self).replace("\\", "/")
+        if s.endswith("/image") or s.endswith("\\image"):
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_dir(self)
+
+    monkeypatch.setattr(PathType, "is_dir", fake_is_dir)
+    assert a.graph_corrupt_reason(root) == "docker_root_unreadable"
 
 
 def test_lab_a0_diag_readonly_script_exists():
@@ -92,7 +117,12 @@ def test_lab_a0_diag_readonly_script_exists():
     assert "stickllm-a0-reseed.json" in text
     assert "_copy_special_file" in text
     assert "nodev" in text
+    assert "stickllm-kiosk" in text and "seatd" in text
     assert "no grant" in text.lower() or "no sudo" in text.lower()
+    repair = (ROOT / "scripts/lab/stick-repair-overlay2-l.sh").read_text(encoding="utf-8")
+    assert "kiosk / ui / seatd BEFORE" in repair
+    assert "restart stickllm-kiosk.service" in repair
+    assert "a0_post_reseed_ready" in repair
 
 
 def test_overlay_link_farm_empty_and_repair(tmp_path, monkeypatch):
@@ -125,6 +155,8 @@ def test_overlay_link_farm_empty_and_repair(tmp_path, monkeypatch):
 
 
 def test_graph_corrupt_reason_detects_missing_bash(tmp_path, monkeypatch):
+    import os
+
     a = _load(AGENT, "stickllm_agent_graph_corrupt")
     root = tmp_path / "stickllm-docker"
     (root / "image" / "overlay2").mkdir(parents=True)
@@ -135,6 +167,14 @@ def test_graph_corrupt_reason_detects_missing_bash(tmp_path, monkeypatch):
     layer = root / "overlay2" / "layer1"
     (layer / "diff" / "usr" / "bin").mkdir(parents=True)
     (layer / "diff" / "usr" / "bin" / "notbash").write_text("x", encoding="utf-8")
+    # Valid shortlink farm so A0SYM1 does not mask the bash check.
+    (root / "overlay2" / "l").mkdir(parents=True)
+    try:
+        os.symlink("../layer1/diff", root / "overlay2" / "l" / "SHORT1")
+    except OSError as exc:
+        import pytest
+
+        pytest.skip(f"symlink unavailable here: {exc}")
     monkeypatch.setattr(a, "choose_docker_root", lambda **k: root)
     monkeypatch.setattr(a, "image_on_disk", lambda root=None, ref=None: True)
     assert a.graph_corrupt_reason(root) == "bin_bash_missing"

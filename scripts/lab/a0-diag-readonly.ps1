@@ -140,6 +140,12 @@ echo "=== JOURNAL full tail (80) ==="
 journalctl -u stickllm-agent -n 80 --no-pager 2>/dev/null || true
 echo "=== :5099 ==="
 curl -sS -o /dev/null -w "http_code=%{http_code}\n" --max-time 3 http://127.0.0.1:5099/ 2>&1 || echo "http_code=000"
+echo "=== KIOSK / UI / SEATD (read-only) ==="
+systemctl is-active stickllm-kiosk.service stickllm-ui.service seatd.service 2>&1 || true
+systemctl show stickllm-kiosk.service -p ActiveState -p SubState -p Result -p NRestarts --no-pager 2>&1 || true
+systemctl show stickllm-ui.service -p ActiveState -p SubState -p Result -p NRestarts --no-pager 2>&1 || true
+systemctl show seatd.service -p ActiveState -p SubState -p Result --no-pager 2>&1 || true
+journalctl -u stickllm-kiosk -u stickllm-ui -u seatd -n 30 --no-pager 2>/dev/null || true
 echo DIAG_DONE
 '@
 

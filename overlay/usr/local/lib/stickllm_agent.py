@@ -1148,18 +1148,27 @@ def graph_corrupt_reason(root: Path | None = None) -> str | None:
     image_dir = root / "image"
     overlay = root / "overlay2"
     # Nothing seeded yet — ensure_seeded / install owns that path.
-    if not image_dir.is_dir() and not overlay.is_dir():
+    # PermissionError: stickllm-test cannot read root-only docker roots (lab diag).
+    try:
+        image_ok = image_dir.is_dir()
+        overlay_ok = overlay.is_dir()
+    except PermissionError:
+        return "docker_root_unreadable"
+    if not image_ok and not overlay_ok:
         return None
-    repos = sorted(image_dir.glob("*/repositories.json")) if image_dir.is_dir() else []
+    try:
+        repos = sorted(image_dir.glob("*/repositories.json")) if image_ok else []
+    except PermissionError:
+        return "docker_root_unreadable"
     for path in repos:
         try:
             if path.stat().st_size <= 0:
                 return "empty_repositories_json"
         except OSError:
             return "repositories_json_unreadable"
-    if image_dir.is_dir() and not overlay.is_dir():
+    if image_ok and not overlay_ok:
         return "overlay2_missing"
-    if not overlay.is_dir():
+    if not overlay_ok:
         return None
     if overlay_link_farm_broken(root):
         return "overlay2_dangling_links"

@@ -1,7 +1,20 @@
 #!/bin/bash
-# A0SYM1/A0DEV2 on-stick repair: rebuild overlay2/l, install patched agent,
-# wipe corrupt writable docker graph, restart. Run as root.
+# Lab break-glass repair (root): recover kiosk first, then A0SYM1/A0DEV2
+# (rebuild overlay2/l, install patched agent+wrapper, wipe docker graph, start).
 set -euo pipefail
+
+echo "=== kiosk / ui / seatd BEFORE ==="
+systemctl is-active stickllm-kiosk.service stickllm-ui.service seatd.service 2>&1 || true
+systemctl status stickllm-kiosk.service stickllm-ui.service seatd.service --no-pager -l 2>&1 | head -n 60 || true
+systemctl reset-failed stickllm-ui.service stickllm-kiosk.service seatd.service 2>/dev/null || true
+systemctl restart seatd.service 2>/dev/null || true
+systemctl restart stickllm-ui.service 2>/dev/null || true
+systemctl restart stickllm-kiosk.service 2>/dev/null || true
+sleep 2
+echo "=== kiosk / ui / seatd AFTER restart ==="
+systemctl is-active stickllm-kiosk.service stickllm-ui.service seatd.service 2>&1 || true
+systemctl status stickllm-kiosk.service --no-pager -l 2>&1 | head -n 25 || true
+
 repair_one() {
   local root="$1"
   local overlay="$root/overlay2"
@@ -54,7 +67,7 @@ fi
 
 repair_one /mnt/stickllm-data/stickllm/a0-seed
 
-# Install patched agent BEFORE wiping/restarting so reseed uses A0DEV2 mknod.
+# Install patched agent + wrapper BEFORE wiping/restarting (A0DEV2 + post-reseed logs).
 if [ -f /tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py ]; then
   install -m 644 /tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py \
     /usr/local/lib/stickllm_agent.py
@@ -62,11 +75,21 @@ if [ -f /tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py ]; then
 else
   echo "WARNING: no staged /tmp/stickllm-hotfix/.../stickllm_agent.py"
 fi
+if [ -f /tmp/stickllm-hotfix/usr/local/bin/stickllm-agent ]; then
+  install -m 755 /tmp/stickllm-hotfix/usr/local/bin/stickllm-agent \
+    /usr/local/bin/stickllm-agent
+  echo "installed patched stickllm-agent"
+fi
 if ! grep -q '_copy_special_file' /usr/local/lib/stickllm_agent.py 2>/dev/null; then
   echo "ERROR: /usr/local/lib/stickllm_agent.py missing A0DEV2 _copy_special_file — abort" >&2
   exit 1
 fi
+if ! grep -q 'a0_post_reseed_ready' /usr/local/bin/stickllm-agent 2>/dev/null; then
+  echo "ERROR: /usr/local/bin/stickllm-agent missing a0_post_reseed_ready — abort" >&2
+  exit 1
+fi
 echo -n "agent_has_mknod="; grep -c 'os.mknod' /usr/local/lib/stickllm_agent.py || true
+echo -n "agent_has_post_reseed="; grep -c 'a0_post_reseed_ready' /usr/local/bin/stickllm-agent || true
 
 # Always drop the writable docker graph so ensure_seeded/reseed starts clean.
 # (Previously only removed when overlay2 was missing — a corrupt graph with

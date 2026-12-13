@@ -1,18 +1,17 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Lab-only A0SYM1 break-glass repair for stickllm-test@10.0.0.165 (v0.8.29).
+  Lab break-glass: recover kiosk, then A0SYM1/A0DEV2 repair (v0.8.29 stick).
 
 .DESCRIPTION
-  Signs a fresh root_shell_boxed grant, copies it (and repair scripts if missing)
-  to the stick, redeems with the exact NOPASSWD form
-  (sudo -n /usr/local/sbin/stickllm-break-glass redeem …) and feeds the repair
-  commands on stdin to the root bash -i, then prints A0 checks.
+  One password prompt. Signs a fresh root_shell_boxed grant, uploads repair +
+  patched stickllm_agent.py / stickllm-agent, redeems with exact NOPASSWD form,
+  and runs stick-repair-overlay2-l.sh as root which:
+    1) prints kiosk/ui/seatd status, restarts them, prints status again
+    2) repairs seed overlay2/l, installs A0DEV2 + post-reseed wrapper, wipes
+       stickllm-docker, starts stickllm-agent, waits for :5099
 
-  You type the stickllm-test SSH password once (Read-Host). The signing seed is
-  read from the USB path and never printed.
-
-  Do not run this against release sticks. No rebake / publish / tag.
+  Seed is never printed. Lab sticks only. No rebake / publish / tag.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\a0-break-glass-repair.ps1
@@ -129,13 +128,17 @@ try {
         if ($LASTEXITCODE -ne 0) { Fail "scp tgz failed ($LASTEXITCODE)" }
     }
 
-    # Stage patched agent so the repair script can install it under the root shell.
+    # Stage patched agent + wrapper so the repair script can install under root.
     $hostAgent = Join-Path $Repo 'overlay\usr\local\lib\stickllm_agent.py'
+    $hostAgentSh = Join-Path $Repo 'overlay\usr\local\bin\stickllm-agent'
     Assert-Path $hostAgent 'stickllm_agent.py'
-    Write-Host 'Uploading patched stickllm_agent.py for root install during redeem...'
-    & ssh @sshBase $Stick 'mkdir -p /tmp/stickllm-hotfix/usr/local/lib'
+    Assert-Path $hostAgentSh 'stickllm-agent'
+    Write-Host 'Uploading patched stickllm_agent.py + stickllm-agent for root install...'
+    & ssh @sshBase $Stick 'mkdir -p /tmp/stickllm-hotfix/usr/local/lib /tmp/stickllm-hotfix/usr/local/bin'
     & scp @sshBase $hostAgent "${Stick}:/tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py"
     if ($LASTEXITCODE -ne 0) { Fail "scp stickllm_agent.py failed ($LASTEXITCODE)" }
+    & scp @sshBase $hostAgentSh "${Stick}:/tmp/stickllm-hotfix/usr/local/bin/stickllm-agent"
+    if ($LASTEXITCODE -ne 0) { Fail "scp stickllm-agent failed ($LASTEXITCODE)" }
 
     Write-Host 'Redeeming grant (repair only; verify is separate — grant is single-use)...'
     # sudoers NOPASSWD is ONLY: /usr/local/sbin/stickllm-break-glass (any args).
