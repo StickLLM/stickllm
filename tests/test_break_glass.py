@@ -315,6 +315,106 @@ def test_signer_script_key_guard(tmp_path):
     assert rc == 1
 
 
+def test_sign_break_glass_refuses_shell_ttl_above_token_ttl(tmp_path):
+    """Lab pain: args.ttl_seconds > --ttl must fail at sign time, not on stick."""
+    import base64
+    import importlib.util
+
+    seed = os.urandom(32)
+    seed_path = tmp_path / "seed.bin"
+    seed_path.write_bytes(seed)
+    pub = tmp_path / "update-pubkey.json"
+    pub.write_text(
+        json.dumps(
+            {
+                "alg": "ed25519",
+                "key_id": "lab-test",
+                "public_key": base64.b64encode(ed.public_key(seed)).decode(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location(
+        "sign_break_glass_ttl", ROOT / "scripts" / "sign-break-glass.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = tmp_path / "grant.json"
+    rc = mod.main(
+        [
+            "--seed-file",
+            str(seed_path),
+            "--pubkey",
+            str(pub),
+            "--stick-id",
+            "aa" * 16,
+            "--version",
+            "0.8.29",
+            "--build-kind",
+            "lab",
+            "--action",
+            "root_shell_boxed",
+            "--ttl",
+            "300",
+            "--arg",
+            "ttl_seconds=900",
+            "--out",
+            str(out),
+        ]
+    )
+    assert rc == 1
+    assert not out.exists()
+
+
+def test_sign_break_glass_defaults_shell_ttl(tmp_path):
+    import base64
+    import importlib.util
+
+    seed = os.urandom(32)
+    seed_path = tmp_path / "seed.bin"
+    seed_path.write_bytes(seed)
+    pub = tmp_path / "update-pubkey.json"
+    pub.write_text(
+        json.dumps(
+            {
+                "alg": "ed25519",
+                "key_id": "lab-test",
+                "public_key": base64.b64encode(ed.public_key(seed)).decode(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location(
+        "sign_break_glass_default", ROOT / "scripts" / "sign-break-glass.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = tmp_path / "grant.json"
+    rc = mod.main(
+        [
+            "--seed-file",
+            str(seed_path),
+            "--pubkey",
+            str(pub),
+            "--stick-id",
+            "bb" * 16,
+            "--version",
+            "0.8.29",
+            "--build-kind",
+            "lab",
+            "--action",
+            "root_shell_boxed",
+            "--ttl",
+            "900",
+            "--out",
+            str(out),
+        ]
+    )
+    assert rc == 0
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["payload"]["args"]["ttl_seconds"] == 300
+
+
 def test_docker_build_writes_lab_flag_only():
     text = (ROOT / "scripts" / "lib" / "docker-build-live.sh").read_text(encoding="utf-8")
     assert "break-glass-enabled" in text

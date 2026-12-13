@@ -28,7 +28,7 @@ $Repo = 'C:\Users\peter\stickllm-v056-wt'
 $Signer = Join-Path $Repo 'scripts\sign-break-glass.py'
 $Seed = 'G:\stickllm-update-key-prod-2026-12\update-signing-seed.bin'
 $GrantOut = 'D:\stickllm-build\grant.json'
-$HostRepair = Join-Path $Repo 'out\stick-repair-overlay2-l.sh'
+$HostRepair = Join-Path $Repo 'scripts\lab\stick-repair-overlay2-l.sh'
 $HostTgz = Join-Path $Repo 'out\a0-overlay2-l-fix.tgz'
 $Stick = 'stickllm-test@10.0.0.165'
 $StickId = '806d7a7cadc54b56884be6c784e4d24f'
@@ -49,8 +49,11 @@ Write-Host '=== A0SYM1 break-glass repair (lab) ==='
 
 Assert-Path $Python 'Python'
 Assert-Path $Signer 'sign-break-glass.py'
-Assert-Path $HostRepair 'host repair script (out\stick-repair-overlay2-l.sh)'
-Assert-Path $HostTgz 'host overlay2/l tarball (out\a0-overlay2-l-fix.tgz)'
+Assert-Path $HostRepair 'host repair script (scripts\lab\stick-repair-overlay2-l.sh)'
+# Optional fallback tarball (link-file rebuild does not need it).
+if (-not (Test-Path -LiteralPath $HostTgz)) {
+    Write-Host "note: optional $HostTgz missing — repair uses layer link files only"
+}
 if (-not (Test-Path -LiteralPath 'G:\')) {
     Fail 'USB drive G: is missing. Insert the update-signing USB (or fix the drive letter in this script).'
 }
@@ -116,31 +119,34 @@ try {
     & scp @sshBase $GrantOut "${Stick}:/tmp/grant.json"
     if ($LASTEXITCODE -ne 0) { Fail "scp grant failed ($LASTEXITCODE)" }
 
-    if ($checkText -match 'REPAIR_MISSING') {
-        Write-Host 'Uploading /tmp/stick-repair-overlay2-l.sh'
-        & scp @sshBase $HostRepair "${Stick}:/tmp/stick-repair-overlay2-l.sh"
-        if ($LASTEXITCODE -ne 0) { Fail "scp repair script failed ($LASTEXITCODE)" }
-    }
-    if ($checkText -match 'TGZ_MISSING') {
+    # Always refresh the repair script (and optional tgz) so stick has the latest.
+    Write-Host 'Uploading /tmp/stick-repair-overlay2-l.sh'
+    & scp @sshBase $HostRepair "${Stick}:/tmp/stick-repair-overlay2-l.sh"
+    if ($LASTEXITCODE -ne 0) { Fail "scp repair script failed ($LASTEXITCODE)" }
+    if (Test-Path -LiteralPath $HostTgz) {
         Write-Host 'Uploading /tmp/a0-overlay2-l-fix.tgz'
         & scp @sshBase $HostTgz "${Stick}:/tmp/a0-overlay2-l-fix.tgz"
         if ($LASTEXITCODE -ne 0) { Fail "scp tgz failed ($LASTEXITCODE)" }
     }
 
-    Write-Host 'Redeeming grant (non-interactive: stdin -> root bash -i -> repair)...'
+    # Stage patched agent so the repair script can install it under the root shell.
+    $hostAgent = Join-Path $Repo 'overlay\usr\local\lib\stickllm_agent.py'
+    Assert-Path $hostAgent 'stickllm_agent.py'
+    Write-Host 'Uploading patched stickllm_agent.py for root install during redeem...'
+    & ssh @sshBase $Stick 'mkdir -p /tmp/stickllm-hotfix/usr/local/lib'
+    & scp @sshBase $hostAgent "${Stick}:/tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py"
+    if ($LASTEXITCODE -ne 0) { Fail "scp stickllm_agent.py failed ($LASTEXITCODE)" }
+
+    Write-Host 'Redeeming grant (repair only; verify is separate — grant is single-use)...'
     # sudoers NOPASSWD is ONLY: /usr/local/sbin/stickllm-break-glass (any args).
-    # `sudo env VAR=… stickllm-break-glass` does NOT match → "a password is required".
-    # env_reset also strips STICKLLM_BREAK_GLASS_SHELL. So feed repair commands on
-    # stdin to the interactive bash that root_shell_boxed starts (timeout … bash -i).
-    $remote = @'
+    # Feed repair on stdin to root bash -i. Do NOT redeem again during verify.
+    $remoteRedeem = @'
 set -euo pipefail
 chmod 755 /tmp/stick-repair-overlay2-l.sh
 test -f /tmp/grant.json
 test -x /usr/local/sbin/stickllm-break-glass
-
 redeem_log=$(mktemp)
 set +e
-# Exact allow-listed invoke — do not insert env/wrapper before the binary.
 printf '%s\n' \
   'set -e' \
   'bash /tmp/stick-repair-overlay2-l.sh' \
@@ -150,50 +156,60 @@ printf '%s\n' \
 rc=$?
 set -e
 cat "$redeem_log"
+rm -f /tmp/grant.json
 if grep -q 'a password is required' "$redeem_log"; then
-  echo "ERROR: sudo asked for a password — invoke must be exactly:" >&2
+  echo "ERROR: sudo asked for a password — use exact:" >&2
   echo "  sudo -n /usr/local/sbin/stickllm-break-glass redeem /tmp/grant.json" >&2
-  echo "Do not wrap with 'sudo env …' or a different path (NOPASSWD will not match)." >&2
-  rm -f "$redeem_log" /tmp/grant.json
-  exit 1
+  rm -f "$redeem_log"; exit 1
 fi
-if grep -qiE 'expired|ttl|invalid|reject|BreakGlass|nonce' "$redeem_log" && [ "$rc" -ne 0 ]; then
-  echo "ERROR: grant rejected (expired/invalid?). Re-run this script to mint a fresh grant." >&2
-  rm -f "$redeem_log" /tmp/grant.json
-  exit 1
+if grep -qiE 'expired|ttl|invalid|reject|BreakGlass|nonce already' "$redeem_log" && [ "$rc" -ne 0 ]; then
+  echo "ERROR: grant rejected. Re-run this script for a fresh grant." >&2
+  rm -f "$redeem_log"; exit 1
 fi
 if [ "$rc" -ne 0 ]; then
-  echo "ERROR: break-glass redeem/repair failed (exit $rc). See log above." >&2
-  rm -f "$redeem_log" /tmp/grant.json
-  exit 1
+  echo "ERROR: redeem/repair failed (exit $rc)." >&2
+  rm -f "$redeem_log"; exit 1
 fi
 rm -f "$redeem_log"
+echo REDEEM_OK
+'@
 
-echo "=== verify ==="
+    $redeemOut = $remoteRedeem | & ssh @sshBase $Stick 'bash -s' 2>&1
+    $redeemOut | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0) {
+        $joined = ($redeemOut | Out-String)
+        if ($joined -match 'a password is required') {
+            Fail 'sudo NOPASSWD mismatch — must be exactly sudo -n /usr/local/sbin/stickllm-break-glass redeem …'
+        }
+        if ($joined -match '(?i)expired|ttl|invalid|reject|nonce') {
+            Fail 'grant rejected (TTL/nonce). Re-run this script to mint a fresh grant.'
+        }
+        Fail "remote redeem/repair failed (exit $LASTEXITCODE)"
+    }
+
+    Write-Host 'Verify (no grant / no redeem — stickllm-test only)...'
+    $remoteVerify = @'
+set -u
+echo "=== verify (no redeem) ==="
 echo -n "seed_l="; ls /mnt/stickllm-data/stickllm/a0-seed/overlay2/l 2>/dev/null | wc -l
 echo -n "docker_l="; ls /mnt/stickllm-data/stickllm-docker/overlay2/l 2>/dev/null | wc -l
 systemctl is-active stickllm-agent.service stickllm-dockerd.service 2>/dev/null || true
-curl -sS -o /dev/null -w "a0_http=%{http_code}\n" --max-time 10 http://127.0.0.1:5099/ || echo "a0_http=fail"
-journalctl -u stickllm-agent -n 15 --no-pager 2>/dev/null | tail -20 || true
-rm -f /tmp/grant.json
-echo DONE
+ok=0
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 5 http://127.0.0.1:5099/ 2>/dev/null || echo 000)
+  echo "a0_http_try${i}=${code}"
+  case "$code" in 200|302|401) ok=1; break ;; esac
+  sleep 5
+done
+if [ "$ok" -eq 1 ]; then echo "a0_http=ok"; else echo "a0_http=fail"; fi
+journalctl -u stickllm-agent -n 20 --no-pager 2>/dev/null | tail -25 || true
+echo VERIFY_DONE
 '@
-
-    $remoteOut = $remote | & ssh @sshBase $Stick 'bash -s' 2>&1
-    $remoteOut | ForEach-Object { Write-Host $_ }
-    if ($LASTEXITCODE -ne 0) {
-        $joined = ($remoteOut | Out-String)
-        if ($joined -match 'a password is required') {
-            Fail @"
-sudo asked for a password — the remote command did not match NOPASSWD.
-Allowed form only: sudo -n /usr/local/sbin/stickllm-break-glass redeem /tmp/grant.json
-(Do not use 'sudo env …' or another path.) Re-run this script after the fix.
-"@
-        }
-        if ($joined -match '(?i)expired|ttl|invalid|reject') {
-            Fail 'grant rejected (often TTL). This script re-signs every run — just re-run it promptly after the password prompt.'
-        }
-        Fail "remote redeem/repair failed (exit $LASTEXITCODE)"
+    $verifyOut = $remoteVerify | & ssh @sshBase $Stick 'bash -s' 2>&1
+    $verifyOut | ForEach-Object { Write-Host $_ }
+    if (($verifyOut | Out-String) -notmatch 'a0_http=ok') {
+        Write-Host 'WARNING: :5099 not up after retries — see journal above.' -ForegroundColor Yellow
+        exit 2
     }
     Write-Host '=== finished ===' -ForegroundColor Green
 }

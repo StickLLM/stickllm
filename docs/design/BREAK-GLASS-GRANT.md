@@ -54,15 +54,44 @@ sudo -n stickllm-break-glass redeem /tmp/grant.json
 
 Lab `stickllm.ssh` boots write NOPASSWD for `/usr/local/sbin/stickllm-break-glass` only (not `stickllm-hotfix`, not `ALL`). The **signed grant** remains the privilege boundary. Release images never install test-mode sudoers.
 
-### Lab helper: A0SYM1 one-shot repair (maintainer PC)
+### Lab one-command flow (maintainer PC)
 
-For the v0.8.29 lab twin empty-`overlay2/l` case (ISS-337), Nink can run a single PowerShell script that signs a fresh `root_shell_boxed` grant, scps it, redeems with the **exact** NOPASSWD form `sudo -n /usr/local/sbin/stickllm-break-glass redeem …` (do not insert `env` — that misses the sudoers rule), feeds repair commands on stdin to the root `bash -i`, and prints `:5099` / `l` counts. Password is typed once via `Read-Host` (SSH askpass); the signing seed is never printed.
+**Goal:** one PowerShell command, one SSH password prompt, one fresh grant, redeem once, verify without a second redeem. Security model unchanged (still Ed25519 grant + exact NOPASSWD helper path; no sudoers widening).
+
+**Pain points this flow avoids**
+
+| Failure | Cause | Mitigation |
+|---|---|---|
+| `args.ttl_seconds exceeds remaining token TTL` | Shell budget &gt; token `--ttl` | `sign-break-glass.py` defaults `ttl_seconds` to `min(300, --ttl-30)` and **refuses** `ttl_seconds > --ttl` early |
+| `sudo: a password is required` | `sudo env VAR=… stickllm-break-glass` | Redeem uses **exact** `sudo -n /usr/local/sbin/stickllm-break-glass redeem …` only |
+| Interactive root shell | `root_shell_boxed` runs `bash -i` | Pipe repair commands on stdin; do not expect a TTY |
+| Verify reused spent grant | Second redeem after nonce claim | Script: redeem once → scrub grant → separate verify (curl/systemctl only) |
+| F10 password single-use | Typing into multiple ssh/scp | One `Read-Host` + SSH askpass for the whole run |
+
+**A0SYM1 / A0DEV2 lab repair (v0.8.29 stick)**
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\a0-break-glass-repair.ps1
 ```
 
-Repo copy (same script): `scripts/lab/a0-break-glass-repair.ps1`. Requires USB seed at `G:\stickllm-update-key-prod-2026-12\update-signing-seed.bin` (change only the drive letter if needed) and host files under `out/stick-repair-overlay2-l.sh` + `out/a0-overlay2-l-fix.tgz`.
+Or from the repo:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\peter\stickllm-v056-wt\scripts\lab\a0-break-glass-repair.ps1
+```
+
+Requires: USB seed `G:\stickllm-update-key-prod-2026-12\update-signing-seed.bin` (change only the drive letter if needed), `C:\Python314\python.exe`, and `scripts/lab/stick-repair-overlay2-l.sh`. The script re-signs every run (`--ttl 900 --arg ttl_seconds=300`), uploads the repair + patched `stickllm_agent.py`, redeems once, then verifies `:5099` with retries (no grant).
+
+**Manual sign (when not using the PS1)**
+
+```text
+C:\Python314\python.exe scripts\sign-break-glass.py --seed-file <USB>\update-signing-seed.bin \
+  --stick-id <machine-id> --version 0.8.29 --build-kind lab \
+  --action root_shell_boxed --ttl 900 \
+  --out D:\stickllm-build\grant.json
+```
+
+(`ttl_seconds` defaults if omitted. Never pass `ttl_seconds` greater than `--ttl`.)
 
 ## 1. Goal
 

@@ -88,7 +88,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(os.environ["AB_REPO_ROOT"]) / "scripts" / "lib"))
-from a0_data_seed import assert_seed_copy_not_expanded, seed_tree_bytes, seed_tree_path_sum_bytes
+from a0_data_seed import (
+    assert_seed_copy_not_expanded,
+    _overlay2_l_symlink_count,
+)
 
 seed = Path(os.environ["AB_SEED_SRC"])
 dest = Path(os.environ["AB_SEED_DST"])
@@ -98,6 +101,32 @@ print(
     f"dst={gate['dst_unique_bytes']} path_sum src={gate['src_path_sum_bytes']} "
     f"dst={gate['dst_path_sum_bytes']}"
 )
+# A0SYM1: refuse shipping an expanded seed with empty overlay2/l (bake gate on
+# the real staged Data tree, not only unit tests).
+src_l = int(gate.get("src_overlay2_l_symlinks") or _overlay2_l_symlink_count(seed))
+dst_l = int(gate.get("dst_overlay2_l_symlinks") or _overlay2_l_symlink_count(dest))
+print(f"[ab-image] A0SYM1 overlay2/l symlinks src={src_l} dst={dst_l}")
+layer_dirs = 0
+o2 = dest / "overlay2"
+if o2.is_dir():
+    for ent in o2.iterdir():
+        if ent.name == "l":
+            continue
+        if ent.is_dir() and not ent.is_symlink():
+            layer_dirs += 1
+if layer_dirs > 0 and dst_l <= 0:
+    print(
+        f"ERROR: A0SYM1 staged a0-seed has {layer_dirs} overlay2 layers but "
+        f"overlay2/l symlink count is {dst_l} — refuse bake (empty shortlink farm)",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+if src_l > 0 and dst_l < src_l:
+    print(
+        f"ERROR: A0SYM1 overlay2/l symlinks dropped ({dst_l} < source {src_l})",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 PY
 fi
 test -f "${REPO}/models/appagent/${MODEL_GGUF}"

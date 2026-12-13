@@ -14,18 +14,32 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-338 — Runtime reseed/ensure copies Docker device nodes with copy2 (A0DEV2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Status** | In tree → bake next (lab stick still needs fresh break-glass after A0SYM1) |
+| **Short id** | A0DEV2 |
+| **Mode** | stickllm-agent ensure_seeded / reseed_corrupt_graph |
+| **Problem** | After A0SYM1 repaired `a0-seed/overlay2/l` (23 links), agent started, `ensure-seeded` mounted 23 layers, then smoke failed and reseed quarantined `stickllm-docker`. Reseed then failed: `Errno 6 No such device or address` copying `a0-seed/volumes/backingFsBlockDev` (block device `8,48`). Left `stickllm-docker` without `overlay2/` (`docker_l=0`); A0 inactive; `:5099` down. |
+| **Cause (known)** | `_copy_tree_small` used `shutil.copytree`/`copy2`, which cannot recreate block/char devices (same class as bake A0DEV1). |
+| **Fix** | `_copy_special_file` + `_copy_tree_small` recreate chr/blk via `os.mknod`, FIFOs via `mkfifo`, symlinks via `symlink`. Lab one-shot repair installs patched `stickllm_agent.py` before restart. |
+| **Lab** | Exact reseed err in `/tmp/stickllm-a0-reseed.json` (2026-12-13 16:48 ET). Need Nink fresh break-glass to re-run fixed repair. |
+| **Tests** | extend hardlink/device stage coverage where mknod available |
+
 ### ISS-337 — A0 seed stage drops overlay2/l symlink-to-dir shortlinks (A0SYM1)
 
 | | |
 |---|---|
 | **Date** | 2026-12-13 |
-| **Status** | In tree → bake v0.8.30 (lab twin v0.8.29 flashed; A0 dead until hotfix/rebake) |
+| **Status** | In tree + lab seed repaired → bake next (A0 still down until ISS-338 stick pass) |
 | **Short id** | A0SYM1 |
 | **Mode** | A/B assemble / Data seed / stick boot |
 | **Problem** | Lab twin v0.8.29 shipped the preinstalled A0 seed (`PREINSTALLED.json` `skips_docker_load=true`, seed **8.6G**, **479** devices, **71636** hardlinks) but Agent Zero never started. Journal: `agent image is not installed`. Stick `a0-seed/overlay2/l` and `stickllm-docker/overlay2/l` were **empty** (0 entries) while the host seed volume still has **23** shortlinks (e.g. `PZY7U5ENRZ72SERNWROP7NLKY6` → `../71bc88…/diff`). |
 | **Cause (known)** | `copy_tree_preserving_hardlinks` walked with `os.walk` and only processed `files`. Docker `overlay2/l/*` entries are **symlink-to-directory**; `os.walk` classifies them as `dirs`, and with `followlinks=False` they are never recursed into and never recreated → empty `l/`. Hardlinks + mknod whiteouts were fine (not A0HL1 / A0DEV1). ISS-075 dangling-link detection also missed **empty** `l/` (only checked existing dangling targets). |
 | **Fix** | (1) Recreate symlink-to-dir entries from `dirs` in `copy_tree_preserving_hardlinks` and strip them so walk does not enter targets. (2) Post-copy gate: refuse when `dst overlay2/l` symlink count &lt; source. (3) Runtime: `overlay_link_farm_broken` treats empty `l/` as corrupt; `repair_overlay2_link_farm` rebuilds shortlinks from each layer’s `link` file inside `ensure_seeded`. |
-| **Lab** | stickllm-test@10.0.0.165 (v0.8.29 lab). Hotfix scripts staged: `/tmp/stick-repair-overlay2-l.sh`, `/tmp/a0-overlay2-l-fix.tgz` — need root (break-glass / Nink) because DATA is root-owned and sudoers has no write path for overlay2. |
+| **Lab** | 2026-12-13 ~16:46 ET break-glass repair rebuilt **seed_l=23 created=23** (and briefly docker_l=23). Agent then hit ISS-338 reseed failure; seed_l remains 23, docker_l=0, A0 not running. Helper: `scripts/lab/a0-break-glass-repair.ps1` / `D:\stickllm-build\a0-break-glass-repair.ps1`. |
 | **Tests** | `tests/test_a0_seed_hardlink_stage.py` (symlink-to-dir + empty-l gate) |
 
 ### ISS-336 — A0 seed hardlink copy EPERM on Docker whiteouts / backingFsBlockDev (A0DEV1)

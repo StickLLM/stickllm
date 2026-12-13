@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **Runtime A0 ensure/reseed recreates Docker device nodes (ISS-338 / A0DEV2).** `_copy_tree_small` no longer `copy2`s `volumes/backingFsBlockDev` / whiteouts (lab reseed `Errno 6` after A0SYM1). Uses `mknod` / `mkfifo` like bake A0DEV1.
 - **A0 seed stage keeps overlay2/l shortlinks (ISS-337 / A0SYM1).** `copy_tree_preserving_hardlinks` now recreates symlink-to-dir entries that `os.walk` parks in `dirs` (Docker `overlay2/l/*`). Post-copy gate refuses empty/short `l/` vs source. Runtime `ensure_seeded` rebuilds missing shortlinks from each layer’s `link` file; empty `l/` counts as corrupt graph.
 - **A0 seed stage recreates overlay whiteouts / block devices (ISS-336 / A0DEV1).** `copy_tree_preserving_hardlinks` no longer `copy2`s char/block nodes (bake 1/2 EPERM on `volumes/backingFsBlockDev` and overlay whiteouts). Uses `os.mknod` / `mkfifo`; A/B assemble docker run gets `--cap-add MKNOD`.
 - **A0 seed stage preserves hardlinks (ISS-335 / A0HL1).** `a0_data_seed.stage` no longer uses `shutil.copytree` (which expanded overlay2 links ~8.6 GiB unique → ~55–59 GiB). Uses inode-map `os.link` copy + post-copy unique/path-sum gate; `build-ab-image.sh` re-checks. Units + Linux mke2fs proof script.

@@ -173,6 +173,8 @@ def test_mke2fs_d_preserves_hardlinks(tmp_path):
 def test_build_ab_image_mentions_hardlink_gate():
     text = (ROOT / "scripts" / "lib" / "build-ab-image.sh").read_text(encoding="utf-8")
     assert "assert_seed_copy_not_expanded" in text or "A0HL1" in text
+    assert "A0SYM1" in text
+    assert "overlay2/l" in text
     assert "copy_tree_preserving_hardlinks" in (
         ROOT / "scripts" / "lib" / "a0_data_seed.py"
     ).read_text(encoding="utf-8")

@@ -764,14 +764,67 @@ def _bind_ro(src: Path, dst: Path) -> None:
     )
 
 
+def _copy_special_file(src: Path, dst: Path) -> None:
+    """Copy one filesystem object, recreating devices/FIFOs (A0DEV1 / ISS-338).
+
+    ``shutil.copy2`` / ``copytree`` raise ``Errno 6`` on Docker
+    ``volumes/backingFsBlockDev`` and overlay whiteouts. Match bake-time
+    ``a0_data_seed.copy_tree_preserving_hardlinks`` behaviour for these nodes.
+    """
+    import stat as statmod
+
+    if src.is_symlink():
+        dst.symlink_to(os.readlink(src))
+        return
+    try:
+        st = src.lstat()
+    except OSError:
+        return
+    mode = st.st_mode
+    if statmod.S_ISREG(mode):
+        shutil.copy2(src, dst, follow_symlinks=False)
+        return
+    if statmod.S_ISCHR(mode) or statmod.S_ISBLK(mode):
+        os.mknod(dst, mode, st.st_rdev)
+        try:
+            os.chmod(dst, statmod.S_IMODE(mode))
+        except OSError:
+            pass
+        return
+    if statmod.S_ISFIFO(mode):
+        os.mkfifo(dst, statmod.S_IMODE(mode))
+        return
+    # Sockets / unknown: skip (not required for bindable A0 data-root).
+
+
 def _copy_tree_small(src: Path, dst: Path) -> None:
+    """Copy a small metadata tree; recreate device nodes instead of copy2."""
     if dst.exists():
         return
     if src.is_dir():
-        shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=False)
-    elif src.is_file():
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        dst.mkdir(parents=True, exist_ok=False)
+        try:
+            shutil.copystat(src, dst, follow_symlinks=False)
+        except OSError:
+            pass
+        for root, dirs, files in os.walk(src, followlinks=False):
+            rel = Path(root).relative_to(src)
+            dest_root = dst / rel
+            dest_root.mkdir(parents=True, exist_ok=True)
+            # Symlink-to-dir entries land in dirs; recreate, do not walk into.
+            keep: list[str] = []
+            for name in dirs:
+                s_path = Path(root) / name
+                if s_path.is_symlink():
+                    _copy_special_file(s_path, dest_root / name)
+                else:
+                    keep.append(name)
+            dirs[:] = keep
+            for name in files:
+                _copy_special_file(Path(root) / name, dest_root / name)
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    _copy_special_file(src, dst)
 
 
 def repair_reference_store(seed_image: Path, root_image: Path) -> list[str]:
