@@ -5,8 +5,9 @@
 
 .DESCRIPTION
   Signs a fresh root_shell_boxed grant, copies it (and repair scripts if missing)
-  to the stick, redeems non-interactively by pointing STICKLLM_BREAK_GLASS_SHELL
-  at a wrapper that runs /tmp/stick-repair-overlay2-l.sh, then prints A0 checks.
+  to the stick, redeems with the exact NOPASSWD form
+  (sudo -n /usr/local/sbin/stickllm-break-glass redeem …) and feeds the repair
+  commands on stdin to the root bash -i, then prints A0 checks.
 
   You type the stickllm-test SSH password once (Read-Host). The signing seed is
   read from the USB path and never printed.
@@ -126,34 +127,72 @@ try {
         if ($LASTEXITCODE -ne 0) { Fail "scp tgz failed ($LASTEXITCODE)" }
     }
 
-    Write-Host 'Redeeming grant (non-interactive root shell -> repair script)...'
-    # root_shell_boxed runs: timeout … $STICKLLM_BREAK_GLASS_SHELL -i
-    # Point the shell at a wrapper that ignores -i and execs the repair script.
+    Write-Host 'Redeeming grant (non-interactive: stdin -> root bash -i -> repair)...'
+    # sudoers NOPASSWD is ONLY: /usr/local/sbin/stickllm-break-glass (any args).
+    # `sudo env VAR=… stickllm-break-glass` does NOT match → "a password is required".
+    # env_reset also strips STICKLLM_BREAK_GLASS_SHELL. So feed repair commands on
+    # stdin to the interactive bash that root_shell_boxed starts (timeout … bash -i).
     $remote = @'
 set -euo pipefail
 chmod 755 /tmp/stick-repair-overlay2-l.sh
-cat > /tmp/bg-a0sym1-wrapper.sh <<'WRAP'
-#!/bin/bash
-# stickllm-break-glass root_shell_boxed invokes: $SHELL -i
-exec /bin/bash /tmp/stick-repair-overlay2-l.sh
-WRAP
-chmod 700 /tmp/bg-a0sym1-wrapper.sh
 test -f /tmp/grant.json
-sudo -n env STICKLLM_BREAK_GLASS_SHELL=/tmp/bg-a0sym1-wrapper.sh \
-  /usr/local/sbin/stickllm-break-glass redeem /tmp/grant.json
+test -x /usr/local/sbin/stickllm-break-glass
+
+redeem_log=$(mktemp)
+set +e
+# Exact allow-listed invoke — do not insert env/wrapper before the binary.
+printf '%s\n' \
+  'set -e' \
+  'bash /tmp/stick-repair-overlay2-l.sh' \
+  'exit' \
+| sudo -n /usr/local/sbin/stickllm-break-glass redeem /tmp/grant.json \
+  >"$redeem_log" 2>&1
+rc=$?
+set -e
+cat "$redeem_log"
+if grep -q 'a password is required' "$redeem_log"; then
+  echo "ERROR: sudo asked for a password — invoke must be exactly:" >&2
+  echo "  sudo -n /usr/local/sbin/stickllm-break-glass redeem /tmp/grant.json" >&2
+  echo "Do not wrap with 'sudo env …' or a different path (NOPASSWD will not match)." >&2
+  rm -f "$redeem_log" /tmp/grant.json
+  exit 1
+fi
+if grep -qiE 'expired|ttl|invalid|reject|BreakGlass|nonce' "$redeem_log" && [ "$rc" -ne 0 ]; then
+  echo "ERROR: grant rejected (expired/invalid?). Re-run this script to mint a fresh grant." >&2
+  rm -f "$redeem_log" /tmp/grant.json
+  exit 1
+fi
+if [ "$rc" -ne 0 ]; then
+  echo "ERROR: break-glass redeem/repair failed (exit $rc). See log above." >&2
+  rm -f "$redeem_log" /tmp/grant.json
+  exit 1
+fi
+rm -f "$redeem_log"
+
 echo "=== verify ==="
 echo -n "seed_l="; ls /mnt/stickllm-data/stickllm/a0-seed/overlay2/l 2>/dev/null | wc -l
 echo -n "docker_l="; ls /mnt/stickllm-data/stickllm-docker/overlay2/l 2>/dev/null | wc -l
 systemctl is-active stickllm-agent.service stickllm-dockerd.service 2>/dev/null || true
 curl -sS -o /dev/null -w "a0_http=%{http_code}\n" --max-time 10 http://127.0.0.1:5099/ || echo "a0_http=fail"
 journalctl -u stickllm-agent -n 15 --no-pager 2>/dev/null | tail -20 || true
-# scrub grant from /tmp (nonce already claimed)
-rm -f /tmp/grant.json /tmp/bg-a0sym1-wrapper.sh
+rm -f /tmp/grant.json
 echo DONE
 '@
 
-    $remote | & ssh @sshBase $Stick 'bash -s'
+    $remoteOut = $remote | & ssh @sshBase $Stick 'bash -s' 2>&1
+    $remoteOut | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) {
+        $joined = ($remoteOut | Out-String)
+        if ($joined -match 'a password is required') {
+            Fail @"
+sudo asked for a password — the remote command did not match NOPASSWD.
+Allowed form only: sudo -n /usr/local/sbin/stickllm-break-glass redeem /tmp/grant.json
+(Do not use 'sudo env …' or another path.) Re-run this script after the fix.
+"@
+        }
+        if ($joined -match '(?i)expired|ttl|invalid|reject') {
+            Fail 'grant rejected (often TTL). This script re-signs every run — just re-run it promptly after the password prompt.'
+        }
         Fail "remote redeem/repair failed (exit $LASTEXITCODE)"
     }
     Write-Host '=== finished ===' -ForegroundColor Green

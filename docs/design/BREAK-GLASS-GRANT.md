@@ -56,7 +56,7 @@ Lab `stickllm.ssh` boots write NOPASSWD for `/usr/local/sbin/stickllm-break-glas
 
 ### Lab helper: A0SYM1 one-shot repair (maintainer PC)
 
-For the v0.8.29 lab twin empty-`overlay2/l` case (ISS-337), Nink can run a single PowerShell script that signs a fresh `root_shell_boxed` grant, scps it, redeems non-interactively (sets `STICKLLM_BREAK_GLASS_SHELL` to a wrapper that execs `/tmp/stick-repair-overlay2-l.sh` — `root_shell_boxed` always appends `-i`), and prints `:5099` / `l` counts. Password is typed once via `Read-Host` (SSH askpass); the signing seed is never printed.
+For the v0.8.29 lab twin empty-`overlay2/l` case (ISS-337), Nink can run a single PowerShell script that signs a fresh `root_shell_boxed` grant, scps it, redeems with the **exact** NOPASSWD form `sudo -n /usr/local/sbin/stickllm-break-glass redeem …` (do not insert `env` — that misses the sudoers rule), feeds repair commands on stdin to the root `bash -i`, and prints `:5099` / `l` counts. Password is typed once via `Read-Host` (SSH askpass); the signing seed is never printed.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\a0-break-glass-repair.ps1
