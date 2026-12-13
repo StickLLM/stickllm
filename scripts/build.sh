@@ -334,15 +334,32 @@ else
 fi
 if [[ "$LAYOUT" == "ab" ]]; then
   echo "=== Assembling A/B disk image ${IMG_NAME} ==="
-  docker run --rm --network "$DOCKER_NET" \
-    -e "MODEL_GGUF=${BASE_GGUF_1}" \
-    -v "${ROOT}:/stickllm:ro" \
-    -v "${OUT_HOST}:/stickllm-out" \
-    -v "${VOL_WORK}:/work" \
-    -w //work \
-    debian:bookworm \
-    bash //stickllm/scripts/lib/build-ab-image.sh \
-      "/stickllm-out/${VERSION_DIR}/${ISO_NAME}" "/stickllm-out/${VERSION_DIR}/${IMG_NAME}" "${VERSION}"
+  # A0PRE1: stage bindable Data seed into the IMG when a seed tree is available.
+  # Host A0_DATA_SEED is for the bake-host gate (may be a Windows stub with
+  # stickllm-docker.json). Overlay2 trees need ext4: set A0_DATA_SEED_VOLUME to a
+  # Docker volume that already holds the seed (default path inside stickllm-a0-seed-work).
+  AB_DOCKER_ARGS=(
+    run --rm --network "$DOCKER_NET"
+    -e "MODEL_GGUF=${BASE_GGUF_1}"
+    -v "${ROOT}:/stickllm:ro"
+    -v "${OUT_HOST}:/stickllm-out"
+    -v "${VOL_WORK}:/work"
+    -w //work
+  )
+  if [[ -n "${A0_DATA_SEED_VOLUME:-}" ]]; then
+    SEED_IN_VOL="${A0_DATA_SEED_DOCKER_PATH:-/a0-seed-vol/build/work/seed-tree}"
+    AB_DOCKER_ARGS+=(-e "A0_DATA_SEED=${SEED_IN_VOL}" -v "${A0_DATA_SEED_VOLUME}:/a0-seed-vol:ro")
+    echo "[ab-image] A0_DATA_SEED_VOLUME=${A0_DATA_SEED_VOLUME} -> ${SEED_IN_VOL}"
+  elif [[ -n "${A0_DATA_SEED:-}" ]]; then
+    AB_DOCKER_ARGS+=(-e "A0_DATA_SEED=/a0-data-seed" -v "$(host_path "$A0_DATA_SEED"):/a0-data-seed:ro")
+    echo "[ab-image] A0_DATA_SEED host bind -> /a0-data-seed"
+  fi
+  AB_DOCKER_ARGS+=(
+    debian:bookworm
+    bash //stickllm/scripts/lib/build-ab-image.sh
+    "/stickllm-out/${VERSION_DIR}/${ISO_NAME}" "/stickllm-out/${VERSION_DIR}/${IMG_NAME}" "${VERSION}"
+  )
+  docker "${AB_DOCKER_ARGS[@]}"
   (
     cd "${OUT_HOST}/${VERSION_DIR}"
     sha256sum -b "${IMG_NAME}" "${ISO_NAME}" > SHA256SUMS

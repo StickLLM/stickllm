@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **A0 Data seed reaches the A/B IMG (ISS-330 / A0PRE1 follow-through).** `build.sh` now forwards the bindable seed into the A/B assemble container (`A0_DATA_SEED_VOLUME` / `A0_DATA_SEED_DOCKER_PATH` for the ext4 Docker volume tree; host `$A0_DATA_SEED` still feeds the bake-host gate). Without this, the seed gate could pass while the IMG never staged `stickllm/a0-seed/`.
 - **qwengine Models Download for missing weights (ISS-332 / QWLIST1, item 51).** When qwengine is default, Browse lists base and abliterated even if not installed (DFlash2 stays a sidecar, not a card). Download uses Models › Change… plus per-file free-space, then the regular `stickllm-download-model` path.
 - **Engine Delete cleans models + .part (ISS-333 / QWENDEL1, item 55).** Confirm shows how much will be freed; Delete removes the engine install and `models/<engine>/` (including incomplete `.part` files).
 - **R2 upload compression for A/B IMG (ISS-331 / UPLOADZ1).** `compress-image-for-upload.py` builds `.img.zst` + dual SHA256SUMS (decompressed flash digest + zst digest); `publish-downloads.py` uploads `.img.zst` / ISO only (never raw `.img`); `latest.json` carries `flash_digests`. Decompress on the PC before Rufus/`dd`.

@@ -6,7 +6,7 @@
 
 | ID | Item | Status |
 |----|------|--------|
-| A0PRE1 | Pre-install ≤~5 GiB A0 on **Data** (ISS-330). Seed gate in `build.sh`; field packages Ed25519-signed with OS update key. **Bake blocked until** `build-a0-data-seed.sh` on D: produces ≤5 GiB artifact, R2 upload, pin `data_seed_*` filled, `$A0_DATA_SEED` set | In tree → bake v0.8.29 |
+| A0PRE1 | Pre-install ≤~5 GiB A0 on **Data** (ISS-330). Seed on R2 + pin filled; `build.sh` gate + A/B assemble via `$A0_DATA_SEED` / `A0_DATA_SEED_VOLUME` (ext4 volume; NTFS cannot hold overlay2) | In tree → bake v0.8.29 |
 | UPLOADZ1 | zstd-compress flash IMG for R2; dual sha256 (raw + `.img.zst`); publish allows `.img.zst` only (ISS-331) | In tree → bake v0.8.29 |
 | BG2 | Lab test-mode sudoers NOPASSWD for `stickllm-break-glass` only (ISS-322). Already in `cursor/release-0.8.28` (`d34c0d3a`); **not in flashed 0.8.28 lab ISO** until rebake/update | In tree → bake v0.8.29 (or rebake 0.8.28 if Nink chooses) |
 | QWLOCK1 | qwengine model-download exclusive lockfile + running-gate that sees `python3 …/stickllm-qwengine model-download` so kiosk+API cannot double-start (ISS-323) | In tree → bake v0.8.29 |
