@@ -333,6 +333,17 @@ def assert_seed_copy_not_expanded(
             f"symlink-to-dir shortlinks were dropped (A0SYM1); fix "
             f"copy_tree_preserving_hardlinks"
         )
+    # A0BIN1: layer diffs must keep usr-merge bin -> usr/bin (smoke entrypoint).
+    dst_bin = _overlay2_diff_bin_symlink_count(dst)
+    report["dst_overlay2_diff_bin_symlinks"] = dst_bin
+    missing_usrmerge = plan_usrmerge_symlinks(dst)
+    report["dst_usrmerge_missing"] = len(missing_usrmerge)
+    if missing_usrmerge:
+        raise SeedError(
+            f"staged seed missing usr-merge top-level symlinks "
+            f"({len(missing_usrmerge)} pending, diff/bin symlinks={dst_bin}) — "
+            f"A0BIN1; smoke --entrypoint /bin/sh will fail"
+        )
     report["ok"] = True
     return report
 
@@ -347,6 +358,101 @@ def _overlay2_l_symlink_count(seed_dir: Path) -> int:
         for ent in link_dir.iterdir():
             if ent.is_symlink():
                 n += 1
+    except OSError:
+        return 0
+    return n
+
+
+# Debian usr-merge top-level names that should be symlink-to-dir → usr/<name>.
+_USRMERGE_TOP = ("bin", "sbin", "lib", "lib64")
+
+
+def plan_usrmerge_symlinks(seed_dir: Path) -> list[tuple[Path, str]]:
+    """Return ``(link_path, target)`` pairs missing under overlay2 layer diffs.
+
+    Lab A0BIN1 / ISS-340: seed had ``usr/bin/sh`` → ``dash`` and ``usr/bin/bash``
+    but ``diff_bin_symlink_to_dir=0`` / ``paths_bin_sh=0``, so Docker
+    ``--entrypoint /bin/sh`` fails after a otherwise-successful reseed.
+    """
+    overlay = Path(seed_dir) / "overlay2"
+    if not overlay.is_dir():
+        return []
+    out: list[tuple[Path, str]] = []
+    try:
+        entries = list(overlay.iterdir())
+    except OSError:
+        return []
+    for ent in entries:
+        if ent.name == "l" or not ent.is_dir() or ent.is_symlink():
+            continue
+        diff = ent / "diff"
+        if not diff.is_dir():
+            continue
+        usr_bin = diff / "usr" / "bin"
+        has_shell = False
+        for name in ("sh", "bash", "dash"):
+            p = usr_bin / name
+            try:
+                if p.exists() or p.is_symlink():
+                    has_shell = True
+                    break
+            except OSError:
+                continue
+        if not has_shell:
+            continue
+        for name in _USRMERGE_TOP:
+            link = diff / name
+            target_dir = diff / "usr" / name
+            try:
+                if link.exists() or link.is_symlink():
+                    continue
+            except OSError:
+                continue
+            try:
+                if not (target_dir.exists() or target_dir.is_symlink()):
+                    continue
+            except OSError:
+                continue
+            out.append((link, f"usr/{name}"))
+    return out
+
+
+def repair_usrmerge_symlinks(seed_dir: Path) -> dict:
+    """Create missing usr-merge top-level symlink-to-dir entries (A0BIN1 lab)."""
+    planned = plan_usrmerge_symlinks(seed_dir)
+    created = 0
+    for link, target in planned:
+        try:
+            os.symlink(target, link)
+        except OSError as exc:
+            raise SeedError(
+                f"A0BIN1: failed to create {link} -> {target}: {exc}"
+            ) from exc
+        created += 1
+    return {
+        "ok": True,
+        "planned": len(planned),
+        "created": created,
+        "links": [f"{p.as_posix()}->{t}" for p, t in planned],
+    }
+
+
+def _overlay2_diff_bin_symlink_count(seed_dir: Path) -> int:
+    """Count ``overlay2/*/diff/bin`` entries that are symlinks (usr-merge)."""
+    overlay = Path(seed_dir) / "overlay2"
+    if not overlay.is_dir():
+        return 0
+    n = 0
+    try:
+        for ent in overlay.iterdir():
+            if ent.name == "l" or not ent.is_dir() or ent.is_symlink():
+                continue
+            bin_path = ent / "diff" / "bin"
+            try:
+                if bin_path.is_symlink():
+                    n += 1
+            except OSError:
+                continue
     except OSError:
         return 0
     return n

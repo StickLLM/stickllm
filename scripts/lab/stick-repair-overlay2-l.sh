@@ -67,6 +67,40 @@ fi
 
 repair_one /mnt/stickllm-data/stickllm/a0-seed
 
+# A0BIN1 / ISS-340: seed may have usr/bin/sh + bash but no diff/bin -> usr/bin
+# (symlink-to-dir dropped at seed stage). Smoke uses --entrypoint /bin/sh.
+# Restore common usr-merge tops before wiping the writable graph.
+repair_usrmerge() {
+  local root="$1"
+  local created=0
+  local d name
+  for d in "$root"/overlay2/*/diff; do
+    [ -d "$d" ] || continue
+    if [ ! -e "$d/usr/bin/sh" ] && [ ! -L "$d/usr/bin/sh" ] \
+      && [ ! -e "$d/usr/bin/bash" ] && [ ! -L "$d/usr/bin/bash" ] \
+      && [ ! -e "$d/usr/bin/dash" ] && [ ! -L "$d/usr/bin/dash" ]; then
+      continue
+    fi
+    for name in bin sbin lib lib64; do
+      if [ ! -e "$d/usr/$name" ] && [ ! -L "$d/usr/$name" ] && [ ! -d "$d/usr/$name" ]; then
+        continue
+      fi
+      if [ -e "$d/$name" ] || [ -L "$d/$name" ]; then
+        continue
+      fi
+      ln -s "usr/$name" "$d/$name"
+      echo "A0BIN1: created $d/$name -> usr/$name"
+      created=$((created + 1))
+    done
+  done
+  echo "A0BIN1: $root usrmerge_created=$created"
+  echo -n "A0BIN1: diff_bin_symlink_to_dir="
+  find "$root/overlay2" -mindepth 2 -maxdepth 3 -type l -name bin 2>/dev/null | wc -l
+  echo -n "A0BIN1: paths_bin_sh="
+  find "$root/overlay2" -path '*/diff/bin/sh' 2>/dev/null | wc -l
+}
+repair_usrmerge /mnt/stickllm-data/stickllm/a0-seed
+
 # Install patched agent + wrapper BEFORE wiping/restarting (A0DEV2 + post-reseed logs).
 if [ -f /tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py ]; then
   install -m 644 /tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py \

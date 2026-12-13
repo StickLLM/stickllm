@@ -195,6 +195,8 @@ def test_copy_preserves_overlay2_l_symlink_to_dir(tmp_path):
     short = "PZY7U5ENRZ72SERNWROP7NLKY6"
     try:
         os.symlink(f"../{layer}/diff", src / "overlay2" / "l" / short)
+        # A0BIN1: usr-merge bin -> usr/bin must also survive the walk.
+        os.symlink("usr/bin", src / "overlay2" / layer / "diff" / "bin")
     except OSError as exc:
         pytest.skip(f"os.symlink unavailable here: {exc}")
     (src / "image").mkdir(parents=True)
@@ -207,12 +209,15 @@ def test_copy_preserves_overlay2_l_symlink_to_dir(tmp_path):
 
     dst = tmp_path / "dst"
     stats = S.copy_tree_preserving_hardlinks(src, dst)
-    assert stats["symlinks"] >= 1
+    assert stats["symlinks"] >= 2
     link = dst / "overlay2" / "l" / short
     assert link.is_symlink()
     assert os.readlink(link) == f"../{layer}/diff"
+    assert (dst / "overlay2" / layer / "diff" / "bin").is_symlink()
+    assert os.readlink(dst / "overlay2" / layer / "diff" / "bin") == "usr/bin"
     gate = S.assert_seed_copy_not_expanded(src, dst)
     assert gate["dst_overlay2_l_symlinks"] == 1
+    assert gate["dst_overlay2_diff_bin_symlinks"] == 1
 
     # Empty l/ must fail the gate when source had shortlinks.
     bad = tmp_path / "bad"
@@ -222,6 +227,51 @@ def test_copy_preserves_overlay2_l_symlink_to_dir(tmp_path):
         p.unlink()
     with pytest.raises(S.SeedError, match="overlay2/l symlinks|A0SYM1"):
         S.assert_seed_copy_not_expanded(src, bad)
+
+
+def test_plan_and_repair_usrmerge_bin_a0bin1(tmp_path):
+    """ISS-340 / A0BIN1: isolated plan matches lab diag; repair recreates bin."""
+    seed = tmp_path / "a0-seed"
+    layer = "64d21368e0243f64d6d0c5da0920e58b754b93238c1641b415ba76e6267049ef"
+    diff = seed / "overlay2" / layer / "diff"
+    (diff / "usr" / "bin").mkdir(parents=True)
+    (diff / "usr" / "bin" / "dash").write_bytes(b"#!/bin/sh\n")
+    (diff / "usr" / "bin" / "bash").write_bytes(b"#!/bin/bash\n")
+    # Lab diag shape: sh is a symlink to dash (skip if OS blocks symlinks).
+    try:
+        os.symlink("dash", diff / "usr" / "bin" / "sh")
+    except OSError:
+        (diff / "usr" / "bin" / "sh").write_bytes(b"#!/bin/sh\n")
+    # BEFORE: matches stick — no diff/bin at all.
+    assert S.plan_usrmerge_symlinks(seed)
+    planned = S.plan_usrmerge_symlinks(seed)
+    assert any(p.name == "bin" and t == "usr/bin" for p, t in planned)
+    assert S._overlay2_diff_bin_symlink_count(seed) == 0
+
+    try:
+        report = S.repair_usrmerge_symlinks(seed)
+    except S.SeedError as exc:
+        pytest.skip(f"os.symlink unavailable for repair: {exc}")
+    assert report["created"] >= 1
+    bin_link = diff / "bin"
+    assert bin_link.is_symlink()
+    assert os.readlink(bin_link) == "usr/bin"
+    assert S._overlay2_diff_bin_symlink_count(seed) >= 1
+    assert S.plan_usrmerge_symlinks(seed) == []
+    # Gate passes once bin exists (no other hardlink requirements).
+    # Build a trivial src==dst compare with empty l (no A0SYM1 compare).
+    other = tmp_path / "other"
+    # Minimal second tree without shell layers — plan empty, gate ok path via
+    # assert on a copy that already has bin.
+    src2 = tmp_path / "src2"
+    import shutil
+
+    shutil.copytree(seed, src2, symlinks=True)
+    gate = S.assert_seed_copy_not_expanded(src2, seed)
+    assert gate["dst_usrmerge_missing"] == 0
+    assert "A0BIN1" in (ROOT / "scripts" / "lab" / "stick-repair-overlay2-l.sh").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_copy_recreates_overlay_whiteout_and_skips_copy2_on_devices(tmp_path):

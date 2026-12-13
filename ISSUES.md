@@ -20,11 +20,12 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-13 |
 | **Mode** | A0 seed layer diffs / smoke |
-| **Status** | Agreed → prove on stick (diag), then seed rebuild / gate |
+| **Status** | In tree + lab hotfix ready → bake next (no GO; live seed repair first) |
 | **Short id** | A0BIN1 |
 | **Problem** | Lab 17:09: reseed `ok:true` mounts=23, `docker_l=23`, image ref `stickllm/agent-zero:v2.15`, then smoke `exec: "/bin/sh": stat /bin/sh: no such file or directory` (rc=125). |
-| **Cause (likely)** | Same class as A0SYM1: `os.walk` drops **symlink-to-dir** in layer diffs (Debian usr-merge `/bin` → `usr/bin`). Runtime `overlay2/l` repair does not restore those. `overlay_bash_state` **skips symlinks** and accepts `usr/bin/bash`, so graph looks fine while Docker entrypoint `/bin/sh` fails. |
-| **Next** | Read-only diag probe of seed/docker `diff/bin` + `usr/bin/sh`; if seed lacks `bin`→`usr/bin`, rebuild A0 data seed with current `copy_tree_preserving_hardlinks` + gate counting diff `bin` symlinks. |
+| **Cause (confirmed 17:14 diag)** | Seed: `diff_bin_symlink_to_dir=0`, `paths_bin_sh=0`, `paths_usr_bin_sh=1`, `paths_usr_bin_bash=1`; only layer `64d21368…` has `usr/bin/sh→dash` + bash — **no** `diff/bin`. Same class as A0SYM1 (symlink-to-dir drop); bake gate only counted `overlay2/l`. |
+| **Live fix** | Break-glass repair: create missing `bin`/`sbin`/`lib`/`lib64` → `usr/…` on seed layer(s) with shell, wipe `stickllm-docker`, restart agent. |
+| **Proper fix** | Rebuild A0 data seed with current `copy_tree_preserving_hardlinks` + `assert_seed` A0BIN1 gate (`plan_usrmerge_symlinks`). **Needs new GO / rebake** (budget used). |
 
 ### ISS-339 — Update Admin needs Break-glass grant UI (UABG1)
 

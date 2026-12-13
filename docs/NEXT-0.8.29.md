@@ -24,7 +24,7 @@
 | BOOTCLEAN1 | Boot splash: only real errors in plain words — no unit names, no raw NVIDIA reasons, no ✓ on not-loaded (ISS-329, item 44) | In tree → bake v0.8.29 |
 | PREFLIGHT1 | Permanent bake-host preflight: `scripts/preflight-bake.sh` + `build.sh` refuse before container start; unit test (ISS-334) | In tree → bake v0.8.29 |
 | UABG1 | Update Admin Break-glass panel: mint grant with same USB `read_seed` as updates; show redeem steps; log grants without secrets (ISS-339) | In tree → no ISO bake (host tool) |
-| A0BIN1 | Smoke after reseed: `/bin/sh` missing (ISS-340). Likely usr-merge `bin`→`usr/bin` symlink-to-dir dropped in seed layer diffs; bash-state skips symlinks | Agreed → prove via diag, then seed rebuild/gate |
+| A0BIN1 | Smoke after reseed: `/bin/sh` missing (ISS-340). **Confirmed** seed `diff_bin_symlink_to_dir=0` / `paths_bin_sh=0` while `usr/bin/sh→dash`. Live: repair creates bin→usr/bin then wipe graph; proper: rebuild seed + gate (needs GO) | In tree → lab hotfix; bake next needs GO |
 
 ## Truth table
 
