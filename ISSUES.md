@@ -14,6 +14,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-341 — A0 exits: MiniLM not seeded offline (A0ML1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero start / HF offline |
+| **Status** | In tree → lab hotfix; bake next (no GO) |
+| **Short id** | A0ML1 |
+| **Problem** | After A0BIN1, container starts then exit-loops. Journal: transformers `OSError` can't reach huggingface.co / no cache; `MiniLM download failed…`; restart ×4; `:5099` never up. |
+| **Cause** | Existing design (ISS-264 / A0OFF1 + 0.6.2 A1) expects MiniLM baked and `seed_embedding` before start with `HF_HUB_OFFLINE=1`. A/B seed bake puts MiniLM at `/usr/local/share/stickllm/agent-zero-minilm` and deletes ISO `agent-zero/minilm`, but `minilm_bundle_dir` only searched `A0_BUNDLE_DIRS/.../minilm`. Seed never ran; offline HF fetch is doomed; empty cache makes A0 fatal on embed load. Secondary: `seed_embedding` default hub was `state/.cache/huggingface` while docker mounts `ADDON/cache/hf`. |
+| **Fix** | Find squashfs `agent-zero-minilm`; seed into `cache/hf` + `cache/st`; skip doomed offline download; lab repair seeds MiniLM + dumps `docker logs`. |
+
 ### ISS-340 — A0 smoke: /bin/sh missing after successful reseed (A0BIN1)
 
 | | |

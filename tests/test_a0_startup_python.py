@@ -120,7 +120,14 @@ def test_lab_a0_diag_readonly_script_exists():
     assert "stickllm-kiosk" in text and "seatd" in text
     assert "BIN/SH" in text or "usr-merge" in text
     assert "diff_bin_symlink_to_dir" in text
+    assert "MiniLM" in text or "A0ML1" in text
+    assert "docker logs" in text
+    assert "agent-zero-minilm" in text
     assert "no grant" in text.lower() or "no sudo" in text.lower()
+    repair = (ROOT / "scripts/lab/stick-repair-overlay2-l.sh").read_text(encoding="utf-8")
+    assert "A0ML1" in repair and "seed-embedding" in repair
+    agent_sh = (ROOT / "overlay/usr/local/bin/stickllm-agent").read_text(encoding="utf-8")
+    assert "MiniLM bundle missing" in agent_sh
     # Document why graph can look fine while docker entrypoint /bin/sh fails.
     lib = (ROOT / "overlay/usr/local/lib/stickllm_agent.py").read_text(encoding="utf-8")
     assert "if path.is_symlink():" in lib

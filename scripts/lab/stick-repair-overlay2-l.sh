@@ -70,6 +70,7 @@ repair_one /mnt/stickllm-data/stickllm/a0-seed
 # A0BIN1 / ISS-340: seed may have usr/bin/sh + bash but no diff/bin -> usr/bin
 # (symlink-to-dir dropped at seed stage). Smoke uses --entrypoint /bin/sh.
 # Restore common usr-merge tops before wiping the writable graph.
+USRMERGE_CREATED=0
 repair_usrmerge() {
   local root="$1"
   local created=0
@@ -93,6 +94,7 @@ repair_usrmerge() {
       created=$((created + 1))
     done
   done
+  USRMERGE_CREATED=$created
   echo "A0BIN1: $root usrmerge_created=$created"
   echo -n "A0BIN1: diff_bin_symlink_to_dir="
   find "$root/overlay2" -mindepth 2 -maxdepth 3 -type l -name bin 2>/dev/null | wc -l
@@ -100,6 +102,16 @@ repair_usrmerge() {
   find "$root/overlay2" -path '*/diff/bin/sh' 2>/dev/null | wc -l
 }
 repair_usrmerge /mnt/stickllm-data/stickllm/a0-seed
+
+# Dump prior agent container logs (root; no extra sudo) before we restart.
+echo "=== docker logs stickllm-agent-zero (tail 120) ==="
+if command -v docker >/dev/null 2>&1; then
+  DOCKER_HOST="${DOCKER_HOST:-unix:///run/stickllm/agent-docker.sock}"
+  export DOCKER_HOST
+  docker logs --tail 120 stickllm-agent-zero 2>&1 || echo "(no stickllm-agent-zero logs)"
+else
+  echo "docker CLI missing"
+fi
 
 # Install patched agent + wrapper BEFORE wiping/restarting (A0DEV2 + post-reseed logs).
 if [ -f /tmp/stickllm-hotfix/usr/local/lib/stickllm_agent.py ]; then
@@ -122,15 +134,87 @@ if ! grep -q 'a0_post_reseed_ready' /usr/local/bin/stickllm-agent 2>/dev/null; t
   echo "ERROR: /usr/local/bin/stickllm-agent missing a0_post_reseed_ready — abort" >&2
   exit 1
 fi
+if ! grep -q 'agent-zero-minilm' /usr/local/lib/stickllm_agent.py 2>/dev/null; then
+  echo "ERROR: stickllm_agent.py missing A0ML1 agent-zero-minilm path — abort" >&2
+  exit 1
+fi
 echo -n "agent_has_mknod="; grep -c 'os.mknod' /usr/local/lib/stickllm_agent.py || true
 echo -n "agent_has_post_reseed="; grep -c 'a0_post_reseed_ready' /usr/local/bin/stickllm-agent || true
+echo -n "agent_has_a0ml1="; grep -c 'agent-zero-minilm' /usr/local/lib/stickllm_agent.py || true
 
-# Always drop the writable docker graph so ensure_seeded/reseed starts clean.
-# (Previously only removed when overlay2 was missing — a corrupt graph with
-# empty overlay2/l or half-copied volumes/ was left in place.)
-if [ -d /mnt/stickllm-data/stickllm-docker ]; then
-  echo "removing stickllm-docker for clean ensure_seeded"
-  rm -rf /mnt/stickllm-data/stickllm-docker
+# A0ML1 / ISS-341: seed MiniLM from squashfs into addon HF caches (HF offline).
+echo "=== A0ML1 MiniLM seed ==="
+echo -n "squashfs_minilm="; if [ -d /usr/local/share/stickllm/agent-zero-minilm ]; then
+  echo yes
+  ls -la /usr/local/share/stickllm/agent-zero-minilm 2>&1 | head -n 15
+  ls -la /usr/local/share/stickllm/agent-zero-minilm/files 2>&1 | head -n 20
+else
+  echo NO
+fi
+# Ensure cache dirs + seed via installed lib (A0ML1 path finder).
+python3 - <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, "/usr/local/lib")
+import stickllm_agent as a  # noqa: E402
+root = a.addon_root()
+for sub in ("cache/hf", "cache/st", "state/.cache"):
+    (root / sub).mkdir(parents=True, exist_ok=True)
+print(f"addon_root={root}")
+print(f"minilm_bundle={a.minilm_bundle_dir()}")
+PY
+set +e
+python3 /usr/local/lib/stickllm_agent.py seed-embedding
+minilm_rc=$?
+set -e
+echo "seed_embedding_rc=$minilm_rc"
+set +e
+python3 /usr/local/lib/stickllm_agent.py embedding-cached
+echo "embedding_cached_rc=$?"
+set -e
+# List HF / ST cache trees (best-effort).
+python3 - <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, "/usr/local/lib")
+import stickllm_agent as a  # noqa: E402
+root = a.addon_root()
+for label, p in (("hf", root / "cache" / "hf"), ("st", root / "cache" / "st")):
+    print(f"=== cache/{label} ===")
+    if not p.exists():
+        print("(missing)")
+        continue
+    n = 0
+    for path in sorted(p.rglob("*")):
+        if n >= 40:
+            print("…")
+            break
+        try:
+            rel = path.relative_to(p)
+        except ValueError:
+            continue
+        kind = "D" if path.is_dir() else "F"
+        size = path.stat().st_size if path.is_file() else ""
+        print(f"{kind} {rel} {size}".rstrip())
+        n += 1
+PY
+if [ "$minilm_rc" -ne 0 ]; then
+  echo "WARNING: MiniLM seed failed — A0 may exit again under HF_HUB_OFFLINE=1"
+fi
+
+# Wipe writable graph only when usr-merge was just fixed or docker graph missing.
+# (A0ML1-only restarts keep the graph that already has /bin/sh.)
+if [ "${USRMERGE_CREATED:-0}" -gt 0 ] || [ ! -d /mnt/stickllm-data/stickllm-docker/overlay2 ]; then
+  if [ -d /mnt/stickllm-data/stickllm-docker ]; then
+    echo "removing stickllm-docker for clean ensure_seeded (usrmerge_created=${USRMERGE_CREATED})"
+    rm -rf /mnt/stickllm-data/stickllm-docker
+  fi
+else
+  echo "keeping stickllm-docker (usr-merge already present; MiniLM-only repair)"
+  # Drop a dead container so restart is clean.
+  DOCKER_HOST="${DOCKER_HOST:-unix:///run/stickllm/agent-docker.sock}"
+  export DOCKER_HOST
+  docker rm -f stickllm-agent-zero 2>/dev/null || true
 fi
 sync
 echo -n "seed_l="; ls /mnt/stickllm-data/stickllm/a0-seed/overlay2/l 2>/dev/null | wc -l
@@ -140,7 +224,7 @@ systemctl reset-failed stickllm-agent.service stickllm-dockerd.service 2>/dev/nu
 systemctl start stickllm-agent.service
 # :5099 often needs >10s after docker graph attach; retry, do not touch the grant.
 ok=0
-for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   sleep 5
   code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 5 http://127.0.0.1:5099/ 2>/dev/null || echo 000)
   echo "a0_http_try${i}=${code}"
@@ -152,6 +236,10 @@ done
 systemctl is-active stickllm-agent.service || true
 echo "=== journal (stickllm-agent, last 40) ==="
 journalctl -u stickllm-agent -n 40 --no-pager || true
+echo "=== docker logs after start (tail 80) ==="
+DOCKER_HOST="${DOCKER_HOST:-unix:///run/stickllm/agent-docker.sock}"
+export DOCKER_HOST
+docker logs --tail 80 stickllm-agent-zero 2>&1 || echo "(no container logs yet)"
 echo "=== reseed json (if any) ==="
 if [ -f /tmp/stickllm-a0-reseed.json ]; then
   cat /tmp/stickllm-a0-reseed.json

@@ -6432,15 +6432,23 @@ def embedding_cache_root() -> Path:
 
 def embedding_cached(root: Path | None = None) -> bool:
     """True when MiniLM weights are already in the container cache."""
-    base = root or embedding_cache_root()
-    if not base.is_dir():
-        return False
-    try:
-        for path in base.rglob("model.safetensors"):
-            if path.is_file() and path.stat().st_size > 1_000_000:
-                return True
-    except OSError:
-        return False
+    bases: list[Path] = []
+    if root is not None:
+        bases.append(Path(root))
+    else:
+        bases.append(embedding_cache_root())
+        # ISS-264 / A0ML1: also accept HF_HOME hub layout under ADDON/cache/hf.
+        bases.append(addon_root() / "cache" / "hf")
+        bases.append(addon_root() / "state" / ".cache" / "huggingface")
+    for base in bases:
+        if not base.is_dir():
+            continue
+        try:
+            for path in base.rglob("model.safetensors"):
+                if path.is_file() and path.stat().st_size > 1_000_000:
+                    return True
+        except OSError:
+            continue
     return False
 
 
@@ -6453,15 +6461,49 @@ SPACY_SEED_WHEEL = Path(
 )
 
 
+# A/B seed bake (docker-build-live): MiniLM lives in squashfs as its own tree
+# (ISO9660 agent-zero/minilm is deleted after packing). Look here first.
+MINILM_SQUASHFS_DIRS = (
+    Path("/usr/local/share/stickllm/agent-zero-minilm"),
+)
+
+
+def _minilm_bundle_ok(cand: Path) -> bool:
+    try:
+        doc = json.loads((cand / "minilm.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(doc, dict)
+        and bool(doc.get("revision"))
+        and (cand / "files" / "model.safetensors").is_file()
+    )
+
+
 def minilm_bundle_dir(dirs: tuple[Path, ...] | None = None) -> Path | None:
-    """0.6.2 (A1): MiniLM files shipped next to the A0 image on the ISO."""
+    """0.6.2 (A1): MiniLM files shipped next to the A0 image on the ISO.
+
+    ISS-341 / A0ML1: with expanded Data seed the ISO bundle is removed and
+    MiniLM is at ``/usr/local/share/stickllm/agent-zero-minilm`` (the bundle
+    root itself, not ``…/minilm`` under ``A0_BUNDLE_DIRS``).
+    """
+    seen: set[Path] = set()
+    candidates: list[Path] = []
     for base in dirs if dirs is not None else A0_BUNDLE_DIRS:
-        cand = base / "minilm"
+        candidates.append(Path(base) / "minilm")
+        # Caller may pass the squashfs minilm dir itself.
+        candidates.append(Path(base))
+    if dirs is None:
+        candidates.extend(MINILM_SQUASHFS_DIRS)
+    for cand in candidates:
         try:
-            doc = json.loads((cand / "minilm.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            key = cand.resolve()
+        except OSError:
+            key = cand
+        if key in seen:
             continue
-        if isinstance(doc, dict) and doc.get("revision") and (cand / "files" / "model.safetensors").is_file():
+        seen.add(key)
+        if _minilm_bundle_ok(cand):
             return cand
     return None
 
@@ -6476,9 +6518,15 @@ def seed_embedding(root: Path | None = None, hf_home: Path | None = None,
     doc = json.loads((src / "minilm.json").read_text(encoding="utf-8"))
     rev = str(doc["revision"])
     folder = "models--" + MINILM_REPO.replace("/", "--")
-    targets = [root or embedding_cache_root()]
-    hub = (hf_home or (addon_root() / "state" / ".cache" / "huggingface")) / "hub"
-    targets.append(hub)
+    # ISS-264 docker mounts HF_HOME=/a0/cache/hf → ADDON/cache/hf (not
+    # state/.cache/huggingface). Seed both modern + legacy hubs.
+    targets: list[Path] = [root or embedding_cache_root()]
+    if hf_home is not None:
+        targets.append(Path(hf_home) / "hub")
+    else:
+        addon = addon_root()
+        targets.append(addon / "cache" / "hf" / "hub")
+        targets.append(addon / "state" / ".cache" / "huggingface" / "hub")
     ok = False
     for base in targets:
         repo = base / folder

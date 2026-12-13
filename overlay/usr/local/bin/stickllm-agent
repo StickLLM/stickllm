@@ -621,6 +621,12 @@ cache_embedding() {
     "$PYBIN" "$LIB" seed-kokoro >/dev/null 2>&1 || true
     return 0
   fi
+  # ISS-341 / A0ML1: with HF offline (default), a network fetch cannot succeed.
+  # Log once and let the real container start; do not burn 120s + HF traceback.
+  if [[ "${STICKLLM_HF_OFFLINE:-1}" != "0" ]]; then
+    echo "stickllm-agent: MiniLM bundle missing (looked under A0_BUNDLE_DIRS + /usr/local/share/stickllm/agent-zero-minilm); HF offline — Agent Zero starts without embed cache" >&2
+    return 1
+  fi
   if ! image_present; then
     return 1
   fi
@@ -641,7 +647,7 @@ cache_embedding() {
   timeout 120 env DOCKER_HOST="unix://${SOCK}" "$(docker_bin)" run --rm --name stickllm-a0-embed \
     --network "$NETWORK" \
     "${DNS_ARGS[@]}" \
-    -e HF_HUB_OFFLINE="${STICKLLM_HF_OFFLINE:-1}" \
+    -e HF_HUB_OFFLINE=0 \
     -e HF_HUB_DISABLE_TELEMETRY=1 \
     -e HF_HUB_ETAG_TIMEOUT=5 \
     -e HF_HUB_DOWNLOAD_TIMEOUT=10 \

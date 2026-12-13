@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **A0 MiniLM offline miss (ISS-341 / A0ML1).** After `/bin/sh` fixed, container exit-looped on HF OSError. `minilm_bundle_dir` missed squashfs `/usr/local/share/stickllm/agent-zero-minilm`; seed now targets `ADDON/cache/hf` (ISS-264 mount). Lab repair seeds MiniLM + dumps `docker logs`.
 - **A0 smoke /bin/sh missing after reseed (ISS-340 / A0BIN1).** Diag 17:14 confirmed seed `diff_bin_symlink_to_dir=0` / `paths_bin_sh=0` with `usr/bin/sh→dash`. Lab repair restores usr-merge tops on seed then wipe graph; seed gate refuses missing `bin`→`usr/bin` (rebuild needs GO).
 - **A0 post-reseed ready + lab diag (ISS-338 follow-on).** After corrupt-graph reseed, `a0_post_reseed_ready` re-runs ensure-seeded with dockerd up, waits for the local image tag, and **logs** smoke/`run_ref` failures (lab 16:53: reseed `ok:true` then quiet `exit 0`). Reseed JSON errors surfaced when stderr empty; wipe `volumes/` on in-place reseed; lab repair installs agent + wrapper, always wipes `stickllm-docker`. Read-only dump: `scripts/lab/a0-diag-readonly.ps1`.
 - **Update Admin Break-glass panel (ISS-339 / UABG1).** Same confirmed USB seed path as update signing mints `grant.json` (actions + TTL), shows scp/`sudo -n … redeem` steps and the lab one-shot PS1, and appends a no-secrets grant log under `%LOCALAPPDATA%\StickLLM\`. Host tool only (no ISO bake).

@@ -172,9 +172,39 @@ if command -v docker >/dev/null 2>&1; then
   docker images 2>&1 | head -n 20 || true
   docker image inspect stickllm/agent-zero:v2.15 --format 'Id={{.Id}} GraphDriver={{.GraphDriver.Name}} Layers={{len .RootFS.Layers}}' 2>&1 || true
   docker image inspect stickllm/agent-zero:v2.15 --format '{{range .RootFS.Layers}}{{.}}{{"\n"}}{{end}}' 2>&1 | head -n 40 || true
+  echo "=== docker logs stickllm-agent-zero (tail 120; needs dockerd) ==="
+  docker logs --tail 120 stickllm-agent-zero 2>&1 || echo "(no stickllm-agent-zero or dockerd down)"
+  echo "=== docker ps -a (agent) ==="
+  docker ps -a --filter name=stickllm-agent-zero 2>&1 || true
 else
   echo "docker CLI missing"
 fi
+echo "=== MiniLM / HF cache (A0ML1; read-only) ==="
+echo -n "squashfs_minilm="; if [ -d /usr/local/share/stickllm/agent-zero-minilm ]; then
+  echo yes
+  ls -la /usr/local/share/stickllm/agent-zero-minilm 2>&1 | head -n 12
+  test -f /usr/local/share/stickllm/agent-zero-minilm/files/model.safetensors && ls -l /usr/local/share/stickllm/agent-zero-minilm/files/model.safetensors
+else
+  echo NO
+fi
+echo -n "iso_bundle_minilm="; ls -d /run/live/medium/stickllm/agent-zero/minilm /lib/live/mount/medium/stickllm/agent-zero/minilm /mnt/stickllm-data/stickllm/agent-zero/minilm 2>/dev/null || echo "(none)"
+echo -n "agent_has_a0ml1="; grep -c 'agent-zero-minilm' /usr/local/lib/stickllm_agent.py 2>/dev/null || echo 0
+python3 /usr/local/lib/stickllm_agent.py embedding-cached >/dev/null 2>&1
+echo "embedding_cached_rc=$?"
+# Best-effort list of addon HF/ST caches (vault or ephemeral).
+for base in /var/lib/stickllm/vault/addons/agent-zero /run/stickllm/a0-ephemeral; do
+  echo "--- cache under $base ---"
+  if [ ! -d "$base" ]; then echo "(missing)"; continue; fi
+  for sub in cache/hf cache/st state/.cache/huggingface state/.cache/sentence-transformers; do
+    p="$base/$sub"
+    echo -n "$sub="; if [ -d "$p" ]; then
+      echo "yes files=$(find "$p" -type f 2>/dev/null | wc -l) safetensors=$(find "$p" -name 'model.safetensors' 2>/dev/null | wc -l)"
+      find "$p" -name 'model.safetensors' -o -name 'minilm.json' -o -path '*/refs/main' 2>/dev/null | head -n 10
+    else
+      echo missing
+    fi
+  done
+done
 echo "=== PYTHON graph-corrupt-reason (read-only) ==="
 python3 /usr/local/lib/stickllm_agent.py graph-corrupt-reason 2>&1
 echo "graph_corrupt_exit=$?"
