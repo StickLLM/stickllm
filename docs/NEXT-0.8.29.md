@@ -23,6 +23,7 @@
 | NVSEL1 | False “NVIDIA driver not loaded” from ETXTBSY overwrite of mapped `updates/dkms` .ko (ISS-328, item 43): skip identical; temp+atomic rename; select Before=udevd | In tree → bake v0.8.29 |
 | BOOTCLEAN1 | Boot splash: only real errors in plain words — no unit names, no raw NVIDIA reasons, no ✓ on not-loaded (ISS-329, item 44) | In tree → bake v0.8.29 |
 | PREFLIGHT1 | Permanent bake-host preflight: `scripts/preflight-bake.sh` + `build.sh` refuse before container start; unit test (ISS-334) | In tree → bake v0.8.29 |
+| UABG1 | Update Admin Break-glass panel: mint grant with same USB `read_seed` as updates; show redeem steps; log grants without secrets (ISS-339) | In tree → no ISO bake (host tool) |
 
 ## Truth table
 

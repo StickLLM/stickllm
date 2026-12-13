@@ -70,6 +70,51 @@ ACTIONS = frozenset(
 MAINTENANCE_NAMES = frozenset({"stickllm-hotfix"})
 
 
+def normalize_root_shell_args(
+    args: dict | None,
+    token_ttl: int,
+    *,
+    margin: int = 30,
+    default_shell: int = 300,
+) -> dict:
+    """Fill root_shell_boxed.ttl_seconds; refuse when token TTL cannot cover it.
+
+    Defaults shell TTL to min(300, token_ttl - margin) when omitted so redeem/scp
+    still fit inside the grant window (same rules as scripts/sign-break-glass.py).
+    """
+    out = dict(args or {})
+    token_ttl = int(token_ttl)
+    if token_ttl <= margin:
+        raise BreakGlassError(
+            f"token ttl ({token_ttl}) is too short for root_shell_boxed "
+            f"(need > {margin}s margin)"
+        )
+    max_shell = token_ttl - margin
+    raw = out.get("ttl_seconds")
+    if raw is None or raw == "":
+        shell_ttl = min(int(default_shell), max_shell)
+    else:
+        try:
+            shell_ttl = int(raw)
+        except (TypeError, ValueError) as e:
+            raise BreakGlassError("root_shell_boxed.ttl_seconds must be an integer") from e
+    if shell_ttl < 1 or shell_ttl > MAX_ROOT_SHELL_TTL:
+        raise BreakGlassError(
+            f"root_shell_boxed.ttl_seconds must be 1..{MAX_ROOT_SHELL_TTL}"
+        )
+    if shell_ttl > token_ttl:
+        raise BreakGlassError(
+            f"args.ttl_seconds ({shell_ttl}) exceeds token ttl ({token_ttl})"
+        )
+    if shell_ttl > max_shell:
+        raise BreakGlassError(
+            f"args.ttl_seconds ({shell_ttl}) leaves less than {margin}s margin "
+            f"under token ttl ({token_ttl}); max {max_shell}"
+        )
+    out["ttl_seconds"] = shell_ttl
+    return out
+
+
 class BreakGlassError(Exception):
     """Rejected grant or failed action; message is safe for stderr/log."""
 

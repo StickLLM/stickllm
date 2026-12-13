@@ -22,7 +22,7 @@
 |---|---|
 | Library | `overlay/usr/local/lib/stickllm_break_glass.py` |
 | Stick helper (root) | `overlay/usr/local/sbin/stickllm-break-glass` |
-| Signer | `scripts/sign-break-glass.py --seed-file <outside repo>` (mirrors `sign-livepatch.py`; never prints seed) |
+| Signer | `scripts/sign-break-glass.py --seed-file <outside repo>` (mirrors `sign-livepatch.py`; never prints seed) **or** Update Admin → Break-glass (same USB `read_seed` gate; ISS-339 / UABG1) |
 | Lab flag | `etc/stickllm/break-glass-enabled` (empty; lab only) |
 | Nonce store | `/var/lib/stickllm/break-glass/used/<nonce>` |
 | Log | `/var/log/stickllm-break-glass.log` |
@@ -82,7 +82,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\peter\stickllm-v056
 
 Requires: USB seed `G:\stickllm-update-key-prod-2026-12\update-signing-seed.bin` (change only the drive letter if needed), `C:\Python314\python.exe`, and `scripts/lab/stick-repair-overlay2-l.sh`. The script re-signs every run (`--ttl 900 --arg ttl_seconds=300`), uploads the repair + patched `stickllm_agent.py`, redeems once, then verifies `:5099` with retries (no grant).
 
-**Manual sign (when not using the PS1)**
+**Update Admin (preferred for Nink)**
+
+1. Launch Update Admin (`STICKLLM_ADMIN_ANY_BRANCH=1` if not on `main`).
+2. Confirm the USB key (step 1) the same way as for signing updates.
+3. Open **Break-glass**, fill stick-id / version / build-kind / action / TTL, **Sign break-glass grant**.
+4. Copy the shown `scp` + `sudo -n /usr/local/sbin/stickllm-break-glass redeem …` steps, or run the lab one-shot PS1.
+
+Grant metadata (no secrets) is logged under `%LOCALAPPDATA%\StickLLM\break-glass-grants.log`.
+
+**Manual sign (when not using Update Admin / the PS1)**
 
 ```text
 C:\Python314\python.exe scripts\sign-break-glass.py --seed-file <USB>\update-signing-seed.bin \

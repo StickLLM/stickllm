@@ -99,49 +99,20 @@ def main(argv: list[str] | None = None) -> int:
     if a.action == "run_named_maintenance" and args.get("name") != "stickllm-hotfix":
         print("run_named_maintenance requires --arg name=stickllm-hotfix", file=sys.stderr)
         return 1
-    # root_shell_boxed: shell budget must be < token TTL (stick checks
-    # ttl_seconds <= remaining). Default sanely; refuse mismatched args early.
+    # root_shell_boxed: shell budget must fit inside token TTL with margin.
     if a.action == "root_shell_boxed":
-        margin = 30
-        if a.ttl <= margin:
-            print(
-                f"--ttl {a.ttl} is too short for root_shell_boxed "
-                f"(need > {margin}s margin). Try --ttl 900.",
-                file=sys.stderr,
-            )
+        had_shell = "ttl_seconds" in args
+        try:
+            args = bg.normalize_root_shell_args(args, a.ttl)
+        except bg.BreakGlassError as exc:
+            print(str(exc), file=sys.stderr)
             return 1
-        max_shell = a.ttl - margin
-        if "ttl_seconds" not in args:
-            args["ttl_seconds"] = min(300, max_shell)
+        if not had_shell:
             print(
                 f"note: defaulting --arg ttl_seconds={args['ttl_seconds']} "
-                f"(token --ttl={a.ttl}, margin {margin}s)",
+                f"(token --ttl={a.ttl}, margin 30s)",
                 file=sys.stderr,
             )
-        else:
-            try:
-                shell_ttl = int(args["ttl_seconds"])
-            except (TypeError, ValueError):
-                print("args.ttl_seconds must be an integer", file=sys.stderr)
-                return 1
-            if shell_ttl > a.ttl:
-                print(
-                    f"ERROR: args.ttl_seconds={shell_ttl} exceeds token --ttl={a.ttl}. "
-                    f"The stick rejects this with "
-                    f"'args.ttl_seconds exceeds remaining token TTL'. "
-                    f"Use e.g. --ttl 900 --arg ttl_seconds=300 "
-                    f"(shell must be ≤ token TTL minus ~{margin}s).",
-                    file=sys.stderr,
-                )
-                return 1
-            if shell_ttl > max_shell:
-                print(
-                    f"ERROR: args.ttl_seconds={shell_ttl} leaves less than "
-                    f"{margin}s margin under --ttl={a.ttl} "
-                    f"(max recommended {max_shell}).",
-                    file=sys.stderr,
-                )
-                return 1
 
     try:
         payload = bg.build_payload(

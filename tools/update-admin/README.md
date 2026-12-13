@@ -32,6 +32,16 @@ When the page finds the seed file itself (the remembered path, or a scan of remo
 - The R2 token is read from the local token file at publish time only; never shown.
 - Stable publish needs the explicit confirm (same `PUBLISH-STABLE` guard as `scripts/publish-update.py`), and never overwrites a published file.
 
+## Break-glass
+
+After the USB key is confirmed (step 1), the **Break-glass** panel mints a short-lived grant with the **same** `read_seed` path used for update signing (no separate signing wrapper; seed never leaves the USB and is never logged).
+
+1. Enter stick-id (`/etc/machine-id`), stick version, build-kind (`lab` / `release`), action (`root_shell_boxed`, `install_allowlisted_file`, or `run_named_maintenance`), and TTL (defaults: token 900 s, shell 300 s).
+2. **Sign break-glass grant** writes `grant.json` (default `D:\stickllm-build\grant.json`) and shows the exact `scp` / `sudo -n /usr/local/sbin/stickllm-break-glass redeem …` steps, plus the lab one-shot `scripts/lab/a0-break-glass-repair.ps1` when present.
+3. Each issue is appended to `%LOCALAPPDATA%\StickLLM\break-glass-grants.log` (stick-id, action, ttl, time, key_id only — no seed, no signature).
+
+Security model unchanged: stick verifies against baked `update-pubkey.json`; redeem still needs the signed grant. See [docs/design/BREAK-GLASS-GRANT.md](../../docs/design/BREAK-GLASS-GRANT.md).
+
 ## Offline sign
 
 Steps 1–7 need no network. Publish needs the R2 token file and network.

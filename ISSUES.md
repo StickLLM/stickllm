@@ -14,6 +14,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-339 — Update Admin needs Break-glass grant UI (UABG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Local / PC tooling |
+| **Status** | In tree → no ISO bake (Update Admin host tool; PR #36) |
+| **Summary** | Nink asked to mint break-glass grants from Update Admin (same app that signs updates), not only via CLI/PS1. |
+| **Problem** | Break-glass signing lived only in `scripts/sign-break-glass.py` + lab PS1. Update Admin already holds the USB seed confirm/`read_seed` path for updates; operators had to leave that flow for grants. |
+| **Fix** | Update Admin **Break-glass** panel + `/api/break-glass/sign`: stick-id, version, build-kind, action, TTL → signed `grant.json` via the same confirmed USB seed (no new signing wrapper; seed never stored/printed). Shows scp/redeem steps + lab one-shot PS1. Appends `%LOCALAPPDATA%\StickLLM\break-glass-grants.log` (stick-id, action, ttl, time, key_id only). Shared `normalize_root_shell_args` with the CLI. Tests: `tests/test_update_admin_break_glass.py`. |
+
 ### ISS-338 — Runtime reseed/ensure copies Docker device nodes with copy2 (A0DEV2)
 
 | | |
