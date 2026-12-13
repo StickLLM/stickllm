@@ -142,12 +142,30 @@ echo -n "agent_has_mknod="; grep -c 'os.mknod' /usr/local/lib/stickllm_agent.py 
 echo -n "agent_has_post_reseed="; grep -c 'a0_post_reseed_ready' /usr/local/bin/stickllm-agent || true
 echo -n "agent_has_a0ml1="; grep -c 'agent-zero-minilm' /usr/local/lib/stickllm_agent.py || true
 
-# A0ML1 / ISS-341: seed MiniLM from squashfs into addon HF caches (HF offline).
+# A0ML1 / ISS-341: supply MiniLM if squashfs/Data lack it (PC-staged under hotfix).
 echo "=== A0ML1 MiniLM seed ==="
 echo -n "squashfs_minilm="; if [ -d /usr/local/share/stickllm/agent-zero-minilm ]; then
   echo yes
-  ls -la /usr/local/share/stickllm/agent-zero-minilm 2>&1 | head -n 15
-  ls -la /usr/local/share/stickllm/agent-zero-minilm/files 2>&1 | head -n 20
+  ls -la /usr/local/share/stickllm/agent-zero-minilm 2>&1 | head -n 12
+else
+  echo NO
+fi
+echo -n "data_minilm="; if [ -f /mnt/stickllm-data/stickllm/agent-zero/minilm/files/model.safetensors ]; then
+  echo yes
+else
+  echo NO
+fi
+echo -n "staged_hotfix_minilm="; if [ -f /tmp/stickllm-hotfix/minilm/files/model.safetensors ]; then
+  echo yes
+  # Persist on Data (survives reboot) + this-boot squashfs overlay path.
+  mkdir -p /mnt/stickllm-data/stickllm/agent-zero
+  rm -rf /mnt/stickllm-data/stickllm/agent-zero/minilm
+  cp -a /tmp/stickllm-hotfix/minilm /mnt/stickllm-data/stickllm/agent-zero/minilm
+  mkdir -p /usr/local/share/stickllm
+  rm -rf /usr/local/share/stickllm/agent-zero-minilm
+  cp -a /tmp/stickllm-hotfix/minilm /usr/local/share/stickllm/agent-zero-minilm
+  echo "A0ML1: installed staged MiniLM -> Data + /usr/local/share/stickllm/agent-zero-minilm"
+  ls -l /mnt/stickllm-data/stickllm/agent-zero/minilm/files/model.safetensors
 else
   echo NO
 fi
@@ -199,7 +217,8 @@ for label, p in (("hf", root / "cache" / "hf"), ("st", root / "cache" / "st")):
         n += 1
 PY
 if [ "$minilm_rc" -ne 0 ]; then
-  echo "WARNING: MiniLM seed failed — A0 may exit again under HF_HUB_OFFLINE=1"
+  echo "ERROR: MiniLM seed failed — refuse start under HF_HUB_OFFLINE=1" >&2
+  exit 1
 fi
 
 # Wipe writable graph only when usr-merge was just fixed or docker graph missing.

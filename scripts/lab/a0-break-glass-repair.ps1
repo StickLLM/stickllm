@@ -1,17 +1,18 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Lab break-glass: recover kiosk, then A0SYM1/A0DEV2 repair (v0.8.29 stick).
+  Lab break-glass: recover kiosk, then A0SYM1/A0DEV2/A0BIN1/A0ML1 repair.
 
 .DESCRIPTION
   One password prompt. Signs a fresh root_shell_boxed grant, uploads repair +
-  patched stickllm_agent.py / stickllm-agent, redeems with exact NOPASSWD form,
-  and runs stick-repair-overlay2-l.sh as root which:
-    1) prints kiosk/ui/seatd status, restarts them, prints status again
-    2) repairs seed overlay2/l, installs A0DEV2 + post-reseed wrapper, wipes
-       stickllm-docker, starts stickllm-agent, waits for :5099
-
-  Seed is never printed. Lab sticks only. No rebake / publish / tag.
+  patched stickllm_agent.py / stickllm-agent + verified MiniLM bundle (from
+  D:\stickllm-build\outs\v0.8.29\cache\minilm), redeems with exact NOPASSWD
+  form, and runs stick-repair-overlay2-l.sh as root which:
+    1) kiosk/ui/seatd status + restart
+    2) usr-merge bin repair, install patches, install MiniLM to Data + seed
+       HF cache, start stickllm-agent, wait for :5099
+  Writes D:\stickllm-build\a0-repair-output.txt. Seed is never printed.
+  Lab sticks only. No rebake / publish / tag.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\a0-break-glass-repair.ps1
@@ -29,9 +30,15 @@ $Seed = 'G:\stickllm-update-key-prod-2026-12\update-signing-seed.bin'
 $GrantOut = 'D:\stickllm-build\grant.json'
 $HostRepair = Join-Path $Repo 'scripts\lab\stick-repair-overlay2-l.sh'
 $HostTgz = Join-Path $Repo 'out\a0-overlay2-l-fix.tgz'
+$MinilmCache = 'D:\stickllm-build\outs\v0.8.29\cache\minilm'
+$MinilmBundle = 'D:\stickllm-build\minilm-bundle'
+$OutFile = 'D:\stickllm-build\a0-repair-output.txt'
 $Stick = 'stickllm-test@10.0.0.165'
 $StickId = '806d7a7cadc54b56884be6c784e4d24f'
 $Version = '0.8.29'
+# Pinned MiniLM weights (scripts/lib/minilm_bundle.py PINNED).
+$MinilmSha = '53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db'
+$MinilmSize = 90868376
 
 function Fail([string]$Message) {
     Write-Host "ERROR: $Message" -ForegroundColor Red
@@ -140,6 +147,38 @@ try {
     & scp @sshBase $hostAgentSh "${Stick}:/tmp/stickllm-hotfix/usr/local/bin/stickllm-agent"
     if ($LASTEXITCODE -ne 0) { Fail "scp stickllm-agent failed ($LASTEXITCODE)" }
 
+    # A0ML1: pack+verify MiniLM from bake cache (no HF download if cache good), scp to stick.
+    Write-Host 'Packing/verifying MiniLM bundle from bake cache (sha256 pin)...'
+    Assert-Path $MinilmCache 'v0.8.29 MiniLM bake cache'
+    $packScript = Join-Path $Repo 'scripts\lib\minilm_bundle.py'
+    Assert-Path $packScript 'minilm_bundle.py'
+    if (Test-Path -LiteralPath $MinilmBundle) {
+        Remove-Item -LiteralPath $MinilmBundle -Recurse -Force
+    }
+    & $Python $packScript pack $MinilmCache $MinilmBundle
+    if ($LASTEXITCODE -ne 0) { Fail "minilm_bundle.py pack failed ($LASTEXITCODE)" }
+    $weights = Join-Path $MinilmBundle 'files\model.safetensors'
+    Assert-Path $weights 'packed model.safetensors'
+    $fi = Get-Item -LiteralPath $weights
+    if ($fi.Length -ne $MinilmSize) {
+        Fail "MiniLM size $($fi.Length) != pinned $MinilmSize"
+    }
+    $hash = (Get-FileHash -LiteralPath $weights -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($hash -ne $MinilmSha) {
+        Fail "MiniLM sha256 $hash != pinned $MinilmSha"
+    }
+    Write-Host "MiniLM OK size=$MinilmSize sha256=$MinilmSha"
+    Write-Host 'Uploading MiniLM bundle -> /tmp/stickllm-hotfix/minilm (tar|ssh)...'
+    & ssh @sshBase $Stick 'rm -rf /tmp/stickllm-hotfix/minilm; mkdir -p /tmp/stickllm-hotfix/minilm'
+    if ($LASTEXITCODE -ne 0) { Fail "mkdir remote minilm failed ($LASTEXITCODE)" }
+    # Streaming tar avoids scp -r directory-name ambiguity on Windows OpenSSH.
+    $tarArgs = @('-cf', '-', '-C', $MinilmBundle, '.')
+    $sshTar = @sshBase + @($Stick, 'tar xf - -C /tmp/stickllm-hotfix/minilm')
+    & tar @tarArgs | & ssh @sshTar
+    if ($LASTEXITCODE -ne 0) { Fail "tar|ssh MiniLM upload failed ($LASTEXITCODE)" }
+    & ssh @sshBase $Stick 'test -f /tmp/stickllm-hotfix/minilm/files/model.safetensors && test -f /tmp/stickllm-hotfix/minilm/minilm.json && ls -l /tmp/stickllm-hotfix/minilm/files/model.safetensors && echo MINILM_STAGED_OK'
+    if ($LASTEXITCODE -ne 0) { Fail "staged MiniLM missing on stick ($LASTEXITCODE)" }
+
     Write-Host 'Redeeming grant (repair only; verify is separate — grant is single-use)...'
     # sudoers NOPASSWD is ONLY: /usr/local/sbin/stickllm-break-glass (any args).
     # Feed repair on stdin to root bash -i. Do NOT redeem again during verify.
@@ -237,13 +276,25 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   sleep 5
 done
 if [ "$ok" -eq 1 ]; then echo "a0_http=ok"; else echo "a0_http=fail"; fi
-journalctl -u stickllm-agent -n 20 --no-pager 2>/dev/null | tail -25 || true
+echo "=== embedding-cached ==="
+python3 /usr/local/lib/stickllm_agent.py embedding-cached >/dev/null 2>&1
+echo "embedding_cached_rc=$?"
+echo -n "data_minilm="; test -f /mnt/stickllm-data/stickllm/agent-zero/minilm/files/model.safetensors && echo yes || echo NO
+echo "=== docker logs stickllm-agent-zero (tail 80) ==="
+DOCKER_HOST="${DOCKER_HOST:-unix:///run/stickllm/agent-docker.sock}"
+export DOCKER_HOST
+docker logs --tail 80 stickllm-agent-zero 2>&1 || echo "(no container logs)"
+journalctl -u stickllm-agent -n 30 --no-pager 2>/dev/null | tail -35 || true
 echo VERIFY_DONE
 '@
     $verifyOut = $remoteVerify | & ssh @sshBase $Stick 'bash -s' 2>&1
     $verifyOut | ForEach-Object { Write-Host $_ }
+    $logText = "=== REDEEM ===`n" + (($redeemOut | ForEach-Object { "$_" }) -join "`n") + "`n=== VERIFY ===`n" + (($verifyOut | ForEach-Object { "$_" }) -join "`n") + "`n"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutFile) | Out-Null
+    Set-Content -LiteralPath $OutFile -Value $logText -Encoding utf8
+    Write-Host "Wrote $OutFile"
     if (($verifyOut | Out-String) -notmatch 'a0_http=ok') {
-        Write-Host 'WARNING: :5099 not up after retries — see journal above.' -ForegroundColor Yellow
+        Write-Host 'WARNING: :5099 not up after retries — see journal / docker logs above.' -ForegroundColor Yellow
         exit 2
     }
     Write-Host '=== finished ===' -ForegroundColor Green

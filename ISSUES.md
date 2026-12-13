@@ -23,8 +23,9 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Status** | In tree → lab hotfix; bake next (no GO) |
 | **Short id** | A0ML1 |
 | **Problem** | After A0BIN1, container starts then exit-loops. Journal: transformers `OSError` can't reach huggingface.co / no cache; `MiniLM download failed…`; restart ×4; `:5099` never up. |
-| **Cause** | Existing design (ISS-264 / A0OFF1 + 0.6.2 A1) expects MiniLM baked and `seed_embedding` before start with `HF_HUB_OFFLINE=1`. A/B seed bake puts MiniLM at `/usr/local/share/stickllm/agent-zero-minilm` and deletes ISO `agent-zero/minilm`, but `minilm_bundle_dir` only searched `A0_BUNDLE_DIRS/.../minilm`. Seed never ran; offline HF fetch is doomed; empty cache makes A0 fatal on embed load. Secondary: `seed_embedding` default hub was `state/.cache/huggingface` while docker mounts `ADDON/cache/hf`. |
-| **Fix** | Find squashfs `agent-zero-minilm`; seed into `cache/hf` + `cache/st`; skip doomed offline download; lab repair seeds MiniLM + dumps `docker logs`. |
+| **Cause** | A0PRE1 A/B (`STICKLLM_A0_SEED=0`) left MiniLM only on ISO9660 `/stickllm/agent-zero/minilm`; partitioned IMG has no that medium, and squashfs never got `agent-zero-minilm`. Lab 17:26: `squashfs_minilm=NO`, `MiniLM bundle missing…`. Empty cache + `HF_HUB_OFFLINE=1` → main container embed load fails → restart×4. |
+| **Fix (live)** | Break-glass packs bake-cache MiniLM (sha256 `53aa5117…`), stages to stick, installs `/mnt/stickllm-data/stickllm/agent-zero/minilm` + seeds `ADDON/cache/hf`. |
+| **Fix (next bake)** | Always copy MiniLM into squashfs; stage onto Data in `build-ab-image.sh`; refuse bake if missing. |
 
 ### ISS-340 — A0 smoke: /bin/sh missing after successful reseed (A0BIN1)
 

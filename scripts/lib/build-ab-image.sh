@@ -71,6 +71,37 @@ python3 "${REPO}/scripts/lib/a0_data_seed.py" stage \
   "${BUNDLE_ARGS[@]}" \
   "${SEED_ARGS[@]}"
 test -f "$WORK/data/stickllm/agent-zero/PREINSTALLED.json"
+# A0ML1 / ISS-341: A/B IMG has no ISO9660 /stickllm/agent-zero medium. Put
+# MiniLM on Data next to PREINSTALLED so minilm_bundle_dir finds it offline.
+MINILM_DST="$WORK/data/stickllm/agent-zero/minilm"
+mkdir -p "$(dirname "$MINILM_DST")"
+if [[ ! -f "$MINILM_DST/files/model.safetensors" ]]; then
+  if [[ -n "${MINILM_BUNDLE:-}" && -f "${MINILM_BUNDLE}/files/model.safetensors" ]]; then
+    echo "[ab-image] A0ML1 staging MiniLM from MINILM_BUNDLE=${MINILM_BUNDLE}"
+    rm -rf "$MINILM_DST"
+    cp -a "$MINILM_BUNDLE" "$MINILM_DST"
+  elif [[ -d /stickllm-out/cache/minilm ]]; then
+    echo "[ab-image] A0ML1 packing MiniLM from /stickllm-out/cache/minilm"
+    rm -rf "$MINILM_DST"
+    python3 "${REPO}/scripts/lib/minilm_bundle.py" pack \
+      /stickllm-out/cache/minilm "$MINILM_DST"
+  else
+    # Last resort: extract from the source ISO if the hybrid still carries it.
+    echo "[ab-image] A0ML1 extracting MiniLM from ISO /stickllm/agent-zero/minilm"
+    rm -rf "$MINILM_DST"
+    mkdir -p "$MINILM_DST"
+    if ! xorriso -osirrox on -indev "$ISO" \
+      -extract /stickllm/agent-zero/minilm "$MINILM_DST" 2>&1 | tail -n 5; then
+      echo "ERROR: A0ML1 MiniLM missing — set MINILM_BUNDLE or bake-cache minilm" >&2
+      exit 1
+    fi
+  fi
+fi
+test -f "$MINILM_DST/files/model.safetensors" \
+  || { echo "ERROR: A0ML1 staged MiniLM missing model.safetensors" >&2; exit 1; }
+test -f "$MINILM_DST/minilm.json" \
+  || { echo "ERROR: A0ML1 staged MiniLM missing minilm.json" >&2; exit 1; }
+echo "[ab-image] A0ML1 MiniLM on Data: $(du -sh "$MINILM_DST" | awk '{print $1}')"
 # Refuse if expanded seed path still left tar.parts on Data.
 if [[ -n "${A0_DATA_SEED:-}" ]]; then
   if compgen -G "$WORK/data/stickllm/agent-zero/agent-zero.tar.part-*" >/dev/null 2>&1; then

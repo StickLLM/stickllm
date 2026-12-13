@@ -669,10 +669,11 @@ if [[ "${STICKLLM_A0_BUNDLE:-1}" != "0" ]]; then
       "$A0_BUNDLE_OUT" "$A0_SEED_OUT"
     test -f "$A0_SEED_OUT/stickllm-docker.json"
     test -d "$A0_SEED_OUT/image"
-    # Keep MiniLM in the squashfs next to the seed (not only on ISO9660).
+    # A0ML1: copy MiniLM into squashfs BEFORE deleting the ISO9660 bundle tree.
     if [[ -d "$A0_BUNDLE_OUT/minilm" ]]; then
       rm -rf config/includes.chroot/usr/local/share/stickllm/agent-zero-minilm
-      cp -a "$A0_BUNDLE_OUT/minilm" config/includes.chroot/usr/local/share/stickllm/agent-zero-minilm
+      cp -a "$A0_BUNDLE_OUT/minilm" \
+        config/includes.chroot/usr/local/share/stickllm/agent-zero-minilm
     fi
     # Layers live only under /opt/stickllm/docker inside filesystem.squashfs.
     # Do not ship a standalone A0 tar/bundle installer on ISO9660.
@@ -680,8 +681,19 @@ if [[ "${STICKLLM_A0_BUNDLE:-1}" != "0" ]]; then
     rm -rf "$A0_BUNDLE_OUT"
     du -sh "$A0_SEED_OUT"
   elif [[ -d "$A0_BUNDLE_OUT" ]]; then
+    # AB / A0PRE1 (STICKLLM_A0_SEED=0): keep ISO9660 bundle, AND put MiniLM in
+    # squashfs — partitioned IMG boots have no /run/live/medium/stickllm tree.
+    if [[ -d "$A0_BUNDLE_OUT/minilm" ]]; then
+      rm -rf config/includes.chroot/usr/local/share/stickllm/agent-zero-minilm
+      cp -a "$A0_BUNDLE_OUT/minilm" \
+        config/includes.chroot/usr/local/share/stickllm/agent-zero-minilm
+    fi
     du -sh "$A0_BUNDLE_OUT"
   fi
+  # A0ML1 / ISS-341 bake gate: refuse an image with no MiniLM in squashfs.
+  test -f config/includes.chroot/usr/local/share/stickllm/agent-zero-minilm/files/model.safetensors \
+    || { echo "[stickllm] ERROR: A0ML1 MiniLM missing from squashfs staging" >&2; exit 1; }
+  echo "[stickllm] A0ML1 MiniLM in squashfs: $(du -sh config/includes.chroot/usr/local/share/stickllm/agent-zero-minilm | awk '{print $1}')"
 else
   echo "[stickllm] STICKLLM_A0_BUNDLE=0: Agent Zero image NOT bundled"
 fi

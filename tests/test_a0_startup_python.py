@@ -126,8 +126,16 @@ def test_lab_a0_diag_readonly_script_exists():
     assert "no grant" in text.lower() or "no sudo" in text.lower()
     repair = (ROOT / "scripts/lab/stick-repair-overlay2-l.sh").read_text(encoding="utf-8")
     assert "A0ML1" in repair and "seed-embedding" in repair
+    assert "stickllm-hotfix/minilm" in repair
     agent_sh = (ROOT / "overlay/usr/local/bin/stickllm-agent").read_text(encoding="utf-8")
     assert "MiniLM bundle missing" in agent_sh
+    bg = (ROOT / "scripts/lab/a0-break-glass-repair.ps1").read_text(encoding="utf-8")
+    assert "minilm-bundle" in bg or "MinilmBundle" in bg
+    assert "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db" in bg
+    live = (ROOT / "scripts/lib/docker-build-live.sh").read_text(encoding="utf-8")
+    assert "A0ML1" in live and "agent-zero-minilm" in live
+    ab = (ROOT / "scripts/lib/build-ab-image.sh").read_text(encoding="utf-8")
+    assert "A0ML1" in ab and "minilm" in ab
     # Document why graph can look fine while docker entrypoint /bin/sh fails.
     lib = (ROOT / "overlay/usr/local/lib/stickllm_agent.py").read_text(encoding="utf-8")
     assert "if path.is_symlink():" in lib
