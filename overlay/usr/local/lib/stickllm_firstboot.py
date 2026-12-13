@@ -165,7 +165,7 @@ def space_gate(
         doc["message"] = (
             f"This stick is too small. Agent Zero needs {doc['required_gib']} GiB free after setup "
             f"and this stick has {doc['avail_gib']} GiB free ({doc['missing_gib']} GiB missing). "
-            "A 64 GB stick is the minimum; 32 GB sticks are not supported. "
+            "A 32 GB stick is the minimum. "
             "Nothing was installed or changed."
         )
     return doc

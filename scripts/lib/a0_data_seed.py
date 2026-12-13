@@ -1,17 +1,16 @@
-"""A0PRE1: stage ≤5 GiB Agent Zero onto the A/B Data tree (not OS slots).
+"""A0PRE1: stage expanded Agent Zero onto the A/B Data tree (not OS slots).
 
 Fresh-flash path for ``build-ab-image.sh``:
 
 * Always verify + keep the compressed registry bundle under
   ``stickllm/agent-zero/`` (today ~3.2 GB; must be ≤ ``A0_FLASH_ALLOC``).
-* Optionally stage a **Data-side bindable docker seed** from
-  ``$A0_DATA_SEED`` / ``--seed`` into ``stickllm/a0-seed/`` when that tree
-  is ≤5 GiB and matches the pin (skips first-boot ``docker load``).
+* Stage a **Data-side bindable docker seed** from ``$A0_DATA_SEED`` / ``--seed``
+  into ``stickllm/a0-seed/`` when that **expanded** tree is ≤ **15 GiB**
+  (unique-inode bytes) and matches the pin. Boot uses the tree directly —
+  first boot skips ``docker load`` / unpack when ``PREINSTALLED`` is present.
 * Never touches OS squashfs; leave ``STICKLLM_A0_SEED=0`` for ab.
 
 Dry-run mode plans and verifies without copying.
-
-See Project store ``internal/a0-preinstall-design.md``.
 """
 from __future__ import annotations
 
@@ -118,11 +117,41 @@ def verify_bundle(bundle_dir: Path, pin: dict) -> dict:
 
 
 def seed_tree_bytes(seed_dir: Path) -> int:
+    """Unique-inode byte total (hardlinks counted once)."""
     total = 0
+    seen: set[tuple[int, int]] = set()
     for path in seed_dir.rglob("*"):
-        if path.is_file():
-            total += path.stat().st_size
+        if not path.is_file():
+            continue
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        key = (st.st_dev, st.st_ino)
+        if key in seen:
+            continue
+        seen.add(key)
+        total += st.st_size
     return total
+
+
+def seed_tree_manifest_hash(seed_dir: Path) -> str:
+    """Stable sha256 over relative path + size + (dev,ino) for the expanded tree."""
+    rows: list[str] = []
+    for path in sorted(seed_dir.rglob("*"), key=lambda p: p.as_posix()):
+        if not path.is_file():
+            continue
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        rel = path.relative_to(seed_dir).as_posix()
+        rows.append(f"{rel}\0{st.st_size}\0{st.st_dev}:{st.st_ino}")
+    h = hashlib.sha256()
+    for row in rows:
+        h.update(row.encode("utf-8", errors="surrogateescape"))
+        h.update(b"\n")
+    return h.hexdigest()
 
 
 def verify_seed_tree(seed_dir: Path, pin: dict) -> dict:
@@ -141,16 +170,19 @@ def verify_seed_tree(seed_dir: Path, pin: dict) -> dict:
     if size > A0_FLASH_ALLOC_BYTES:
         raise SeedError(
             f"data seed {size} bytes exceeds A0 flash budget "
-            f"{A0_FLASH_ALLOC_BYTES} (5 GiB) — refuse OS-slot alternative; "
-            "produce a ≤5 GiB Data seed (e.g. squashfs) before bake"
+            f"{A0_FLASH_ALLOC_BYTES} (15 GiB) — refuse OS-slot alternative; "
+            "produce a ≤15 GiB expanded Data seed before bake"
         )
+    manifest = seed_tree_manifest_hash(seed_dir)
     return {
         "ok": True,
         "form": "data-seed",
         "bytes": size,
+        "manifest_sha256": manifest,
         "config_digest": pin["config_digest"],
         "amd64_digest": pin["amd64_digest"],
         "version": pin["version"],
+        "a0_flash_budget_bytes": A0_FLASH_ALLOC_BYTES,
     }
 
 
@@ -196,9 +228,9 @@ def plan(
         "bundle_dir": str(bundle),
         "a0_flash_budget_bytes": A0_FLASH_ALLOC_BYTES,
         "os_seed_reenable": False,
-        "delivery": "data-partition-preload",
-        "fits_12gib_data_with_model": a0_fits_data_flash(),
-        "data_payload_bytes_5gib": data_payload_bytes(),
+        "delivery": "data-partition-preload-expanded",
+        "fits_data_with_model": a0_fits_data_flash(),
+        "data_payload_bytes_layout_a0": data_payload_bytes(),
         "reference_bundle_bytes": AGENT_ZERO_BUNDLE_BYTES,
     }
     bundle_info = verify_bundle(bundle, pin)
@@ -257,18 +289,19 @@ def stage(
         shutil.copytree(seed_dir, dest_seed)
         report["seed"] = verify_seed_tree(dest_seed, pin)
 
+    seed_or_bundle = report.get("seed") or report["bundle"]
     marker_doc = {
         "form": form,
         "skips_docker_load": form == "data-seed",
-        "bytes": int(
-            (report.get("seed") or report["bundle"])["bytes"]
-        ),
+        "bytes": int(seed_or_bundle["bytes"]),
+        "manifest_sha256": seed_or_bundle.get("manifest_sha256"),
         "config_digest": pin["config_digest"],
         "amd64_digest": pin["amd64_digest"],
         "version": pin["version"],
         "image": pin["image"],
         "bundle_rel": str(BUNDLE_REL),
         "seed_rel": str(SEED_REL) if form == "data-seed" else None,
+        "a0_flash_budget_bytes": A0_FLASH_ALLOC_BYTES,
     }
     marker = write_preinstalled(dest_bundle, marker_doc)
     report["preinstalled"] = str(marker)
@@ -283,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-root", type=Path, required=True)
     ap.add_argument("--pin", type=Path, required=True)
     ap.add_argument("--bundle", type=Path, default=None)
-    ap.add_argument("--seed", type=Path, default=None, help="optional ≤5 GiB Data seed tree")
+    ap.add_argument("--seed", type=Path, default=None, help="expanded Data seed tree (≤15 GiB unique)")
     args = ap.parse_args(argv)
     try:
         if args.command == "verify-bundle":

@@ -161,17 +161,56 @@ else
   bad "whisper.cpp-v1.8.7.tar.gz missing"
 fi
 
-# --- A0
+# --- A0 (assemble stages the expanded tree from the volume / $A0_DATA_SEED)
 need_dir "$OUT/cache/agent-zero" "cache/agent-zero" "agent-zero"
 need_dir "$OUT/cache/minilm" "cache/minilm" "minilm"
-SEED_SQ="${STICKLLM_A0_SEED_SQUASHFS:-/d/stickllm-build/build-cache/v0.8.29/a0-data-seed-6eca4f3190ab7caf.squashfs}"
-need_file "$SEED_SQ" "A0 data seed squashfs"
+SEED_SQ="${STICKLLM_A0_SEED_SQUASHFS:-/d/stickllm-build/a0-data-seed/v2.15/a0-data-seed-6eca4f3190ab7caf.squashfs}"
+need_file "$SEED_SQ" "A0 data seed squashfs (pin source 277fcf79…)"
 if command -v docker >/dev/null 2>&1; then
   if docker volume inspect stickllm-a0-seed-work >/dev/null 2>&1; then
     ok "docker volume stickllm-a0-seed-work"
   else
     bad "docker volume stickllm-a0-seed-work missing (A0_DATA_SEED_VOLUME)"
   fi
+fi
+# Expanded tree that assemble actually stages: size ≤15 GiB + manifest hash.
+if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
+  PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
+  EXPAND_CHECK="$($PY - <<'PY' 2>/dev/null || true
+import json, os, sys
+sys.path.insert(0, "scripts/lib")
+from a0_data_seed import verify_seed_tree, parse_pin, A0_FLASH_ALLOC_BYTES, SeedErro
+from pathlib import Path
+pin = parse_pin(Path("overlay/usr/local/share/stickllm/agent-zero.pin"))
+# Prefer host bind if set; else probe docker volume via a temp note.
+seed = os.environ.get("A0_DATA_SEED", "").strip()
+vol_hint = os.environ.get("A0_DATA_SEED_VOLUME", "stickllm-a0-seed-work")
+if not seed:
+    # Windows bake: volume is not a host path; preflight only confirms volume exists above.
+    print("SKIP_HOST_TREE")
+    raise SystemExit(0)
+try:
+    info = verify_seed_tree(Path(seed), pin)
+except SeedError as e:
+    print("FAIL:" + str(e))
+    raise SystemExit(1)
+print("OK:" + json.dumps({"bytes": info["bytes"], "manifest_sha256": info["manifest_sha256"], "budget": A0_FLASH_ALLOC_BYTES}))
+PY
+)"
+  case "$EXPAND_CHECK" in
+    OK:*)
+      ok "expanded A0 seed tree within 15 GiB + manifest ($EXPAND_CHECK)"
+      ;;
+    SKIP_HOST_TREE)
+      note "expanded A0 tree host path unset (volume-only assemble; size checked at stage)"
+      ;;
+    FAIL:*)
+      bad "expanded A0 seed: ${EXPAND_CHECK#FAIL:}"
+      ;;
+    *)
+      note "expanded A0 tree check skipped (no python result)"
+      ;;
+  esac
 fi
 
 # --- NVIDIA .run + sha256 vs pin

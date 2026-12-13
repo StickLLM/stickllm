@@ -55,12 +55,12 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | | |
 |---|---|
 | **Date** | 2026-12-12 |
-| **Status** | In tree → bake v0.8.29 (seed on R2 + pin filled; `build.sh` now forwards seed into A/B assemble via `A0_DATA_SEED_VOLUME`) |
+| **Status** | In tree → bake v0.8.29 (expanded seed on Data; 15 GiB budget; 17 GiB Data flash; 32 GB min stick) |
 | **Short id** | A0PRE1 |
 | **Mode** | First boot / A/B image |
 | **Problem** | A/B ships A0 as a compressed DATA bundle and `docker load`s on first boot (`STICKLLM_A0_SEED=0`). On USB 2 that unpack is ~20 minutes and surfaces false errors; power-cut mid-load corrupts layers (ISS-254). Nink: pre-install A0 in the stick image; compress the upload instead. |
-| **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). Brief design pass put A0 in OS slots — **rejected** by Nink. Seed squashfs built + published 2026-12-12 (`277fcf79…`, image id `6eca4f31…`). Mid-bake-run: `build.sh` A/B docker run did not pass `$A0_DATA_SEED` into the assemble container (NTFS also cannot hold overlay2); fixed with `A0_DATA_SEED_VOLUME` / `A0_DATA_SEED_DOCKER_PATH`. |
-| **Fix (Agreed)** | A0 on **Data** only; keep `STICKLLM_A0_SEED=0`. `a0_data_seed.py` + `build-ab-image.sh` stage verified ≤5 GiB bundle (+ optional `$A0_DATA_SEED` bindable seed) and write `PREINSTALLED.json`. Agent resolves Data `stickllm/a0-seed`; firstboot uses ~2.5 GiB gate when seed skips load. Field: `a0_data_package.py` stage/verify/switch/rollback (vault/chats untouched). Pair with UPLOADZ1. Bake host: gate uses host `$A0_DATA_SEED` (stub OK); A/B staging mounts Docker volume seed (ext4). |
+| **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). Brief design pass put A0 in OS slots — **rejected** by Nink. Seed squashfs built + published 2026-12-12 (`277fcf79…`, image id `6eca4f31…`). Mid-bake-run: `build.sh` A/B docker run did not pass `$A0_DATA_SEED` into the assemble container (NTFS also cannot hold overlay2); fixed with `A0_DATA_SEED_VOLUME` / `A0_DATA_SEED_DOCKER_PATH`. GO2 lab bake failed staging expanded tree under old 5 GiB budget (tree ~8.6–14 GiB). |
+| **Fix (Agreed)** | A0 on **Data** only; keep `STICKLLM_A0_SEED=0`. Stage the **fully expanded** bindable seed (unique-inode ≤**15 GiB** + manifest hash) from the pinned squashfs; write `PREINSTALLED.json` with `skips_docker_load`. Boot uses `stickllm/a0-seed` directly (no first-boot unpack/`docker load`). `DATA_FLASH_MIB=17 GiB`; min stick **32 GB**. Field: `a0_data_package.py` stage/verify/switch/rollback. Pair with UPLOADZ1 / `.img.xz`. |
 | **Open** | Stick proof after lab twin flash. |
 | **Tests** | `tests/test_a0pre1_data_sizing.py`, `tests/test_a0pre1_data_seed_and_package.py`, `tests/test_a0_data_seed_gate.py` (pass+fail), `tests/test_a0_data_package_sign.py`, `tests/test_a0_data_seed_ab_wire.py` |
 

@@ -134,6 +134,54 @@ def test_oversized_seed_refused(tmp_path, monkeypatch):
     assert raised is True
 
 
+def test_seed_exactly_15gib_ok_and_plus_one_byte_fails(tmp_path, monkeypatch):
+    """Budget is 15 GiB inclusive; 15 GiB + 1 byte must refuse."""
+    seed = _make_seed(tmp_path / "seed-src")
+    budget = S.A0_FLASH_ALLOC_BYTES
+    assert budget == 16106127360
+
+    def _exact(_dir):
+        return budget
+
+    def _plus_one(_dir):
+        return budget + 1
+
+    monkeypatch.setattr(S, "seed_tree_bytes", _exact)
+    monkeypatch.setattr(S, "seed_tree_manifest_hash", lambda _d: "a" * 64)
+    ok = S.verify_seed_tree(seed, PIN)
+    assert ok["ok"] is True
+    assert ok["bytes"] == budget
+    assert ok["manifest_sha256"] == "a" * 64
+
+    monkeypatch.setattr(S, "seed_tree_bytes", _plus_one)
+    try:
+        S.verify_seed_tree(seed, PIN)
+        raised = False
+    except S.SeedError as exc:
+        raised = True
+        assert "15 GiB" in str(exc)
+        assert str(budget + 1) in str(exc)
+    assert raised is True
+
+
+def test_seed_tree_bytes_counts_hardlinks_once(tmp_path):
+    import os
+
+    seed = _make_seed(tmp_path / "seed-src")
+    before = S.seed_tree_bytes(seed)
+    target = seed / "overlay2" / "blob.bin"
+    target.write_bytes(b"x" * 1000)
+    link = seed / "overlay2" / "blob-link.bin"
+    try:
+        os.link(target, link)
+    except OSError:
+        # Windows without privilege: skip hardlink proof.
+        return
+    after = S.seed_tree_bytes(seed)
+    assert after == before + 1000  # hardlink not double-counted
+    assert link.stat().st_nlink >= 2
+
+
 def test_package_stage_verify_switch_rollback(tmp_path):
     pin_path = _write_pin(tmp_path / "agent-zero.pin")
     data = tmp_path / "data"

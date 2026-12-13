@@ -1,22 +1,18 @@
 """A0PRE1 helpers: size math for pre-installing Agent Zero on the Data partition.
 
-Nink decision (2026-12-12, final for this design):
+Nink decision (2026-12-12, revised for v0.8.29):
 
 * A0 lives on **Data**, not in the A/B OS slots.
 * Do **not** put A0 in the OS squashfs; do **not** re-enable ``STICKLLM_A0_SEED``
   for ``ab`` (tip keeps ``STICKLLM_A0_SEED=0``).
-* Fresh flash: pre-load ≤ ~**5 GiB** A0 on Data (compressed bundle or bindable
-  seed — not the expanded ~8.6 GB overlay2) so first boot skips slow
-  ``docker load`` on USB 2.
+* Fresh flash: stage the **fully expanded** bindable seed tree on Data (from the
+  pinned squashfs). Refuse ceiling **15 GiB**. Boot uses the tree directly —
+  no first-boot unpack / ``docker load`` when ``PREINSTALLED`` + ``a0-seed`` exist.
+* Minimum stick **32 GB** (~29.8 GiB usable). Data flash raised to **17 GiB** so
+  expanded A0 (~8.6 GiB unique) + Spark model (~4.1 GiB) + headroom fit; OS slots
+  stay 6+6 GiB.
 * Field sticks: OS A/B OTA stays OS-only; A0 changes need a **separate Data-side
   package** (stage / verify / switch). OS OTA never rewrites Data.
-* UPLOADZ1: zstd-compress the flash IMG for R2 (unchanged).
-
-Model (~4.07 GiB) + 5 GiB A0 + ~0.5 GiB FS ≈ 9.6 GiB → **fits** today's 12 GiB
-Data flash; IMG stays ~26.58 GB. Expanded Docker graph (~8.6 GB) + model does
-**not** fit 12 GiB — do not bake expanded overlay2 as the flash payload.
-
-See Project store ``internal/a0-preinstall-design.md``.
 """
 from __future__ import annotations
 
@@ -33,19 +29,22 @@ DEFAULT_MODEL_BYTES = 4_375_021_824
 AGENT_ZERO_BUNDLE_BYTES = 3_196_968_960
 # Historical squashfs seed du upper bound (Confirmed plan; unreconciled vs Docker).
 AGENT_ZERO_SEED_DU_UPPER_BYTES = 11_527_998_367
+# Published v2.15 expanded tree (unique content; MANIFEST expanded_tree_bytes).
+A0_EXPANDED_TREE_BYTES_V215 = 8_615_315_487
 
-# Nink preferred A0 flash budget on Data (≤ ~5 GiB shipped form).
-A0_FLASH_ALLOC_MIB = 5 * 1024
-A0_FLASH_ALLOC_BYTES = A0_FLASH_ALLOC_MIB * MIB
-# Aliases kept for callers that used the brief "preferred" name during the
-# obsolete slot-seed pass.
+# Nink 2026-12-12: refuse ceiling for staged expanded seed on Data.
+A0_FLASH_ALLOC_MIB = 15 * 1024
+A0_FLASH_ALLOC_BYTES = A0_FLASH_ALLOC_MIB * MIB  # 16106127360
+# Layout sizes Data for typical expanded graph + model (not the full 15 GiB ceiling).
+A0_LAYOUT_BYTES = AGENT_ZERO_LOADED_BYTES
+# Aliases kept for callers that used the brief "preferred" name.
 A0_PREFERRED_ALLOC_MIB = A0_FLASH_ALLOC_MIB
 A0_PREFERRED_ALLOC_BYTES = A0_FLASH_ALLOC_BYTES
 
-# Layout (Confirmed stickllm_layout / ISS-232).
+# Layout (Confirmed stickllm_layout / ISS-232; Data raised for expanded A0 + 32 GB sticks).
 OS_SLOT_MIB_NEW = 6 * 1024
 OS_SLOT_MIB_LEGACY = 10 * 1024
-CURRENT_DATA_FLASH_MIB = 12 * 1024
+CURRENT_DATA_FLASH_MIB = 17 * 1024  # ~17 GiB; leaves room on a 32 GB stick
 # FS overhead allowance inside Data for ext4 metadata around model + A0.
 DATA_FS_OVERHEAD_MIB = 512
 
@@ -54,6 +53,9 @@ LOAD_GATE_FIXED_MIB = int(0.5 * 1024)
 LOAD_GATE_HEADROOM_MIB = 2 * 1024
 PREINSTALL_GATE_WRITABLE_MIB = int(0.5 * 1024)
 PREINSTALL_GATE_HEADROOM_MIB = 2 * 1024
+
+# Flasher / firstboot: supported minimum stick capacity (decimal GB marketing size).
+MIN_STICK_BYTES = 32 * (1000**3)  # 32_000_000_000
 
 
 def _ceil_tenth_gib(raw_bytes: int) -> int:
@@ -64,15 +66,15 @@ def _ceil_tenth_gib(raw_bytes: int) -> int:
 def data_payload_bytes(
     *,
     model_bytes: int = DEFAULT_MODEL_BYTES,
-    a0_bytes: int = A0_FLASH_ALLOC_BYTES,
+    a0_bytes: int = A0_LAYOUT_BYTES,
     overhead_mib: int = DATA_FS_OVERHEAD_MIB,
 ) -> int:
-    """Bytes needed inside Data for model + A0 flash form + FS overhead."""
+    """Bytes needed inside Data for model + typical expanded A0 + FS overhead."""
     return int(model_bytes) + int(a0_bytes) + int(overhead_mib) * MIB
 
 
 def a0_fits_data_flash(
-    a0_bytes: int = A0_FLASH_ALLOC_BYTES,
+    a0_bytes: int = A0_LAYOUT_BYTES,
     *,
     data_flash_mib: int = CURRENT_DATA_FLASH_MIB,
     model_bytes: int = DEFAULT_MODEL_BYTES,
@@ -84,7 +86,7 @@ def a0_fits_data_flash(
 
 def recommend_data_flash_mib(
     *,
-    a0_bytes: int = A0_FLASH_ALLOC_BYTES,
+    a0_bytes: int = A0_LAYOUT_BYTES,
     model_bytes: int = DEFAULT_MODEL_BYTES,
     current_mib: int = CURRENT_DATA_FLASH_MIB,
     step_mib: int = 1024,
@@ -132,44 +134,48 @@ def expanded_graph_fits_data(
 
 def size_report() -> dict:
     """JSON-serialisable sizing snapshot for design / dry runs."""
-    preferred_ok = a0_fits_data_flash(A0_FLASH_ALLOC_BYTES)
+    layout_ok = a0_fits_data_flash(A0_LAYOUT_BYTES)
     gzip_ok = a0_fits_data_flash(AGENT_ZERO_BUNDLE_BYTES)
     expanded_ok = expanded_graph_fits_data()
+    ceiling_ok = a0_fits_data_flash(A0_FLASH_ALLOC_BYTES)  # 15 GiB + model may not fit
     rec = recommend_data_flash_mib()
     return {
-        "delivery": "data-partition-preload",
+        "delivery": "data-partition-preload-expanded",
         "field_constraint": (
             "OTA updates OS slots only; A0 changes need a separate Data-side "
-            "package (stage/verify/switch). Do not put A0 in OS squashfs."
+            "package (stage/verify/switch). Do not put A0 in OS squashfs. "
+            "Boot uses pre-expanded a0-seed; no first-boot docker load when present."
         ),
         "os_slot_mib_new": OS_SLOT_MIB_NEW,
         "os_slot_mib_legacy": OS_SLOT_MIB_LEGACY,
         "a0_flash_alloc_bytes": A0_FLASH_ALLOC_BYTES,
-        "a0_preferred_5gib_fits_12gib_data": preferred_ok,
-        "gzip_bundle_fits_12gib_data": gzip_ok,
-        "expanded_8_6gb_fits_12gib_data": expanded_ok,
+        "a0_layout_bytes": A0_LAYOUT_BYTES,
+        "a0_expanded_fits_17gib_data": expanded_ok,
+        "a0_15gib_ceiling_plus_model_fits_data": ceiling_ok,
+        "gzip_bundle_fits_data": gzip_ok,
+        "layout_typical_fits_data": layout_ok,
         "data_flash_mib_current": CURRENT_DATA_FLASH_MIB,
         "data_flash_mib_recommended": rec,
         "data_flash_raise_needed": rec > CURRENT_DATA_FLASH_MIB,
         "model_on_data_bytes": DEFAULT_MODEL_BYTES,
-        "data_payload_with_5gib_a0": data_payload_bytes(),
+        "data_payload_with_layout_a0": data_payload_bytes(),
         "current_image_bytes": image_bytes_for_data_mib(CURRENT_DATA_FLASH_MIB),
         "recommended_image_bytes": image_bytes_for_data_mib(rec),
+        "min_stick_bytes": MIN_STICK_BYTES,
         "load_gate_required_bytes": load_gate_required_bytes(),
         "preinstall_gate_required_bytes": preinstall_gate_required_bytes(),
         "bundle_bytes_compressed_ref": AGENT_ZERO_BUNDLE_BYTES,
         "docker_loaded_bytes_historical": AGENT_ZERO_LOADED_BYTES,
         "os_seed_reenable": False,
         "flags": [
-            "5 GiB preferred A0 + model fits 12 GiB Data; IMG stays ~26.58 GB",
-            "expanded 8.6 GB Docker graph + model does not fit 12 GiB Data",
-            "do not re-enable STICKLLM_A0_SEED for ab — A0 stays on Data",
+            "15 GiB refuse ceiling for expanded seed; layout sizes ~8.6 GiB + model into 17 GiB Data",
+            "IMG ~29.75 GiB; minimum stick 32 GB",
+            "do not re-enable STICKLLM_A0_SEED for ab — A0 stays on Data pre-expanded",
             "field A0 upgrades need Data-side package, not OS slot payload",
         ],
         "note": (
-            "Fresh flash: pre-load ≤5 GiB A0 on Data (compressed/bindable form). "
-            "Keep OS slots OS-only. Field: stage/verify/switch a Data A0 package "
-            "when the OS pin disagrees with on-disk A0; vault/chats untouched."
+            "Fresh flash: stage expanded A0 seed tree on Data (≤15 GiB). "
+            "Boot binds a0-seed; skip docker load. Keep OS slots OS-only."
         ),
     }
 

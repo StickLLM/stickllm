@@ -51,8 +51,8 @@ echo "[ab-image] extracting Agent Zero bundle"
 xorriso -osirrox on -indev "$ISO" -extract /stickllm/agent-zero "$WORK/data/stickllm/agent-zero" 2>&1 | tail -n 2
 test -f "$WORK/data/stickllm/agent-zero/bundle.json"
 # A0PRE1 (ISS-330): A0 stays on Data (≤5 GiB). Verify bundle, write PREINSTALLED
-# marker; optionally stage a bindable Data seed from $A0_DATA_SEED when it fits
-# the budget (skips first-boot docker load). Never re-enable OS squashfs seed.
+# marker; stage expanded Data seed from $A0_DATA_SEED when it fits the 15 GiB
+# budget (skips first-boot docker load / unpack). Never re-enable OS squashfs seed.
 PIN_FILE="${REPO}/overlay/usr/local/share/stickllm/agent-zero.pin"
 SEED_ARGS=()
 if [[ -n "${A0_DATA_SEED:-}" ]]; then

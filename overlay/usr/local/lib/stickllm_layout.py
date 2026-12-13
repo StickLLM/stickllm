@@ -9,11 +9,12 @@ Layout (GPT, UEFI only), as flashed:
     2  STICKLLM-OSA      6 GiB  ext4   live/{vmlinuz,initrd.img,filesystem.squashfs}
     3  STICKLLM-OSB      6 GiB  ext4   same, the other slot
     4  (settings)      256 MiB  raw    claimed by stickllm-usb-settings (LUKS)
-    5  STICKLLM-DATA    12 GiB  ext4   models, Agent Zero bundle, user data; grown once
+    5  STICKLLM-DATA    17 GiB  ext4   models, pre-expanded A0 seed, user data; grown once
 
 Slot size is flash-time only (ISS-232 / SLOT1). Sticks flashed with 10 GiB OSA/OSB
-keep that layout; OTA cannot repartition. New images use 6 GiB (fits ~2.17 GiB
-0.8.17 payload with headroom).
+keep that layout; OTA cannot repartition. New images use 6 GiB OS slots. Data was
+12 GiB through 0.8.28; v0.8.29 raises Data to 17 GiB so the expanded A0 tree
+(~8.6 GiB) + Spark (~4.1 GiB) fit on a **32 GB** minimum stick (~29.8 GiB usable).
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ LINUX_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 ESP_MIB = 512
 OS_MIB = 6 * 1024  # Nink 2026-12-06: was 10 GiB; OTA cannot shrink existing sticks
 SETTINGS_MIB = 256
-DATA_FLASH_MIB = 12 * 1024
+DATA_FLASH_MIB = 17 * 1024  # Nink 2026-12-12: expanded A0 on Data; 32 GB min stick
 FIRST_START_MIB = 1
 TAIL_MIB = 1
 

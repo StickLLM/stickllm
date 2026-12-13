@@ -187,7 +187,7 @@ def test_small_virtual_disk_fails_the_space_gate_with_a_clear_message(tmp_path):
     doc = _run(disk, tmp_path)
     assert doc["state"] == "space_low"
     assert "Nothing was installed or changed" in doc["message"]
-    assert "64 GB" in doc["message"] and "32 GB sticks are not supported" in doc["message"]
+    assert "32 GB stick is the minimum" in doc["message"]
     assert doc["gate"]["missing_gib"] > 0
     assert not (tmp_path / "state" / F.GATE_STATE).exists()
     assert not F.require_ready(tmp_path / "state", F.boot_id())[0]

@@ -1,4 +1,4 @@
-"""A0PRE1: Data-partition sizing — A0 on Data, OS slots stay OS-only."""
+"""A0PRE1: Data-partition sizing — expanded A0 on Data, OS slots stay OS-only."""
 from __future__ import annotations
 
 import sys
@@ -20,26 +20,33 @@ def test_layout_slots_os_only_ota_cannot_repartition():
     assert "OTA cannot repartition" in text
 
 
-def test_preferred_5gib_a0_plus_model_fits_12gib_data():
-    assert A.a0_fits_data_flash(A.A0_FLASH_ALLOC_BYTES) is True
+def test_flash_budget_is_15gib():
+    assert A.A0_FLASH_ALLOC_BYTES == 15 * 1024 * A.MIB == 16106127360
+
+
+def test_typical_expanded_a0_plus_model_fits_17gib_data():
+    assert A.a0_fits_data_flash(A.A0_LAYOUT_BYTES) is True
+    assert A.expanded_graph_fits_data() is True
     assert A.data_payload_bytes() < A.CURRENT_DATA_FLASH_MIB * A.MIB
     assert A.recommend_data_flash_mib() == A.CURRENT_DATA_FLASH_MIB
 
 
-def test_gzip_bundle_fits_12gib_data():
+def test_gzip_bundle_fits_17gib_data():
     assert A.a0_fits_data_flash(A.AGENT_ZERO_BUNDLE_BYTES) is True
 
 
-def test_expanded_docker_graph_does_not_fit_12gib_data():
-    assert A.expanded_graph_fits_data() is False
-    # Would need a larger Data flash if we baked expanded overlay2 (rejected).
-    assert A.recommend_data_flash_mib(a0_bytes=A.AGENT_ZERO_LOADED_BYTES) > A.CURRENT_DATA_FLASH_MIB
+def test_15gib_ceiling_plus_model_does_not_fit_17gib_data():
+    # Refuse ceiling is 15 GiB for the seed alone; layout still sizes ~8.6 + model.
+    assert A.a0_fits_data_flash(A.A0_FLASH_ALLOC_BYTES) is False
 
 
-def test_img_unchanged_under_5gib_data_budget():
-    assert A.CURRENT_DATA_FLASH_MIB == L.DATA_FLASH_MIB == 12 * 1024
+def test_img_size_under_17gib_data_for_32gb_stick():
+    assert A.CURRENT_DATA_FLASH_MIB == L.DATA_FLASH_MIB == 17 * 1024
     assert A.image_bytes_for_data_mib(A.CURRENT_DATA_FLASH_MIB) == L.image_bytes()
-    assert abs(A.image_bytes_for_data_mib(A.CURRENT_DATA_FLASH_MIB) / 1e9 - 26.58) < 0.05
+    # ~29.75 GiB raw image (~31.9 GB decimal) — fits a 32 GB stick (~29.8 GiB usable).
+    ib = L.image_bytes()
+    assert abs(ib / A.GIB - 29.75) < 0.05
+    assert ib < A.MIN_STICK_BYTES  # image smaller than 32 GB marketing minimum
 
 
 def test_preinstall_data_gate_is_writable_only():
@@ -47,14 +54,15 @@ def test_preinstall_data_gate_is_writable_only():
     assert A.load_gate_required_bytes() > 11 * A.GIB
 
 
-def test_size_report_flags_data_delivery_not_slot_seed():
+def test_size_report_flags_expanded_data_delivery():
     rep = A.size_report()
-    assert rep["delivery"] == "data-partition-preload"
+    assert rep["delivery"] == "data-partition-preload-expanded"
     assert rep["os_seed_reenable"] is False
-    assert rep["a0_preferred_5gib_fits_12gib_data"] is True
-    assert rep["expanded_8_6gb_fits_12gib_data"] is False
-    assert rep["data_flash_raise_needed"] is False
-    assert "Data-side" in rep["field_constraint"]
+    assert rep["a0_expanded_fits_17gib_data"] is True
+    assert rep["a0_flash_alloc_bytes"] == 16106127360
+    assert rep["data_flash_mib_current"] == 17 * 1024
+    assert rep["min_stick_bytes"] == 32 * (1000**3)
+    assert "pre-expanded" in rep["field_constraint"]
     assert "Do not put A0 in OS squashfs" in rep["field_constraint"]
 
 
