@@ -189,6 +189,12 @@ if command -v docker >/dev/null 2>&1; then
 fi
 # Expanded tree that assemble actually stages: size ≤15 GiB + manifest hash.
 if PY="$(pick_py)"; then
+  # Windows Python needs a drive path; Git Bash /d/... becomes \d\... and false-fails.
+  SEED_FOR_PY="${A0_DATA_SEED:-}"
+  if [[ -n "$SEED_FOR_PY" ]] && command -v cygpath >/dev/null 2>&1; then
+    SEED_FOR_PY="$(cygpath -m "$SEED_FOR_PY" 2>/dev/null || printf '%s' "$SEED_FOR_PY")"
+  fi
+  export A0_DATA_SEED_PY="$SEED_FOR_PY"
   EXPAND_CHECK="$($PY - <<'PY' 2>/dev/null || true
 import json, os, sys
 sys.path.insert(0, "scripts/lib")
@@ -196,7 +202,7 @@ from a0_data_seed import verify_seed_tree, parse_pin, A0_FLASH_ALLOC_BYTES, Seed
 from pathlib import Path
 pin = parse_pin(Path("overlay/usr/local/share/stickllm/agent-zero.pin"))
 # Prefer host bind if set; else probe docker volume via a temp note.
-seed = os.environ.get("A0_DATA_SEED", "").strip()
+seed = (os.environ.get("A0_DATA_SEED_PY") or os.environ.get("A0_DATA_SEED") or "").strip()
 vol_hint = os.environ.get("A0_DATA_SEED_VOLUME", "stickllm-a0-seed-work")
 if not seed:
     # Windows bake: volume is not a host path; preflight only confirms volume exists above.
