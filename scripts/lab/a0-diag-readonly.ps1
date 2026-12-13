@@ -4,15 +4,14 @@
   Read-only A0 / reseed diagnostic for stickllm-test@10.0.0.165 (no sudo, no grant).
 
 .DESCRIPTION
-  One password prompt, one SSH session (Keep-SSH-open / ControlMaster so the
-  password is only asked once even if the transport reconnects). Dumps journal
-  around reseed, mount options (nodev), df, docker graph/overlay2/l, whether
-  stickllm_agent.py has A0DEV2/A0SYM1 markers, and /tmp/stickllm-a0-reseed.json.
+  One password prompt, one SSH call (same SSH_ASKPASS pattern as
+  a0-break-glass-repair.ps1). Pipes the whole remote dump on stdin via
+  `bash -s` — no mux / no second ssh. Prints the dump and writes
+  D:\stickllm-build\a0-diag-output.txt.
 
   Does not redeem break-glass, does not write the stick, does not start services.
 
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\peter\stickllm-v056-wt\scripts\lab\a0-diag-readonly.ps1
   powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\a0-diag-readonly.ps1
 #>
 [CmdletBinding()]
@@ -22,7 +21,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $Stick = 'stickllm-test@10.0.0.165'
-$ControlPath = Join-Path $env:TEMP ('stick-a0-diag-cm-{0}' -f [guid]::NewGuid().ToString('N'))
+$OutFile = 'D:\stickllm-build\a0-diag-output.txt'
 
 function Fail([string]$Message) {
     Write-Host "ERROR: $Message" -ForegroundColor Red
@@ -44,6 +43,7 @@ try {
 $askPassFile = Join-Path $env:TEMP ('stick-a0-diag-askpass-{0}.cmd' -f [guid]::NewGuid().ToString('N'))
 $passFile = Join-Path $env:TEMP ('stick-a0-diag-pass-{0}.txt' -f [guid]::NewGuid().ToString('N'))
 try {
+    # askpass helper: echo password file contents (never Write-Host the value)
     Set-Content -LiteralPath $passFile -Value $plain -NoNewline -Encoding Ascii
     $plain = $null
     Set-Content -LiteralPath $askPassFile -Value ('@type "' + $passFile + '"') -Encoding Ascii
@@ -56,13 +56,10 @@ try {
         '-o', 'PubkeyAuthentication=no',
         '-o', 'NumberOfPasswordPrompts=1',
         '-o', 'StrictHostKeyChecking=accept-new',
-        '-o', 'ConnectTimeout=20',
-        '-o', 'ControlMaster=auto',
-        '-o', ('ControlPath={0}' -f $ControlPath),
-        '-o', 'ControlPersist=60'
+        '-o', 'ConnectTimeout=20'
     )
 
-    # Single remote script — one password, one logical session.
+    # Single remote script — one password, one ssh.
     $remote = @'
 set -u
 echo "=== HOST / TIME ==="
@@ -146,24 +143,30 @@ curl -sS -o /dev/null -w "http_code=%{http_code}\n" --max-time 3 http://127.0.0.
 echo DIAG_DONE
 '@
 
-    Write-Host "ssh $Stick (ControlMaster single session)..."
+    Write-Host "ssh $Stick (one call, bash -s)..."
+    # Capture as string lines; 2>&1 merges ssh stderr (auth noise) with dump.
     $out = $remote | & ssh @sshBase $Stick 'bash -s' 2>&1
     $code = $LASTEXITCODE
-    $out | ForEach-Object { Write-Host $_ }
+    $text = ($out | ForEach-Object { "$_" }) -join "`n"
+    if (-not $text.EndsWith("`n")) { $text += "`n" }
+
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutFile) | Out-Null
+    Set-Content -LiteralPath $OutFile -Value $text -Encoding utf8
+    Write-Host $text
+    Write-Host ""
+    Write-Host "Wrote $OutFile"
+
     if ($code -ne 0) {
-        Fail "ssh failed (exit $code). Wrong password or stick unreachable?"
+        Fail "ssh failed (exit $code). Wrong password or stick unreachable? See $OutFile"
     }
-    if (($out | Out-String) -notmatch 'DIAG_DONE') {
-        Fail 'remote script did not finish (no DIAG_DONE)'
+    if ($text -notmatch 'DIAG_DONE') {
+        Fail "remote script did not finish (no DIAG_DONE). See $OutFile"
     }
     Write-Host '=== finished ===' -ForegroundColor Green
 }
 finally {
-    # Close multiplexed master if still up.
-    & ssh -o ("ControlPath={0}" -f $ControlPath) -O exit $Stick 2>$null
     Remove-Item -LiteralPath $passFile -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $askPassFile -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $ControlPath -Force -ErrorAction SilentlyContinue
     Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue
     Remove-Item Env:SSH_ASKPASS_REQUIRE -ErrorAction SilentlyContinue
     Remove-Item Env:DISPLAY -ErrorAction SilentlyContinue

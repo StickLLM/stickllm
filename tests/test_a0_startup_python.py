@@ -80,11 +80,19 @@ def test_lab_a0_diag_readonly_script_exists():
     diag = ROOT / "scripts/lab/a0-diag-readonly.ps1"
     assert diag.is_file()
     text = diag.read_text(encoding="utf-8")
-    assert "ControlMaster" in text
+    # Windows OpenSSH: one ssh + bash -s only (no mux options).
+    assert "ControlMaster=" not in text
+    assert "ControlPath=" not in text
+    assert "ControlPersist" not in text
+    assert "-O exit" not in text
+    assert text.count("& ssh ") == 1 or text.count("| & ssh ") == 1
+    assert "bash -s" in text
+    assert "SSH_ASKPASS" in text
+    assert "a0-diag-output.txt" in text
     assert "stickllm-a0-reseed.json" in text
     assert "_copy_special_file" in text
     assert "nodev" in text
-    assert "break-glass" not in text.lower() or "no grant" in text.lower()
+    assert "no grant" in text.lower() or "no sudo" in text.lower()
 
 
 def test_overlay_link_farm_empty_and_repair(tmp_path, monkeypatch):
