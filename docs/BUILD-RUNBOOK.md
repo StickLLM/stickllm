@@ -23,10 +23,50 @@ Never print Stick SSH / vault passwords. Never flash Disk 0 (NVMe) or Disk 2 (Se
 
 | Disk | Role | Rule |
 |------|------|------|
-| **C:** (NVMe) | **Build disk** — worktree, Docker Desktop WSL2 `ext4.vhdx`, live-build volume `stickllm-lb-work`, worktree `models/` | Bakes run here. Require **≥ 50 GB free on C:** before starting `./scripts/build.sh` (the `verify-host.sh` “free KiB in cwd fs” line is this volume). |
-| **E:** (USB 5400 RPM HDD, Seagate Backup Hub) | **Cold storage only** — `STICKLLM_OUT_DIR` artifacts (ISO/img/checksums), host pin caches under `$STICKLLM_OUT_DIR/cache`, archives | Do **not** put Docker data-root, `stickllm-lb-work`, bake cwd, or active ComfyUI/HF/Whisper/worktree models on E:. Bench 2026-12-08: seq write ≈ **124 MB/s** (HDD-class); not SSD-class for builds. |
+| **C:** (NVMe) | **Build disk** — worktree, Docker Desktop WSL2 `ext4.vhdx`, live-build volume `stickllm-lb-work`, A0 seed volume `stickllm-a0-seed-work`, worktree `models/` | Bakes run here. Require **≥ 50 GB free on C:** before starting `./scripts/build.sh` (the `verify-host.sh` “free KiB in cwd fs” line is this volume). **Also keep ≥ 20 GiB spare** after Docker’s own VHDX growth so assemble/hardlink stage cannot fill the NVMe mid-bake. |
+| **D:** (internal HDD, AI-Models) | **Cold build inputs + outs** — `D:\stickllm-build\` (A0 seed squashfs/bundle, `outs\vX.Y.Z`, host pin caches). Fine for `STICKLLM_OUT_DIR`. | **Do not** put Docker data-root or `stickllm-lb-work` on D:. D: is HDD-class: a wipe/`docker volume rm` of a large work volume on a D:-backed VHDX can crawl for hours (~0.8 MB/s observed 2026-12-13). Prefer **fresh Docker data on C:** over waiting on a doomed HDD volume delete. |
+| **E:** (USB 5400 RPM HDD, Seagate Backup Hub) | **Cold storage only** — alternate `STICKLLM_OUT_DIR`, archives | Do **not** put Docker data-root, `stickllm-lb-work`, bake cwd, or active ComfyUI/HF/Whisper/worktree models on E:. Bench 2026-12-08: seq write ≈ **124 MB/s** (HDD-class); not SSD-class for builds. |
 
-Between bakes on C:: `docker builder prune` / `docker image prune`, remove idle `stickllm-lb-work`, then **elevated** `diskpart` compact (or `Optimize-VHD`) of `C:\Users\peter\AppData\Local\Docker\wsl\data\ext4.vhdx` so host free space returns. Proven 2026-12-08: VHDX **138.7 GB → 2.4 GB** after prune+compact; C: free **5 GB → ~174 GB**.
+**Docker data path (proven 2026-12-13 America/Toronto):** keep Desktop WSL data at `%LOCALAPPDATA%\Docker\wsl\` on **C:** (real dirs — no junction to D:). After a relocate/unregister, confirm `docker-desktop-data` BasePath is under that folder and a trivial `docker run --rm debian:bookworm true` works before baking.
+
+**WSL integration (proven 2026-12-13):** in Docker Desktop → Settings → Resources → WSL integration, leave integration **off** for host distros we do not need (`Ubuntu`, `Strata-Ubuntu-E`, …). Set `%APPDATA%\Docker\settings.json` `enableIntegrationWithDefaultWslDistro` to `false` and keep `integratedWslDistros` empty. Do **not** unregister those distros just to silence the “WSL integration … unexpectedly stopped” dialog. Only `docker-desktop` / `docker-desktop-data` need to run for a bake.
+
+Between bakes on C:: `docker builder prune` / `docker image prune`, remove idle `stickllm-lb-work` **only when** it lives on C: NVMe (or accept a multi-hour HDD crawl), then **elevated** `diskpart` compact (or `Optimize-VHD`) of `C:\Users\peter\AppData\Local\Docker\wsl\data\ext4.vhdx` so host free space returns. Proven 2026-12-08: VHDX **138.7 GB → 2.4 GB** after prune+compact; C: free **5 GB → ~174 GB**. Proven 2026-12-13: abandoned HDD-backed wipe; fresh C: Docker data (~1.5 GiB) + delete old D: VHDX after Nink OK.
+
+### A0 Data seed (A0PRE1 / A0HL1) — host layout
+
+| Item | Path / rule |
+|------|-------------|
+| Published squashfs + bundle | `D:\stickllm-build\a0-data-seed\v2.15\` (`a0-data-seed-*.squashfs`, `MANIFEST.json`, `bundle/`). Pin in `overlay/usr/local/share/stickllm/agent-zero.pin` (`data_seed_sha256` / `bytes` / `url`). |
+| Rebuild / extract | Prefer **reuse** that squashfs. Expand into Docker volume `stickllm-a0-seed-work` at `build/work/seed-tree` (ext4 hardlinks). Do **not** extract seed from an old Docker VHDX when the D: artifacts exist. |
+| Bake mount | `A0_DATA_SEED_VOLUME=stickllm-a0-seed-work` (default in-volume path `/a0-seed-vol/build/work/seed-tree`). Host NTFS binds lose hardlinks — use the volume. |
+| Stage code | `scripts/lib/a0_data_seed.py` → `copy_tree_preserving_hardlinks` + post-copy unique/path-sum gate (ISS-335 / A0HL1). **Never** `shutil.copytree` for overlay2 trees. |
+| Size gate | Unique-inode budget ≤ **15 GiB** (`A0_FLASH_ALLOC_BYTES`); Data partition `DATA_FLASH_MIB=14 GiB` with ≥1 GiB headroom for seed+Spark. Bad copy expands ~8.6 GiB unique → ~55–59 GiB and fails the gate. |
+| Proof | `scripts/prove-a0-seed-hardlinks.sh` (or `prove_a0_seed_hardlinks.py` in Debian) before a counting bake when A0HL1 changed. |
+
+### Space by stage (v0.8.29 ballpark)
+
+| Stage | Where | Ballpark |
+|-------|--------|----------|
+| Docker Desktop VHDX (fresh) | C: `%LOCALAPPDATA%\Docker\wsl\` | ~1.5 GiB empty; grows with `stickllm-lb-work` |
+| Live-build work volume | C: volume `stickllm-lb-work` | Tens of GiB during bake; keep **≥20 GiB C: spare** |
+| A0 seed volume (expanded) | C: volume `stickllm-a0-seed-work` | **~8.6 GiB unique** (hardlinks); path-sum larger |
+| Staged `stickllm/a0-seed` in assemble | inside work → IMG Data | Must stay ~unique size; copytree blow-up is fatal |
+| Data partition in IMG | IMG | **14 GiB** flash (`DATA_FLASH_MIB`) |
+| Host pin cache (NVIDIA, whisper, …) | `$STICKLLM_OUT_DIR/cache` on D: or E: | Reuse across twins; do not put on C: Docker VHDX |
+| ISO + IMG outs | `$STICKLLM_OUT_DIR/vX.Y.Z` | ISO ~6–7 GiB; IMG ~26.75 GiB with A0PRE1 Data |
+
+### Exact twin-bake order (after GO-1)
+
+1. Update this runbook / release docs with any new host lessons; **commit and push the bake tip** so the stamped commit includes the manual.
+2. Confirm engine/add-on R2 artifacts exist and match pin sha256 (`scripts/lib/addon_publish_gate.py`; A0 seed object under `downloads/a0-data-seed/…`).
+3. Seed `$STICKLLM_OUT_DIR/cache` from N-1 when cold; ensure `stickllm-a0-seed-work` holds `build/work/seed-tree`.
+4. Run `./scripts/preflight-bake.sh` + A0HL1 hardlink proof; **fail fast** on red.
+5. Pin stamps once (`STICKLLM_BUILD_COMMIT`, `STICKLLM_BUILD_TIME`, `STICKLLM_DOCKER_NETWORK`); bake **`--kind lab`** first.
+6. Verify lab ISO/IMG checksums, size gates, `check-build-kind.py --expect lab`.
+7. Move lab aside (`vX.Y.Z` → `vX.Y.Z-lab-twin`); bake **`--kind release`** from the **same commit/stamps**.
+8. Lab↔release diff gate ([RELEASE-PROCESS.md](RELEASE-PROCESS.md) step 7); then flash the **lab twin** only when asked.
+9. On any counting-bake failure: exact log lines → minimal fix + proof → bake 2 only with proof; else STOP and write `$STICKLLM_OUT_DIR/BAKE-REPORT.md`. **No third bake.**
 
 ---
 

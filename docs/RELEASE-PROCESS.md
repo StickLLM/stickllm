@@ -79,13 +79,15 @@
   - squashing or rebasing the bake commit when the PR merges. Use a merge commit only, so the stamped commit stays reachable from `main` for the tag.
 
 ### 5. Preflight — Agent
-- **Do:** run [BUILD-RUNBOOK.md §2b](BUILD-RUNBOOK.md#2b-pre-bake-preflight-mandatory--before-the-45-minute-bake): host, disk (≥ 50 GB free on C:), mirrors, overlay gates and the key gate for **both** kinds.
+- **Do:** run [BUILD-RUNBOOK.md §2b](BUILD-RUNBOOK.md#2b-pre-bake-preflight-mandatory--before-the-45-minute-bake): host, disk (≥ 50 GB free on C:, and ≥ 20 GiB spare after Docker VHDX growth), mirrors, overlay gates and the key gate for **both** kinds. Also confirm Docker WSL data is on **C:** (no D: junction), WSL integration is off for unused host distros, and the A0 seed volume is ready — see [BUILD-RUNBOOK.md Lab disks / A0 Data seed](BUILD-RUNBOOK.md#lab-disks-windows-host).
+- **Do (A0HL1):** when the tip stages an expanded A0 Data seed, run the hardlink proof (`scripts/prove-a0-seed-hardlinks.sh`) and ensure assemble uses `copy_tree_preserving_hardlinks` (preflight checks this). A `copytree` expansion (~55–59 GiB) fails the unique-size gate and wastes the bake.
 - **Do:** prove the bake container can download in bulk (ISS-307 / NET1). Run the bake's own `docker run` arguments (`./scripts/build.sh --kind lab --print-docker-run`, minus the `stickllm-lb-work` volume) with `debian:trixie` and an `apt-get install --download-only` of the desktop package set. Use `STICKLLM_DOCKER_NETWORK` = `host` (default) or `bridge`, whichever passes; use the same value for both bakes and record it. `apt-get update` alone is not enough: the v0.8.26 failures only appeared after hundreds of downloads.
 - **Pass:** every line is green, and the bulk download exits 0 with no `Failed to fetch`.
 - **Forbidden:** starting a bake with a red line.
 
 ### 6. Bakes: lab twin, then release, from the same commit — Agent
 - **Budget:** 2 full bakes per release, and the twin plus the release use both, so there is **no spare**.
+- **Host layout:** follow the [BUILD-RUNBOOK exact twin-bake order](BUILD-RUNBOOK.md#exact-twin-bake-order-after-go-1) (manual on tip → preflight/hardlink gate → lab → verify → release). Keep Docker + work volumes on **C:**; outs/cache may live on D:/E:. Set `A0_DATA_SEED_VOLUME=stickllm-a0-seed-work` when baking with A0PRE1.
 - **Seed the new out dir from the previous release's cache (mandatory).** A fresh `STICKLLM_OUT_DIR` (e.g. `E:\stickllm-v0828-out`) does **not** inherit `cache/` from N-1. Before the first bake of a new version:
   ```bash
   # Example: 0.8.28 out seeded from 0.8.27 cache (whisper, kokoro-onnx, agent-zero, …)
