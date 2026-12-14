@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-354 — Lab update-url helper for older sticks (LABURL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-14 |
+| **Mode** | Lab / Update Admin ops |
+| **Status** | In tree → no ISO bake (host script) |
+| **Short id** | LABURL1 |
+| **Problem** | Older sticks on stable cannot see lab publishes (e.g. 0.8.24 → lab 0.8.29) without reflash; About on 0.8.24 has no channel picker (CHAN1 later). Break-glass grants are not in Desktop/main Update Admin. |
+| **Fix** | `scripts/lab/stick-set-lab-update-url.ps1` (+ `D:\stickllm-build\` copy): Show / SetLab / SetProd for `/mnt/stickllm-data/stickllm/update-url` → lab manifest. Auto: PasswordSudo (F10) for ≤0.8.24; BreakGlass grant for ≥0.8.25. `-SelfTest` mock ssh. Durable note: coordinator `workflows/lab-update-test-older-stick.md`. |
+| **Bugs fixed (same day)** | (1) password must not share `bash -s` stdin; (2) no empty PS argv for `-p ''`; (3) never `sudo -n` with `-S`. |
+| **Lab** | Nink SetLab on 10.0.0.165 (0.8.24) → stick updating. |
+
 ### ISS-353 — A0 under qwengine BadRequestError (A0TOPK1) — CONFIRMED LIVE
 
 | | |

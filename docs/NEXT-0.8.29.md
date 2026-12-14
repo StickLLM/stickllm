@@ -38,6 +38,7 @@
 | MONQWTOK1 | System Monitor under qwengine shows ctx + tok/s via model.env + gateway timings/usage (ISS-351); MONQW1 was name-only (no rebake) | In tree → bake next |
 | QWLOAD1 | qwengine Reload left footer at “loading 1%” (ISS-352); `loadFinishedOk` NInfer-parity + expMode (earlier stuck-bar: ISS-308/WARM1 `3226d350`, `7fe7b915`) (no rebake) | In tree → bake next |
 | A0TOPK1 | A0 → qwengine 400 (ISS-353); live wire `reasoning_effort:false` → 400 “must be a string or null”; relay sanitize (RE bool drop + top_k int + accept-set). **CONFIRMED LIVE** Nink 10:15pm “WORKED !!!” on lab twin via capture hotfix (no rebake) | In tree + lab stick → bake next |
+| LABURL1 | Host script to point older sticks at lab update-url (ISS-354): Show/SetLab/SetProd; PasswordSudo ≤0.8.24 / BreakGlass ≥0.8.25; SelfTest (no rebake) | In tree → no ISO bake (host) |
 
 ## Truth table
 
