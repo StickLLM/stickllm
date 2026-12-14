@@ -4741,7 +4741,9 @@ function openModelCard(id) {
   const trust = modelTrust(m);
   const t = TRUST[trust] || TRUST.unverified;
   const isNinfer = isNinferModel(m);
-  const fmt = isNinfer ? "NInfer" : "GGUF";
+  const isQw = isQwengineModel(m);
+  const isStrata = isStrataModel(m);
+  const fmt = isQw ? "qwengine" : (isStrata ? "Strata" : (isNinfer ? "NInfer" : "GGUF"));
   if ($("#mcTitle")) $("#mcTitle").textContent = name;
   if ($("#mcSub")) {
     $("#mcSub").textContent = [
@@ -4768,7 +4770,11 @@ function openModelCard(id) {
   const body = modelCardText(m);
   if ($("#mcBody")) {
     $("#mcBody").textContent = body || (
-      isNinfer
+      isQw
+        ? "qwengine NVFP4 weights. After Set default → qwengine, Download (Change…), then Load. Context / Advanced / Config work like other engines; GPU-layer offload is llama.cpp-only."
+        : isStrata
+        ? "Strata native model. After Experimental Set default → Strata, Download (if needed) then Load. Not a llama.cpp GGUF."
+        : isNinfer
         ? "Official or on-disk NInfer profile. After Experimental Set default → NInfer, Download (if needed) then Load. Not a llama.cpp GGUF."
         : "StickLLM catalog or Hugging Face GGUF for llama.cpp. Read the fit label against your VRAM before Download or Load."
     );
@@ -11196,6 +11202,21 @@ async function openModelConfig(id) {
   }
   if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "";
   mcfgPaintMoe();
+  // Same idea as Advanced syncEngineTuneChrome: llama-only knobs stay visible but disabled under qwengine.
+  const qwCfg = state.activeEngine === "qwengine" || isQwengineModel(m);
+  [
+    "#mcfgNglMode", "#mcfgNgl", "#mcfgCtk", "#mcfgCtv", "#mcfgVision", "#mcfgMmproj",
+    "#mcfgSpec", "#mcfgSpecN", "#mcfgThreads", "#mcfgPar", "#mcfgOt", "#mcfgGpuPin",
+    "#mcfgMmap", "#mcfgMlock", "#mcfgMoe", "#mcfgMoeMib", "#mcfgMoeShare",
+  ].forEach((sel) => {
+    const el = $(sel);
+    if (!el) return;
+    el.disabled = qwCfg;
+    el.title = qwCfg ? "llama.cpp-only — qwengine ignores this (uses NVFP4 serve / Advanced Context + sampling)" : "";
+  });
+  if ($("#mcfgSub") && qwCfg) {
+    $("#mcfgSub").textContent = "qwengine: Context + sampling + Thinking apply (Save / Test load). GPU layers, KV type, mmap, and vision are llama.cpp-only (greyed).";
+  }
   if ($("#modelCfg")) $("#modelCfg").hidden = false;
   const bd = $("#modelCfg .bd");
   if (bd) { bd.scrollTop = 0; bd.focus({ preventScroll: true }); }
