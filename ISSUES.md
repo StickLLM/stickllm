@@ -14,19 +14,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-### ISS-353 — A0 under qwengine still BadRequestError (A0TOPK1)
+### ISS-353 — A0 under qwengine BadRequestError (A0TOPK1) — CONFIRMED LIVE
 
 | | |
 |---|---|
 | **Date** | 2026-12-13 |
 | **Mode** | Agent Zero / qwengine |
-| **Status** | In tree → bake next (no rebake); live needs `reasoning_effort` bool hotfix |
+| **Status** | In tree + lab stick → bake next (no rebake) — **CONFIRMED LIVE** Nink 10:15pm ET “WORKED !!!” |
 | **Short id** | A0TOPK1 |
-| **Problem** | Nink 9:47–10:10pm ET: A0 still BadRequest under qwengine; Direct Chat fine/fast. |
-| **Capture 10:10pm** | A0 **does** hit relay (`172.30.0.1:8080`). Wire keys: `chat_template_kwargs, enable_thinking, messages, model, n, parallel_tool_calls, reasoning_effort, stream, top_k`. `top_k=20` int OK; `parallel_tool_calls=true`; **`reasoning_effort: false` (bool)**. Engine 400: `{"message":"reasoning_effort must be a string or null","param":"reasoning_effort","type":"invalid_request_error"}`. |
-| **Cause** | LiteLLM turns preset `reasoning_effort: "off"` into bool `false` on the wire; first sanitize missed it. |
-| **Fix (in tree)** | Relay sanitize drops non-string `reasoning_effort`. Live: re-run `a0-qwen-a0-capture.ps1` to install tip, then one A0 chat. |
-| **Tests** | `test_iss353_a0_relay_sanitize.py` replays live 10:10 body. |
+| **Problem** | Nink 9:47–10:10pm ET: A0 BadRequest under qwengine; Direct Chat fine/fast. |
+| **Capture 10:10pm** | A0 hits relay `172.30.0.1:8080`. Wire keys: `chat_template_kwargs, enable_thinking, messages, model, n, parallel_tool_calls, reasoning_effort, stream, top_k`. Rejected: **`reasoning_effort: false` (bool)**. 400: `{"message":"reasoning_effort must be a string or null","param":"reasoning_effort","type":"invalid_request_error"}`. |
+| **Cause** | LiteLLM maps preset `"off"` → bool `false`; A0 bypasses gateway. Also need int `top_k`≤20 + full accept-set sanitize. |
+| **Fix (in tree + lab)** | Bridge relay logs raw body then sanitizes: drop non-string `reasoning_effort`, int-clamp `top_k`, `n=1`, `parallel_tool_calls`, tool_choice/strict/name/repetition_penalty/…; stop seeding `reasoning_effort` in kwargs/presets. Tip `39f9c990` installed via `a0-qwen-a0-capture.ps1`. |
+| **Lab proof** | Nink 10:15pm ET: A0 chat works on qwengine lab twin after tip install. Scripts: `a0-qwen-diag.ps1`, `a0-qwen-topk-override.ps1` (`OVERRIDE_OK`), `a0-qwen-a0-capture.ps1`, `a0-qwen-a0-pull.ps1`. **Chat naming/utility:** not confirmed this turn — do not claim. |
+| **Tests** | `test_iss353_a0_topk_qwengine.py`, `test_iss353_a0_relay_sanitize.py` (replays 10:10 body). |
 
 ### ISS-352 — qwengine Reload leaves footer stuck at “loading 1%” (QWLOAD1)
 

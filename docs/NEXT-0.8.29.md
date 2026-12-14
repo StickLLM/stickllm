@@ -37,7 +37,7 @@
 | QWCFG1 | Qwen Config/Advanced show current effective values (ctx/temp/top_p/top_k/rep/max/thinking/KV) from live+defaults (ISS-350); blanks labelled (no rebake) | In tree → bake next |
 | MONQWTOK1 | System Monitor under qwengine shows ctx + tok/s via model.env + gateway timings/usage (ISS-351); MONQW1 was name-only (no rebake) | In tree → bake next |
 | QWLOAD1 | qwengine Reload left footer at “loading 1%” (ISS-352); `loadFinishedOk` NInfer-parity + expMode (earlier stuck-bar: ISS-308/WARM1 `3226d350`, `7fe7b915`) (no rebake) | In tree → bake next |
-| A0TOPK1 | A0 → qwengine 400 (ISS-353); live wire `reasoning_effort:false` → 400 “must be a string or null”; relay drops non-string RE (no rebake) | In tree → bake next |
+| A0TOPK1 | A0 → qwengine 400 (ISS-353); live wire `reasoning_effort:false` → 400 “must be a string or null”; relay sanitize (RE bool drop + top_k int + accept-set). **CONFIRMED LIVE** Nink 10:15pm “WORKED !!!” on lab twin via capture hotfix (no rebake) | In tree + lab stick → bake next |
 
 ## Truth table
 
@@ -71,4 +71,4 @@
 | QWCFG1 | Unit: `effective_load_settings` + ctx_status model.env fallback; UI fills `j.effective` | After bake: open Config on loaded Qwen — fields show live ctx / defaults, not empty |
 | MONQWTOK1 | Unit: `apply_engine_live_fallback` n_ctx + last_gen_tok_s; gateway `gateway_usage` contract | After bake + one chat turn: Monitor shows Context size + Last N tok/s (derived if no engine timings) |
 | QWLOAD1 | Unit/UI: `test_iss352_qwengine_load_bar.js` loadFinishedOk clears after settle | After bake: ctx change → Models Load → footer clears when :8080 healthy (not stuck at 1%) |
-| A0TOPK1 | Unit: `test_iss353_a0_topk_qwengine.py`; live override script | After override/`OVERRIDE_OK`: A0 chat no BadRequest; paste if still fails |
+| A0TOPK1 | Unit + live: capture 10:10 RE bool 400; Nink 10:15 “WORKED !!!” after tip `39f9c990` via `a0-qwen-a0-capture.ps1` | **CONFIRMED LIVE** A0 chat. Naming/utility not claimed. Bake next ISO |
