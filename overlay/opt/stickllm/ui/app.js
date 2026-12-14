@@ -4266,7 +4266,7 @@ function renderModelsList() {
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>Strata active:</b> On this machine and on Hugging Face, only Strata models are listed (Ornith, Inkling-2-Mini, Qwen3.6). Other GGUF stays under llama.cpp.</span>`;
     } else if (qwMode) {
       $("#policyBanner").hidden = false;
-      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>qwengine active:</b> Qwen4-35B-A3B NVFP4 base and abliterated are listed here (Download when missing; Load when installed). Downloads use Models › Change… and a per-file free-space check. The DFlash2 drafter is included automatically — not a separate card. GGUF stays under llama.cpp.</span>`;
+      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>qwengine active:</b> Qwen4-35B-A3B NVFP4 base and abliterated download here like every other model (Change… picks any mounted drive; stick Data keeps room for Agent Zero). DFlash2 is a sidecar, not a card. GGUF stays under llama.cpp.</span>`;
     } else if (ninferMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>NInfer active:</b> Browse searches Hugging Face for <b>.ninfer</b> files (plus the 3 official Qwen pins). GGUF stays under llama.cpp.</span>`;
@@ -4571,18 +4571,7 @@ function renderModelsList() {
       }
       b.disabled = true;
       try {
-        const dest = ($("#modelDir")?.textContent || "").trim();
-        const params = { variant, id: variant, confirmed: true };
-        if (dest && dest !== "…" && dest.startsWith("/")) params.dest = dest;
-        const r = await control("qwengine_model_download", params);
-        if (r && r.ok === false) {
-          throw new Error(r.error || r.hint || "qwengine download failed");
-        }
-        if (r && r.download_dir && $("#modelDir")) $("#modelDir").textContent = r.download_dir;
-        toast((r && r.note) || ("Downloading " + (m?.name || variant) + " — see Downloads / Experimental progress"), { ms: 12000 });
-        await refreshModels();
-        if (!dlPollTimer) startDlPoll();
-        startExpDlPoll();
+        await downloadQwengineModel(variant, m);
       } catch (err) {
         toast(plainError(err.message || String(err)) || String(err));
       } finally {
@@ -6102,6 +6091,30 @@ async function retryFewerLayers() {
 if ($("#fewerLayers")) $("#fewerLayers").onclick = () => retryFewerLayers();
 if ($("#fewerLayersBar")) $("#fewerLayersBar").onclick = () => retryFewerLayers();
 
+/** ISS-347 / items 51+53: qwengine weights use Models › Change… dest only (no auto drive). */
+async function downloadQwengineModel(variant, m) {
+  const dest = ($("#modelDir")?.textContent || "").trim();
+  if (!dest || dest === "…" || !dest.startsWith("/")) {
+    toast("Choose a download drive first (Models › Change…). Lists whatever is mounted now — nothing is written until you pick.");
+    try { await openFolderPicker("models_dir", "Choose data location (downloads)"); } catch (_) {}
+    return;
+  }
+  const params = { variant, id: variant, confirmed: true, dest };
+  const r = await control("qwengine_model_download", params);
+  if (r && r.ok === false) {
+    if (r.need_dest) {
+      toast(r.error || r.hint || "Choose a download location (Change…) first");
+      try { await openFolderPicker("models_dir", "Choose data location (downloads)"); } catch (_) {}
+      return;
+    }
+    throw new Error(r.error || r.hint || "qwengine download failed");
+  }
+  if (r && r.download_dir && $("#modelDir")) $("#modelDir").textContent = r.download_dir;
+  toast((r && r.note) || ("Downloading " + ((m && m.name) || variant) + " — see Downloads progress"), { ms: 12000 });
+  await refreshModels();
+  if (!dlPollTimer) startDlPoll();
+  startExpDlPoll();
+}
 function downloadPolicyConfirm(opts) {
   const trust = opts.trust || "unverified";
   const t = TRUST[trust];
@@ -6129,16 +6142,7 @@ $("#dlModel").onclick = async () => {
     const variant = (m.id === "base" || m.id === "abliterated") ? m.id : "";
     if (!variant) return toast("Pick base or abliterated qwengine weights to download");
     try {
-      const dest = ($("#modelDir")?.textContent || "").trim();
-      const params = { variant, id: variant, confirmed: true };
-      if (dest && dest !== "…" && dest.startsWith("/")) params.dest = dest;
-      const r = await control("qwengine_model_download", params);
-      if (r && r.ok === false) throw new Error(r.error || r.hint || "qwengine download failed");
-      if (r && r.download_dir && $("#modelDir")) $("#modelDir").textContent = r.download_dir;
-      toast((r && r.note) || ("Downloading " + (m.name || variant)), { ms: 12000 });
-      await refreshModels();
-      if (!dlPollTimer) startDlPoll();
-      startExpDlPoll();
+      await downloadQwengineModel(variant, m);
     } catch (e) {
       toast(plainError(e.message || String(e)) || String(e));
     }
@@ -7190,17 +7194,34 @@ async function openFolderPicker(purpose, title) {
     return;
   }
   await refreshDrivesLive();
-  let pick = null;
-  const buttons = Array.from($$("#drives [data-path]"));
-  // Prefer host SSD/HDD, then StickLLM DATA; never settings/crypt.
-  pick = buttons.find((b) => {
+  // ISS-347 / QWDEST1: do not assume a host SSD exists — open whatever is mounted.
+  const buttons = Array.from($$("#drives [data-path]")).filter((b) => {
     const p = b.dataset.path || "";
-    return p && !p.includes("stickllm-settings") && !p.startsWith("/dev/mapper/") && p !== "/mnt/stickllm-data";
-  }) || buttons.find((b) => (b.dataset.path || "").startsWith("/mnt/stickllm-data")) || buttons[0];
+    return p && !p.includes("stickllm-settings") && !p.startsWith("/dev/mapper/");
+  });
+  let pick = null;
+  if (purpose === "models_dir") {
+    try {
+      const inv = await control("models_download_targets", {});
+      const rec = String((inv && inv.recommended_id) || "");
+      const targets = (inv && inv.targets) || [];
+      const hit = targets.find((t) => t && t.mounted && t.id === rec && t.volume)
+        || targets.find((t) => t && t.mounted && t.volume);
+      if (hit && hit.volume) {
+        pick = buttons.find((b) => (b.dataset.path || "") === hit.volume)
+          || buttons.find((b) => (b.dataset.path || "").startsWith(String(hit.volume)));
+      }
+      if (inv && inv.error) toast(inv.error, { ms: 10000 });
+    } catch (_) { /* fall through to first mounted drive */ }
+  }
+  if (!pick) {
+    pick = buttons.find((b) => (b.dataset.path || "").startsWith("/mnt/stickllm-data"))
+      || buttons[0];
+  }
   if (pick) {
     await openLivePicker(pick.dataset.path);
     applyTitle();
-  } else toast("Mount a drive or claim stick DATA first");
+  } else toast("No mounted writable drive found — plug one in or claim stick DATA first");
 }
 $("#pickVault").onclick = () => openFolderPicker("vault", "Choose folder / vault");
 $("#pickCreate").onclick = () => openFolderPicker("vault", "Choose folder for new vault");
@@ -10335,15 +10356,25 @@ function expAckClose(ok) {
 }
 if ($("#expAckCancel")) $("#expAckCancel").onclick = () => expAckClose(false);
 if ($("#expAckOk")) $("#expAckOk").onclick = () => expAckClose(true);
-/** qwengine (Experimental add-on): one Model button per pinned weight variant. */
+/** qwengine: weights download on Models page (item 51/53) — Experimental only links there. */
 function qwengineModelButtons(qw, dlBusy) {
   if (!qw || !qw.offered || !qw.models) return "";
-  return Object.keys(qw.models).map((v) => {
+  const missing = Object.keys(qw.models).filter((v) => !(qw.models[v] || {}).installed);
+  const ready = Object.keys(qw.models).filter((v) => !!(qw.models[v] || {}).installed);
+  let html = "";
+  for (const v of ready) {
     const m = qw.models[v] || {};
-    const gb = m.bytes ? " (" + Math.round(m.bytes / 1e9) + " GB)" : "";
-    if (m.installed) return `<button class="btn sm" type="button" disabled title="${esc(m.label || v)}">Model: ${esc(v)} ready</button>`;
-    return `<button class="btn sm" type="button" data-exp-qwmodel="${esc(v)}" title="${esc((m.label || v) + gb)}"${dlBusy ? " disabled" : ""}>Model: ${esc(v)}</button>`;
-  }).join("");
+    html += `<button class="btn sm" type="button" disabled title="${esc(m.label || v)}">Model: ${esc(v)} ready</button>`;
+  }
+  if (missing.length) {
+    const tip = "Download " + missing.join(" / ") + " on the Models page (Change… picks the drive). Same flow as every other model.";
+    html += `<button class="btn sm" type="button" data-exp-qwmodel-models="1" title="${esc(tip)}"${dlBusy ? " disabled" : ""}>Models page…</button>`;
+  }
+  return html;
+}
+function goModelsForQwengineDownload() {
+  try { openSettings("models"); } catch (_) {}
+  toast("Download Qwen weights on the Models page — use Change… to pick a drive first (lists whatever is mounted now). Set qwengine as default if the catalog is empty.", { ms: 14000 });
 }
 /** Banner text after qwengine failed and StickLLM switched back to llama.cpp. */
 function qwengineFallbackText(qw, activeEngine) {
@@ -10478,23 +10509,8 @@ function paintExperimental(j) {
           await refreshExperimental();
         };
       }
-      eng.querySelectorAll("[data-exp-qwmodel]").forEach((b) => {
-        b.onclick = async () => {
-          const v = b.dataset.expQwmodel || "base";
-          const ok = await expConfirm(
-            "Download qwengine model — " + v,
-            "Continue downloads the pinned Qwen4-35B-A3B NVFP4 " + v + " weights (about 47 GB) plus the DFlash2 drafter. There is no drive picker on this button — StickLLM picks a folder with enough free space (host SSD preferred) and keeps room on the stick for Agent Zero. Every file is sha256-checked. Nothing changes the active engine. Cancel leaves the stick unchanged."
-          );
-          if (!ok) return;
-          try {
-            const r = await control("qwengine_model_download", { variant: v, confirmed: true });
-            if (r && r.ok === false) throw new Error(r.error || r.hint || "Model download failed");
-            if (r && r.download_dir && $("#modelDir")) $("#modelDir").textContent = r.download_dir;
-            renderExpDownload((r && r.download) || { state: "starting", name: "qwengine model", percent: 0 });
-            startExpDlPoll();
-            toast((r && r.note) || "qwengine model download started", { ms: 16000 });
-          } catch (e) { toast(plainError(e.message || String(e)) || (e.message || String(e))); }
-        };
+      eng.querySelectorAll("[data-exp-qwmodel-models]").forEach((b) => {
+        b.onclick = () => goModelsForQwengineDownload();
       });
       eng.querySelectorAll("[data-exp-engine]").forEach((b) => {
         b.onclick = async () => {

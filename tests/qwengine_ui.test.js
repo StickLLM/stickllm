@@ -1,5 +1,5 @@
 "use strict";
-// Fix-list item 40 (ISS-313 / QW1): qwengine model buttons + fallback banner in the Experimental engine picker.
+// Fix-list item 40 (ISS-313 / QW1) + items 51/53 / ISS-347: Models-page download; Experimental redirects.
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
@@ -19,11 +19,11 @@ const qw = {
   },
 };
 const html = qwengineModelButtons(qw, false);
-assert.ok(html.includes('data-exp-qwmodel="base"'));
-assert.ok(html.includes("(47 GB)"));
+assert.ok(html.includes('data-exp-qwmodel-models="1"'), "missing weights → Models page link, not Experimental download");
+assert.ok(html.includes("Models page"), "button labels Models page");
 assert.ok(html.includes("Model: abliterated ready"));
-assert.ok(!html.includes('data-exp-qwmodel="abliterated"'), "installed variant is not downloadable again");
-assert.ok(qwengineModelButtons(qw, true).includes(" disabled>Model: base"), "busy download disables buttons");
+assert.ok(!html.includes('data-exp-qwmodel="base"'), "no per-variant Experimental download button");
+assert.ok(qwengineModelButtons(qw, true).includes(" disabled"), "busy download disables Models page link");
 assert.strictEqual(qwengineModelButtons({ ...qw, offered: false }, false), "", "blocked card: no model buttons");
 assert.strictEqual(qwengineModelButtons(null, false), "");
 assert.ok(!qwengineModelButtons({ offered: true, models: { "<x>": {} } }, false).includes("<x>"), "escaped");
@@ -42,10 +42,13 @@ assert.ok(src.includes('experimental_qwengine_model_activate"'), "Load posts act
 assert.ok(src.includes("stickllm.qwengine.thinking"), "Config Thinking → localStorage for chat");
 assert.ok(src.includes("qwengine active:"), "Models banner when qwengine is default");
 assert.ok(src.includes("$(\"#topk\").max = qweng ? 20 : 200"), "Advanced top_k max 20 under qwengine");
-// Item 51 / QWLIST1: Models Download for uninstalled qwengine rows + location dest.
+// Item 51 / QWLIST1 + 53 / ISS-347: Models Download + Change… dest; no assumed host SSD.
 assert.ok(src.includes('state.activeEngine === "qwengine"'), "Models Download branch for qwengine");
-assert.ok(src.includes("DFlash2"), "banner/note mentions DFlash2 sidecar not listed");
-assert.ok(src.includes('params.dest = dest'), "Download passes Models › Change… dest");
+assert.ok(src.includes("DFlash2") || src.includes("sidecar"), "banner/note mentions DFlash2 sidecar not listed");
+assert.ok(src.includes("async function downloadQwengineModel"), "shared Models download helper");
+assert.ok(src.includes("models_download_targets"), "Change… uses runtime drive inventory");
+assert.ok(src.includes("do not assume a host SSD"), "picker never invents a host SSD");
+assert.ok(src.includes("goModelsForQwengineDownload"), "Experimental redirects to Models");
 assert.ok(src.includes('isQwRow ? "qwengine"'), "format pill labels qwengine");
 // Item 55 / QWENDEL1: Delete preview shows freed size; removes models.
 assert.ok(src.includes("preview: true"), "engine Delete asks for reclaim preview");

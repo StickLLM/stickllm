@@ -995,7 +995,7 @@ def test_next_file_need_bytes_and_hidden_drafter(qw, tmp_path):
 
 
 def test_control_model_download_location_and_free_space(ctl, monkeypatch, exp, qw, tmp_path):
-    """Item 51: Models › Change… dest + per-file free-space refuse (QWDL1-style)."""
+    """Item 51/53: Models › Change… dest required; free-space refuse (QWDL1-style)."""
     pin_t, _data, _draft = _tiny_pin(qw)
     models = tmp_path / "models"
     models.mkdir()
@@ -1015,14 +1015,18 @@ def test_control_model_download_location_and_free_space(ctl, monkeypatch, exp, q
     )
     monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: models)
     monkeypatch.setattr(ctl, "_path_is_dir", lambda p: True)
+    monkeypatch.setattr(ctl, "list_models_download_targets", lambda need: {
+        "ok": True, "targets": [], "any_fits": False, "error": "Not enough free space",
+    })
     monkeypatch.setattr(
         ctl,
-        "pick_models_root_for_download",
-        lambda need: {
+        "validate_models_download_dest",
+        lambda dest, need=0: {
             "ok": False,
             "error": "Not enough free space at the data location",
+            "path": models,
             "need_bytes": need,
-            "candidates": [],
+            "usable_free_bytes": 0,
         },
     )
     out = ctl.experimental_qwengine_model_download(
@@ -1030,20 +1034,15 @@ def test_control_model_download_location_and_free_space(ctl, monkeypatch, exp, q
     )
     assert out["ok"] is False
     assert "Not enough free space" in out["error"]
-    # dest_param pins before the space picker runs
-    assert set_calls == [str(models)]
     monkeypatch.setattr(
         ctl,
-        "pick_models_root_for_download",
-        lambda need: {
+        "validate_models_download_dest",
+        lambda dest, need=0: {
             "ok": True,
             "path": models,
             "usable_free_bytes": 10**12,
-            "auto_picked": False,
-            "label": "preferred",
+            "free_bytes": 10**12,
             "on_stick_data": False,
-            "preferred_was": str(models),
-            "note": f"Using {models}",
         },
     )
     monkeypatch.setattr(ctl, "_free_bytes", lambda p: 10**12)
@@ -1066,111 +1065,187 @@ def test_control_model_download_location_and_free_space(ctl, monkeypatch, exp, q
 
     monkeypatch.setattr(Path, "is_file", fake_is_file)
     set_calls.clear()
-    out2 = ctl.experimental_qwengine_model_download({"id": "abliterated", "confirmed": True})
+    # Without dest → need_dest (never auto-write).
+    no_dest = ctl.experimental_qwengine_model_download({"id": "abliterated", "confirmed": True})
+    assert no_dest["ok"] is False and no_dest.get("need_dest") is True
+    out2 = ctl.experimental_qwengine_model_download(
+        {"id": "abliterated", "confirmed": True, "dest": str(models)}
+    )
     assert out2["ok"] is True and out2["started"] is True, out2
     assert out2["variant"] == "abliterated"
     assert out2["download_dir"] == str(models)
+    assert out2.get("auto_picked") is False
     assert pops and "--models-root" in pops[0] and str(models) in pops[0]
-    # ISS-342 / QWLOC1: even without dest, download pins the resolved models root.
-    assert set_calls == [str(models)]
 
 
-def test_qwdest1_pick_models_root_prefers_host_keeps_a0_reserve(ctl, monkeypatch, tmp_path):
-    """ISS-347 / QWDEST1: sticky DATA that cannot fit → auto host SSD; A0 reserve on DATA."""
-    data = tmp_path / "stick-data" / "models"
-    host = tmp_path / "host-ssd" / "models"
-    data.mkdir(parents=True)
-    host.mkdir(parents=True)
-    monkeypatch.setattr(ctl, "MNT", tmp_path / "stick-data")
+def _drive(cid, label, kind, path, models, free_b, total_gb, writable=True):
+    # Omit free_gb so list_models_download_targets uses mocked _free_bytes (tiny test sizes).
+    return {
+        "id": cid,
+        "label": label,
+        "kind": kind,
+        "path": str(path),
+        "mounted": True,
+        "writable": writable,
+        "free_gb": None,
+        "total_gb": total_gb,
+        "suggested_models": str(models),
+        "_test_free_b": free_b,
+    }
+
+
+def test_qwdest1_list_targets_only_data(ctl, monkeypatch, tmp_path):
+    """Only STICKLLM-DATA present — listed with A0 reserve; may or may not fit."""
+    data = tmp_path / "stick-data"
+    models = data / "models"
+    models.mkdir(parents=True)
+    monkeypatch.setattr(ctl, "MNT", data)
     monkeypatch.setattr(ctl, "A0_DATA_RESERVE_BYTES", 2_000)
-    monkeypatch.setattr(ctl, "DOWNLOAD_SPARE_BYTES", 100)
-    monkeypatch.setattr(ctl, "get_preferred_models_dir", lambda: data)
-    monkeypatch.setattr(ctl, "_host_ssd_models_candidates", lambda: [host])
-    monkeypatch.setattr(ctl, "vault_host_root", lambda: None)
-    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: Path(p).is_dir() or Path(p) in (data, host))
+    monkeypatch.setattr(ctl, "get_preferred_models_dir", lambda: None)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: True)
+    monkeypatch.setattr(ctl, "_on_stick_data", lambda p: "stick-data" in str(p))
+    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 8_000)
+    monkeypatch.setattr(
+        ctl,
+        "list_storage_targets",
+        lambda: {"ok": True, "drives": [
+            _drive("stick-data", "StickLLM stick", "stick", data, models, 8_000, 45.0),
+        ], "unmounted": []},
+    )
+    inv = ctl.list_models_download_targets(3_000)
+    assert inv["ok"] is True
+    assert len(inv["targets"]) == 1
+    t = inv["targets"][0]
+    assert t["on_stick_data"] is True
+    assert t["usable_free_bytes"] == 6_000  # 8000 - 2000 reserve
+    assert t["fits"] is True
+    assert inv["recommended_id"] == "stick-data"
+
+
+def test_qwdest1_list_targets_data_plus_usb(ctl, monkeypatch, tmp_path):
+    """DATA + USB: both listed; recommend USB when it fits and DATA usable is tight."""
+    data = tmp_path / "stick-data"
+    usb = tmp_path / "usb-ext"
+    dm, um = data / "models", usb / "models"
+    dm.mkdir(parents=True)
+    um.mkdir(parents=True)
+    monkeypatch.setattr(ctl, "MNT", data)
+    monkeypatch.setattr(ctl, "A0_DATA_RESERVE_BYTES", 2_000)
+    monkeypatch.setattr(ctl, "get_preferred_models_dir", lambda: None)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: True)
+    monkeypatch.setattr(ctl, "_on_stick_data", lambda p: "stick-data" in str(p))
 
     def free(p):
-        ps = str(p)
-        if "host-ssd" in ps:
-            return 80_000
-        if "stick-data" in ps:
-            return 5_000  # less than need+spare+reserve
-        return 0
+        return 80_000 if "usb-ext" in str(p) else 5_000
 
     monkeypatch.setattr(ctl, "_free_bytes", free)
-    # need 10k + spare 100 = 10100; DATA usable = 5000-2000=3000 → refuse DATA; host 80k OK
-    pick = ctl.pick_models_root_for_download(10_000 + 100)
-    assert pick["ok"] is True
-    assert Path(pick["path"]) == host
-    assert pick["auto_picked"] is True
-    assert pick["on_stick_data"] is False
+    monkeypatch.setattr(
+        ctl,
+        "list_storage_targets",
+        lambda: {"ok": True, "drives": [
+            _drive("stick-data", "StickLLM stick", "stick", data, dm, 5_000, 45.0),
+            _drive("host:usb", "USB drive — usb-ext", "usb", usb, um, 80_000, 500.0),
+        ], "unmounted": []},
+    )
+    inv = ctl.list_models_download_targets(10_000)
+    ids = {t["id"] for t in inv["targets"]}
+    assert "stick-data" in ids and "host:usb" in ids
+    data_t = next(t for t in inv["targets"] if t["id"] == "stick-data")
+    assert data_t["fits"] is False  # usable 3000 < 10000
+    usb_t = next(t for t in inv["targets"] if t["id"] == "host:usb")
+    assert usb_t["fits"] is True
+    assert inv["recommended_id"] == "host:usb"
+    assert inv["any_fits"] is True
 
-    # Nothing fits → clear error mentioning A0 reserve
+
+def test_qwdest1_list_targets_internal_sata(ctl, monkeypatch, tmp_path):
+    """Internal SATA/NVMe under host mount is listed when present — never assumed."""
+    data = tmp_path / "stick-data"
+    sata = tmp_path / "sata-nvme"
+    dm, sm = data / "models", sata / "models"
+    dm.mkdir(parents=True)
+    sm.mkdir(parents=True)
+    monkeypatch.setattr(ctl, "MNT", data)
+    monkeypatch.setattr(ctl, "A0_DATA_RESERVE_BYTES", 2_000)
+    monkeypatch.setattr(ctl, "get_preferred_models_dir", lambda: None)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: True)
+    monkeypatch.setattr(ctl, "_on_stick_data", lambda p: "stick-data" in str(p))
+    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 200_000 if "sata" in str(p) else 4_000)
+    monkeypatch.setattr(
+        ctl,
+        "list_storage_targets",
+        lambda: {"ok": True, "drives": [
+            _drive("stick-data", "StickLLM stick", "stick", data, dm, 4_000, 45.0),
+            _drive("host:nvme", "Host SSD — sata-nvme", "ssd", sata, sm, 200_000, 512.0),
+        ], "unmounted": []},
+    )
+    inv = ctl.list_models_download_targets(50_000)
+    assert any(t["id"] == "host:nvme" and t["fits"] for t in inv["targets"])
+    assert inv["recommended_id"] == "host:nvme"
+
+
+def test_qwdest1_list_targets_no_extra_drive(ctl, monkeypatch, tmp_path):
+    """No host/USB — only DATA (or empty). Inventory does not invent drives."""
+    monkeypatch.setattr(ctl, "get_preferred_models_dir", lambda: None)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: False)
+    monkeypatch.setattr(
+        ctl,
+        "list_storage_targets",
+        lambda: {"ok": True, "drives": [], "unmounted": []},
+    )
+    inv = ctl.list_models_download_targets(10_000)
+    assert inv["targets"] == []
+    assert inv["any_fits"] is False
+    assert inv["recommended_id"] == ""
+    assert "Not enough free space" in inv["error"] or "plug" in inv["error"].lower() or inv["error"]
+
+
+def test_qwdest1_nothing_fits_and_require_dest(ctl, monkeypatch, exp, qw, tmp_path):
+    """Nothing fits → clear refuse; download without dest → need_dest (no auto-write)."""
+    data = tmp_path / "stick-data"
+    models = data / "models"
+    models.mkdir(parents=True)
+    monkeypatch.setattr(ctl, "MNT", data)
+    monkeypatch.setattr(ctl, "A0_DATA_RESERVE_BYTES", 2_000)
+    monkeypatch.setattr(ctl, "get_preferred_models_dir", lambda: models)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: True)
+    monkeypatch.setattr(ctl, "_on_stick_data", lambda p: "stick-data" in str(p))
     monkeypatch.setattr(ctl, "_free_bytes", lambda p: 500)
-    bad = ctl.pick_models_root_for_download(10_000)
-    assert bad["ok"] is False
-    assert "Agent Zero" in bad["error"]
+    monkeypatch.setattr(
+        ctl,
+        "list_storage_targets",
+        lambda: {"ok": True, "drives": [
+            _drive("stick-data", "StickLLM stick", "stick", data, models, 500, 45.0),
+        ], "unmounted": []},
+    )
+    inv = ctl.list_models_download_targets(10_000)
+    assert inv["any_fits"] is False
+    assert "Agent Zero" in inv["error"]
 
-
-def test_qwdest1_download_auto_picks_host(ctl, monkeypatch, exp, qw, tmp_path):
-    """Experimental download without dest auto-pins host SSD when DATA is too small."""
     pin_t, _data, _draft = _tiny_pin(qw)
-    host = tmp_path / "host" / "models"
-    host.mkdir(parents=True)
     real_qw = qw
     monkeypatch.setattr(real_qw, "load_pin", lambda *a, **k: pin_t)
     monkeypatch.setattr(exp, "qwengine_mod", lambda: real_qw)
     monkeypatch.setattr(ctl, "_experimental_mod", lambda: exp)
     monkeypatch.setattr(ctl, "_qwengine_lib", lambda mod=None: real_qw)
-    monkeypatch.setattr(ctl, "experimental_engine_running", lambda: False)
-    monkeypatch.setattr(ctl, "experimental_download_progress", lambda: {})
+    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: models)
     monkeypatch.setattr(ctl, "DOWNLOAD_SPARE_BYTES", 100)
-    monkeypatch.setattr(
-        ctl,
-        "pick_models_root_for_download",
-        lambda need: {
-            "ok": True,
-            "path": host,
-            "usable_free_bytes": 10**12,
-            "auto_picked": True,
-            "label": "host_or_vault",
-            "on_stick_data": False,
-            "preferred_was": "/mnt/stickllm-data/models",
-            "note": f"Using {host}",
-        },
-    )
-    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: host)
-    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 10**12)
-    monkeypatch.setattr(ctl, "_models_download_usable_free", lambda p: 10**12)
-    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: True)
-    set_calls = []
+    out = ctl.experimental_qwengine_model_download({"variant": "base", "confirmed": True})
+    assert out["ok"] is False
+    assert out.get("need_dest") is True
+    assert "Models page" in out["error"] or "Change" in out["error"]
+
+    # Explicit DATA dest that cannot fit after A0 reserve.
     monkeypatch.setattr(
         ctl,
         "set_preferred_models_dir",
-        lambda p: set_calls.append(p) or {"ok": True, "path": p},
+        lambda p: {"ok": True, "path": p},
     )
-    pops = []
-    monkeypatch.setattr(
-        ctl.subprocess,
-        "Popen",
-        lambda *a, **k: pops.append(a[0]) or types.SimpleNamespace(pid=1),
+    bad = ctl.experimental_qwengine_model_download(
+        {"variant": "base", "confirmed": True, "dest": str(models)}
     )
-    monkeypatch.setattr(ctl, "RUN", tmp_path / "run")
-    (tmp_path / "run").mkdir()
-    orig_is_file = Path.is_file
-
-    def fake_is_file(self):
-        if str(self).replace("\\", "/").endswith("/stickllm-qwengine"):
-            return True
-        return orig_is_file(self)
-
-    monkeypatch.setattr(Path, "is_file", fake_is_file)
-    out = ctl.experimental_qwengine_model_download({"variant": "base", "confirmed": True})
-    assert out["ok"] is True and out["auto_picked"] is True, out
-    assert out["download_dir"] == str(host)
-    assert "Auto-chose host drive" in out["note"]
-    assert set_calls == [str(host)]
-    assert pops and str(host) in pops[0]
+    assert bad["ok"] is False
+    assert "Not enough free space" in bad["error"] or "Agent Zero" in bad["error"]
 
 
 def test_reclaim_and_delete_models_tree_cleans_parts(qw, tmp_path):

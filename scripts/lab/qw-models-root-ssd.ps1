@@ -1,14 +1,16 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Lab: pin Models download root to the host SSD (QWDEST1 live workaround).
+  LAB-ONLY workaround: pin Models download root to a host mount (not product UI).
 
 .DESCRIPTION
-  One password. Signs a short root_shell_boxed grant, scp's a remote script,
-  redeems, and pins /run/stickllm/models-dir.json to the /mnt/stickllm-host/*
-  mount with the most free space (<mount>/models). Experimental qwengine
-  Download then uses that path instead of STICKLLM-DATA. Does not delete Qwen
-  files. No rebake.
+  *** LAB ONLY — not the product path. *** Product downloads Qwen weights from
+  the Models page after Change… (items 51/53 / ISS-347). This script is a
+  break-glass pin for Nink's lab stick when the flashed UI still lacks that
+  flow: one password, signs root_shell_boxed, pins
+  /run/stickllm/models-dir.json to the /mnt/stickllm-host/* mount with the most
+  free space. Does not delete Qwen files. No rebake. Do not document as the
+  preferred end-user path.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\qw-models-root-ssd.ps1
@@ -159,7 +161,7 @@ function Invoke-RemoteBashS {
     }
 }
 
-Write-Host '=== QWDEST1: pin Models root to host SSD (lab) ==='
+Write-Host '=== LAB-ONLY QWDEST1 workaround: pin Models root (not product UI) ==='
 if (-not (Test-Path -LiteralPath $Python)) {
     Fail -Step 'preflight_python' -Message "Python missing: $Python"
 }
