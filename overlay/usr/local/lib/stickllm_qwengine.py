@@ -81,6 +81,9 @@ def load_pin(path: str | Path | None = None, text: str | None = None) -> dict[st
             variant = section.split(".", 1)[1]
             body["variant"] = variant
             body["files"] = parse_file_list(body.get("files", ""))
+            # Item 53: data-driven engine compatibility (comma/space list).
+            # Missing ``engines`` defaults to qwengine so older pins keep working.
+            body["engines"] = parse_engines_list(body.get("engines", ""), default=ENGINE_ID)
             out["models"][variant] = body
         elif section == "drafter":
             body["files"] = parse_file_list(body.get("files", ""))
@@ -88,6 +91,32 @@ def load_pin(path: str | Path | None = None, text: str | None = None) -> dict[st
         elif section == "serve":
             out["serve"] = body
     return out
+
+
+def parse_engines_list(raw: str, *, default: str = ENGINE_ID) -> list[str]:
+    """``engines = qwengine`` or ``engines = qwengine, other`` on a pin model row."""
+    parts = [p.strip().lower() for p in re.split(r"[,;\s]+", str(raw or "").strip()) if p.strip()]
+    if not parts:
+        return [str(default).strip().lower()] if default else []
+    # Preserve order, drop dupes.
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def model_declares_engine(meta: dict[str, Any] | None, engine_id: str = ENGINE_ID) -> bool:
+    """True when a pin/catalog model row lists ``engine_id`` in its ``engines`` field."""
+    want = str(engine_id or ENGINE_ID).strip().lower()
+    engines = (meta or {}).get("engines")
+    if isinstance(engines, str):
+        engines = parse_engines_list(engines, default="")
+    if not isinstance(engines, (list, tuple)):
+        engines = [ENGINE_ID]
+    return want in {str(e).strip().lower() for e in engines if str(e).strip()}
 
 
 def parse_file_list(raw: str) -> list[dict[str, Any]]:
@@ -564,13 +593,15 @@ def catalog_rows(
     active_ctx: int = 0,
     card: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Models-page rows when qwengine is the active engine (ISS-327 / QWLIST1).
+    """Models-page rows when qwengine is the active engine (ISS-327 / QWLIST1 / item 53).
 
-    Every pin weight variant (base / abliterated) appears — installed or not —
-    so Browse can Download missing ones. The DFlash2 drafter is a sidecar under
-    the variant dir and is never its own catalog row. Context max follows the
-    serve profile for the gated card (64K on 24 GB, 256K on ≥32 GB).
-    ``active_ctx`` is what the last Load / Set-default chose.
+    Only pin ``[model.*]`` rows whose ``engines`` list includes qwengine appear —
+    installed or not — so Browse can Download missing ones. Adding a later
+    qwengine-compatible weight is a new pin section with ``engines = qwengine``
+    (no code change). The DFlash2 drafter is a sidecar under the variant dir and
+    is never its own catalog row. Context max follows the serve profile for the
+    gated card (64K on 24 GB, 256K on ≥32 GB). ``active_ctx`` is what the last
+    Load / Set-default chose.
     """
     rows: list[dict[str, Any]] = []
     prof = serve_profile(pin, card or {})
@@ -590,6 +621,9 @@ def catalog_rows(
         cur_ctx = ctx_max
     mid = str((pin.get("engine") or {}).get("model_id") or "qwen4-35b-a3b")
     for variant, m in (pin.get("models") or {}).items():
+        # Item 53: hide rows that do not declare this engine (data-driven).
+        if not model_declares_engine(m, ENGINE_ID):
+            continue
         # Never emit the drafter as a Models row (pin key is only under [drafter]).
         path = ""
         installed = False
@@ -600,6 +634,7 @@ def catalog_rows(
         selected = bool(active_key and active_key == variant)
         label = str(m.get("label") or m.get("directory") or variant)
         size_gb = round(model_bytes(pin, variant) / (1024**3), 1)
+        eng_list = list(m.get("engines") or [ENGINE_ID])
         rows.append(
             {
                 "id": variant,
@@ -609,6 +644,7 @@ def catalog_rows(
                 "installed": installed,
                 "path": path if installed else "",
                 "engine": ENGINE_ID,
+                "engines": eng_list,
                 "format": "qwengine",
                 "quant": "nvfp4",
                 "ctx_max": ctx_max,

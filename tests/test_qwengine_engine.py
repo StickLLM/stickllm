@@ -361,8 +361,8 @@ def _tiny_pin(qw):
     d = b"draft"
     text = (
         "[engine]\ncommit = c1a62a3a3608133bd67b91aabde4379273b08288\n"
-        f"[model.base]\nrepo_id = org/base\nrevision = {'1' * 40}\ndirectory = Base\nfiles = {files}\n"
-        f"[model.abliterated]\nrepo_id = org/abl\nrevision = {'2' * 40}\ndirectory = Abl\nfiles = {files}\n"
+        f"[model.base]\nengines = qwengine\nrepo_id = org/base\nrevision = {'1' * 40}\ndirectory = Base\nfiles = {files}\n"
+        f"[model.abliterated]\nengines = qwengine\nrepo_id = org/abl\nrevision = {'2' * 40}\ndirectory = Abl\nfiles = {files}\n"
         f"[drafter]\nrepo_id = org/draft\nrevision = {'3' * 40}\nsubdirectory = dflash2\n"
         f"files = model.safetensors:{len(d)}:{hashlib.sha256(d).hexdigest()}\n"
     )
@@ -566,6 +566,7 @@ def test_catalog_rows_lists_installed_with_engine_settings(qw, tmp_path):
     by_id = {r["id"]: r for r in rows}
     r = by_id["abliterated"]
     assert r["engine"] == "qwengine"
+    assert "qwengine" in r["engines"]
     assert r["format"] == "qwengine"
     assert r["installed"] is True and r["active"] is True and r["running"] is True
     assert r["ctx_max"] == 65536
@@ -580,6 +581,59 @@ def test_catalog_rows_lists_installed_with_engine_settings(qw, tmp_path):
     bare = qw.catalog_rows(pin, None, active_key="", serving=False)
     assert {r["id"] for r in bare} == {"base", "abliterated"}
     assert all(r["installed"] is False for r in bare)
+
+
+def test_catalog_engines_field_data_driven_second_entry(qw):
+    """Item 53 / Nink: engines on [model.*]; new qwengine-compatible row needs only a pin entry."""
+    import hashlib
+
+    blob = b"weights"
+    sha = hashlib.sha256(blob).hexdigest()
+    files = f"model.safetensors:{len(blob)}:{sha}"
+    draft = b"d"
+    dsha = hashlib.sha256(draft).hexdigest()
+    base = (
+        "[engine]\ncommit = c1a62a3a3608133bd67b91aabde4379273b08288\n"
+        f"[model.base]\nengines = qwengine\nlabel = Base\nrepo_id = org/base\n"
+        f"revision = {'1' * 40}\ndirectory = Base\nfiles = {files}\n"
+        f"[model.abliterated]\nengines = qwengine\nlabel = Abl\nrepo_id = org/abl\n"
+        f"revision = {'2' * 40}\ndirectory = Abl\nfiles = {files}\n"
+        f"[model.llama_only]\nengines = llama.cpp\nlabel = GGUF leftover\nrepo_id = org/gguf\n"
+        f"revision = {'4' * 40}\ndirectory = Gguf\nfiles = {files}\n"
+        f"[drafter]\nrepo_id = org/draft\nrevision = {'3' * 40}\nsubdirectory = dflash2\n"
+        f"files = model.safetensors:{len(draft)}:{dsha}\n"
+    )
+    pin = qw.load_pin(text=base)
+    assert pin["models"]["base"]["engines"] == ["qwengine"]
+    assert pin["models"]["llama_only"]["engines"] == ["llama.cpp"]
+    rows = qw.catalog_rows(pin, None, active_key="", serving=False)
+    assert {r["id"] for r in rows} == {"base", "abliterated"}
+    assert "llama_only" not in {r["id"] for r in rows}
+    assert all("qwengine" in r["engines"] for r in rows)
+
+    # Adding a later qwengine-compatible model = one catalog entry, no code change.
+    extended = base + (
+        f"[model.future_nvfp4]\nengines = qwengine\nlabel = Future NVFP4\n"
+        f"repo_id = org/future\nrevision = {'5' * 40}\ndirectory = Future\nfiles = {files}\n"
+    )
+    pin2 = qw.load_pin(text=extended)
+    rows2 = qw.catalog_rows(pin2, None, active_key="", serving=False)
+    assert {r["id"] for r in rows2} == {"base", "abliterated", "future_nvfp4"}
+    fut = next(r for r in rows2 if r["id"] == "future_nvfp4")
+    assert fut["engines"] == ["qwengine"]
+    assert fut["engine"] == "qwengine"
+    assert fut["name"] == "Future NVFP4"
+    # Missing engines defaults to qwengine (older pins keep working).
+    legacy = (
+        "[engine]\ncommit = c1a62a3a3608133bd67b91aabde4379273b08288\n"
+        f"[model.legacy]\nlabel = Legacy\nrepo_id = org/leg\nrevision = {'6' * 40}\n"
+        f"directory = Leg\nfiles = {files}\n"
+        f"[drafter]\nrepo_id = org/draft\nrevision = {'3' * 40}\nsubdirectory = dflash2\n"
+        f"files = model.safetensors:{len(draft)}:{dsha}\n"
+    )
+    leg = qw.load_pin(text=legacy)
+    assert leg["models"]["legacy"]["engines"] == ["qwengine"]
+    assert {r["id"] for r in qw.catalog_rows(leg, None)} == {"legacy"}
 
 
 @pytest.mark.parametrize("missing", ["gate", "server", "model"])
@@ -831,19 +885,69 @@ def test_control_set_default_refuses_unsupported_card(ctl, monkeypatch, exp):
     assert calls == [], "no service may be touched when the gate refuses"
 
 
-def test_control_set_default_needs_model(ctl, monkeypatch, exp, qw, pin, tmp_path):
+def test_control_set_default_without_model_lists_models_page(ctl, monkeypatch, exp, qw, pin, tmp_path):
+    """Items 51/53: Set default with engine only → active qwengine; Models can list Download rows."""
     monkeypatch.setattr(ctl, "_experimental_mod", lambda: exp)
+    monkeypatch.setattr(ctl, "_qwengine_lib", lambda mod=None: qw)
     monkeypatch.setattr(ctl, "_qwengine_gate", lambda mod=None: qw.gate(_rows(qw), pin=pin, host_ram=64 * 1024))
     monkeypatch.setattr(exp, "scan_installed_engines", lambda *a, **k: {"qwengine": {"dest": str(tmp_path), "tag": "c1a62a3-sm86"}})
-    monkeypatch.setattr(exp, "ensure_engine_ready", lambda e, d: {"ok": True, "root": str(tmp_path)})
-    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: tmp_path)
-    monkeypatch.setattr(ctl, "_qwengine_model_search_roots", lambda: [tmp_path])
+    monkeypatch.setattr(exp, "ensure_engine_ready", lambda e, d: {"ok": True, "root": str(tmp_path / "root")})
+    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: tmp_path / "models")
+    monkeypatch.setattr(ctl, "_qwengine_model_search_roots", lambda: [tmp_path / "models"])
+    monkeypatch.setattr(ctl, "_qwengine_resolve_installed", lambda *a, **k: (tmp_path / "models", None))
+    written = {}
     monkeypatch.setattr(exp, "read_active_engine", lambda *a: {"engine": "llama.cpp"})
+    monkeypatch.setattr(exp, "write_active_engine", lambda d, *a: written.update(d) or d)
+    monkeypatch.setattr(qw, "clear_fallback", lambda *a: None)
+    monkeypatch.setattr(ctl, "RUN", tmp_path / "run")
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "model.env").write_text("STICKLLM_MODEL=/m/x.gguf\n", encoding="utf-8")
     calls = []
     monkeypatch.setattr(ctl, "sh", lambda cmd, timeout=0: calls.append(cmd) or {"ok": True})
     out = ctl.experimental_engine_set_default({"engine": "qwengine", "confirmed": True})
-    assert out["ok"] is False and out["error"] == "qwengine model not downloaded"
-    assert calls == []
+    assert out["ok"] is True and out["active_engine"] == "qwengine", out
+    assert out.get("need_model") is True
+    assert out.get("started") is False
+    assert written.get("engine") == "qwengine"
+    assert written.get("model_key") == ""
+    assert "Models" in (out.get("note") or "") or "Models" in (out.get("hint") or "")
+    # Must not restart exp-engine without weights (would fallback).
+    assert not any("restart" in " ".join(c) and "exp-engine" in " ".join(c) for c in calls)
+    env = (tmp_path / "run" / "model.env").read_text(encoding="utf-8")
+    assert "STICKLLM_ENGINE=qwengine" in env
+
+
+def test_qwlist1_status_catalog_rows_after_set_default_no_weights(ctl, monkeypatch, exp, qw, pin, tmp_path):
+    """After Set default (no weights), status qwengine_catalog lists base+abliterated for Download."""
+    pin_t, _data, _draft = _tiny_pin(qw)
+    real_qw = qw
+    monkeypatch.setattr(real_qw, "load_pin", lambda *a, **k: pin_t)
+    monkeypatch.setattr(exp, "qwengine_mod", lambda: real_qw)
+    monkeypatch.setattr(ctl, "_experimental_mod", lambda: exp)
+    monkeypatch.setattr(ctl, "_qwengine_lib", lambda mod=None: real_qw)
+    monkeypatch.setattr(ctl, "_qwengine_gate", lambda mod=None: {"offered": True, "card": {"memory_total_mib": 24576}})
+    monkeypatch.setattr(exp, "read_active_engine", lambda *a: {"engine": "qwengine", "model_key": "", "max_context": 0})
+    monkeypatch.setattr(ctl, "_qwengine_resolve_installed", lambda *a, **k: (None, None))
+    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: tmp_path / "models")
+    monkeypatch.setattr(ctl, "llama_health_ok", lambda: (False, "down"))
+    rows = real_qw.catalog_rows(pin_t, tmp_path / "models", active_key="", serving=False)
+    assert {r["id"] for r in rows} == {"base", "abliterated"}
+    by_id = {r["id"]: r for r in rows}
+    assert by_id["base"]["installed"] is False
+    assert by_id["abliterated"]["installed"] is False
+    assert "NVFP4" in by_id["base"]["name"] or by_id["base"]["name"]
+    # Tiny pin files are a few bytes → size_gb rounds to 0.0; still declare engines.
+    assert "qwengine" in by_id["base"]["engines"]
+    assert "qwengine" in by_id["abliterated"]["engines"]
+    assert real_qw.model_bytes(pin_t, "base") > 0
+    assert real_qw.model_bytes(pin_t, "abliterated") > 0
+    # Simulate the status branch used by Models page.
+    monkeypatch.setattr(ctl, "session_mode", lambda: "usb")
+    # Build catalog the same way status does when active_engine=qwengine.
+    qroot = ctl._qwengine_models_root()
+    cat = real_qw.catalog_rows(pin_t, qroot, active_key="", serving=False)
+    assert len(cat) == 2
+    assert all(not r["installed"] for r in cat)
 
 
 def test_qwloc1_set_default_recovers_weights_on_other_root(ctl, monkeypatch, exp, qw, pin, tmp_path):

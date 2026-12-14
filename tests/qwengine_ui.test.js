@@ -50,6 +50,20 @@ assert.ok(src.includes("models_download_targets"), "Change… uses runtime drive
 assert.ok(src.includes("do not assume a host SSD"), "picker never invents a host SSD");
 assert.ok(src.includes("goModelsForQwengineDownload"), "Experimental redirects to Models");
 assert.ok(src.includes('isQwRow ? "qwengine"'), "format pill labels qwengine");
+// Same per-engine catalog swap as Strata/NInfer/llama (Nink 8:42pm ET).
+assert.ok(src.includes("function applyActiveEngineCatalog"), "shared applyActiveEngineCatalog helper");
+assert.ok(src.includes('eng === "qwengine"'), "qwengine branch in shared catalog swap");
+assert.ok(src.includes('eng === "strata"'), "strata uses same helper");
+assert.ok(src.includes('eng === "ninfer-all"'), "ninfer uses same helper");
+assert.strictEqual(
+  (src.match(/applyActiveEngineCatalog\(/g) || []).length >= 3,
+  true,
+  "refreshModels + download poll both call applyActiveEngineCatalog"
+);
+// Item 53: data-driven engines field — UI only shows compatible rows when qwengine active.
+assert.ok(src.includes("function isQwengineModel"), "isQwengineModel reads engines[]");
+assert.ok(src.includes("m.engines"), "UI checks catalog engines field");
+assert.ok(src.includes('activeEngine === "qwengine" && !isQwengineModel'), "filter when qwengine active");
 // Item 55 / QWENDEL1: Delete preview shows freed size; removes models.
 assert.ok(src.includes("preview: true"), "engine Delete asks for reclaim preview");
 assert.ok(src.includes("will be freed"), "confirm dialog shows size freed");

@@ -6820,19 +6820,7 @@ def _experimental_set_default_qwengine(mod) -> dict:
     root, model = _qwengine_resolve_installed(
         pin, prefer=str(prev.get("model_key") or ""), pin_preferred=True
     )
-    if model is None:
-        return {
-            "ok": False,
-            "error": "qwengine model not downloaded",
-            "engine": "qwengine",
-            "looked_in": str(root) if root is not None else "",
-            "hint": "Experimental → qwengine → Model (base or abliterated), then Set default.",
-        }
     card = qgate.get("card") or {}
-    note = (
-        f"qwengine is now the StickLLM engine on :8080 ({card.get('name')} at {card.get('bus')}, "
-        f"{model['variant']} weights). If it fails to start, StickLLM switches back to llama.cpp."
-    )
     prof = qw.serve_profile(pin, card)
     try:
         ctx_default = int(prof.get("ctx") or 65536)
@@ -6840,6 +6828,78 @@ def _experimental_set_default_qwengine(mod) -> dict:
         ctx_default = 65536
     if ctx_default < 32768:
         ctx_default = 65536
+    # Items 51/53 / ISS-347: like NInfer — Set default without weights so Models
+    # lists base/abliterated Download rows. Do not start serve until Load.
+    if model is None:
+        note = (
+            f"qwengine is now StickLLM default"
+            + (f" ({card.get('name')} at {card.get('bus')})" if card.get("name") else "")
+            + ". Open Models, use Change… to pick a drive, Download base or abliterated "
+            "(~47 GB each, DFlash2 included), then Load. Chat stays offline until a model is loaded."
+        )
+        doc = mod.write_active_engine(
+            {
+                "engine": "qwengine",
+                "tag": info.get("tag") or "",
+                "dest": str(dest),
+                "root": ready.get("root") or "",
+                "model_dir": "",
+                "model_key": "",
+                "max_context": ctx_default,
+                "card_bus": card.get("bus") or "",
+                "note": note,
+            }
+        )
+        qw.clear_fallback()
+        env_path = RUN / "model.env"
+        env_gguf_bak = RUN / "model.env.gguf-prev"
+        if env_path.is_file():
+            try:
+                env_path.replace(env_gguf_bak)
+            except OSError:
+                pass
+        # Park GGUF env so Monitor/gateway do not pretend llama is still default.
+        try:
+            env_path.write_text(
+                "STICKLLM_ENGINE=qwengine\n"
+                "STICKLLM_MODEL_NAME=qwengine (download a model on the Models page)\n"
+                f"STICKLLM_CTX={ctx_default}\n"
+                f"STICKLLM_CTX_SIZE={ctx_default}\n",
+                encoding="utf-8",
+            )
+            try:
+                os.chmod(env_path, 0o644)
+            except OSError:
+                pass
+        except OSError as e:
+            return {"ok": False, "error": f"cannot write model.env: {e}", "engine": "qwengine"}
+        sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
+        sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
+        sh(["systemctl", "stop", "stickllm-exp-engine.service"], timeout=60)
+        sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
+        sh(["systemctl", "daemon-reload"], timeout=60)
+        return {
+            "ok": True,
+            "engine": "qwengine",
+            "active_engine": "qwengine",
+            "wired": True,
+            "installed": True,
+            "started": False,
+            "need_model": True,
+            "looked_in": str(root) if root is not None else "",
+            "card": card,
+            "env": qgate.get("env") or {},
+            "model_variant": "",
+            "model_name": "",
+            "service": "stickllm-exp-engine.service",
+            "note": note,
+            "hint": "Models page lists base and abliterated — Change… then Download, then Load.",
+            "detail": doc,
+        }
+    note = (
+        f"qwengine is now the StickLLM engine on :8080 ({card.get('name')} at {card.get('bus')}, "
+        f"{model['variant']} weights). If it fails to start, StickLLM switches back to llama.cpp."
+    )
     doc = mod.write_active_engine(
         {
             "engine": "qwengine",
@@ -6895,6 +6955,7 @@ def _experimental_set_default_qwengine(mod) -> dict:
         "wired": True,
         "installed": True,
         "started": started,
+        "need_model": False,
         "card": card,
         "env": qgate.get("env") or {},
         "model_variant": model["variant"],

@@ -50,6 +50,7 @@ cards = RTX 5090 / RTX PRO 6000
 # The user picks a variant; neither is fetched automatically.
 [model.base]
 label = Qwen4-35B-A3B NVFP4 (base weights)
+engines = qwengine
 repo_id = Integral-Inference/Qwen4-35B-A3B-NVFP4
 revision = 763c554c71cddfb177471a2437292ce180ea009a
 license = Apache-2.0
@@ -67,6 +68,7 @@ files = config.json:26326:018d75a4c98b57e2fc37708ee25bb8e813f9ee098374309f46c281
 
 [model.abliterated]
 label = Qwen4-35B-A3B NVFP4 Abliterated v3 (qwengine upstream default)
+engines = qwengine
 repo_id = satellitedown/Qwen4-35B-A3B-NVFP4-Abliterated
 revision = e0eb70d36f6607602cb8c8c709c8edb9ef282dc3
 license = Apache-2.0

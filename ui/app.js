@@ -3738,6 +3738,20 @@ function isStrataModel(m) {
   if (/ornith/i.test([m.id, m.name, m.file, m.arch, where, ...(m.hf_files || [])].join(" "))) return true;
   return false;
 }
+/** Item 53: catalog row declares qwengine via ``engines`` (or legacy engine/format/source). */
+function isQwengineModel(m) {
+  if (!m) return false;
+  if (String(m.format || "").toLowerCase() === "qwengine") return true;
+  if (m.engine === "qwengine" || m.source === "qwengine") return true;
+  const eng = m.engines;
+  if (Array.isArray(eng)) {
+    return eng.some((e) => String(e || "").trim().toLowerCase() === "qwengine");
+  }
+  if (typeof eng === "string" && eng.trim()) {
+    return eng.toLowerCase().split(/[,;\s]+/).filter(Boolean).includes("qwengine");
+  }
+  return false;
+}
 function fitOf(m) {
   const hw = hardwarePool();
   const gb = modelGb(m) || Number(m.min_vram_gb || 0) || 4;
@@ -3875,6 +3889,9 @@ function modelVisible(m) {
   // Strata cannot run generic GGUF / NInfer rows (same idea as the NInfer catalog swap).
   if (state.activeEngine === "strata" && !isStrataModel(m)) return false;
   if (state.activeEngine === "llama.cpp" && isStrataModel(m)) return false;
+  // Item 53: when qwengine is active, only rows that declare engines includes qwengine.
+  if (state.activeEngine === "qwengine" && !isQwengineModel(m)) return false;
+  if (state.activeEngine === "llama.cpp" && isQwengineModel(m)) return false;
   if (state.policy.verifiedOnly && trust !== "verified") return false;
   if (state.policy.hideUnc && isAbliterated(m)) return false;
   if (!f.trust.has(trust)) return false;
@@ -4011,6 +4028,33 @@ function browseSource() {
   const q = (state.mf.q || "").trim();
   if (state.mtab === "browse" && q.length >= 2) return searchRows();
   return lastCatalog;
+}
+/**
+ * Per-engine Models catalog swap (same path for NInfer / Strata / qwengine / llama).
+ * status() fills ``*_catalog`` when that engine is active; UI always uses that list —
+ * never leave a leftover GGUF catalog on screen after Set default → qwengine.
+ */
+function applyActiveEngineCatalog(st) {
+  if (!st) return false;
+  const eng = String(st.active_engine || state.activeEngine || "llama.cpp");
+  state.activeEngine = eng;
+  if (eng === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
+    lastCatalog = st.ninfer_catalog;
+    return true;
+  }
+  if (eng === "strata") {
+    lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
+    return true;
+  }
+  if (eng === "qwengine") {
+    lastCatalog = Array.isArray(st.qwengine_catalog) ? st.qwengine_catalog : [];
+    return true;
+  }
+  if (Array.isArray(st.catalog)) {
+    lastCatalog = st.catalog;
+    return true;
+  }
+  return false;
 }
 function showLoadTune() {
   if (state.mtab === "local") return true;
@@ -4266,7 +4310,7 @@ function renderModelsList() {
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>Strata active:</b> On this machine and on Hugging Face, only Strata models are listed (Ornith, Inkling-2-Mini, Qwen3.6). Other GGUF stays under llama.cpp.</span>`;
     } else if (qwMode) {
       $("#policyBanner").hidden = false;
-      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>qwengine active:</b> Qwen4-35B-A3B NVFP4 base and abliterated download here like every other model (Change… picks any mounted drive; stick Data keeps room for Agent Zero). DFlash2 is a sidecar, not a card. GGUF stays under llama.cpp.</span>`;
+      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>qwengine active:</b> Only qwengine models are listed (pin rows with <code>engines = qwengine</code>). Download via Change… then Download; DFlash2 is a sidecar, not a card. GGUF stays under llama.cpp.</span>`;
     } else if (ninferMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>NInfer active:</b> Browse searches Hugging Face for <b>.ninfer</b> files (plus the 3 official Qwen pins). GGUF stays under llama.cpp.</span>`;
@@ -4843,16 +4887,7 @@ async function refreshModelsNow(opts) {
   const st = await control("status", fresh ? { refresh: true } : {});
   if (st.llama_service) lastLlama = st.llama_service;
   if (st.offload && st.offload.caption && lastLlama && !lastLlama.caption) lastLlama.caption = st.offload.caption;
-  state.activeEngine = String(st.active_engine || "llama.cpp");
-  if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
-    lastCatalog = st.ninfer_catalog;
-  } else if (state.activeEngine === "strata") {
-    lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
-  } else if (state.activeEngine === "qwengine") {
-    lastCatalog = Array.isArray(st.qwengine_catalog) ? st.qwengine_catalog : [];
-  } else {
-    lastCatalog = st.catalog || [];
-  }
+  applyActiveEngineCatalog(st);
   try { paintDefaultModelRows(); } catch (_) {}
   const probe = st.probe || {};
   const gpuCount = Number(st.gpu_count ?? (Array.isArray(st.gpus) ? st.gpus.length : 0)) || 0;
@@ -5131,19 +5166,9 @@ function startDlPoll() {
       const endedQueueIds = [...lastActiveIds].filter((qid) => !curActiveIds.has(qid));
       const prevDlId = lastDlId;
       if (curId) lastDlId = curId;
-      if (st.active_engine) state.activeEngine = String(st.active_engine);
       applyDownloadView(st);
-      // Keep engine-filtered catalog (NInfer / Strata) — do not clobber with GGUF-only st.catalog.
-      if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
-        lastCatalog = st.ninfer_catalog;
-        renderModelsList();
-      } else if (state.activeEngine === "strata") {
-        lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
-        renderModelsList();
-      } else if (st.catalog) {
-        lastCatalog = st.catalog;
-        renderModelsList();
-      }
+      // Keep engine-filtered catalog (NInfer / Strata / qwengine) — do not clobber with GGUF.
+      if (applyActiveEngineCatalog(st)) renderModelsList();
       const going = downloadStillGoing(st);
       const ggufWasLive = DL_ACTIVE_STATES.includes(lastDlState);
       const ggufEnded = (ggufWasLive && !DL_ACTIVE_STATES.includes(curState))
@@ -10374,7 +10399,7 @@ function qwengineModelButtons(qw, dlBusy) {
 }
 function goModelsForQwengineDownload() {
   try { openSettings("models"); } catch (_) {}
-  toast("Download Qwen weights on the Models page — use Change… to pick a drive first (lists whatever is mounted now). Set qwengine as default if the catalog is empty.", { ms: 14000 });
+  toast("Set default → qwengine first (engine only is enough), then Models lists base and abliterated — Change… pick a drive, Download, then Load.", { ms: 16000 });
 }
 /** Banner text after qwengine failed and StickLLM switched back to llama.cpp. */
 function qwengineFallbackText(qw, activeEngine) {
