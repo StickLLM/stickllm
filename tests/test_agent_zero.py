@@ -924,6 +924,16 @@ def test_model_settings_merge_keeps_user_fields_and_uses_the_relay(tmp_path):
     assert merged["util_model_kwargs"]["extra_body"]["chat_template_kwargs"][
         "enable_thinking"
     ] is False
+    # ISS-348/349: under qwengine, chat also disables thinking (empty content otherwise).
+    agent._active_engine_id = lambda: "qwengine"  # type: ignore[method-assign]
+    qw = agent.merge_model_settings(existing, "qwen4-35b-a3b", vision=False)
+    assert qw["chat_model_kwargs"]["enable_thinking"] is False
+    assert qw["chat_model_kwargs"]["extra_body"]["enable_thinking"] is False
+    assert qw["util_model_kwargs"]["enable_thinking"] is False
+    qw_preset = agent.preset_text("qwen4-35b-a3b", vision=False)
+    assert "enable_thinking: false" in qw_preset
+    assert qw_preset.index("chat:") < qw_preset.index("enable_thinking: false")
+    agent._active_engine_id = lambda: "llama.cpp"  # type: ignore[method-assign]
     vis = agent.merge_model_settings(existing, model_id, vision=True)
     assert vis["chat_model_vision"] is True
     headers = agent.agent_proxy_headers(

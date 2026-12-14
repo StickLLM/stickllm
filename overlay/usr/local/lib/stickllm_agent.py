@@ -6225,7 +6225,7 @@ def _mmproj_path() -> str:
 
 
 def _active_engine_id() -> str:
-    """llama.cpp | ninfer-all | strata from Experimental active-engine.json."""
+    """llama.cpp | ninfer-all | strata | qwengine from Experimental active-engine.json."""
     try:
         p = Path(
             os.environ.get(
@@ -6240,6 +6240,26 @@ def _active_engine_id() -> str:
         return eng or "llama.cpp"
     except (OSError, ValueError, TypeError):
         return "llama.cpp"
+
+
+def _thinking_off_kwargs() -> dict[str, object]:
+    """LiteLLM + qwengine/NInfer shapes that disable native thinking.
+
+    ISS-348 follow-on (lab 21:37): qwengine short completions can fill
+    ``reasoning_content`` and leave ``content`` empty. Direct Chat remaps via
+    the gateway; Agent Zero hits ``172.30.0.1:8080`` and only reads ``content``.
+    """
+    think_off = {"enable_thinking": False}
+    return {
+        "extra_body": {
+            "chat_template_kwargs": dict(think_off),
+            "enable_thinking": False,
+            "reasoning_effort": "off",
+        },
+        "chat_template_kwargs": dict(think_off),
+        "enable_thinking": False,
+        "reasoning_effort": "off",
+    }
 
 
 def llama_model_ctx_length(default: int = 32768) -> int:
@@ -6348,30 +6368,37 @@ def llama_model_id(fallback: str | None = None) -> str:
 
 
 def _model_kwargs() -> dict[str, object]:
-    return {"api_base": LLAMA_BASE, "api_key": "dummy", "timeout": MODEL_TIMEOUT}
+    """Chat kwargs for the :8080 bridge.
+
+    Under qwengine, also disable thinking (same shapes as util): lab diag
+    2026-12-13 showed ``content=''`` + ``reasoning``-only on short chat while
+    Direct Chat still worked via the gateway remap.
+    """
+    kwargs: dict[str, object] = {
+        "api_base": LLAMA_BASE,
+        "api_key": "dummy",
+        "timeout": MODEL_TIMEOUT,
+    }
+    if _active_engine_id() == "qwengine":
+        kwargs.update(_thinking_off_kwargs())
+    return kwargs
 
 
 def _util_model_kwargs() -> dict[str, object]:
     """Utility calls (chat naming, memory) need a non-empty ``content`` field.
 
-    Thinking models (Qwen3.5 / Qwen3.8 on llama.cpp or NInfer) fill
-    ``reasoning_content`` and often leave ``content`` empty on short
-    completions; Agent Zero's ``call_utility_model`` returns only ``content``
-    and chat naming then toasts failure. Disable thinking for the utility
-    slot only (chat can keep native reasoning).
+    Thinking models (Qwen3.5 / Qwen3.8 / qwengine) fill ``reasoning_content``
+    and often leave ``content`` empty on short completions; Agent Zero's
+    ``call_utility_model`` returns only ``content`` and chat naming then
+    toasts failure. Disable thinking for the utility slot always.
 
-    Pass both shapes: LiteLLM needs ``extra_body``; NInfer ignores that and
-    reads top-level ``enable_thinking`` / ``chat_template_kwargs`` (lab
-    2026-11-23: extra_body alone → empty content; top-level → real titles).
+    Pass both shapes: LiteLLM needs ``extra_body``; NInfer/qwengine also read
+    top-level ``enable_thinking`` / ``chat_template_kwargs`` (lab 2026-11-23:
+    extra_body alone → empty content; top-level → real titles).
     """
     kwargs = dict(_model_kwargs())
-    think_off = {"enable_thinking": False}
-    kwargs["extra_body"] = {
-        "chat_template_kwargs": dict(think_off),
-        "enable_thinking": False,
-    }
-    kwargs["chat_template_kwargs"] = dict(think_off)
-    kwargs["enable_thinking"] = False
+    # Always force thinking off for util even if chat kept it (non-qwengine).
+    kwargs.update(_thinking_off_kwargs())
     return kwargs
 
 
@@ -6418,6 +6445,20 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
     name = json.dumps(model_name)
     sees = _model_vision() if vision is None else bool(vision)
     vision_line = "true" if sees else "false"
+    # ISS-348/349: qwengine chat must disable thinking or A0 sees empty content.
+    qw_chat_think = ""
+    if _active_engine_id() == "qwengine":
+        qw_chat_think = (
+            "      enable_thinking: false\n"
+            "      reasoning_effort: off\n"
+            "      chat_template_kwargs:\n"
+            "        enable_thinking: false\n"
+            "      extra_body:\n"
+            "        enable_thinking: false\n"
+            "        reasoning_effort: off\n"
+            "        chat_template_kwargs:\n"
+            "          enable_thinking: false\n"
+        )
     return (
         "- name: Default\n"
         "  chat:\n"
@@ -6432,6 +6473,7 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
         "      api_key: dummy\n"
         f"      timeout: {MODEL_TIMEOUT}\n"
         "      max_tokens: 6144\n"
+        f"{qw_chat_think}"
         "  utility:\n"
         f"    provider: {LOCAL_PROVIDER}\n"
         f"    name: {name}\n"

@@ -14,7 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-### ISS-348 — Agent Zero keeps stale model after qwengine Load (A0QW1)
+### ISS-349 — qwengine sticky Load/Reload fell through to GGUF activate (QWMOD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Models / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | QWMOD1 (sticky activate) |
+| **Problem** | Nink 21:38 ET: “note a model card did appear to change configs for the qwenengine models after it loaded” (appear/not unclear). List `data-load` already called `loadQwengineModel`; sticky **Load model / Reload with these settings** (`#activate`) only branched Strata/NInfer — qwengine fell through to GGUF `model_activate`. |
+| **Fix (in tree)** | `#activate` → `loadQwengineModel` when `activeEngine === qwengine`. Config Save also syncs `settings.ctx` into Advanced `#ctx` so Reload uses the Config context. |
+| **Tests** | `tests/qwengine_ui.test.js` sticky-route + ctx-sync asserts |
+
+### ISS-348 — Agent Zero broken under qwengine while Direct Chat works (A0QW1)
 
 | | |
 |---|---|
@@ -22,10 +34,11 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Mode** | Agent Zero / qwengine |
 | **Status** | In tree → bake next (no rebake) |
 | **Short id** | A0QW1 |
-| **Problem** | Nink 21:03 ET: qwengine loaded (Models dest + delete old weights); **Direct Chat works**, **Agent Zero does not**. |
-| **Cause** | A0 talks to `:8080` via bridge `172.30.0.1` (not StickLLM gateway). NInfer/Strata/GGUF Load spawn `stickllm-agent sync-model` so A0’s Default preset/`settings.json` follow `/v1/models` id. **qwengine Set-default + Models Load did not** — A0 kept a stale GGUF/NInfer `chat_model_name` while Direct Chat used the live engine. QWTOPK1 clamp is gateway-only (A0 bypasses it); secondary risks if logs show `top_k`/`tools` rejects. |
-| **Fix (in tree)** | Spawn `sync-model 600 <pin model_id>` after qwengine Models Load and after Set-default when weights are present (same pattern as NInfer). Lab diag: `D:\stickllm-build\a0-qwen-diag.ps1` → `a0-qwen-diag-output.txt` (Nink types password). |
-| **Tests** | `test_control_qwengine_model_activate_writes_ctx` asserts sync-model Popen; `test_control_qwengine_set_default_with_model_syncs_a0` |
+| **Problem** | Nink 21:03 ET: qwengine loaded; **Direct Chat works**, **Agent Zero does not**. Diag 21:37 ET (`a0-qwen-diag-output.txt`). |
+| **Cause (diag-confirmed)** | (1) **A0 container missing** (`container_id=NONE`) while `stickllm-agent` reports active — A0 cannot answer. Journal still has A0SUP1 supervisord `/var/run` failures from 20:22. (2) **Stick control lacks sync-model on qwengine** (`activate_has_sync_model= False`, `set_default_qw_has_sync_model= False`) — A0QW1 product gap vs NInfer. (3) **Thinking-only empty `content`**: A0-shaped call `chat1_content_len= 0` / `chat1_has_reasoning=1`; log `completion=16 reasoning=16`. Direct Chat remaps via gateway; A0 reads `content` only. |
+| **Also in diag (not primary)** | `top_k=40` → 400 `top_k must be in [0,20]` (A0 bypasses gateway clamp; A0 presets omit top_k). Tools stub **OK** (`chat3_content_preview= 'Hi there!'`). Ctx **OK** (65536). Stale GGUF name → 404 (class proven; settings unread because container down). |
+| **Fix (in tree)** | Spawn `sync-model` after qwengine Load/Set-default; under qwengine disable thinking on A0 chat+util kwargs/presets; lab hotfix `a0-qwen-hotfix.ps1` (start A0 + sync + prove). |
+| **Tests** | activate/set-default sync-model Popen; agent merge/preset thinking-off when engine=qwengine |
 
 ### ISS-347 — Qwen weights must use Models page (not Experimental Download) (QWDEST1)
 

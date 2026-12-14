@@ -42,12 +42,18 @@ assert.ok(src.includes('experimental_qwengine_model_activate"'), "Load posts act
 assert.ok(src.includes("stickllm.qwengine.thinking"), "Config Thinking → localStorage for chat");
 assert.ok(src.includes("qwengine active:"), "Models banner when qwengine is default");
 assert.ok(src.includes("$(\"#topk\").max = qweng ? 20 : 200"), "Advanced top_k max 20 under qwengine");
+// Sticky Load / Reload must call loadQwengineModel (parity with NInfer/Strata; not GGUF activate).
+assert.ok(
+  /activeEngine === ["']qwengine["'][\s\S]{0,120}loadQwengineModel/.test(src),
+  "sticky #activate routes qwengine to loadQwengineModel"
+);
 // After download: same Models settings chrome as Strata/NInfer (Config + Advanced + Load).
 assert.ok(src.includes('data-mcfg="${esc(id)}"'), "installed rows get Config button");
 assert.ok(src.includes("qwCfg"), "Config greys llama-only knobs under qwengine");
 assert.ok(src.includes('isQw ? "qwengine"'), "Info card format pill is qwengine not GGUF");
 assert.ok(src.includes("mcfgSave") && src.includes('stickllm.qwengine.thinking", "0"'), "Config Save persists Thinking");
 assert.ok(src.includes("mcfgTest") && src.includes("experimental_qwengine_model_activate"), "Config Test load uses activate+ctx");
+assert.ok(src.includes("Keep Advanced Context slider in sync"), "Config Save syncs ctx → Advanced #ctx");
 // Item 51 / QWLIST1 + 53 / ISS-347: Models Download + Change… dest; no assumed host SSD.
 assert.ok(src.includes('state.activeEngine === "qwengine"'), "Models Download branch for qwengine");
 assert.ok(src.includes("DFlash2") || src.includes("sidecar"), "banner/note mentions DFlash2 sidecar not listed");

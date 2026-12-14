@@ -6039,6 +6039,12 @@ $("#activate").onclick = async () => {
     await loadNinferModel(m.id, name);
     return;
   }
+  // ISS-327 / QWMOD1: same sticky Load / "Reload with these settings" as list data-load.
+  // Without this branch, Advanced Reload fell through to GGUF model_activate.
+  if (state.activeEngine === "qwengine") {
+    await loadQwengineModel(m.id, name);
+    return;
+  }
   {
     const ctx = +$("#ctx").value;
     const pf = preloadFit(m, ctx, state.kv);
@@ -11288,6 +11294,13 @@ if ($("#modelCfg")) {
       if (state.activeEngine === "qwengine" || (findModel(mcfgId) || {}).engine === "qwengine") {
         if (settings.thinking === false) localStorage.setItem("stickllm.qwengine.thinking", "0");
         else if (settings.thinking === true) localStorage.setItem("stickllm.qwengine.thinking", "1");
+        // Keep Advanced Context slider in sync so sticky Reload uses Config ctx.
+        if (settings.ctx != null && $("#ctx")) {
+          const c = Math.max(LLAMA_CTX_FLOOR, Math.round(Number(settings.ctx) || LLAMA_CTX_FLOOR));
+          const hi = Math.max(LLAMA_CTX_FLOOR, Number($("#ctx").max) || c);
+          $("#ctx").value = String(Math.min(c, hi));
+          try { paintCtxVal(); } catch (_) {}
+        }
         if (settings.top_k != null) {
           const k = Math.max(0, Math.min(20, Math.round(Number(settings.top_k) || 0)));
           if ($("#topk")) $("#topk").value = String(k);
