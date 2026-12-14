@@ -1,13 +1,15 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Lab: start Agent Zero after free space recovered (no model deletes).
+  Lab: start Agent Zero + capture mid-restart docker logs (no model deletes).
 
 .DESCRIPTION
-  One password. Signs a short root_shell_boxed grant, starts dockerd +
-  stickllm-agent, prints Data free space and polls :5099.
+  One password. Signs a short root_shell_boxed grant, installs current
+  stickllm_agent.py / stickllm-agent (A0SPACE1), re-seeds MiniLM cache,
+  starts dockerd + stickllm-agent, and dumps docker inspect/logs every 5s
+  while waiting for :5099 (so we catch the exit reason before dockerd dies).
   Does NOT delete models, vault, chats, or qwengine downloads.
-  Earlier A0 repair (MiniLM / overlays) must already be applied.
+  Writes D:\stickllm-build\a0-start-output.txt.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\a0-start-only.ps1
@@ -140,21 +142,43 @@ try {
     & scp @sshBase $GrantOut "${Stick}:/tmp/grant.json"
     if ($LASTEXITCODE -ne 0) { Fail "scp grant failed ($LASTEXITCODE)" }
 
-    # Root start script (scp + redeem) — no model deletes.
+    # Push current A0SPACE1 overlay (lab stick may still have 8 GiB floor).
+    $agentPy = Join-Path $Repo 'overlay\usr\local\lib\stickllm_agent.py'
+    $agentBin = Join-Path $Repo 'overlay\usr\local\bin\stickllm-agent'
+    if (-not (Test-Path -LiteralPath $agentPy)) { Fail "missing $agentPy" }
+    if (-not (Test-Path -LiteralPath $agentBin)) { Fail "missing $agentBin" }
+    Write-Host 'scp patched stickllm_agent.py + stickllm-agent...'
+    & scp @sshBase $agentPy "${Stick}:/tmp/stickllm_agent.py"
+    if ($LASTEXITCODE -ne 0) { Fail "scp stickllm_agent.py failed ($LASTEXITCODE)" }
+    & scp @sshBase $agentBin "${Stick}:/tmp/stickllm-agent"
+    if ($LASTEXITCODE -ne 0) { Fail "scp stickllm-agent failed ($LASTEXITCODE)" }
+
+    # Root start + mid-loop docker log capture — no model deletes.
     $startSh = @'
 #!/bin/bash
 set -euo pipefail
 echo "=== BEFORE ==="
 df -h /mnt/stickllm-data
-avail_b=`df -B1 --output=avail /mnt/stickllm-data | tail -1 | tr -d ' '`
+avail_b=$(df -B1 --output=avail /mnt/stickllm-data | tail -1 | tr -d ' ')
 echo "data_avail_bytes=$avail_b"
-need=$((8 * 1024 * 1024 * 1024))
+# A0SPACE1: with preinstalled seed, 1 GiB headroom is enough (hardlink, not unpack).
+need=$((1 * 1024 * 1024 * 1024))
 if [ -n "$avail_b" ] && [ "$avail_b" -lt "$need" ]; then
-  echo "ERROR: Data free below 8 GiB (have $avail_b bytes). Pause large model downloads on DATA, or Models > Change to host SSD, then re-run." >&2
+  echo "ERROR: Data free below 1 GiB (have $avail_b bytes). Free space on DATA then re-run." >&2
   exit 2
 fi
+install -m 0644 /tmp/stickllm_agent.py /usr/local/lib/stickllm_agent.py
+install -m 0755 /tmp/stickllm-agent /usr/local/bin/stickllm-agent
+echo -n "agent_has_a0space1="; grep -c 'docker_root_need_bytes\|A0SPACE1\|ISS-343' /usr/local/lib/stickllm_agent.py || true
 echo -n "seed_l="; ls /mnt/stickllm-data/stickllm/a0-seed/overlay2/l 2>/dev/null | wc -l
 echo -n "docker_l="; ls /mnt/stickllm-data/stickllm-docker/overlay2/l 2>/dev/null | wc -l
+echo -n "data_minilm="; test -f /mnt/stickllm-data/stickllm/agent-zero/minilm/files/model.safetensors && echo yes || echo NO
+set +e
+python3 /usr/local/lib/stickllm_agent.py seed-embedding
+echo "seed_embedding_rc=$?"
+python3 /usr/local/lib/stickllm_agent.py embedding-cached
+echo "embedding_cached_rc=$?"
+set -e
 # Disposable stubs only (not models/vault/chats/qwengine).
 for d in /mnt/stickllm-data/stickllm-docker.broken.*; do
   if [ -e "$d" ]; then
@@ -170,11 +194,18 @@ systemctl start stickllm-agent.service
 echo "=== AFTER start ==="
 systemctl is-active stickllm-dockerd.service stickllm-agent.service || true
 df -h /mnt/stickllm-data
+DOCKER_HOST="${DOCKER_HOST:-unix:///run/stickllm/agent-docker.sock}"
+export DOCKER_HOST
 ok=0
 i=1
 while [ "$i" -le 24 ]; do
-  code=`curl -sS -o /dev/null -w "%{http_code}" --max-time 5 http://127.0.0.1:5099/ 2>/dev/null || echo 000`
+  code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 5 http://127.0.0.1:5099/ 2>/dev/null || echo 000)
   echo "a0_http_try${i}=$code"
+  echo "=== mid-wait snap try${i} ==="
+  systemctl is-active stickllm-agent.service stickllm-dockerd.service 2>/dev/null || true
+  docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}}' \
+    stickllm-agent-zero 2>&1 || echo "(no container yet)"
+  docker logs --tail 60 stickllm-agent-zero 2>&1 || echo "(no container logs yet)"
   case "$code" in 200|302|401) ok=1; break ;; esac
   sleep 5
   i=$((i + 1))
@@ -185,7 +216,8 @@ if [ "$ok" -eq 1 ]; then
   exit 0
 fi
 echo "a0_http=fail"
-journalctl -u stickllm-agent -n 40 --no-pager 2>/dev/null | tail -40 || true
+echo "=== journal (last 50) ==="
+journalctl -u stickllm-agent -n 50 --no-pager 2>/dev/null | tail -50 || true
 exit 3
 '@
     $startPath = 'D:\stickllm-build\a0-start-only-remote.sh'

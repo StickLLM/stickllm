@@ -242,11 +242,20 @@ echo -n "docker_exists="; test -d /mnt/stickllm-data/stickllm-docker && echo yes
 systemctl reset-failed stickllm-agent.service stickllm-dockerd.service 2>/dev/null || true
 systemctl start stickllm-agent.service
 # :5099 often needs >10s after docker graph attach; retry, do not touch the grant.
+# Capture docker logs *during* the wait — after agent deactivates the sock is gone
+# (lab 17:51: only "container exited"; post-wait docker logs = daemon missing).
+DOCKER_HOST="${DOCKER_HOST:-unix:///run/stickllm/agent-docker.sock}"
+export DOCKER_HOST
 ok=0
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   sleep 5
   code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 5 http://127.0.0.1:5099/ 2>/dev/null || echo 000)
   echo "a0_http_try${i}=${code}"
+  echo "=== mid-wait snap try${i} ==="
+  systemctl is-active stickllm-agent.service stickllm-dockerd.service 2>/dev/null || true
+  docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}}' \
+    stickllm-agent-zero 2>&1 || echo "(no container yet)"
+  docker logs --tail 40 stickllm-agent-zero 2>&1 || echo "(no container logs yet)"
   if [ "$code" = "200" ] || [ "$code" = "302" ] || [ "$code" = "401" ]; then
     ok=1
     break
@@ -256,8 +265,6 @@ systemctl is-active stickllm-agent.service || true
 echo "=== journal (stickllm-agent, last 40) ==="
 journalctl -u stickllm-agent -n 40 --no-pager || true
 echo "=== docker logs after start (tail 80) ==="
-DOCKER_HOST="${DOCKER_HOST:-unix:///run/stickllm/agent-docker.sock}"
-export DOCKER_HOST
 docker logs --tail 80 stickllm-agent-zero 2>&1 || echo "(no container logs yet)"
 echo "=== reseed json (if any) ==="
 if [ -f /tmp/stickllm-a0-reseed.json ]; then
