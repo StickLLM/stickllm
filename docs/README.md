@@ -44,6 +44,7 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 |-----|-----|
 | [APPS.md](APPS.md) | Apps page catalog + Agent Zero install path |
 | [ARCHITECTURE-AGENTZERO.md](ARCHITECTURE-AGENTZERO.md) | Ports, Docker data-root, open_app |
+| [A0-CHAIN-RCA-0.8.29.md](A0-CHAIN-RCA-0.8.29.md) | Lab twin A0 chain RCA (A0SYM1→A0SUP1) + bake boot gate |
 | [sticklink/README.md](sticklink/README.md) | StickLink is closed-source / commercial |
 | [WIFI-PAIR-WP1.md](WIFI-PAIR-WP1.md) | Zero-identity StickApp Wi‑Fi pair (`#wp1:`) — ISS-204 / WP1 |
 | [WEB-MODE.md](WEB-MODE.md) | Internet / Tor / No internet |
@@ -56,8 +57,9 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 
 | Doc | Use |
 |-----|-----|
-| [NEXT-0.8.19.md](NEXT-0.8.19.md) | Must-bake for next ISO (source of truth) |
-| [ISSUES.md](../ISSUES.md) | Open ISS ids (VS3/UPB1/HC1 for v0.8.19; older history below) |
+| [NEXT-0.8.29.md](NEXT-0.8.29.md) | Must-bake for current next ISO (source of truth) |
+| [ISSUES.md](../ISSUES.md) | Open ISS ids |
+| [NEXT-0.8.19.md](NEXT-0.8.19.md) | Historical punch list (shipped line) |
 | [NEXT-0.8.18.md](NEXT-0.8.18.md) … [NEXT-0.8.3.md](NEXT-0.8.3.md) | **SHIPPED** historical punch lists — do not treat as current |
 | [HOTFIX-AFTER-STICK-SWAP.md](HOTFIX-AFTER-STICK-SWAP.md) | Historical live hotfix table (v0.8.2 era) |
 | [BASELINE-v0.2.md](BASELINE-v0.2.md) | Retired early baseline (not a restore slot) |

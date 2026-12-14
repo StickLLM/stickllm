@@ -14,17 +14,29 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-346 — Bake must prove A0 starts from staged seed (:5099) (A0BOOT1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Bake / A/B assemble |
+| **Status** | In tree → bake next (opt-in `A0_BAKE_BOOT_GATE=1`; no bake now) |
+| **Short id** | A0BOOT1 |
+| **Problem** | Lab twin shipped with a “valid” A0PRE1 seed that still could not start A0 (empty `overlay2/l`, missing usr-merge `/bin`, missing MiniLM, missing `/var/run`). Static gates caught some of this after the fact; nothing required a live `:5099` HTTP 200 from the staged seed before the image left the bake host. |
+| **Fix (in tree, propose)** | `scripts/lib/a0_bake_boot_gate.sh`: copy seed with hardlink preservations, start temp dockerd on that data-root, run container with product entrypoint, require `http://127.0.0.1:5099/` **200**. Wired in `build-ab-image.sh` behind `A0_BAKE_BOOT_GATE=1` (default off until Nink GO). RCA: [docs/A0-CHAIN-RCA-0.8.29.md](docs/A0-CHAIN-RCA-0.8.29.md). **Do not bake now.** |
+
 ### ISS-345 — A0 container exit=2: supervisord /var/run missing (A0SUP1)
 
 | | |
 |---|---|
 | **Date** | 2026-12-13 |
 | **Mode** | Agent Zero start / container entrypoint |
-| **Status** | In tree → bake next (no rebake) |
+| **Status** | In tree + lab stick → bake next (no rebake) |
 | **Short id** | A0SUP1 |
 | **Problem** | Lab 20:18–20:22: after MiniLM/space/A0BIN1 OK, container exits **2** in a restart loop. `a0-init` / dump: `Error: The directory named as part of the path /var/run/supervisord.pid does not exist` then `For help, use /usr/bin/supervisord -h`. Not OOM. |
-| **Cause** | `initialize.sh` starts supervisord with `pidfile=/var/run/supervisord.pid` but `/var/run` is missing inside the container (often after `/per` overlay copy on A0PRE1 graph). |
+| **Cause** | `initialize.sh` starts supervisord with `pidfile=/var/run/supervisord.pid` but `/var/run` is missing inside the container (often after `/per` overlay copy on A0PRE1 graph; same symlink-to-dir class as A0SYM1/A0BIN1 may also drop image `var/run`). |
 | **Fix (in tree)** | `stickllm-agent-entrypoint`: `mkdir -p /run /var/run` (+ under `/per` so copy recreates), `pidfile=/tmp/supervisord.pid`, wrap `/usr/bin/supervisord` (and `/per`) so mkdir runs immediately before the real binary. Lab `a0-start-only.ps1` installs the patched entrypoint. |
+| **Lab** | 20:27 America/Toronto: `entrypoint_has_a0sup1=7`, `a0_http=ok`, `START_OK`. |
 
 ### ISS-344 — A0 restart loop exits without saving container logs (A0EXIT1)
 

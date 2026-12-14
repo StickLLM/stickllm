@@ -159,6 +159,17 @@ if src_l > 0 and dst_l < src_l:
     )
     sys.exit(1)
 PY
+  # A0BOOT1 / ISS-346: optional end-to-end start from staged seed → :5099 HTTP 200.
+  # Proposed for next Nink GO — enable with A0_BAKE_BOOT_GATE=1 (default off so
+  # current bake hosts are not blocked until the sandbox path is proven).
+  if [[ "${A0_BAKE_BOOT_GATE:-0}" == "1" ]]; then
+    echo "[ab-image] A0BOOT1: starting seed boot gate (require :5099 HTTP 200)"
+    bash "$REPO/scripts/lib/a0_bake_boot_gate.sh" \
+      --seed "$WORK/data/stickllm/a0-seed" \
+      --entrypoint "$REPO/overlay/usr/local/bin/stickllm-agent-entrypoint"
+  else
+    echo "[ab-image] A0BOOT1: skipped (set A0_BAKE_BOOT_GATE=1 on next GO to require :5099)"
+  fi
 fi
 test -f "${REPO}/models/appagent/${MODEL_GGUF}"
 cp -f "${REPO}/models/appagent/${MODEL_GGUF}" "$WORK/data/stickllm/models/appagent/${MODEL_GGUF}"
