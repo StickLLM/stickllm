@@ -643,6 +643,18 @@ def _sampling_num(raw, default, lo, hi):
 
 # qwengine OpenAI server: top_k must be in [0, 20] (UI default is 40 → 400).
 QWENGINE_TOP_K_MAX = 20
+# Params LiteLLM / A0 sometimes send that qwengine rejects or ignores badly.
+QWENGINE_DROP_KEYS = (
+    "min_p",
+    "stream_options",
+    "logit_bias",
+    "logprobs",
+    "top_logprobs",
+    "seed",
+    "user",
+    "service_tier",
+    "parallel_tool_calls",
+)
 
 
 def _chat_sampling_knobs(req: dict, engine: str = "") -> dict:
@@ -663,6 +675,50 @@ def _chat_sampling_knobs(req: dict, engine: str = "") -> dict:
             v = _sampling_num(req.get(key), None, lo, hi)
             if v is not None:
                 out[key] = int(v) if as_int else v
+    return out
+
+
+def sanitize_qwengine_openai_body(req: dict, engine: str = "") -> dict:
+    """Clamp/drop OpenAI-chat fields so qwengine does not 400 (ISS-353 / A0TOPK1).
+
+    Used by Direct Chat / loopback ``/v1/chat/completions`` (gateway). Agent Zero
+    still hits ``172.30.0.1:8080`` raw — that path is covered by A0 model kwargs
+    ``top_k: 20`` at sync-model. This keeps gateway and any UI OpenAI shape safe.
+    """
+    if not isinstance(req, dict):
+        return {}
+    eng = (engine or _active_experimental_engine() or "").strip().lower()
+    out = dict(req)
+    if eng != "qwengine":
+        return out
+    # top_k: LiteLLM / Advanced UI often send 40.
+    if out.get("top_k") is not None:
+        try:
+            k = int(out.get("top_k"))
+        except (TypeError, ValueError):
+            k = QWENGINE_TOP_K_MAX
+        out["top_k"] = max(0, min(QWENGINE_TOP_K_MAX, k))
+    for key in QWENGINE_DROP_KEYS:
+        out.pop(key, None)
+    # n>1 is rarely supported; collapse to 1.
+    try:
+        if int(out.get("n") or 1) != 1:
+            out["n"] = 1
+    except (TypeError, ValueError):
+        out["n"] = 1
+    # Nested extra_body (LiteLLM) — clamp the same fields.
+    extra = out.get("extra_body")
+    if isinstance(extra, dict):
+        extra = dict(extra)
+        if extra.get("top_k") is not None:
+            try:
+                k = int(extra.get("top_k"))
+            except (TypeError, ValueError):
+                k = QWENGINE_TOP_K_MAX
+            extra["top_k"] = max(0, min(QWENGINE_TOP_K_MAX, k))
+        for key in QWENGINE_DROP_KEYS:
+            extra.pop(key, None)
+        out["extra_body"] = extra
     return out
 
 
@@ -11686,6 +11742,9 @@ class Handler(SimpleHTTPRequestHandler):
         out_messages = _prepare_chat_messages(out_messages, web)
 
         # Match UI Max reply tokens field (max=8192). Not an unbounded generation.
+        eng_now = _active_experimental_engine()
+        # ISS-353: A0-shaped OpenAI bodies (top_k=40, min_p, …) via /v1 → /api/chat.
+        req = sanitize_qwengine_openai_body(req, eng_now)
         max_tokens = clamp_chat_max_tokens(req.get("max_tokens"))
         want_stream = (req.get("stream") is True) or (req.get("stream_events") is True)
         selected_model = _direct_chat_upstream_model()
@@ -11697,7 +11756,7 @@ class Handler(SimpleHTTPRequestHandler):
             "max_tokens": max_tokens,
         }
         # Models > Advanced sampling knobs (engine-aware top_k for qwengine).
-        upstream.update(_chat_sampling_knobs(req, _active_experimental_engine()))
+        upstream.update(_chat_sampling_knobs(req, eng_now))
         think = req.get("chat_template_kwargs")
         if isinstance(think, dict) and "enable_thinking" in think:
             upstream["chat_template_kwargs"] = {"enable_thinking": bool(think.get("enable_thinking"))}

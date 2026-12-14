@@ -6242,6 +6242,11 @@ def _active_engine_id() -> str:
         return "llama.cpp"
 
 
+# qwengine OpenAI server rejects top_k > 20 (ISS-326 / ISS-353). A0 hits
+# 172.30.0.1:8080 directly and bypasses the StickLLM gateway clamp.
+QWENGINE_TOP_K_MAX = 20
+
+
 def _thinking_off_kwargs() -> dict[str, object]:
     """LiteLLM + qwengine/NInfer shapes that disable native thinking.
 
@@ -6260,6 +6265,27 @@ def _thinking_off_kwargs() -> dict[str, object]:
         "enable_thinking": False,
         "reasoning_effort": "off",
     }
+
+
+def _qwengine_litellm_kwargs() -> dict[str, object]:
+    """LiteLLM kwargs so A0→:8080 stays inside qwengine's OpenAI accept set.
+
+    ISS-353 / A0TOPK1: diag 21:37 ``top_k must be in [0,20]`` when LiteLLM
+    sent top_k=40 (gateway clamps Direct Chat; A0 bypasses). Also force
+    thinking-off (ISS-348). Do not send min_p / stream_options / n>1.
+    """
+    out = dict(_thinking_off_kwargs())
+    out["top_k"] = QWENGINE_TOP_K_MAX
+    # LiteLLM may put sampling in extra_body for some providers — pin both.
+    extra = dict(out.get("extra_body") or {})
+    extra["top_k"] = QWENGINE_TOP_K_MAX
+    # Drop shapes qwengine has rejected or that bloat the request.
+    extra.pop("min_p", None)
+    extra.pop("stream_options", None)
+    out["extra_body"] = extra
+    out.pop("min_p", None)
+    out.pop("stream_options", None)
+    return out
 
 
 def llama_model_ctx_length(default: int = 32768) -> int:
@@ -6380,7 +6406,7 @@ def _model_kwargs() -> dict[str, object]:
         "timeout": MODEL_TIMEOUT,
     }
     if _active_engine_id() == "qwengine":
-        kwargs.update(_thinking_off_kwargs())
+        kwargs.update(_qwengine_litellm_kwargs())
     return kwargs
 
 
@@ -6397,8 +6423,11 @@ def _util_model_kwargs() -> dict[str, object]:
     extra_body alone → empty content; top-level → real titles).
     """
     kwargs = dict(_model_kwargs())
-    # Always force thinking off for util even if chat kept it (non-qwengine).
-    kwargs.update(_thinking_off_kwargs())
+    if _active_engine_id() == "qwengine":
+        kwargs.update(_qwengine_litellm_kwargs())
+    else:
+        # Always force thinking off for util even if chat kept it (non-qwengine).
+        kwargs.update(_thinking_off_kwargs())
     return kwargs
 
 
@@ -6445,20 +6474,34 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
     name = json.dumps(model_name)
     sees = _model_vision() if vision is None else bool(vision)
     vision_line = "true" if sees else "false"
-    # ISS-348/349: qwengine chat must disable thinking or A0 sees empty content.
-    qw_chat_think = ""
+    # ISS-348/353: qwengine chat — thinking off + top_k≤20 (A0 bypasses gateway).
+    qw_chat_kw = ""
     if _active_engine_id() == "qwengine":
-        qw_chat_think = (
+        qw_chat_kw = (
+            f"      top_k: {QWENGINE_TOP_K_MAX}\n"
             "      enable_thinking: false\n"
             "      reasoning_effort: off\n"
             "      chat_template_kwargs:\n"
             "        enable_thinking: false\n"
             "      extra_body:\n"
+            f"        top_k: {QWENGINE_TOP_K_MAX}\n"
             "        enable_thinking: false\n"
             "        reasoning_effort: off\n"
             "        chat_template_kwargs:\n"
             "          enable_thinking: false\n"
         )
+    qw_util_extra = ""
+    if _active_engine_id() == "qwengine":
+        qw_util_extra = (
+            f"      top_k: {QWENGINE_TOP_K_MAX}\n"
+            "      reasoning_effort: off\n"
+        )
+        qw_util_extra_body = (
+            f"        top_k: {QWENGINE_TOP_K_MAX}\n"
+            "        reasoning_effort: off\n"
+        )
+    else:
+        qw_util_extra_body = ""
     return (
         "- name: Default\n"
         "  chat:\n"
@@ -6473,7 +6516,7 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
         "      api_key: dummy\n"
         f"      timeout: {MODEL_TIMEOUT}\n"
         "      max_tokens: 6144\n"
-        f"{qw_chat_think}"
+        f"{qw_chat_kw}"
         "  utility:\n"
         f"    provider: {LOCAL_PROVIDER}\n"
         f"    name: {name}\n"
@@ -6484,11 +6527,13 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
         f"      api_base: {LLAMA_BASE}\n"
         "      api_key: dummy\n"
         f"      timeout: {MODEL_TIMEOUT}\n"
+        f"{qw_util_extra}"
         # Thinking off for naming/memory (see _util_model_kwargs): LiteLLM + NInfer.
         "      enable_thinking: false\n"
         "      chat_template_kwargs:\n"
         "        enable_thinking: false\n"
         "      extra_body:\n"
+        f"{qw_util_extra_body}"
         "        enable_thinking: false\n"
         "        chat_template_kwargs:\n"
         "          enable_thinking: false\n"
