@@ -9,7 +9,8 @@ Front door: [README.md](../README.md) · Features: [FEATURES.md](../FEATURES.md)
 
 | Doc | Use |
 |-----|-----|
-| [FLASH.md](FLASH.md) | Rufus DD / `dd` + full readback |
+| [FLASH.md](FLASH.md) | Rufus DD / Etcher / `xzcat\|dd` — prefer `.img.xz` (64 GB+); full readback for lab |
+| [UPGRADE.md](UPGRADE.md) | In-place About→Updates **or** reflash `.img.xz` + StickLink transfer |
 | [BOOT.md](BOOT.md) | Boot menu, Secure Boot off, SSH modes |
 | [RESTORE.md](RESTORE.md) | N / N-1 rolling window |
 | [HARDWARE.md](HARDWARE.md) | Minimum + tested GPUs |
