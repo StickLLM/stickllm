@@ -54,6 +54,11 @@ assert.ok(src.includes('isQw ? "qwengine"'), "Info card format pill is qwengine 
 assert.ok(src.includes("mcfgSave") && src.includes('stickllm.qwengine.thinking", "0"'), "Config Save persists Thinking");
 assert.ok(src.includes("mcfgTest") && src.includes("experimental_qwengine_model_activate"), "Config Test load uses activate+ctx");
 assert.ok(src.includes("Keep Advanced Context slider in sync"), "Config Save syncs ctx → Advanced #ctx");
+// ISS-350: Config/Advanced show current effective values (not blank placeholders).
+assert.ok(src.includes("j.effective"), "Config fills from load_settings_get.effective");
+assert.ok(src.includes("effective_sources"), "Config labels default/live sources");
+assert.ok(src.includes("ISS-350"), "ISS-350 marker in UI");
+assert.ok(src.includes("showing current effective values"), "qwengine Config subtext names effective values");
 // Item 51 / QWLIST1 + 53 / ISS-347: Models Download + Change… dest; no assumed host SSD.
 assert.ok(src.includes('state.activeEngine === "qwengine"'), "Models Download branch for qwengine");
 assert.ok(src.includes("DFlash2") || src.includes("sidecar"), "banner/note mentions DFlash2 sidecar not listed");

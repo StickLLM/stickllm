@@ -2841,32 +2841,98 @@ _LAST_LLAMA_TIMINGS_LOCK = threading.Lock()
 _PLAN_TOK_S_ESTIMATE = re.compile(r",?\s*about \d+(?:\.\d+)? tok/s")
 
 
-def record_llama_timings(doc: dict) -> None:
-    """Keep prompt/generation speed from the last real llama reply (its `timings`)."""
-    t = doc.get("timings") if isinstance(doc, dict) else None
-    if not isinstance(t, dict):
-        return
+LAST_ENGINE_TIMINGS_PATH = Path(
+    os.environ.get("STICKLLM_LAST_ENGINE_TIMINGS", str(RUN_DIR / "last-engine-timings.json"))
+)
+
+
+def _persist_engine_timings(doc: dict) -> None:
+    """Write last tok/s for System Monitor (qwengine has no /metrics; ISS-350)."""
     try:
-        prompt = float(t.get("prompt_per_second") or 0)
-        gen = float(t.get("predicted_per_second") or 0)
-        n_gen = int(t.get("predicted_n") or 0)
-    except (TypeError, ValueError):
-        return
-    if gen <= 0 or n_gen <= 0:
+        LAST_ENGINE_TIMINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = LAST_ENGINE_TIMINGS_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
+        tmp.replace(LAST_ENGINE_TIMINGS_PATH)
+    except OSError:
+        pass
+
+
+def record_llama_timings(doc: dict, *, elapsed_s: float | None = None) -> None:
+    """Keep prompt/generation speed from the last real reply.
+
+    Prefer OpenAI-compat ``timings`` (llama.cpp). If missing (qwengine), derive
+    gen tok/s from ``usage.completion_tokens`` / elapsed when the caller passes
+    ``elapsed_s``. Persist to ``/run/stickllm/last-engine-timings.json`` for
+    System Monitor (ISS-350 / MONQWTOK1).
+    """
+    if not isinstance(doc, dict):
         return
     model = str(_parse_env_kv(read_text_safe(RUN_DIR / "model.env")).get("STICKLLM_MODEL") or "")
+    prompt = 0.0
+    gen = 0.0
+    n_gen = 0
+    source = ""
+    t = doc.get("timings")
+    if isinstance(t, dict):
+        try:
+            prompt = float(t.get("prompt_per_second") or 0)
+            gen = float(t.get("predicted_per_second") or t.get("completion_per_second") or 0)
+            n_gen = int(t.get("predicted_n") or t.get("completion_n") or 0)
+        except (TypeError, ValueError):
+            prompt, gen, n_gen = 0.0, 0.0, 0
+        if gen > 0:
+            source = "timings"
+    if gen <= 0:
+        usage = doc.get("usage") if isinstance(doc.get("usage"), dict) else {}
+        try:
+            n_gen = int(usage.get("completion_tokens") or 0)
+        except (TypeError, ValueError):
+            n_gen = 0
+        try:
+            n_prompt = int(usage.get("prompt_tokens") or 0)
+        except (TypeError, ValueError):
+            n_prompt = 0
+        try:
+            elapsed = float(elapsed_s) if elapsed_s is not None else 0.0
+        except (TypeError, ValueError):
+            elapsed = 0.0
+        if n_gen > 0 and elapsed > 0.05:
+            gen = float(n_gen) / elapsed
+            source = "gateway_usage"
+            if n_prompt > 0 and elapsed > 0.05:
+                # Rough: attribute at most half the wall to prefill when unknown.
+                prompt = float(n_prompt) / max(elapsed * 0.5, 0.05)
+    if gen <= 0:
+        return
+    if source == "timings" and n_gen <= 0:
+        return
     with _LAST_LLAMA_TIMINGS_LOCK:
         prev = dict(_LAST_LLAMA_TIMINGS)
         _LAST_LLAMA_TIMINGS.clear()
-        _LAST_LLAMA_TIMINGS.update(
-            {
-                "gen_tok_s": gen,
-                # A fully cached prompt reports no prefill rate; keep the last real one.
-                "prompt_tok_s": prompt if prompt > 0 else (prev.get("prompt_tok_s") if prev.get("model") == model else None),
-                "model": model,
-                "at": time.time(),
-            }
-        )
+        payload = {
+            "gen_tok_s": round(gen, 1),
+            # A fully cached prompt reports no prefill rate; keep the last real one.
+            "prompt_tok_s": (
+                round(prompt, 1)
+                if prompt > 0
+                else (prev.get("prompt_tok_s") if prev.get("model") == model else None)
+            ),
+            "model": model,
+            "at": time.time(),
+            "source": source or "timings",
+        }
+        try:
+            ctx = int(
+                _parse_env_kv(read_text_safe(RUN_DIR / "model.env")).get("STICKLLM_CTX_SIZE")
+                or _parse_env_kv(read_text_safe(RUN_DIR / "model.env")).get("STICKLLM_CTX")
+                or 0
+            )
+        except (TypeError, ValueError):
+            ctx = 0
+        if ctx > 0:
+            payload["n_ctx"] = ctx
+        _LAST_LLAMA_TIMINGS.update(payload)
+        _persist_engine_timings(dict(_LAST_LLAMA_TIMINGS))
 
 
 def _fmt_tok_s(v: float) -> str:
@@ -3236,12 +3302,15 @@ def active_ctx_size() -> int | None:
     if not envf.is_file():
         return None
     kv = _parse_env_kv(read_text_safe(envf))
-    raw = kv.get("STICKLLM_CTX_SIZE") or ""
-    try:
-        n = int(raw)
-        return n if n > 0 else None
-    except (TypeError, ValueError):
-        return None
+    for key in ("STICKLLM_CTX_SIZE", "STICKLLM_CTX"):
+        raw = kv.get(key) or ""
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            return n
+    return None
 
 
 def connect_info(loopback: bool, llama_ok: bool = False, llama: dict | None = None) -> dict:
@@ -11365,6 +11434,8 @@ class Handler(SimpleHTTPRequestHandler):
         finish_reason = None
         headers_sent = False
         chunks_closed = False
+        stream_t0 = time.monotonic()
+        timings_recorded = False
 
         def send_raw(payload: bytes) -> None:
             self.wfile.write(payload)
@@ -11389,7 +11460,7 @@ class Handler(SimpleHTTPRequestHandler):
                 pass
 
         def _drain_stream(stream_resp, out_content: list[str], out_reason: list[str]) -> bool:
-            nonlocal usage, finish_reason
+            nonlocal usage, finish_reason, timings_recorded
             tc_filter = _ToolCallStreamFilter()
             while True:
                 if LLAMA_CANCEL.superseded(chat_epoch):
@@ -11411,6 +11482,7 @@ class Handler(SimpleHTTPRequestHandler):
                     usage = ev["usage"]
                 if isinstance(ev.get("timings"), dict):
                     record_llama_timings(ev)
+                    timings_recorded = True
                 choices = ev.get("choices") or []
                 choice0 = choices[0] if choices and isinstance(choices[0], dict) else {}
                 fr = choice0.get("finish_reason")
@@ -11532,6 +11604,9 @@ class Handler(SimpleHTTPRequestHandler):
                 done["usage"] = usage
             if finish_reason:
                 done["finish_reason"] = finish_reason
+            # qwengine streams often omit llama ``timings``; derive tok/s from usage (ISS-350).
+            if not timings_recorded and isinstance(usage, dict):
+                record_llama_timings({"usage": usage}, elapsed_s=time.monotonic() - stream_t0)
             send_obj(done)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
@@ -11644,6 +11719,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if want_stream:
                     self._relay_chat_stream(upstream, web, attach_meta, chat_epoch, allow_web=use)
                     return
+                chat_t0 = time.monotonic()
                 data = http_json_llama(LLAMA + "/v1/chat/completions", upstream, timeout=300)
                 if LLAMA_CANCEL.superseded(chat_epoch):
                     self._json(200, {"stopped": True, "reason": LLAMA_CANCEL.cancel_reason(), "choices": []})
@@ -11661,10 +11737,11 @@ class Handler(SimpleHTTPRequestHandler):
                     if retry_web is not None:
                         web = retry_web
                     try:
+                        chat_t0 = time.monotonic()
                         data = http_json_llama(LLAMA + "/v1/chat/completions", retry_upstream, timeout=300)
                     except Exception as e:
                         _web_log(f"tool_call retry failed: {e.__class__.__name__}: {e}")
-                record_llama_timings(data)
+                record_llama_timings(data, elapsed_s=time.monotonic() - chat_t0)
                 _strip_choice_tool_calls(data)
                 data["stickllm_web"] = web
                 data["stickllm_session"] = {**_direct_chat_session_meta(), "model": selected_model}

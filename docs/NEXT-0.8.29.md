@@ -34,6 +34,8 @@
 | QWDEST1 | Qwen weights via Models page + Change… dest (items 51+53); runtime drive inventory; A0 reserve on DATA; Experimental redirects; pin `[model.*]` `engines = qwengine` data-driven filter (ISS-347). Lab-only pin script (no rebake) | In tree → bake next |
 | A0QW1 | A0 broken under qwengine while Direct Chat works (ISS-348): sync-model on Load/Set-default; thinking-off on A0 chat+util (empty content); diag+hotfix scripts (no rebake) | In tree → bake next |
 | QWMOD1 | Sticky `#activate` Load/Reload under qwengine (ISS-349); Config Save syncs ctx → Advanced (no rebake) | In tree → bake next |
+| QWCFG1 | Qwen Config/Advanced show current effective values (ctx/temp/top_p/top_k/rep/max/thinking/KV) from live+defaults (ISS-350); blanks labelled (no rebake) | In tree → bake next |
+| MONQWTOK1 | System Monitor under qwengine shows ctx + tok/s via model.env + gateway timings/usage (ISS-351); MONQW1 was name-only (no rebake) | In tree → bake next |
 
 ## Truth table
 
@@ -64,3 +66,5 @@
 | QWDEST1 | Unit: list targets; require dest; Experimental → Models; `engines` pin field + second-entry test; shared `applyActiveEngineCatalog` (same as Strata/NInfer) | After bake: Set default → qwengine → Models shows qwengine rows only; Change… then Download |
 | A0QW1 | Unit: sync-model Popen; qwengine thinking-off in merge/preset. Diag 21:37: container NONE + empty content + stick markers False | Lab: `a0-qwen-hotfix.ps1` must print `HOTFIX_OK` |
 | QWMOD1 | UI: sticky `#activate` → `loadQwengineModel`; Config Save ctx→`#ctx` | After bake: Reload with these settings restarts qwengine with Advanced ctx |
+| QWCFG1 | Unit: `effective_load_settings` + ctx_status model.env fallback; UI fills `j.effective` | After bake: open Config on loaded Qwen — fields show live ctx / defaults, not empty |
+| MONQWTOK1 | Unit: `apply_engine_live_fallback` n_ctx + last_gen_tok_s; gateway `gateway_usage` contract | After bake + one chat turn: Monitor shows Context size + Last N tok/s (derived if no engine timings) |

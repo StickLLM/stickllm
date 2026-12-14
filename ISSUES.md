@@ -14,6 +14,32 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-351 — System Monitor under qwengine shows no ctx / tok/s (MONQWTOK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | System Monitor / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | MONQWTOK1 |
+| **Problem** | Nink 9:40pm ET: after MONQW1 name fix, Monitor still shows model but **no context size and no tok/s** under qwengine. |
+| **Cause** | Monitor `llama_live` reads llama.cpp `/metrics` + `/props` (and Strata JSON `/metrics`). qwengine exposes `/health` only — no Prometheus rates and no `n_ctx`. MONQW1 only fixed the name via `model.env` / unit recognition. |
+| **Fix (in tree)** | Fallback: `n_ctx` from `model.env` / active-engine; tok/s from gateway-written `/run/stickllm/last-engine-timings.json`. Gateway records OpenAI `timings` when present, else derives gen tok/s from `usage.completion_tokens` / wall elapsed (`source=gateway_usage`). |
+| **Tests** | `tests/test_iss350_qwengine_monitor_config.py` (ctx + last_gen_tok_s fallback; gateway source contract). **Live Monitor UI: no proof this turn.** |
+
+### ISS-350 — Qwen Config/Advanced blank instead of current effective values (QWCFG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Models Config / Advanced / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | QWCFG1 |
+| **Problem** | Nink 9:40pm ET: Qwen model card appeared, but he will not change settings because the card does **not show live/current values** (ctx, temp, top_p, top_k, rep, max tokens, thinking, KV). |
+| **Cause** | Config fills only saved `load_settings` (often empty). `ctx_status` used llama `/props` for loaded ctx (missing on qwengine). Sample defaults were GGUF/Qwen3.5-only — Qwen4/qwengine names got none. Advanced stayed on stale localStorage / llama defaults (top_k 40). |
+| **Fix (in tree)** | `load_settings_get` returns `effective` + `effective_sources` (saved › live ctx › defaults). Qwen4/qwengine sample defaults; `ctx_status` falls back to `model.env`. UI fills blanks from effective and syncs Advanced; KV labelled engine (`k8v8`). |
+| **Tests** | `test_iss350_qwengine_monitor_config.py` + `qwengine_ui.test.js` effective asserts. **Live Config screenshot: no proof this turn.** |
+
 ### ISS-349 — qwengine sticky Load/Reload fell through to GGUF activate (QWMOD1)
 
 | | |

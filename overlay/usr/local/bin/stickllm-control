@@ -5017,12 +5017,20 @@ def llama_loaded_ctx() -> int | None:
 
 
 def ctx_status_for(mid: str, *, active: bool) -> dict:
-    """Requested vs loaded context for the Config card (ISS-279 CTXSHOW1)."""
+    """Requested vs loaded context for the Config card (ISS-279 CTXSHOW1).
+
+    qwengine/NInfer/Strata often have no llama ``/props``; fall back to
+    ``model.env`` / active-engine ctx so Config shows the live size (ISS-350).
+    """
     out: dict = {"active": bool(active), "default": LLAMA_CTX_DEFAULT, "floor": LLAMA_CTX_FLOOR}
     if not active:
         return out
     req = active_ctx_size()
     loaded = llama_loaded_ctx()
+    if not loaded and req:
+        # Engines without /props: the ctx Activate wrote is the live size.
+        loaded = req
+        out["source"] = "model.env"
     out["requested"] = req
     out["loaded"] = loaded
     if req and loaded and loaded < req:
@@ -12331,6 +12339,17 @@ QWEN35_SAMPLE_DEFAULTS = {
     "presence_penalty": 1.5,
     "thinking": False,
 }
+# Qwen4 / qwengine NVFP4 (ISS-350): same sampling family; top_k capped at 20.
+QWENGINE_SAMPLE_DEFAULTS = {
+    "temp": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "presence_penalty": 1.5,
+    "thinking": False,
+    "repeat_penalty": 1.1,
+    "max_tokens": 32768,
+    "kv": "k8v8",
+}
 GGUF_SAMPLE_KEYS = {
     "general.sampling.temp": ("temp", float),
     "general.sampling.top_k": ("top_k", int),
@@ -12338,11 +12357,12 @@ GGUF_SAMPLE_KEYS = {
     "general.sampling.min_p": ("min_p", float),
 }
 _QWEN35_RE = re.compile(r"qwen[-_ ]?3[._]?5", re.I)
+_QWENGINE_RE = re.compile(r"qwen[-_ ]?4|qwengine|nvfp4", re.I)
 
 
 def model_sample_defaults(path: str, name: str = "") -> tuple[dict, str]:
     """Sampling defaults for one model: the GGUF's own general.sampling.* keys,
-    else the Qwen3.5 recommendation for Qwen3.5 files, else nothing."""
+    else the Qwen3.5 recommendation for Qwen3.5 files, else Qwen4/qwengine, else nothing."""
     meta = read_gguf_meta(path) if path else {}
     out: dict = {}
     for key, (field, cast) in GGUF_SAMPLE_KEYS.items():
@@ -12356,7 +12376,96 @@ def model_sample_defaults(path: str, name: str = "") -> tuple[dict, str]:
     label = " ".join(str(x) for x in (name, Path(path).name if path else "", meta.get("general.name") or ""))
     if _QWEN35_RE.search(label):
         return dict(QWEN35_SAMPLE_DEFAULTS), "qwen35"
+    if _QWENGINE_RE.search(label):
+        return dict(QWENGINE_SAMPLE_DEFAULTS), "qwengine"
     return {}, ""
+
+
+def effective_load_settings(
+    st: dict,
+    sample_defaults: dict,
+    ctx_status: dict | None = None,
+    *,
+    engine: str = "",
+    tune: dict | None = None,
+) -> tuple[dict, dict]:
+    """Merge saved card + sample defaults + live ctx into Config display values (ISS-350).
+
+    Returns ``(effective, sources)`` where ``sources[field]`` is
+    ``saved`` / ``live`` / ``default`` so the UI can label blanks that were filled.
+    """
+    st = st if isinstance(st, dict) else {}
+    sample_defaults = sample_defaults if isinstance(sample_defaults, dict) else {}
+    tune = tune if isinstance(tune, dict) else {}
+    ctx_status = ctx_status if isinstance(ctx_status, dict) else {}
+    eng = str(engine or "").strip().lower()
+    defaults = dict(sample_defaults)
+    if eng == "qwengine":
+        for k, v in QWENGINE_SAMPLE_DEFAULTS.items():
+            defaults.setdefault(k, v)
+        # Live serve KV from pin profile when available.
+        try:
+            pin_path = Path(
+                os.environ.get(
+                    "STICKLLM_QWENGINE_PIN",
+                    "/usr/local/lib/stickllm-qwengine.pin",
+                )
+            )
+            if pin_path.is_file():
+                # Minimal parse: kv_24gb / kv_32gb lines.
+                text = pin_path.read_text(encoding="utf-8")
+                kv_live = ""
+                for line in text.splitlines():
+                    s = line.strip()
+                    if s.startswith("kv_24gb") or s.startswith("kv_32gb"):
+                        kv_live = s.split("=", 1)[-1].strip().strip('"').strip("'")
+                if kv_live:
+                    defaults["kv"] = kv_live
+        except OSError:
+            pass
+    keys = (
+        "ctx",
+        "temp",
+        "top_p",
+        "top_k",
+        "min_p",
+        "presence_penalty",
+        "repeat_penalty",
+        "max_tokens",
+        "thinking",
+        "kv",
+        "ctk",
+        "ctv",
+    )
+    effective: dict = {}
+    sources: dict = {}
+    live_ctx = None
+    try:
+        live_ctx = int(ctx_status.get("loaded") or ctx_status.get("requested") or 0) or None
+    except (TypeError, ValueError):
+        live_ctx = None
+    if live_ctx is None:
+        live_ctx = active_ctx_size()
+    for key in keys:
+        if key in st and st[key] is not None and st[key] != "":
+            effective[key] = st[key]
+            sources[key] = "saved"
+            continue
+        if key == "ctx" and live_ctx:
+            effective[key] = live_ctx
+            sources[key] = "live"
+            continue
+        if key in tune and tune[key] is not None and tune[key] != "":
+            effective[key] = tune[key]
+            sources[key] = "advanced"
+            continue
+        if key in defaults and defaults[key] is not None and defaults[key] != "":
+            effective[key] = defaults[key]
+            sources[key] = "default"
+    if eng == "qwengine" and "kv" not in effective:
+        effective["kv"] = defaults.get("kv") or "k8v8"
+        sources["kv"] = "default"
+    return effective, sources
 
 
 # --override-tensor is a regex=buffer list. It goes to llama-server as one argv
@@ -15759,6 +15868,7 @@ def _handle_action(action: str, params: dict) -> dict:
         hw = card_hw_context()
         card_defaults = None
         is_moe = False
+        row_engine = ""
         try:
             row = next((x for x in enrich_models() if x.get("id") == mid), None)
             ctx_status = ctx_status_for(mid, active=bool((row or {}).get("active")))
@@ -15767,6 +15877,7 @@ def _handle_action(action: str, params: dict) -> dict:
                 p if p and Path(p).is_file() else "", str((row or {}).get("name") or mid)
             )
             card_defaults, is_moe = card_model_defaults(row or {"id": mid}, p, hw)
+            row_engine = str((row or {}).get("engine") or (row or {}).get("format") or "").strip().lower()
             if p and Path(p).is_file():
                 parent = Path(p).parent
                 for f in sorted(parent.glob("mmproj*.gguf")):
@@ -15776,10 +15887,35 @@ def _handle_action(action: str, params: dict) -> dict:
                     mm_list.insert(0, found)
         except Exception:
             pass
+        eng = row_engine
+        try:
+            _emod = _experimental_mod()
+            if _emod is not None and hasattr(_emod, "read_active_engine"):
+                ae = str((_emod.read_active_engine() or {}).get("engine") or "").strip().lower()
+                if ae:
+                    eng = ae
+        except Exception:
+            pass
+        if not eng:
+            try:
+                for line in (RUN / "model.env").read_text(encoding="utf-8").splitlines():
+                    if line.startswith("STICKLLM_ENGINE="):
+                        eng = line.split("=", 1)[1].strip().lower()
+                        break
+            except OSError:
+                pass
+        if (eng == "qwengine" or row_engine == "qwengine") and not sample_defaults:
+            sample_defaults = dict(QWENGINE_SAMPLE_DEFAULTS)
+            sample_source = sample_source or "qwengine"
+        effective, effective_sources = effective_load_settings(
+            st, sample_defaults, ctx_status, engine=eng or row_engine
+        )
         return {
             "ok": True,
             "id": mid,
             "settings": st,
+            "effective": effective,
+            "effective_sources": effective_sources,
             "cache_types": list(LOAD_CACHE_TYPES),
             "ctx_presets": list(LOAD_CTX_PRESETS),
             "vision_modes": list(LOAD_VISION_MODES),
@@ -15787,6 +15923,7 @@ def _handle_action(action: str, params: dict) -> dict:
             "spec_modes": list(LOAD_SPEC_MODES),
             "mmproj_choices": mm_list,
             "sample_defaults_qwen35": dict(QWEN35_SAMPLE_DEFAULTS),
+            "sample_defaults_qwengine": dict(QWENGINE_SAMPLE_DEFAULTS),
             "sample_defaults": sample_defaults,
             "sample_defaults_source": sample_source,
             "gpu": gpu_prefs(),

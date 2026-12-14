@@ -4073,7 +4073,7 @@ function syncEngineTuneChrome(ninferMode) {
     b.title = strata
       ? "KV cache type is llama.cpp-only; Strata manages KV cache natively"
       : qweng
-        ? "KV cache type is llama.cpp-only; qwengine uses its own NVFP4 KV"
+        ? "KV cache type is llama.cpp-only; qwengine uses its own NVFP4 KV (k8v8 from serve profile — see Config)"
       : ninfer
         ? "KV cache type is llama.cpp-only; NInfer uses context size for KV capacity"
         : "";
@@ -4088,7 +4088,7 @@ function syncEngineTuneChrome(ninferMode) {
     note.textContent = strata
       ? "Context size applies on the next Load (Strata --max-context; Reload with these settings). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed)."
       : qweng
-        ? "Context size applies on the next Load / Reload (qwengine --ctx; capped by VRAM profile). Temperature, Top-p, Top-k (max 20), Repeat penalty and Max reply tokens apply to Chat. Thinking Off/On is on Config. KV cache type is llama.cpp-only (greyed)."
+        ? "Shows current Advanced values (synced from Config / live ctx when you open Config). Context applies on next Load/Reload (--ctx). Temp/Top-p/Top-k(≤20)/Rep/Max tokens apply to Chat. Thinking on Config. KV=engine (greyed)."
       : ninfer
         ? "Context size applies on the next Load (NInfer --max-context, floor 32K). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed). Agent Zero uses its own settings."
         : "Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).";
@@ -11186,14 +11186,46 @@ async function openModelConfig(id) {
   }
   if ($("#mcfgMmap")) $("#mcfgMmap").value = st.mmap === false ? "0" : "";
   if ($("#mcfgMlock")) $("#mcfgMlock").value = st.mlock ? "1" : "";
-  mcfgPaintCtx(j.ctx_status || {}, st);
-  if ($("#mcfgTemp")) $("#mcfgTemp").value = st.temp ?? "";
-  if ($("#mcfgTopK")) $("#mcfgTopK").value = st.top_k ?? "";
-  if ($("#mcfgTopP")) $("#mcfgTopP").value = st.top_p ?? "";
-  if ($("#mcfgMinP")) $("#mcfgMinP").value = st.min_p ?? "";
-  if ($("#mcfgPresence")) $("#mcfgPresence").value = st.presence_penalty ?? "";
+  // ISS-350: fill blanks from effective (live ctx / sample defaults) so Qwen card
+  // shows current values, not empty placeholders. Label defaults via placeholder.
+  const eff = (j && j.effective && typeof j.effective === "object") ? j.effective : {};
+  const effSrc = (j && j.effective_sources && typeof j.effective_sources === "object") ? j.effective_sources : {};
+  const pick = (saved, key) => (saved != null && saved !== "" ? saved : (eff[key] != null ? eff[key] : null));
+  const labelDefault = (key, val) => {
+    if (val == null || val === "") return "";
+    return effSrc[key] === "default" || effSrc[key] === "live" || effSrc[key] === "advanced"
+      ? `${effSrc[key] === "live" ? "live" : "default"} ${val}`
+      : "";
+  };
+  const ctxEff = pick(ctx, "ctx");
+  if ($("#mcfgCtx") && !ctx && ctxEff != null) {
+    const n = Number(ctxEff);
+    if (presets.includes(n)) $("#mcfgCtx").value = String(n);
+    else { $("#mcfgCtx").value = "custom"; if ($("#mcfgCtxCustom")) $("#mcfgCtxCustom").value = String(n); }
+    if ($("#mcfgCtxCustomWrap")) $("#mcfgCtxCustomWrap").hidden = ($("#mcfgCtx")?.value !== "custom");
+  }
+  mcfgPaintCtx(j.ctx_status || {}, { ...st, ctx: ctxEff != null ? ctxEff : st.ctx });
+  const setEff = (sel, saved, key) => {
+    const el = $(sel);
+    if (!el) return;
+    const v = pick(saved, key);
+    if (v != null && v !== "") {
+      el.value = String(v);
+      const ph = labelDefault(key, v);
+      if (ph && (saved == null || saved === "")) el.placeholder = ph;
+    } else {
+      el.value = "";
+    }
+  };
+  setEff("#mcfgTemp", st.temp, "temp");
+  setEff("#mcfgTopK", st.top_k, "top_k");
+  setEff("#mcfgTopP", st.top_p, "top_p");
+  setEff("#mcfgMinP", st.min_p, "min_p");
+  setEff("#mcfgPresence", st.presence_penalty, "presence_penalty");
   if ($("#mcfgThinking")) {
     let think = st.thinking === false ? "0" : (st.thinking === true ? "1" : "");
+    if (!think && eff.thinking === false) think = "0";
+    if (!think && eff.thinking === true) think = "1";
     if (!think && (state.activeEngine === "qwengine" || m.engine === "qwengine")) {
       const ls = localStorage.getItem("stickllm.qwengine.thinking");
       if (ls === "0" || ls === "1") think = ls;
@@ -11221,7 +11253,22 @@ async function openModelConfig(id) {
     el.title = qwCfg ? "llama.cpp-only — qwengine ignores this (uses NVFP4 serve / Advanced Context + sampling)" : "";
   });
   if ($("#mcfgSub") && qwCfg) {
-    $("#mcfgSub").textContent = "qwengine: Context + sampling + Thinking apply (Save / Test load). GPU layers, KV type, mmap, and vision are llama.cpp-only (greyed).";
+    const kvShow = eff.kv || "k8v8";
+    $("#mcfgSub").textContent = `qwengine: showing current effective values (empty fields filled from live ctx / defaults; Save to keep). KV=${kvShow} (engine). GPU layers, llama KV type, mmap, and vision are llama.cpp-only (greyed).`;
+  }
+  // Keep Advanced Context / sampling in sync with the live effective card (ISS-350).
+  if (qwCfg) {
+    try {
+      const t = tuneNow();
+      const patch = { ...t };
+      if (ctxEff != null) patch.ctx = Number(ctxEff);
+      if (eff.temp != null) patch.temp = Number(eff.temp);
+      if (eff.top_p != null) patch.top_p = Number(eff.top_p);
+      if (eff.top_k != null) patch.top_k = Math.min(20, Math.round(Number(eff.top_k) || 20));
+      if (eff.repeat_penalty != null) patch.repeat_penalty = Number(eff.repeat_penalty);
+      if (eff.max_tokens != null) patch.max_tokens = Number(eff.max_tokens);
+      applyTune(patch);
+    } catch (_) {}
   }
   if ($("#modelCfg")) $("#modelCfg").hidden = false;
   const bd = $("#modelCfg .bd");

@@ -985,6 +985,83 @@ def server_n_ctx(props, slots) -> int | None:
     return None
 
 
+LAST_ENGINE_TIMINGS = Path(
+    os.environ.get("STICKLLM_LAST_ENGINE_TIMINGS", "/run/stickllm/last-engine-timings.json")
+)
+
+
+def engine_ctx_from_files(run_dir: Path | None = None) -> int | None:
+    """Context the active non-llama engine was started with (model.env / active-engine).
+
+    qwengine has no llama /props; Monitor otherwise shows no ctx (ISS-350 / MONQWCTX1).
+    """
+    run = RUN_DIR if run_dir is None else Path(run_dir)
+    env = _kv(_read(run / "model.env"))
+    for key in ("STICKLLM_CTX_SIZE", "STICKLLM_CTX"):
+        try:
+            n = int(str(env.get(key) or "").strip() or 0)
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            return n
+    doc = _active_engine_doc()
+    try:
+        n = int(doc.get("max_context") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    return n if n > 0 else None
+
+
+def read_last_engine_timings(path: Path | None = None) -> dict:
+    """Gateway-written last chat speeds (qwengine has no /metrics; ISS-350 / MONQWTOK1)."""
+    p = path or LAST_ENGINE_TIMINGS
+    try:
+        doc = json.loads(_read(p) or "")
+    except (OSError, ValueError, TypeError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def apply_engine_live_fallback(out: dict, *, run_dir: Path | None = None) -> dict:
+    """Fill Monitor ctx / tok/s when :8080 has no llama.cpp /metrics or /props.
+
+    Source of truth: model.env / active-engine for n_ctx; gateway
+    ``last-engine-timings.json`` for tok/s (derived from OpenAI timings or usage).
+    """
+    eng = active_engine_id(run_dir)
+    if eng == "llama.cpp":
+        return out
+    if not out.get("n_ctx"):
+        n = engine_ctx_from_files(run_dir)
+        if n:
+            out["n_ctx"] = n
+            out["available"] = True
+            out.setdefault("phase", "idle")
+    timings = read_last_engine_timings()
+    if timings:
+        try:
+            gen = float(timings.get("gen_tok_s") or 0)
+        except (TypeError, ValueError):
+            gen = 0.0
+        try:
+            prompt = float(timings.get("prompt_tok_s") or 0)
+        except (TypeError, ValueError):
+            prompt = 0.0
+        if gen > 0 and out.get("gen_tok_s") is None:
+            out["last_gen_tok_s"] = round(gen, 1)
+            # Idle monitor shows last rate (same as llama idle last_gen_tok_s).
+            if not out.get("busy"):
+                out["available"] = True
+        if prompt > 0 and out.get("prompt_tok_s") is None and out.get("busy"):
+            out["prompt_tok_s"] = round(prompt, 1)
+        if timings.get("n_ctx") and not out.get("n_ctx"):
+            try:
+                out["n_ctx"] = int(timings["n_ctx"])
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
 def strata_metrics_live(doc: dict) -> dict:
     """Map Strata's JSON /metrics onto the monitor's tok/s and context fields.
 
@@ -1341,7 +1418,8 @@ def llama_live(port: int = 8080, *, now: float | None = None) -> dict:
                 "last_gen_tok_s": last_gen,
             }
 
-    return out
+    # ISS-350: qwengine (and similar) expose /health but not /metrics or /props.
+    return apply_engine_live_fallback(out)
 
 
 def status_line(model: dict, gpu: dict, live: dict) -> str:
