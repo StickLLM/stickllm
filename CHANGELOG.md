@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **qwengine Reload no longer sticks at loading 1% (ISS-352 / QWLOAD1).** `loadFinishedOk` now clears the footer for qwengine the same way as NInfer (catalog id ≠ pin `model_id`); qwengine counted in expMode; Config Test Load uses `loadQwengineModel`. Earlier stuck-bar class: ISS-308/WARM1. No rebake.
 - **Qwen Config/Advanced current values (ISS-350 / QWCFG1).** Config card fills empty fields from live ctx + Qwen4/qwengine defaults (`effective` / `effective_sources`); Advanced syncs when Config opens; KV labelled engine. No rebake.
 - **Monitor ctx + tok/s under qwengine (ISS-351 / MONQWTOK1).** System Monitor falls back to `model.env` for context and gateway `last-engine-timings.json` for tok/s (OpenAI timings, else usage÷elapsed). MONQW1 was name-only. No rebake.
 - **qwengine sticky Load/Reload (ISS-349 / QWMOD1).** Models footer `#activate` now calls `loadQwengineModel` (same as list Load / NInfer/Strata); Config Save syncs context into the Advanced slider. No rebake.

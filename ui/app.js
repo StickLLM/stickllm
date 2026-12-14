@@ -5486,6 +5486,9 @@ function ninferLoadActive() {
 function strataLoadActive() {
   return state.activeEngine === "strata" || String(lastLlama?.engine || "") === "strata";
 }
+function qwengineLoadActive() {
+  return state.activeEngine === "qwengine" || String(lastLlama?.engine || "") === "qwengine";
+}
 function llamaUnitBusy(health) {
   const svc = health && health.llama_service;
   if (!svc || typeof svc !== "object") return false;
@@ -5539,11 +5542,12 @@ function llamaView(health) {
   const stopped = ignoreSvc ? false : !!(svc.stopped || svc.result === "start-limit-hit");
   const svcErr = ignoreSvc ? "" : realLlamaError(svc.error);
   const loadErr = ignoreLoad ? "" : realLlamaError(load.error);
-  // While NInfer / Strata Load is in flight, stickllm-llama is intentionally down —
+  // While NInfer / Strata / qwengine Load is in flight, stickllm-llama is intentionally down —
   // do not treat that as a GPU crash.
   const ninfer = ninferLoadActive() || (!!loadingModelId && state.activeEngine === "ninfer-all");
   const strata = strataLoadActive() || (!!loadingModelId && state.activeEngine === "strata");
-  const expMode = ninfer || strata;
+  const qwengine = qwengineLoadActive() || (!!loadingModelId && state.activeEngine === "qwengine");
+  const expMode = ninfer || strata || qwengine;
   const strataErr = strata && (String(health?.llama?.status || "") === "error" || !!svcErr);
   const crashed = strataErr || (!expMode && !alive && (restarts >= 1 || fails >= 1 || !!svcErr || !!loadErr));
   const giveUp = strataErr || (!expMode && !alive && (stopped || restarts >= 2 || fails >= 2));
@@ -5552,7 +5556,8 @@ function llamaView(health) {
     || svc.caption
     || load.caption
     || (strata && loadingModelId ? "Loading Strata weights…" : "")
-    || (ninfer && loadingModelId ? "Loading NInfer weights…" : "");
+    || (ninfer && loadingModelId ? "Loading NInfer weights…" : "")
+    || (qwengine && loadingModelId ? "Loading qwengine weights…" : "");
   const error = ((strata && health?.llama?.error) || svcErr || loadErr || "").trim();
   let pct = 0;
   if (stage && stage.state === "copying" && !crashed) {
@@ -5563,7 +5568,7 @@ function llamaView(health) {
   } else if (expMode && loadingModelId && !crashed) {
     pct = Math.max(1, Math.min(88, shownLoadPct()));
   }
-  return { crashed, giveUp, alive: alive || (expMode && !!loadingModelId), caption, error, pct, restarts, fails, ninfer, strata, stage };
+  return { crashed, giveUp, alive: alive || (expMode && !!loadingModelId), caption, error, pct, restarts, fails, ninfer, strata, qwengine, stage };
 }
 function loadPhaseText(view) {
   if (view.crashed || view.giveUp) {
@@ -5573,6 +5578,7 @@ function loadPhaseText(view) {
   if (view.caption) return view.caption;
   if (view.strata || strataLoadActive()) return "Loading Strata weights…";
   if (view.ninfer || ninferLoadActive()) return "Loading NInfer weights…";
+  if (view.qwengine || qwengineLoadActive()) return "Loading qwengine weights…";
   if (!view.alive) return "Starting llama…";
   return "Loading weights…";
 }
@@ -5618,6 +5624,20 @@ function loadFinishedOk(j) {
     if (wantPath && sameModelPath(envPath, wantPath)) return true;
     if (loadActivateSettled && (gotId || envPath)) return true;
   }
+  // ISS-352 / QWLOAD1: qwengine catalog id is base|abliterated; connect.model_id is
+  // the pin id (qwen4-35b-a3b). Same completion signal as NInfer — do not leave the
+  // footer at fake 1% after ctx Reload (loadFinishedOk used to never match).
+  if (qwengineLoadActive() || state.activeEngine === "qwengine") {
+    const llamaMod = String(j.llama?.model || "").trim();
+    const want = String(loadingModelId || "");
+    if (gotId && (gotId === want || gotId.replace(/[._]/g, "") === want.replace(/[._]/g, ""))) {
+      return true;
+    }
+    if (llamaMod && (llamaMod === want || llamaMod.includes(want))) return true;
+    if (wantPath && (sameModelPath(envPath, wantPath) || sameModelPath(runPath, wantPath))) return true;
+    // After activate returned: healthy :8080 under qwengine clears the bar.
+    if (loadActivateSettled && (gotId || llamaMod || envPath || j.model_loaded)) return true;
+  }
   if (runPath && wantPath && sameModelPath(runPath, wantPath)) return true;
   if (runPath && gotId === loadingModelId && envPath && sameModelPath(runPath, envPath)) return true;
   // After Load returned and we saw /health drop, env id/path matching the
@@ -5662,6 +5682,9 @@ function phaseForRequestedLoad(view, j) {
   }
   if (view.ninfer || ninferLoadActive() || state.activeEngine === "ninfer-all") {
     return view.caption || "Loading NInfer weights…";
+  }
+  if (view.qwengine || qwengineLoadActive() || state.activeEngine === "qwengine") {
+    return view.caption || "Loading qwengine weights…";
   }
   const planModel = String(j?.llama_load?.model || "").trim();
   const wantPath = requestedLoadPath();
@@ -5898,7 +5921,9 @@ function beginModelLoadUi(id, name) {
     ? "Starting Strata model…"
     : (state.activeEngine === "ninfer-all")
       ? "Preparing NInfer load…"
-      : "Starting llama…";
+      : (state.activeEngine === "qwengine")
+        ? "Starting qwengine…"
+        : "Starting llama…";
   loadTickPhase = startPhase;
   loadStartedAt = Date.now();
   renderModelsList();
@@ -11381,15 +11406,16 @@ if ($("#modelCfg")) {
         if (settings.thinking === false) localStorage.setItem("stickllm.qwengine.thinking", "0");
         else if (settings.thinking === true) localStorage.setItem("stickllm.qwengine.thinking", "1");
         await control("load_settings_set", { id: mcfgId, settings }).catch(() => {});
-        const ctxSize = Math.max(LLAMA_CTX_FLOOR, Math.round(Number(settings.ctx) || Number($("#ctx")?.value) || LLAMA_CTX_FLOOR));
-        const j = await control("experimental_qwengine_model_activate", { id: mcfgId, ctx_size: ctxSize });
-        if (j && j.ok === false) throw new Error(j.error || j.hint || "Test load failed");
-        const note = j.note || "Load started";
-        if ($("#mcfgMsg")) $("#mcfgMsg").textContent = note;
-        toast(note);
-        await openModelConfig(mcfgId);
-        loadingModelId = mcfgId;
-        renderModelsList();
+        // Same Load path as Models (ISS-352): beginModelLoadUi + poll + loadFinishedOk clear.
+        if (settings.ctx != null && $("#ctx")) {
+          const c = Math.max(LLAMA_CTX_FLOOR, Math.round(Number(settings.ctx) || LLAMA_CTX_FLOOR));
+          const hi = Math.max(LLAMA_CTX_FLOOR, Number($("#ctx").max) || c);
+          $("#ctx").value = String(Math.min(c, hi));
+          try { paintCtxVal(); } catch (_) {}
+        }
+        if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "Loading…";
+        $("#modelCfg").hidden = true;
+        await loadQwengineModel(mcfgId, (findModel(mcfgId) || {}).name || mcfgId);
         return;
       }
       const j = await control("load_settings_test", { id: mcfgId, settings });

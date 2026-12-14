@@ -14,6 +14,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-352 — qwengine Reload leaves footer stuck at “loading 1%” (QWLOAD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Models / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | QWLOAD1 |
+| **Problem** | Nink 9:45pm ET: changed context on Qwen card, Load via Models — engine reloaded at new ctx, but bottom status bar stayed **“loading 1%”** (“we have seen this before”). |
+| **Earlier fix (quote)** | **ISS-308 / WARM1** — load bar stuck ~92% after autoload because UI keyed “loaded” off warmup; tip commits `3e0a5e95`…`3226d350` (CHANGELOG: model counts as loaded when `/health` 200 + `/v1/models`). Related UI: `7fe7b915` (stuck 92% → indeterminate pulse). **ISS-211 / LF1** (`b2eba676`) cleared sticky “Load failed”. None covered qwengine Reload. |
+| **Cause** | `loadFinishedOk` has Strata/NInfer completion branches; **qwengine missing**. Catalog id is `base`/`abliterated` while `connect.model_id` is pin `qwen4-35b-a3b`, so the poll never called `finishLoadSuccess`. Footer stayed at `beginModelLoadUi`’s fake **1%**. Also qwengine was outside `expMode`, so llama-down looked like a crash / no progress. |
+| **Fix (in tree)** | `qwengineLoadActive` + NInfer-parity `loadFinishedOk` (settle + `llama_ok` clears bar); include qwengine in `expMode`; Config Test Load calls `loadQwengineModel`. |
+| **Tests** | `tests/test_iss352_qwengine_load_bar.js` (+ `qwengine_ui.test.js` asserts). **Live footer clear: no proof this turn.** |
+
 ### ISS-351 — System Monitor under qwengine shows no ctx / tok/s (MONQWTOK1)
 
 | | |

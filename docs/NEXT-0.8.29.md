@@ -36,6 +36,7 @@
 | QWMOD1 | Sticky `#activate` Load/Reload under qwengine (ISS-349); Config Save syncs ctx → Advanced (no rebake) | In tree → bake next |
 | QWCFG1 | Qwen Config/Advanced show current effective values (ctx/temp/top_p/top_k/rep/max/thinking/KV) from live+defaults (ISS-350); blanks labelled (no rebake) | In tree → bake next |
 | MONQWTOK1 | System Monitor under qwengine shows ctx + tok/s via model.env + gateway timings/usage (ISS-351); MONQW1 was name-only (no rebake) | In tree → bake next |
+| QWLOAD1 | qwengine Reload left footer at “loading 1%” (ISS-352); `loadFinishedOk` NInfer-parity + expMode (earlier stuck-bar: ISS-308/WARM1 `3226d350`, `7fe7b915`) (no rebake) | In tree → bake next |
 
 ## Truth table
 
@@ -68,3 +69,4 @@
 | QWMOD1 | UI: sticky `#activate` → `loadQwengineModel`; Config Save ctx→`#ctx` | After bake: Reload with these settings restarts qwengine with Advanced ctx |
 | QWCFG1 | Unit: `effective_load_settings` + ctx_status model.env fallback; UI fills `j.effective` | After bake: open Config on loaded Qwen — fields show live ctx / defaults, not empty |
 | MONQWTOK1 | Unit: `apply_engine_live_fallback` n_ctx + last_gen_tok_s; gateway `gateway_usage` contract | After bake + one chat turn: Monitor shows Context size + Last N tok/s (derived if no engine timings) |
+| QWLOAD1 | Unit/UI: `test_iss352_qwengine_load_bar.js` loadFinishedOk clears after settle | After bake: ctx change → Models Load → footer clears when :8080 healthy (not stuck at 1%) |

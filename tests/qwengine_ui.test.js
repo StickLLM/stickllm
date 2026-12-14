@@ -59,6 +59,10 @@ assert.ok(src.includes("j.effective"), "Config fills from load_settings_get.effe
 assert.ok(src.includes("effective_sources"), "Config labels default/live sources");
 assert.ok(src.includes("ISS-350"), "ISS-350 marker in UI");
 assert.ok(src.includes("showing current effective values"), "qwengine Config subtext names effective values");
+// ISS-352 / QWLOAD1: Reload clears load bar (NInfer-parity loadFinishedOk).
+assert.ok(src.includes("function qwengineLoadActive"), "qwengineLoadActive");
+assert.ok(src.includes("ISS-352 / QWLOAD1"), "loadFinishedOk qwengine branch");
+assert.ok(src.includes("expMode = ninfer || strata || qwengine"), "qwengine in expMode");
 // Item 51 / QWLIST1 + 53 / ISS-347: Models Download + Change… dest; no assumed host SSD.
 assert.ok(src.includes('state.activeEngine === "qwengine"'), "Models Download branch for qwengine");
 assert.ok(src.includes("DFlash2") || src.includes("sidecar"), "banner/note mentions DFlash2 sidecar not listed");
