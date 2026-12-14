@@ -50,6 +50,24 @@ NINFER_REPO = "iamwavecut/ninfer-all"
 NINFER_API = f"https://api.github.com/repos/{NINFER_REPO}/releases/latest"
 CMPUNLOCKER_GIT = "https://github.com/amoghmunikote/cmpunlocker.git"
 GPU_UNLOCK_GIT = "https://github.com/Zagitta/gpu-unlock.git"
+QWENGINE_ID = "qwengine"
+QWENGINE_REPO = "satellitedown/qwengine"
+SELECTABLE_ENGINES = ("llama.cpp", "ninfer-all", "strata", QWENGINE_ID)
+
+
+def qwengine_mod():
+    """stickllm_qwengine.py next to this file (None when the lib is absent)."""
+    import importlib.util
+
+    path = Path(os.environ.get("STICKLLM_QWENGINE_LIB", str(Path(__file__).with_name("stickllm_qwengine.py"))))
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("stickllm_qwengine", path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 # stickllm-experimental-engine writes here: <root>/<engine>/<tag>/stickllm-download.json
 ENGINES_ROOT = Path(
@@ -1137,13 +1155,14 @@ def read_active_engine(path: str | Path | None = None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return dict(default)
     eng = normalize_engine_id(str(raw.get("engine") or "llama.cpp"))
-    if eng not in ("llama.cpp", "ninfer-all", "strata"):
+    if eng not in SELECTABLE_ENGINES:
         eng = "llama.cpp"
     return {
         "engine": eng,
         "tag": str(raw.get("tag") or ""),
         "dest": str(raw.get("dest") or ""),
         "root": str(raw.get("root") or ""),
+        "card_bus": str(raw.get("card_bus") or ""),
         "model_dir": str(raw.get("model_dir") or ""),
         "model_key": str(raw.get("model_key") or ""),
         "model_path": str(raw.get("model_path") or ""),
@@ -1412,7 +1431,7 @@ def write_active_engine(doc: dict[str, Any], path: str | Path | None = None) -> 
     # Desktop Strata binds a private port (often 18500+) with an API key;
     # the OpenAI bridge publishes that on StickLLM :8080 for Agent Zero.
     strata_bridge = p.parent / "strata-openai.enabled"
-    if out["engine"] in ("ninfer-all", "strata"):
+    if out["engine"] in ("ninfer-all", "strata", QWENGINE_ID):
         enabled.write_text(out["engine"] + "\n", encoding="utf-8")
     elif enabled.exists():
         try:
@@ -2807,6 +2826,11 @@ def ensure_engine_ready(engine: str, dest: str | Path) -> dict[str, Any]:
         return ensure_ninfer_extracted(dest)
     if eng == "strata":
         return ensure_strata_extracted(dest)
+    if eng == QWENGINE_ID:
+        qw = qwengine_mod()
+        if qw is None:
+            return {"ok": False, "error": "qwengine helper missing"}
+        return qw.install_addon(dest, _safe_extract_archive)
     return {"ok": False, "error": f"cannot prepare engine {eng!r}"}
 
 
@@ -3316,14 +3340,21 @@ def experimental_snapshot(
     applied_unlocks: dict | None = None,
     engines_root: str | Path | None = None,
     active_engine: str | dict | None = None,
+    qwengine_gate: dict | None = None,
 ) -> dict[str, Any]:
     """Full Experimental tab payload (detect + offers + unlock gates).
 
     Per-card Cancel/Continue only — no master kill-switch.
+    ``qwengine_gate`` is stickllm_qwengine.gate() output; when given, qwengine
+    is listed (greyed out with the reason unless the gate offered it).
     """
     cards = classify_inventory(rows)
     maj = debian_major(os_release)
     offers = engine_offers(cards, debian_major_version=maj, platform=platform)
+    if isinstance(qwengine_gate, dict):
+        qw = qwengine_mod()
+        if qw is not None:
+            offers.append(qw.offer_row(qwengine_gate))
     installed = scan_installed_engines(engines_root)
     if isinstance(active_engine, dict):
         active_doc = active_engine
@@ -3441,6 +3472,7 @@ def experimental_snapshot(
             "strata": STRATA_REPO,
             "ninfer-all": NINFER_REPO,
             "llama.cpp": LLAMA_CPP_REPO,
+            QWENGINE_ID: QWENGINE_REPO,
             "cmpunlocker": CMPUNLOCKER_GIT,
             "gpu_unlock": GPU_UNLOCK_GIT,
         },

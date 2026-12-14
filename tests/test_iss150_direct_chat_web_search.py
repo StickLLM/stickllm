@@ -5,6 +5,7 @@ import base64
 import importlib.machinery
 import importlib.util
 import json
+import os
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -64,7 +65,14 @@ def _load_gateway():
 def gw(monkeypatch):
     mod = _load_gateway()
     monkeypatch.setattr(mod, "get_web_mode", lambda: "internet")
-    monkeypatch.setattr(mod.os.path, "exists", lambda p: True if str(p).endswith("agent-docker.sock") else Path(p).exists())
+    # Use real os.path.exists — Path.exists() calls os.path.exists and would recurse
+    # into this patch (Python 3.14 INTERNALERROR / RecursionError).
+    _real_exists = os.path.exists
+    monkeypatch.setattr(
+        mod.os.path,
+        "exists",
+        lambda p: True if str(p).endswith("agent-docker.sock") else _real_exists(p),
+    )
     return mod
 
 

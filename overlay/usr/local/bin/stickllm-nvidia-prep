@@ -7,6 +7,19 @@ if ! grep -qsi '^0x10de$' /sys/bus/pci/devices/*/vendor; then
   exit 0
 fi
 
+# ISS-316 / LEG580: if select has not run yet (or status missing), run it once so
+# updates/dkms points at 580 vs 620 before modprobe. Select is also a systemd unit
+# Before=modules-load; this is a safety net for late callers.
+STATUS=/run/stickllm/nvidia-driver.json
+if [[ ! -f "$STATUS" ]] && [[ -x /usr/local/bin/stickllm-nvidia-select ]]; then
+  /usr/local/bin/stickllm-nvidia-select >/dev/null 2>&1 || true
+fi
+# If select recorded that neither set loaded, skip modprobe noise (CPU/Vulkan path).
+if [[ -f "$STATUS" ]] && grep -q '"branch": "none"' "$STATUS" 2>/dev/null; then
+  echo "stickllm-nvidia-prep: no NVIDIA driver loaded (see $STATUS)" >&2
+  exit 0
+fi
+
 # Prefer .run module names (v0.8.19+ pin 575.x); fall back to Debian DKMS
 # nvidia-current-*. Soft-alias leftovers from a purged DKMS package can make
 # bare ``modprobe nvidia`` resolve to a missing nvidia_current — try both.

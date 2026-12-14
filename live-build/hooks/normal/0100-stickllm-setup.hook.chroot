@@ -170,6 +170,11 @@ systemctl disable sshd.service 2>/dev/null || true
 
 # Enable StickLLM services for live boot
 systemctl enable stickllm-console-setup.service || true
+# ISS-316 / LEG580: select 580 vs 620 by PCI before modules-load / nvidia-prep.
+systemctl enable stickllm-nvidia-select.service || true
+mkdir -p /etc/systemd/system/sysinit.target.wants
+ln -sf /etc/systemd/system/stickllm-nvidia-select.service \
+  /etc/systemd/system/sysinit.target.wants/stickllm-nvidia-select.service
 systemctl enable stickllm-nvidia.service || true
 systemctl enable stickllm-llama.service || true
 # Experimental NInfer/Strata — starts only when exp-engine.enabled exists (Set default).

@@ -3,10 +3,18 @@
 // First-paint readiness for stickllm-xfce-open: loopback POST touches
 // /run/stickllm/ui-boot.ready so a blank Chromium can get one F5 — never
 // during setup (app.js has already booted when the wizard shows).
-try {
-  fetch("/api/ui-boot", { method: "POST", keepalive: true, cache: "no-store",
-    headers: { "X-StickLLM-Client": "ui" } }).catch(() => {});
-} catch (_) {}
+// Item 34: post only after a frame has really been painted (two animation frames;
+// none run while the GPU process is stuck), because Agent Zero's first-boot load
+// and the kiosk's software-GL fallback both wait on this marker.
+const postUiBoot = () => {
+  try {
+    fetch("/api/ui-boot", { method: "POST", keepalive: true, cache: "no-store",
+      headers: { "X-StickLLM-Client": "ui" } }).catch(() => {});
+  } catch (_) {}
+};
+const afterFirstPaint = () => requestAnimationFrame(() => requestAnimationFrame(postUiBoot));
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", afterFirstPaint, { once: true });
+else afterFirstPaint();
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $("#app");
@@ -127,7 +135,7 @@ const state = {
   mode: "ephemeral", vaultOpen: false, web: "auto", theme: "dark",
   chats: [], ephemeral: [], current: null, attach: [],
   mtab: "browse", ablAck: false, kv: "q8",
-  // llama.cpp | ninfer-all | strata — Models catalog follows active engine (ISS-041).
+  // llama.cpp | ninfer-all | strata | qwengine — Models catalog follows active engine (ISS-041 / ISS-327).
   activeEngine: "llama.cpp",
   mf: { target: "this", fits: false, ctx: 32768, trust: ALL_TRUST(), abl: "include", quant: "any", lic: "any", vis: "any", q: "", sort: "fit" },
   policy: { verifiedOnly: false, hideUnc: false },
@@ -3111,6 +3119,11 @@ async function runSend(gen, abort, prev) {
       base.max_tokens = holdVoice ? VOICE_CHAT_TOKENS : Math.max(64, Math.min(CHAT_TOKENS_MAX, Math.round(t.max_tokens) || CHAT_TOKENS));
     }
     if (holdVoice) base.chat_template_kwargs = { enable_thinking: false };
+    else if (state.activeEngine === "qwengine") {
+      // Config → Thinking; qwengine defaults to high effort when omitted.
+      const thinkOn = localStorage.getItem("stickllm.qwengine.thinking") === "1";
+      base.chat_template_kwargs = { enable_thinking: thinkOn };
+    }
     const onShown = (shown) => {
       if (gen !== sendGen || userStopGen === gen) return;
       pend.t = shown;
@@ -3367,8 +3380,10 @@ function openSettings(sec = "general") {
   if (sec === "storage") refreshStorage().catch((e) => showError(e, "Storage"));
   if (sec === "devices" || sec === "network" || sec === "system" || sec === "about")
     refreshStatus().catch(() => {});
-  if (sec === "system" || sec === "about")
+  if (sec === "system" || sec === "about") {
     refreshUpdateStatus().catch(() => {});
+    refreshUpdateChannel();
+  }
   if (sec === "devices") {
     refreshSticklinkQr(false).catch(() => {});
     // ISS-200: StickLink Generate is hidden until enrollment — show Wi‑Fi QR
@@ -3723,6 +3738,20 @@ function isStrataModel(m) {
   if (/ornith/i.test([m.id, m.name, m.file, m.arch, where, ...(m.hf_files || [])].join(" "))) return true;
   return false;
 }
+/** Item 53: catalog row declares qwengine via ``engines`` (or legacy engine/format/source). */
+function isQwengineModel(m) {
+  if (!m) return false;
+  if (String(m.format || "").toLowerCase() === "qwengine") return true;
+  if (m.engine === "qwengine" || m.source === "qwengine") return true;
+  const eng = m.engines;
+  if (Array.isArray(eng)) {
+    return eng.some((e) => String(e || "").trim().toLowerCase() === "qwengine");
+  }
+  if (typeof eng === "string" && eng.trim()) {
+    return eng.toLowerCase().split(/[,;\s]+/).filter(Boolean).includes("qwengine");
+  }
+  return false;
+}
 function fitOf(m) {
   const hw = hardwarePool();
   const gb = modelGb(m) || Number(m.min_vram_gb || 0) || 4;
@@ -3860,6 +3889,9 @@ function modelVisible(m) {
   // Strata cannot run generic GGUF / NInfer rows (same idea as the NInfer catalog swap).
   if (state.activeEngine === "strata" && !isStrataModel(m)) return false;
   if (state.activeEngine === "llama.cpp" && isStrataModel(m)) return false;
+  // Item 53: when qwengine is active, only rows that declare engines includes qwengine.
+  if (state.activeEngine === "qwengine" && !isQwengineModel(m)) return false;
+  if (state.activeEngine === "llama.cpp" && isQwengineModel(m)) return false;
   if (state.policy.verifiedOnly && trust !== "verified") return false;
   if (state.policy.hideUnc && isAbliterated(m)) return false;
   if (!f.trust.has(trust)) return false;
@@ -3997,6 +4029,33 @@ function browseSource() {
   if (state.mtab === "browse" && q.length >= 2) return searchRows();
   return lastCatalog;
 }
+/**
+ * Per-engine Models catalog swap (same path for NInfer / Strata / qwengine / llama).
+ * status() fills ``*_catalog`` when that engine is active; UI always uses that list —
+ * never leave a leftover GGUF catalog on screen after Set default → qwengine.
+ */
+function applyActiveEngineCatalog(st) {
+  if (!st) return false;
+  const eng = String(st.active_engine || state.activeEngine || "llama.cpp");
+  state.activeEngine = eng;
+  if (eng === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
+    lastCatalog = st.ninfer_catalog;
+    return true;
+  }
+  if (eng === "strata") {
+    lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
+    return true;
+  }
+  if (eng === "qwengine") {
+    lastCatalog = Array.isArray(st.qwengine_catalog) ? st.qwengine_catalog : [];
+    return true;
+  }
+  if (Array.isArray(st.catalog)) {
+    lastCatalog = st.catalog;
+    return true;
+  }
+  return false;
+}
 function showLoadTune() {
   if (state.mtab === "local") return true;
   const m = findModel(selectedModelId);
@@ -4006,21 +4065,30 @@ function showLoadTune() {
 function syncEngineTuneChrome(ninferMode) {
   const ninfer = ninferMode === true || state.activeEngine === "ninfer-all";
   const strata = state.activeEngine === "strata";
-  const disableKv = ninfer || strata;
-  // KV cache type is llama.cpp-only; NInfer and Strata manage KV natively.
+  const qweng = state.activeEngine === "qwengine";
+  const disableKv = ninfer || strata || qweng;
+  // KV cache type is llama.cpp-only; NInfer / Strata / qwengine manage KV natively.
   $$("#kvSeg button").forEach((b) => {
     b.disabled = disableKv;
     b.title = strata
       ? "KV cache type is llama.cpp-only; Strata manages KV cache natively"
+      : qweng
+        ? "KV cache type is llama.cpp-only; qwengine uses its own NVFP4 KV (k8v8 from serve profile — see Config)"
       : ninfer
         ? "KV cache type is llama.cpp-only; NInfer uses context size for KV capacity"
         : "";
   });
   if ($("#kvSeg")) $("#kvSeg").classList.toggle("disabled", disableKv);
+  if ($("#topk")) {
+    $("#topk").max = qweng ? 20 : 200;
+    if (qweng && +$("#topk").value > 20) $("#topk").value = 20;
+  }
   const note = $("#tuneApplies");
   if (note) {
     note.textContent = strata
       ? "Context size applies on the next Load (Strata --max-context; Reload with these settings). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed)."
+      : qweng
+        ? "Shows current Advanced values (synced from Config / live ctx when you open Config). Context applies on next Load/Reload (--ctx). Temp/Top-p/Top-k(≤20)/Rep/Max tokens apply to Chat. Thinking on Config. KV=engine (greyed)."
       : ninfer
         ? "Context size applies on the next Load (NInfer --max-context, floor 32K). Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat. KV cache type is llama.cpp-only (greyed). Agent Zero uses its own settings."
         : "Context and KV cache type apply on the next Load. Temperature, Top-p, Top-k, Repeat penalty and Max reply tokens apply to Chat messages (Agent Zero uses its own settings).";
@@ -4028,6 +4096,8 @@ function syncEngineTuneChrome(ninferMode) {
   const ctxNote = $("#ctxNote");
   if (ctxNote && strata) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. Change the slider, then Load / Reload — Strata restarts with the new --max-context.";
+  } else if (ctxNote && qweng) {
+    ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. qwengine Load / Reload restarts with the new --ctx (max is the card’s serve profile: 64K on 24 GB, 256K on ≥32 GB).";
   } else if (ctxNote && ninfer) {
     ctxNote.textContent = "StickLLM requires at least 32,768 tokens of context. NInfer Load passes this as --max-context / --kv-capacity.";
   } else if (ctxNote && !ninfer) {
@@ -4123,6 +4193,63 @@ async function updStart(cmd) {
   setTimeout(() => refreshUpdateStatus().catch(() => {}), 1500);
   if (!updTimer) updTimer = setInterval(() => refreshUpdateStatus().catch(() => {}), 2000);
 }
+/** ISS-300 / CHAN1: lab / production update channel (kiosk only; fixed URLs in the updater). */
+function chanPaint(doc) {
+  const row = $("#updChannelRow");
+  const sel = $("#updChannel");
+  if (!row || !sel) return;
+  row.hidden = !(doc && doc.ok);
+  if (row.hidden) return;
+  const ch = String(doc.channel || "");
+  const labOpt = sel.querySelector('option[value="lab"]');
+  if (labOpt) labOpt.disabled = !doc.lab_allowed && ch !== "lab";
+  let custom = sel.querySelector('option[value="custom"]');
+  if (ch === "custom" && !custom) {
+    custom = document.createElement("option");
+    custom.value = "custom";
+    custom.textContent = "Custom (set by maintainer)";
+    custom.disabled = true;
+    sel.appendChild(custom);
+  }
+  sel.value = ch === "lab" || ch === "stable" || ch === "custom" ? ch : "stable";
+  $("#updChannelMsg").textContent = ch === "lab"
+    ? "Lab: this stick installs test builds that are not public releases."
+    : ch === "custom" ? "A maintainer set a custom update address." : "Production gets signed releases only.";
+}
+async function refreshUpdateChannel() {
+  try {
+    const r = await fetch("/api/update/channel", { cache: "no-store" });
+    chanPaint(r.ok ? await r.json() : null);
+  } catch (_) { chanPaint(null); }
+}
+document.addEventListener("change", async (ev) => {
+  const sel = ev.target;
+  if (!sel || sel.id !== "updChannel") return;
+  const want = sel.value;
+  if (want === "lab" && !window.confirm("Switch to the Lab channel? This stick will offer test builds that are not public releases.")) {
+    refreshUpdateChannel();
+    return;
+  }
+  sel.disabled = true;
+  let fail = "";
+  try {
+    const r = await fetch("/api/update/channel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-StickLLM-Client": "ui" },
+      body: JSON.stringify({ channel: want }),
+    });
+    const doc = await r.json().catch(() => ({}));
+    if (r.ok && doc.ok) chanPaint(doc);
+    else fail = doc.error === "refused" ? "This build can't use the Lab channel." : "Couldn't change the update channel.";
+  } catch (_) {
+    fail = "Couldn't change the update channel.";
+  }
+  sel.disabled = false;
+  if (fail) {
+    await refreshUpdateChannel();
+    $("#updChannelMsg").textContent = fail;
+  }
+});
 document.addEventListener("click", (ev) => {
   const t = ev.target;
   if (!t || !t.id) return;
@@ -4142,6 +4269,7 @@ function renderModelsList() {
   if (!list) return;
   const ninferMode = state.activeEngine === "ninfer-all";
   const strataMode = state.activeEngine === "strata";
+  const qwMode = state.activeEngine === "qwengine";
   $$(".tabs [data-tab]").forEach((b) => {
     const on = b.dataset.tab === state.mtab;
     b.classList.toggle("on", on);
@@ -4180,6 +4308,9 @@ function renderModelsList() {
     if (strataMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>Strata active:</b> On this machine and on Hugging Face, only Strata models are listed (Ornith, Inkling-2-Mini, Qwen3.6). Other GGUF stays under llama.cpp.</span>`;
+    } else if (qwMode) {
+      $("#policyBanner").hidden = false;
+      $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>qwengine active:</b> Only qwengine models are listed (pin rows with <code>engines = qwengine</code>). Download via Change… then Download; DFlash2 is a sidecar, not a card. GGUF stays under llama.cpp.</span>`;
     } else if (ninferMode) {
       $("#policyBanner").hidden = false;
       $("#policyBanner").innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span><b>NInfer active:</b> Browse searches Hugging Face for <b>.ninfer</b> files (plus the 3 official Qwen pins). GGUF stays under llama.cpp.</span>`;
@@ -4198,6 +4329,9 @@ function renderModelsList() {
       $("#browseNote").textContent = searching
         ? (hfBusy ? "Searching Hugging Face for Strata models…" : "Hugging Face · Strata models only")
         : "Strata catalog · type to search Hugging Face for Strata models";
+    } else if (qwMode) {
+      $("#browseNote").textContent =
+        "qwengine · NVFP4 catalog (Download missing · Load installed · DFlash2 is a sidecar, not listed)";
     } else if (ninferMode) {
       $("#browseNote").textContent = searching
         ? (hfBusy ? "Searching Hugging Face for .ninfer…" : "Hugging Face · .ninfer only")
@@ -4230,7 +4364,9 @@ function renderModelsList() {
     return;
   }
   if (!source.length && !searching) {
-    list.innerHTML = '<div class="emptyCards">No catalog entries. Pair this browser, then Refresh.</div>';
+    list.innerHTML = qwMode
+      ? '<div class="emptyCards">No qwengine catalog rows. Pair this browser, set qwengine as default, then Refresh.</div>'
+      : '<div class="emptyCards">No catalog entries. Pair this browser, then Refresh.</div>';
     syncModelActions();
     return;
   }
@@ -4316,8 +4452,11 @@ function renderModelsList() {
     const isStrataRow = String(m.format || "").toLowerCase() === "strata"
       || m.engine === "strata"
       || m.source === "strata";
-    const fmtPill = isStrataRow ? "Strata" : (isNinferRow ? "NInfer" : "GGUF");
-    const fmtTitle = isStrataRow ? "Strata native model" : (isNinferRow ? "NInfer .ninfer profile" : "llama.cpp GGUF");
+    const isQwRow = String(m.format || "").toLowerCase() === "qwengine"
+      || m.engine === "qwengine"
+      || m.source === "qwengine";
+    const fmtPill = isStrataRow ? "Strata" : (isNinferRow ? "NInfer" : (isQwRow ? "qwengine" : "GGUF"));
+    const fmtTitle = isStrataRow ? "Strata native model" : (isNinferRow ? "NInfer .ninfer profile" : (isQwRow ? "qwengine NVFP4 weights" : "llama.cpp GGUF"));
     return `<article class="mcard ${trust === "blocked" ? "blocked" : ""} ${sel ? "sel" : ""}" data-id="${esc(id)}" tabindex="0">
       <div class="mcTop">
         <div class="mcName"><b>${esc(name)}</b><small>${esc(q)} · ${have ? gbTxt + " on disk" : "~" + gbTxt}${have && !(fastDisk && where === "stick") ? " · on " + where : ""}${rec ? " · recommended" : ""}${have && fastDisk && where === "stick" ? ' <span class="pill slowUsb" title="Loads from the USB stick; a copy on the SSD loads much faster">Slow USB load</span>' : ""}</small></div>
@@ -4466,6 +4605,24 @@ function renderModelsList() {
       await startNinferDl();
       return;
     }
+    if (state.activeEngine === "qwengine") {
+      const m = findModel(selectedModelId);
+      const id = String(selectedModelId || m?.id || "");
+      const variant = (id === "base" || id === "abliterated") ? id : "";
+      if (!variant) {
+        toast("Pick base or abliterated qwengine weights to download");
+        return;
+      }
+      b.disabled = true;
+      try {
+        await downloadQwengineModel(variant, m);
+      } catch (err) {
+        toast(plainError(err.message || String(err)) || String(err));
+      } finally {
+        b.disabled = false;
+      }
+      return;
+    }
     $("#dlModel").click();
   }));
   $$("#modelList [data-mmproj]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); downloadMmproj(b.dataset.mmproj); }));
@@ -4480,6 +4637,10 @@ function renderModelsList() {
     }
     if (state.activeEngine === "ninfer-all") {
       loadNinferModel(id, m?.name || id);
+      return;
+    }
+    if (state.activeEngine === "qwengine") {
+      loadQwengineModel(id, m?.name || id);
       return;
     }
     // Paint Loading on this card immediately (before activate network call).
@@ -4539,10 +4700,13 @@ function syncModelActions() {
   // #ctx.min === #ctx.max so the Advanced context slider could not move (ISS-072).
   const ninferRow = state.activeEngine === "ninfer-all"
     || state.activeEngine === "strata"
+    || state.activeEngine === "qwengine"
     || m.engine === "ninfer-all"
     || m.engine === "strata"
+    || m.engine === "qwengine"
     || m.format === "ninfer"
-    || m.format === "strata";
+    || m.format === "strata"
+    || m.format === "qwengine";
   const max = Number(m.ctx_max || m.ctxMax || m.max_context || (ninferRow ? 131072 : 32768));
   try { updateDynamicPresets(m); } catch (_) {}
   if ($("#ctx")) {
@@ -4577,7 +4741,9 @@ function openModelCard(id) {
   const trust = modelTrust(m);
   const t = TRUST[trust] || TRUST.unverified;
   const isNinfer = isNinferModel(m);
-  const fmt = isNinfer ? "NInfer" : "GGUF";
+  const isQw = isQwengineModel(m);
+  const isStrata = isStrataModel(m);
+  const fmt = isQw ? "qwengine" : (isStrata ? "Strata" : (isNinfer ? "NInfer" : "GGUF"));
   if ($("#mcTitle")) $("#mcTitle").textContent = name;
   if ($("#mcSub")) {
     $("#mcSub").textContent = [
@@ -4604,7 +4770,11 @@ function openModelCard(id) {
   const body = modelCardText(m);
   if ($("#mcBody")) {
     $("#mcBody").textContent = body || (
-      isNinfer
+      isQw
+        ? "qwengine NVFP4 weights. After Set default → qwengine, Download (Change…), then Load. Context / Advanced / Config work like other engines; GPU-layer offload is llama.cpp-only."
+        : isStrata
+        ? "Strata native model. After Experimental Set default → Strata, Download (if needed) then Load. Not a llama.cpp GGUF."
+        : isNinfer
         ? "Official or on-disk NInfer profile. After Experimental Set default → NInfer, Download (if needed) then Load. Not a llama.cpp GGUF."
         : "StickLLM catalog or Hugging Face GGUF for llama.cpp. Read the fit label against your VRAM before Download or Load."
     );
@@ -4723,14 +4893,7 @@ async function refreshModelsNow(opts) {
   const st = await control("status", fresh ? { refresh: true } : {});
   if (st.llama_service) lastLlama = st.llama_service;
   if (st.offload && st.offload.caption && lastLlama && !lastLlama.caption) lastLlama.caption = st.offload.caption;
-  state.activeEngine = String(st.active_engine || "llama.cpp");
-  if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
-    lastCatalog = st.ninfer_catalog;
-  } else if (state.activeEngine === "strata") {
-    lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
-  } else {
-    lastCatalog = st.catalog || [];
-  }
+  applyActiveEngineCatalog(st);
   try { paintDefaultModelRows(); } catch (_) {}
   const probe = st.probe || {};
   const gpuCount = Number(st.gpu_count ?? (Array.isArray(st.gpus) ? st.gpus.length : 0)) || 0;
@@ -4783,7 +4946,8 @@ async function refreshModelsNow(opts) {
   // NInfer / Strata default + no model selected: do not show parked GGUF as "loading …".
   const ninferEng = state.activeEngine === "ninfer-all";
   const strataEng = state.activeEngine === "strata";
-  const expEng = ninferEng || strataEng;
+  const qwEng = state.activeEngine === "qwengine";
+  const expEng = ninferEng || strataEng || qwEng;
   const loadedPath = String(st.loaded?.path || "");
   const loadedIsGguf = /\.gguf$/i.test(loadedPath);
   const expHasProfile = !!(st.loaded?.id) && !loadedIsGguf;
@@ -5008,19 +5172,9 @@ function startDlPoll() {
       const endedQueueIds = [...lastActiveIds].filter((qid) => !curActiveIds.has(qid));
       const prevDlId = lastDlId;
       if (curId) lastDlId = curId;
-      if (st.active_engine) state.activeEngine = String(st.active_engine);
       applyDownloadView(st);
-      // Keep engine-filtered catalog (NInfer / Strata) — do not clobber with GGUF-only st.catalog.
-      if (state.activeEngine === "ninfer-all" && Array.isArray(st.ninfer_catalog) && st.ninfer_catalog.length) {
-        lastCatalog = st.ninfer_catalog;
-        renderModelsList();
-      } else if (state.activeEngine === "strata") {
-        lastCatalog = Array.isArray(st.strata_catalog) ? st.strata_catalog : [];
-        renderModelsList();
-      } else if (st.catalog) {
-        lastCatalog = st.catalog;
-        renderModelsList();
-      }
+      // Keep engine-filtered catalog (NInfer / Strata / qwengine) — do not clobber with GGUF.
+      if (applyActiveEngineCatalog(st)) renderModelsList();
       const going = downloadStillGoing(st);
       const ggufWasLive = DL_ACTIVE_STATES.includes(lastDlState);
       const ggufEnded = (ggufWasLive && !DL_ACTIVE_STATES.includes(curState))
@@ -5332,6 +5486,9 @@ function ninferLoadActive() {
 function strataLoadActive() {
   return state.activeEngine === "strata" || String(lastLlama?.engine || "") === "strata";
 }
+function qwengineLoadActive() {
+  return state.activeEngine === "qwengine" || String(lastLlama?.engine || "") === "qwengine";
+}
 function llamaUnitBusy(health) {
   const svc = health && health.llama_service;
   if (!svc || typeof svc !== "object") return false;
@@ -5385,11 +5542,12 @@ function llamaView(health) {
   const stopped = ignoreSvc ? false : !!(svc.stopped || svc.result === "start-limit-hit");
   const svcErr = ignoreSvc ? "" : realLlamaError(svc.error);
   const loadErr = ignoreLoad ? "" : realLlamaError(load.error);
-  // While NInfer / Strata Load is in flight, stickllm-llama is intentionally down —
+  // While NInfer / Strata / qwengine Load is in flight, stickllm-llama is intentionally down —
   // do not treat that as a GPU crash.
   const ninfer = ninferLoadActive() || (!!loadingModelId && state.activeEngine === "ninfer-all");
   const strata = strataLoadActive() || (!!loadingModelId && state.activeEngine === "strata");
-  const expMode = ninfer || strata;
+  const qwengine = qwengineLoadActive() || (!!loadingModelId && state.activeEngine === "qwengine");
+  const expMode = ninfer || strata || qwengine;
   const strataErr = strata && (String(health?.llama?.status || "") === "error" || !!svcErr);
   const crashed = strataErr || (!expMode && !alive && (restarts >= 1 || fails >= 1 || !!svcErr || !!loadErr));
   const giveUp = strataErr || (!expMode && !alive && (stopped || restarts >= 2 || fails >= 2));
@@ -5398,7 +5556,8 @@ function llamaView(health) {
     || svc.caption
     || load.caption
     || (strata && loadingModelId ? "Loading Strata weights…" : "")
-    || (ninfer && loadingModelId ? "Loading NInfer weights…" : "");
+    || (ninfer && loadingModelId ? "Loading NInfer weights…" : "")
+    || (qwengine && loadingModelId ? "Loading qwengine weights…" : "");
   const error = ((strata && health?.llama?.error) || svcErr || loadErr || "").trim();
   let pct = 0;
   if (stage && stage.state === "copying" && !crashed) {
@@ -5409,7 +5568,7 @@ function llamaView(health) {
   } else if (expMode && loadingModelId && !crashed) {
     pct = Math.max(1, Math.min(88, shownLoadPct()));
   }
-  return { crashed, giveUp, alive: alive || (expMode && !!loadingModelId), caption, error, pct, restarts, fails, ninfer, strata, stage };
+  return { crashed, giveUp, alive: alive || (expMode && !!loadingModelId), caption, error, pct, restarts, fails, ninfer, strata, qwengine, stage };
 }
 function loadPhaseText(view) {
   if (view.crashed || view.giveUp) {
@@ -5419,6 +5578,7 @@ function loadPhaseText(view) {
   if (view.caption) return view.caption;
   if (view.strata || strataLoadActive()) return "Loading Strata weights…";
   if (view.ninfer || ninferLoadActive()) return "Loading NInfer weights…";
+  if (view.qwengine || qwengineLoadActive()) return "Loading qwengine weights…";
   if (!view.alive) return "Starting llama…";
   return "Loading weights…";
 }
@@ -5463,6 +5623,20 @@ function loadFinishedOk(j) {
     }
     if (wantPath && sameModelPath(envPath, wantPath)) return true;
     if (loadActivateSettled && (gotId || envPath)) return true;
+  }
+  // ISS-352 / QWLOAD1: qwengine catalog id is base|abliterated; connect.model_id is
+  // the pin id (qwen4-35b-a3b). Same completion signal as NInfer — do not leave the
+  // footer at fake 1% after ctx Reload (loadFinishedOk used to never match).
+  if (qwengineLoadActive() || state.activeEngine === "qwengine") {
+    const llamaMod = String(j.llama?.model || "").trim();
+    const want = String(loadingModelId || "");
+    if (gotId && (gotId === want || gotId.replace(/[._]/g, "") === want.replace(/[._]/g, ""))) {
+      return true;
+    }
+    if (llamaMod && (llamaMod === want || llamaMod.includes(want))) return true;
+    if (wantPath && (sameModelPath(envPath, wantPath) || sameModelPath(runPath, wantPath))) return true;
+    // After activate returned: healthy :8080 under qwengine clears the bar.
+    if (loadActivateSettled && (gotId || llamaMod || envPath || j.model_loaded)) return true;
   }
   if (runPath && wantPath && sameModelPath(runPath, wantPath)) return true;
   if (runPath && gotId === loadingModelId && envPath && sameModelPath(runPath, envPath)) return true;
@@ -5509,6 +5683,9 @@ function phaseForRequestedLoad(view, j) {
   if (view.ninfer || ninferLoadActive() || state.activeEngine === "ninfer-all") {
     return view.caption || "Loading NInfer weights…";
   }
+  if (view.qwengine || qwengineLoadActive() || state.activeEngine === "qwengine") {
+    return view.caption || "Loading qwengine weights…";
+  }
   const planModel = String(j?.llama_load?.model || "").trim();
   const wantPath = requestedLoadPath();
   const captionOk = !!(view.caption && planModel && wantPath && sameModelPath(planModel, wantPath));
@@ -5528,6 +5705,33 @@ function continueActivateViaPoll(label) {
   if (label) {
     setChipLoad(true, Math.max(1, shownLoadPct()), label, "Loading weights…", false);
   }
+}
+/** ITEM 38 (ISS-308): loaded = llama /health 200 + model in /v1/models; warmup never gates it. */
+function modelServeState(j) {
+  const listed = j?.model_listed;
+  const loaded = typeof j?.model_loaded === "boolean"
+    ? j.model_loaded
+    : !!j?.llama_ok && listed !== false;
+  const w = (j && j.llama_warmup) || {};
+  const st = String(w.status || "").toLowerCase();
+  const warmupError = st === "error" || st === "timeout";
+  const why = String(w.error || "").trim();
+  return {
+    loaded,
+    warming: /^(queued|waiting|running)$/.test(st),
+    warmupError,
+    warmupText: warmupError ? "Warmup failed" + (why ? ": " + why : "") + " — model is loaded; first reply may be slow" : "",
+  };
+}
+let warmupErrorToasted = "";
+function noteWarmupError(ms) {
+  if (!ms.warmupError) {
+    warmupErrorToasted = "";
+    return;
+  }
+  if (warmupErrorToasted === ms.warmupText) return;
+  warmupErrorToasted = ms.warmupText;
+  toast(ms.warmupText);
 }
 function finishLoadSuccess(name) {
   if (!loadingModelId && !loadMismatchText) return;
@@ -5717,7 +5921,9 @@ function beginModelLoadUi(id, name) {
     ? "Starting Strata model…"
     : (state.activeEngine === "ninfer-all")
       ? "Preparing NInfer load…"
-      : "Starting llama…";
+      : (state.activeEngine === "qwengine")
+        ? "Starting qwengine…"
+        : "Starting llama…";
   loadTickPhase = startPhase;
   loadStartedAt = Date.now();
   renderModelsList();
@@ -5734,6 +5940,34 @@ function paintSoon() {
   return new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   });
+}
+
+async function loadQwengineModel(id, name) {
+  beginModelLoadUi(id, name || id);
+  if (!loadPollTimer) startLoadPoll();
+  await paintSoon();
+  try {
+    const ctxSize = Math.max(LLAMA_CTX_FLOOR, Math.round(Number($("#ctx")?.value) || LLAMA_CTX_FLOOR));
+    const r = await control("experimental_qwengine_model_activate", { id, ctx_size: ctxSize });
+    if (r && r.ok === false) throw new Error(r.error || r.hint || "Load failed");
+    loadActivateSettled = true;
+    loadSawNotOk = true;
+    toast((r && r.note) || ("Loading " + (name || id) + "…"), { ms: 15000 });
+    if (r && r.healthy) {
+      finishLoadSuccess(r.name || name || id);
+    } else {
+      setChipLoad(true, shownLoadPct(), requestedLoadName(), "Loading qwengine weights…");
+      if (!loadPollTimer) startLoadPoll();
+    }
+  } catch (err) {
+    loadActivateSettled = true;
+    loadingModelId = null;
+    loadActivateSettled = false;
+    stopLoadPoll();
+    setChipLoad(false, 0, null);
+    toast(plainError(err.message || String(err)) || String(err));
+  }
+  refreshModelsNow();
 }
 
 async function loadNinferModel(id, name) {
@@ -5830,6 +6064,12 @@ $("#activate").onclick = async () => {
     await loadNinferModel(m.id, name);
     return;
   }
+  // ISS-327 / QWMOD1: same sticky Load / "Reload with these settings" as list data-load.
+  // Without this branch, Advanced Reload fell through to GGUF model_activate.
+  if (state.activeEngine === "qwengine") {
+    await loadQwengineModel(m.id, name);
+    return;
+  }
   {
     const ctx = +$("#ctx").value;
     const pf = preloadFit(m, ctx, state.kv);
@@ -5913,6 +6153,30 @@ async function retryFewerLayers() {
 if ($("#fewerLayers")) $("#fewerLayers").onclick = () => retryFewerLayers();
 if ($("#fewerLayersBar")) $("#fewerLayersBar").onclick = () => retryFewerLayers();
 
+/** ISS-347 / items 51+53: qwengine weights use Models › Change… dest only (no auto drive). */
+async function downloadQwengineModel(variant, m) {
+  const dest = ($("#modelDir")?.textContent || "").trim();
+  if (!dest || dest === "…" || !dest.startsWith("/")) {
+    toast("Choose a download drive first (Models › Change…). Lists whatever is mounted now — nothing is written until you pick.");
+    try { await openFolderPicker("models_dir", "Choose data location (downloads)"); } catch (_) {}
+    return;
+  }
+  const params = { variant, id: variant, confirmed: true, dest };
+  const r = await control("qwengine_model_download", params);
+  if (r && r.ok === false) {
+    if (r.need_dest) {
+      toast(r.error || r.hint || "Choose a download location (Change…) first");
+      try { await openFolderPicker("models_dir", "Choose data location (downloads)"); } catch (_) {}
+      return;
+    }
+    throw new Error(r.error || r.hint || "qwengine download failed");
+  }
+  if (r && r.download_dir && $("#modelDir")) $("#modelDir").textContent = r.download_dir;
+  toast((r && r.note) || ("Downloading " + ((m && m.name) || variant) + " — see Downloads progress"), { ms: 12000 });
+  await refreshModels();
+  if (!dlPollTimer) startDlPoll();
+  startExpDlPoll();
+}
 function downloadPolicyConfirm(opts) {
   const trust = opts.trust || "unverified";
   const t = TRUST[trust];
@@ -5936,6 +6200,16 @@ function isDownloadPolicyGate(err) {
 $("#dlModel").onclick = async () => {
   const m = findModel(selectedModelId);
   if (!m) return;
+  if (state.activeEngine === "qwengine" || m.engine === "qwengine" || m.format === "qwengine") {
+    const variant = (m.id === "base" || m.id === "abliterated") ? m.id : "";
+    if (!variant) return toast("Pick base or abliterated qwengine weights to download");
+    try {
+      await downloadQwengineModel(variant, m);
+    } catch (e) {
+      toast(plainError(e.message || String(e)) || String(e));
+    }
+    return;
+  }
   if (isAbliterated(m) && !state.ablAck) {
     askAblAck(() => $("#dlModel").click());
     return;
@@ -6982,17 +7256,34 @@ async function openFolderPicker(purpose, title) {
     return;
   }
   await refreshDrivesLive();
-  let pick = null;
-  const buttons = Array.from($$("#drives [data-path]"));
-  // Prefer host SSD/HDD, then StickLLM DATA; never settings/crypt.
-  pick = buttons.find((b) => {
+  // ISS-347 / QWDEST1: do not assume a host SSD exists — open whatever is mounted.
+  const buttons = Array.from($$("#drives [data-path]")).filter((b) => {
     const p = b.dataset.path || "";
-    return p && !p.includes("stickllm-settings") && !p.startsWith("/dev/mapper/") && p !== "/mnt/stickllm-data";
-  }) || buttons.find((b) => (b.dataset.path || "").startsWith("/mnt/stickllm-data")) || buttons[0];
+    return p && !p.includes("stickllm-settings") && !p.startsWith("/dev/mapper/");
+  });
+  let pick = null;
+  if (purpose === "models_dir") {
+    try {
+      const inv = await control("models_download_targets", {});
+      const rec = String((inv && inv.recommended_id) || "");
+      const targets = (inv && inv.targets) || [];
+      const hit = targets.find((t) => t && t.mounted && t.id === rec && t.volume)
+        || targets.find((t) => t && t.mounted && t.volume);
+      if (hit && hit.volume) {
+        pick = buttons.find((b) => (b.dataset.path || "") === hit.volume)
+          || buttons.find((b) => (b.dataset.path || "").startsWith(String(hit.volume)));
+      }
+      if (inv && inv.error) toast(inv.error, { ms: 10000 });
+    } catch (_) { /* fall through to first mounted drive */ }
+  }
+  if (!pick) {
+    pick = buttons.find((b) => (b.dataset.path || "").startsWith("/mnt/stickllm-data"))
+      || buttons[0];
+  }
   if (pick) {
     await openLivePicker(pick.dataset.path);
     applyTitle();
-  } else toast("Mount a drive or claim stick DATA first");
+  } else toast("No mounted writable drive found — plug one in or claim stick DATA first");
 }
 $("#pickVault").onclick = () => openFolderPicker("vault", "Choose folder / vault");
 $("#pickCreate").onclick = () => openFolderPicker("vault", "Choose folder for new vault");
@@ -7203,13 +7494,19 @@ $("#createVault").onclick = async () => {
     },
   });
 };
+// VKEY2: growing needs the passcode (cryptsetup resize); never the stick key file.
+function growSync() { $("#growBtn").disabled = ($("#growPass")?.value || "").length < 8; }
+if ($("#growPass")) $("#growPass").oninput = growSync;
 $("#growBtn").onclick = () => {
   const gb = String($("#growGb").value || "8");
+  const passcode = $("#growPass")?.value || "";
+  if ($("#growPass")) $("#growPass").value = "";
+  growSync();
   confirmBox({
     title: "Grow vault?", text: `Expand blob by ${gb} GiB.`, word: "GROW-VAULT", ok: "Grow",
     cb: async () => {
       try {
-        const res = await control("vault_grow", { add_gb: gb, confirm: "GROW-VAULT" });
+        const res = await control("vault_grow", { add_gb: gb, confirm: "GROW-VAULT", passcode });
         if (!res.ok) throw new Error(res.error || "grow failed");
         toast("Vault grown"); await refreshStorage();
       } catch (e) { showError(e); }
@@ -7635,6 +7932,8 @@ async function refreshVaults() {
   let res;
   try { res = await control("vaults_list"); } catch (e) { if (box) box.innerHTML = `<div class="row"><small>${esc(e.message)}</small></div>`; return; }
   state.vaults = (res && res.vaults) || [];
+  rcShowEnrollHint(!!(res && res.recovery_needs_phrase));
+  skShowOffer(!!(res && res.secure_keys_offer));
   syncDlVaultPick();
   if (!box) return;
   if (!state.vaults.length) { box.innerHTML = '<div class="row"><small>No vault yet. Create one below.</small></div>'; return; }
@@ -7782,6 +8081,133 @@ if ($("#rkGo")) $("#rkGo").onclick = async () => {
   }
 };
 try { hardenVaultPassFields($("#vxPass"), $("#avPass"), $("#rkOld"), $("#rkNew1"), $("#rkNew2")); } catch (_) {}
+
+// Item 33: one recovery phrase for every vault.
+const RC_FIELDS = ["#rcPhrase", "#rcNew1", "#rcNew2", "#rcPass"];
+function rcWords() { return ($("#rcPhrase")?.value || "").trim().split(/\s+/).filter(Boolean).length; }
+function rcMsg(t) { const m = $("#rcMsg"); if (m) { m.hidden = !t; m.textContent = t || ""; } }
+function rcSync() {
+  const a = $("#rcNew1")?.value || "", b = $("#rcNew2")?.value || "", p = $("#rcPass")?.value || "";
+  if ($("#rcGo")) $("#rcGo").disabled = !(rcWords() === 12 && a.length >= 8 && a === b);
+  if ($("#rcEnroll")) $("#rcEnroll").disabled = !(rcWords() === 12 && p.length >= 8);
+  if ($("#rcReset")) $("#rcReset").disabled = p.length < 8;
+}
+function rcClear() { RC_FIELDS.forEach((s) => { if ($(s)) $(s).value = ""; }); rcSync(); }
+function rcShowEnrollHint(on) { if ($("#rcEnrollHint")) $("#rcEnrollHint").hidden = !on; }
+RC_FIELDS.forEach((s) => { if ($(s)) $(s).oninput = rcSync; });
+if ($("#rcGo")) $("#rcGo").onclick = async () => {
+  const params = { phrase: $("#rcPhrase").value, new_passcode: $("#rcNew1").value, new_passcode2: $("#rcNew2").value };
+  rcClear();
+  rcMsg("Setting the new passcode on every vault…");
+  try {
+    const res = await control("vault_recover", params);
+    if (!res || res.ok === false) throw new Error((res && res.error) || "recovery failed");
+    const pend = (res.pending || []).length ? ` ${res.pending.length} unplugged vault(s) change when connected.` : "";
+    const warn = (res.warnings || []).length ? " " + res.warnings.join("; ") : "";
+    rcMsg(`New passcode set on ${(res.rekeyed || []).length} volume(s).${pend}${warn}`);
+    await refreshVaults();
+  } catch (e) { rcMsg(String(e.message || e)); }
+};
+if ($("#rcEnroll")) $("#rcEnroll").onclick = async () => {
+  const params = { phrase: $("#rcPhrase").value, passcode: $("#rcPass").value };
+  rcClear();
+  rcMsg("Adding the recovery phrase to every open vault…");
+  try {
+    const res = await control("vault_recovery_enroll", params);
+    if (!res || res.ok === false) throw new Error((res && res.error) || "could not add the phrase");
+    rcShowEnrollHint(false);
+    rcMsg("Recovery phrase added. Every vault now opens with it.");
+    await refreshVaults();
+  } catch (e) { rcMsg(String(e.message || e)); }
+};
+if ($("#rcReset")) $("#rcReset").onclick = () => {
+  confirmBox({
+    title: "New recovery phrase",
+    text: "Every vault gets a new recovery phrase and the old phrase stops working. The new phrase is shown once.",
+    check: "I understand the old recovery phrase stops working",
+    ok: "Make new phrase",
+    cb: async () => {
+      const passcode = $("#rcPass").value;
+      rcClear();
+      rcMsg("Changing the recovery phrase on every vault…");
+      try {
+        const res = await control("vault_reset_phrase", { passcode, confirm: "NEW-PHRASE" });
+        if (!res || res.ok === false) throw new Error((res && res.error) || "could not change the phrase");
+        rcMsg("");
+        await showRecoveryPhraseOnce(res.recovery_phrase || "");
+        rcMsg(`Recovery phrase changed on ${(res.rekeyed || []).length} volume(s).`);
+      } catch (e) { rcMsg(String(e.message || e)); }
+    },
+  });
+};
+try { hardenVaultPassFields($("#rcPhrase"), $("#rcNew1"), $("#rcNew2"), $("#rcPass")); } catch (_) {}
+
+// VKEY2: Secure my vaults. Offered only while the vaults are unlocked and the old
+// plain-text key files exist (vaults_list.secure_keys_offer). Check first, then run.
+let skChecked = false;
+function skMsg(t) { const m = $("#skMsg"); if (m) { m.hidden = !t; m.textContent = t || ""; } }
+function skSync() {
+  const ok = ($("#skPass")?.value || "").length >= 8;
+  if ($("#skCheck")) $("#skCheck").disabled = !ok;
+  if ($("#skGo")) $("#skGo").disabled = !(ok && skChecked);
+}
+function skShowOffer(on) {
+  const p = $("#securePanel");
+  if (!p) return;
+  if (!on) { skChecked = false; if ($("#skPass")) $("#skPass").value = ""; }
+  p.hidden = !on;
+  skSync();
+}
+function skPlanText(res) {
+  if (res.already_secured) return "Already secured: no plain-text key opens any vault.";
+  const vols = (res.volumes || []).filter((v) => (v.remove_slots || []).length || v.add_phrase);
+  const parts = vols.map((v) => `${v.name}: remove ${(v.remove_slots || []).length} key slot(s)` +
+    (v.add_phrase ? ", add the recovery phrase" : ""));
+  const files = (res.remove_files || []).length;
+  return `Check passed. Passcode and recovery phrase open every vault. Will change: ${parts.join("; ") || "no key slots"}; delete ${files} file(s).`;
+}
+if ($("#skPass")) $("#skPass").oninput = () => { skChecked = false; skSync(); };
+if ($("#skCheck")) $("#skCheck").onclick = async () => {
+  const passcode = $("#skPass").value || "";
+  skChecked = false;
+  skSync();
+  skMsg("Checking every vault (changes nothing)…");
+  try {
+    const res = await control("vault_secure_keys", { passcode, dry_run: true });
+    if (!res || res.ok === false) throw new Error((res && res.error) || "check failed");
+    skMsg(skPlanText(res));
+    skChecked = !res.already_secured;
+    if (res.already_secured) await refreshVaults();
+  } catch (e) { skMsg(String(e.message || e)); }
+  skSync();
+};
+if ($("#skGo")) $("#skGo").onclick = () => {
+  confirmBox({
+    title: "Secure my vaults",
+    text: "The plain-text key files stop opening your vaults and are deleted. Your passcode and your recovery phrase keep working. Nothing inside your vaults changes.",
+    typeWord: "SECURE-KEYS",
+    ok: "Secure my vaults",
+    danger: false,
+    cb: async () => {
+      const passcode = $("#skPass").value || "";
+      $("#skPass").value = "";
+      skChecked = false;
+      skSync();
+      skMsg("Securing every vault…");
+      try {
+        const res = await control("vault_secure_keys", { passcode, confirm: "SECURE-KEYS" });
+        if (!res || res.ok === false) throw new Error((res && res.error) || "could not secure the vaults");
+        const warn = (res.warnings || []).length ? " " + res.warnings.join("; ") : "";
+        const done = res.already_secured ? "Already secured." :
+          `Vaults secured: removed ${(res.removed_slots || []).length} key slot(s) and ${(res.removed_files || []).length} file(s).${warn}`;
+        skMsg(done);
+        toast(done);
+        await refreshVaults();
+      } catch (e) { skMsg(String(e.message || e)); }
+    },
+  });
+};
+try { hardenVaultPassFields($("#skPass"), $("#growPass")); } catch (_) {}
 
 async function importScan(folder) {
   const box = $("#importHits");
@@ -9992,6 +10418,32 @@ function expAckClose(ok) {
 }
 if ($("#expAckCancel")) $("#expAckCancel").onclick = () => expAckClose(false);
 if ($("#expAckOk")) $("#expAckOk").onclick = () => expAckClose(true);
+/** qwengine: weights download on Models page (item 51/53) — Experimental only links there. */
+function qwengineModelButtons(qw, dlBusy) {
+  if (!qw || !qw.offered || !qw.models) return "";
+  const missing = Object.keys(qw.models).filter((v) => !(qw.models[v] || {}).installed);
+  const ready = Object.keys(qw.models).filter((v) => !!(qw.models[v] || {}).installed);
+  let html = "";
+  for (const v of ready) {
+    const m = qw.models[v] || {};
+    html += `<button class="btn sm" type="button" disabled title="${esc(m.label || v)}">Model: ${esc(v)} ready</button>`;
+  }
+  if (missing.length) {
+    const tip = "Download " + missing.join(" / ") + " on the Models page (Change… picks the drive). Same flow as every other model.";
+    html += `<button class="btn sm" type="button" data-exp-qwmodel-models="1" title="${esc(tip)}"${dlBusy ? " disabled" : ""}>Models page…</button>`;
+  }
+  return html;
+}
+function goModelsForQwengineDownload() {
+  try { openSettings("models"); } catch (_) {}
+  toast("Set default → qwengine first (engine only is enough), then Models lists base and abliterated — Change… pick a drive, Download, then Load.", { ms: 16000 });
+}
+/** Banner text after qwengine failed and StickLLM switched back to llama.cpp. */
+function qwengineFallbackText(qw, activeEngine) {
+  const fb = qw && qw.fallback;
+  if (!fb || !fb.reason || (activeEngine && activeEngine !== "llama.cpp")) return "";
+  return "qwengine failed to start (" + fb.reason + "). StickLLM switched back to llama.cpp. Set default → qwengine to try again.";
+}
 function paintExperimental(j) {
   expState = j || expState;
   if ($("#expNov3") && j && j.nov3_context) $("#expNov3").textContent = j.nov3_context;
@@ -10105,15 +10557,31 @@ function paintExperimental(j) {
             : `<button class="btn sm primary" type="button" data-exp-set-default="${engId}" title="${esc(setTitle)}"${setDefaultWired ? "" : " disabled"}>Set default</button>`);
         const updBtn = `<button class="btn sm" type="button" data-exp-update="${engId}" title="Check GitHub for a newer release and download it"${installed && !dlBusy ? "" : " disabled"}>Update</button>`;
         const delBtn = `<button class="btn sm danger" type="button" data-exp-delete="${engId}" title="Delete this engine from disk"${installed ? "" : " disabled"}>Delete</button>`;
-        const actions = `<div class="expEngActions">${dlBtn}${setBtn}${updBtn}${delBtn}</div>`;
-        return `<div class="row"><div>${title}<small>${esc(o.card_label || "")}${where} — ${blocked}</small></div><div class="rowActions">${actions}</div></div>`;
+        const qwBtns = o.engine === "qwengine" && installed ? qwengineModelButtons(j && j.qwengine, dlBusy) : "";
+        const actions = `<div class="expEngActions">${dlBtn}${qwBtns}${setBtn}${updBtn}${delBtn}</div>`;
+        const tag = o.experimental ? ' <span class="pill">Experimental</span>' : "";
+        return `<div class="row"><div>${title}${tag}<small>${esc(o.card_label || "")}${where} — ${blocked}</small></div><div class="rowActions">${actions}</div></div>`;
       }).join("");
+      const qwFall = qwengineFallbackText(j && j.qwengine, j && j.active_engine);
+      if (qwFall) {
+        eng.insertAdjacentHTML("afterbegin", `<div class="row" id="expQwFallback"><div><b>qwengine</b> <span class="pill warn">Fell back</span><small>${esc(qwFall)}</small></div><div class="rowActions"><button class="btn sm" type="button" data-exp-qwfallback-clear="1">Dismiss</button></div></div>`);
+        const dismiss = eng.querySelector("[data-exp-qwfallback-clear]");
+        if (dismiss) dismiss.onclick = async () => {
+          try { await control("qwengine_fallback_clear", {}); } catch (_) { /* banner reappears on next refresh */ }
+          await refreshExperimental();
+        };
+      }
+      eng.querySelectorAll("[data-exp-qwmodel-models]").forEach((b) => {
+        b.onclick = () => goModelsForQwengineDownload();
+      });
       eng.querySelectorAll("[data-exp-engine]").forEach((b) => {
         b.onclick = async () => {
           const re = b.dataset.expRedownload === "1";
           const ok = await expConfirm(
             (re ? "Re-download " : "Download ") + (b.dataset.expEngine || "engine"),
-            "Continue downloads the matching third-party build from GitHub (Strata AppImage+CUDA engine, or NInfer-all Linux / Windows archive). SHA-256 is verified. The engine is not set as StickLLM default — chat keeps using llama.cpp. Cancel leaves the stick unchanged."
+            b.dataset.expEngine === "qwengine"
+              ? "Continue downloads the StickLLM qwengine add-on (CUDA 13 build pinned to one upstream commit, sha256 checked) into the Experimental engines folder. It is not part of the base image and does not change the active engine — chat keeps using llama.cpp. The model (about 47 GB) is a separate download. Cancel leaves the stick unchanged."
+              : "Continue downloads the matching third-party build from GitHub (Strata AppImage+CUDA engine, or NInfer-all Linux / Windows archive). SHA-256 is verified. The engine is not set as StickLLM default — chat keeps using llama.cpp. Cancel leaves the stick unchanged."
           );
           if (!ok) return;
           try {
@@ -10140,6 +10608,8 @@ function paintExperimental(j) {
               ? "Continue switches StickLLM chat, health, and Agent Zero onto NInfer on :8080. Then open Models, download a compatible NInfer model into the StickLLM models folder, and Load it — nothing auto-downloads a single default weight. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
               : engId === "strata"
                 ? "Continue switches StickLLM chat, health, and Agent Zero onto Strata on :8080. Open Models to download and Load a Strata model (Inkling-2-Mini, Ornith, Qwen3.6, …). You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
+                : engId === "qwengine"
+                ? "Continue switches StickLLM chat, health, and Agent Zero onto qwengine (Experimental) on :8080, on the card shown in this row (picked in PCI bus order). Loading the 47 GB model can take minutes from USB. If qwengine fails to start or its health check fails, StickLLM switches back to llama.cpp by itself. Cancel leaves the stick unchanged."
                 : "Continue switches StickLLM chat, health, and Agent Zero off llama.cpp onto this Experimental engine on :8080. You can switch back to llama.cpp anytime. Cancel leaves the stick unchanged."
           );
           if (!ok) return;
@@ -10188,11 +10658,20 @@ function paintExperimental(j) {
         };
       });
       eng.querySelectorAll("[data-exp-delete]").forEach((b) => {
-        b.onclick = () => {
+        b.onclick = async () => {
           const engId = b.dataset.expDelete || "";
+          let planNote = "This removes the engine install and its downloaded models (including incomplete .part files). If it is the active engine, StickLLM switches back to llama.cpp.";
+          try {
+            const plan = await control("experimental_engine_delete", { engine: engId, preview: true });
+            if (plan && plan.ok && plan.preview) {
+              const gb = plan.freed_gb != null ? Number(plan.freed_gb) : (Number(plan.total_bytes || 0) / (1024 ** 3));
+              const gbTxt = Number.isFinite(gb) ? gb.toFixed(2) : "?";
+              planNote = (plan.note || planNote) + " About " + gbTxt + " GB will be freed.";
+            }
+          } catch (_) { /* still show confirm; size may be unknown */ }
           confirmBox({
             title: "Delete " + engId + "?",
-            text: "This removes the engine install from disk. If it is the active engine, StickLLM switches back to llama.cpp. Models you already downloaded stay in the models folder.",
+            text: planNote,
             extra: "Type DELETE_ENGINE to confirm. This cannot be undone.",
             typeWord: "DELETE_ENGINE",
             ok: "Delete engine",
@@ -10484,12 +10963,14 @@ async function refreshSystemInfo() {
   if ($("#sysData")) $("#sysData").textContent = sy.data_free_gb != null ? sy.data_free_gb + " GiB free" : "Not mounted";
   if ($("#sysRam")) $("#sysRam").textContent = sy.ram_total_gb ? sy.ram_total_gb + " GB" : "—";
   if ($("#aboutLlama")) $("#aboutLlama").textContent = sy.llama_version || "—";
+  if ($("#aboutStickId")) $("#aboutStickId").textContent = sy.stick_id || "—";
   paintDefaultModelRows();
   refreshUpdateStatus().catch(() => {});
   {
     const eng = String(sy.active_engine || state.activeEngine || "llama.cpp");
     const label = eng === "ninfer-all" ? "NInfer"
       : eng === "strata" ? "Strata"
+      : eng === "qwengine" ? "qwengine"
       : eng === "llama.cpp" ? "llama.cpp"
       : eng;
     if ($("#aboutEngine")) {
@@ -10730,13 +11211,52 @@ async function openModelConfig(id) {
   }
   if ($("#mcfgMmap")) $("#mcfgMmap").value = st.mmap === false ? "0" : "";
   if ($("#mcfgMlock")) $("#mcfgMlock").value = st.mlock ? "1" : "";
-  mcfgPaintCtx(j.ctx_status || {}, st);
-  if ($("#mcfgTemp")) $("#mcfgTemp").value = st.temp ?? "";
-  if ($("#mcfgTopK")) $("#mcfgTopK").value = st.top_k ?? "";
-  if ($("#mcfgTopP")) $("#mcfgTopP").value = st.top_p ?? "";
-  if ($("#mcfgMinP")) $("#mcfgMinP").value = st.min_p ?? "";
-  if ($("#mcfgPresence")) $("#mcfgPresence").value = st.presence_penalty ?? "";
-  if ($("#mcfgThinking")) $("#mcfgThinking").value = st.thinking === false ? "0" : (st.thinking === true ? "1" : "");
+  // ISS-350: fill blanks from effective (live ctx / sample defaults) so Qwen card
+  // shows current values, not empty placeholders. Label defaults via placeholder.
+  const eff = (j && j.effective && typeof j.effective === "object") ? j.effective : {};
+  const effSrc = (j && j.effective_sources && typeof j.effective_sources === "object") ? j.effective_sources : {};
+  const pick = (saved, key) => (saved != null && saved !== "" ? saved : (eff[key] != null ? eff[key] : null));
+  const labelDefault = (key, val) => {
+    if (val == null || val === "") return "";
+    return effSrc[key] === "default" || effSrc[key] === "live" || effSrc[key] === "advanced"
+      ? `${effSrc[key] === "live" ? "live" : "default"} ${val}`
+      : "";
+  };
+  const ctxEff = pick(ctx, "ctx");
+  if ($("#mcfgCtx") && !ctx && ctxEff != null) {
+    const n = Number(ctxEff);
+    if (presets.includes(n)) $("#mcfgCtx").value = String(n);
+    else { $("#mcfgCtx").value = "custom"; if ($("#mcfgCtxCustom")) $("#mcfgCtxCustom").value = String(n); }
+    if ($("#mcfgCtxCustomWrap")) $("#mcfgCtxCustomWrap").hidden = ($("#mcfgCtx")?.value !== "custom");
+  }
+  mcfgPaintCtx(j.ctx_status || {}, { ...st, ctx: ctxEff != null ? ctxEff : st.ctx });
+  const setEff = (sel, saved, key) => {
+    const el = $(sel);
+    if (!el) return;
+    const v = pick(saved, key);
+    if (v != null && v !== "") {
+      el.value = String(v);
+      const ph = labelDefault(key, v);
+      if (ph && (saved == null || saved === "")) el.placeholder = ph;
+    } else {
+      el.value = "";
+    }
+  };
+  setEff("#mcfgTemp", st.temp, "temp");
+  setEff("#mcfgTopK", st.top_k, "top_k");
+  setEff("#mcfgTopP", st.top_p, "top_p");
+  setEff("#mcfgMinP", st.min_p, "min_p");
+  setEff("#mcfgPresence", st.presence_penalty, "presence_penalty");
+  if ($("#mcfgThinking")) {
+    let think = st.thinking === false ? "0" : (st.thinking === true ? "1" : "");
+    if (!think && eff.thinking === false) think = "0";
+    if (!think && eff.thinking === true) think = "1";
+    if (!think && (state.activeEngine === "qwengine" || m.engine === "qwengine")) {
+      const ls = localStorage.getItem("stickllm.qwengine.thinking");
+      if (ls === "0" || ls === "1") think = ls;
+    }
+    $("#mcfgThinking").value = think;
+  }
   mcfgPaintMeasured(st);
   const err = $("#mcfgErr");
   if (err) {
@@ -10745,6 +11265,36 @@ async function openModelConfig(id) {
   }
   if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "";
   mcfgPaintMoe();
+  // Same idea as Advanced syncEngineTuneChrome: llama-only knobs stay visible but disabled under qwengine.
+  const qwCfg = state.activeEngine === "qwengine" || isQwengineModel(m);
+  [
+    "#mcfgNglMode", "#mcfgNgl", "#mcfgCtk", "#mcfgCtv", "#mcfgVision", "#mcfgMmproj",
+    "#mcfgSpec", "#mcfgSpecN", "#mcfgThreads", "#mcfgPar", "#mcfgOt", "#mcfgGpuPin",
+    "#mcfgMmap", "#mcfgMlock", "#mcfgMoe", "#mcfgMoeMib", "#mcfgMoeShare",
+  ].forEach((sel) => {
+    const el = $(sel);
+    if (!el) return;
+    el.disabled = qwCfg;
+    el.title = qwCfg ? "llama.cpp-only — qwengine ignores this (uses NVFP4 serve / Advanced Context + sampling)" : "";
+  });
+  if ($("#mcfgSub") && qwCfg) {
+    const kvShow = eff.kv || "k8v8";
+    $("#mcfgSub").textContent = `qwengine: showing current effective values (empty fields filled from live ctx / defaults; Save to keep). KV=${kvShow} (engine). GPU layers, llama KV type, mmap, and vision are llama.cpp-only (greyed).`;
+  }
+  // Keep Advanced Context / sampling in sync with the live effective card (ISS-350).
+  if (qwCfg) {
+    try {
+      const t = tuneNow();
+      const patch = { ...t };
+      if (ctxEff != null) patch.ctx = Number(ctxEff);
+      if (eff.temp != null) patch.temp = Number(eff.temp);
+      if (eff.top_p != null) patch.top_p = Number(eff.top_p);
+      if (eff.top_k != null) patch.top_k = Math.min(20, Math.round(Number(eff.top_k) || 20));
+      if (eff.repeat_penalty != null) patch.repeat_penalty = Number(eff.repeat_penalty);
+      if (eff.max_tokens != null) patch.max_tokens = Number(eff.max_tokens);
+      applyTune(patch);
+    } catch (_) {}
+  }
   if ($("#modelCfg")) $("#modelCfg").hidden = false;
   const bd = $("#modelCfg .bd");
   if (bd) { bd.scrollTop = 0; bd.focus({ preventScroll: true }); }
@@ -10812,7 +11362,34 @@ if ($("#modelCfg")) {
   $("#mcfgSave") && ($("#mcfgSave").onclick = async () => {
     if (!mcfgId) return;
     try {
-      const j = await control("load_settings_set", { id: mcfgId, settings: mcfgCollect() });
+      const settings = mcfgCollect();
+      if (state.activeEngine === "qwengine" || (findModel(mcfgId) || {}).engine === "qwengine") {
+        if (settings.thinking === false) localStorage.setItem("stickllm.qwengine.thinking", "0");
+        else if (settings.thinking === true) localStorage.setItem("stickllm.qwengine.thinking", "1");
+        // Keep Advanced Context slider in sync so sticky Reload uses Config ctx.
+        if (settings.ctx != null && $("#ctx")) {
+          const c = Math.max(LLAMA_CTX_FLOOR, Math.round(Number(settings.ctx) || LLAMA_CTX_FLOOR));
+          const hi = Math.max(LLAMA_CTX_FLOOR, Number($("#ctx").max) || c);
+          $("#ctx").value = String(Math.min(c, hi));
+          try { paintCtxVal(); } catch (_) {}
+        }
+        if (settings.top_k != null) {
+          const k = Math.max(0, Math.min(20, Math.round(Number(settings.top_k) || 0)));
+          if ($("#topk")) $("#topk").value = String(k);
+          try { applyTune({ ...tuneNow(), top_k: k }); } catch (_) {}
+        }
+        if (settings.temp != null || settings.top_p != null) {
+          try {
+            const t = tuneNow();
+            applyTune({
+              ...t,
+              temp: settings.temp != null ? settings.temp : t.temp,
+              top_p: settings.top_p != null ? settings.top_p : t.top_p,
+            });
+          } catch (_) {}
+        }
+      }
+      const j = await control("load_settings_set", { id: mcfgId, settings });
       if (j && j.ok === false) throw new Error(j.error || "Could not save");
       toast(j.note || "Saved. Reload the model to use it.");
       if ($("#mcfgMsg")) $("#mcfgMsg").textContent = j.note || "Saved.";
@@ -10824,6 +11401,23 @@ if ($("#modelCfg")) {
     try {
       if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "Saving and loading…";
       const settings = mcfgCollect();
+      const qwRow = state.activeEngine === "qwengine" || (findModel(mcfgId) || {}).engine === "qwengine";
+      if (qwRow) {
+        if (settings.thinking === false) localStorage.setItem("stickllm.qwengine.thinking", "0");
+        else if (settings.thinking === true) localStorage.setItem("stickllm.qwengine.thinking", "1");
+        await control("load_settings_set", { id: mcfgId, settings }).catch(() => {});
+        // Same Load path as Models (ISS-352): beginModelLoadUi + poll + loadFinishedOk clear.
+        if (settings.ctx != null && $("#ctx")) {
+          const c = Math.max(LLAMA_CTX_FLOOR, Math.round(Number(settings.ctx) || LLAMA_CTX_FLOOR));
+          const hi = Math.max(LLAMA_CTX_FLOOR, Number($("#ctx").max) || c);
+          $("#ctx").value = String(Math.min(c, hi));
+          try { paintCtxVal(); } catch (_) {}
+        }
+        if ($("#mcfgMsg")) $("#mcfgMsg").textContent = "Loading…";
+        $("#modelCfg").hidden = true;
+        await loadQwengineModel(mcfgId, (findModel(mcfgId) || {}).name || mcfgId);
+        return;
+      }
       const j = await control("load_settings_test", { id: mcfgId, settings });
       if (j && j.ok === false) throw new Error(j.error || j.fit_warn || "Test load failed");
       const note = j.fit_warn || j.ctx_note || j.note || "Load started";
@@ -12880,14 +13474,15 @@ async function refreshStatus() {
     } else if (j.llama_ok) {
       stopLoadPoll();
       const readyName = named || "ready";
-      const warm = (j.llama_warmup && j.llama_warmup.status) || "";
-      const warming = /^(queued|waiting|running)$/i.test(String(warm));
-      $("#chipModel").textContent = warming ? "Warming up…" : readyName;
-      if (warming) {
-        setChipLoad(true, 95, readyName, "Loading model… first reply takes a long time", false);
-      } else {
+      const ms = modelServeState(j);
+      $("#chipModel").textContent = ms.loaded ? readyName : "Loading model…";
+      if (ms.loaded) {
         setChipLoad(false, 100, readyName);
+      } else {
+        setChipLoad(true, 95, readyName, "Loading model… first reply takes a long time", false);
       }
+      if ($("#chipModel")) $("#chipModel").title = ms.warmupError ? ms.warmupText : "";
+      noteWarmupError(ms);
     } else if (strataSt === "loading") {
       const sLabel = String(j.llama?.model || named || "Strata model");
       const sCap = String(j.llama?.caption || `Loading ${sLabel}…`);
@@ -12978,7 +13573,13 @@ async function refreshStatus() {
     if (j.llama_ok && offloadMode) meta = backend + " · " + offloadMode;
     else if (modelVision && j.llama_ok) meta = backend + " · vision";
     if (modelVision && j.llama_ok && offloadMode) meta = backend + " · " + offloadMode + " · vision";
+    const msMeta = j.llama_ok && !loadingModelId ? modelServeState(j) : null;
+    if (msMeta && msMeta.warmupError) meta += " · warmup failed";
     $("#chipMeta").textContent = meta;
+    if ($("#chipMeta")) {
+      $("#chipMeta").style.color = msMeta && msMeta.warmupError ? "var(--warn)" : "";
+      $("#chipMeta").title = msMeta && msMeta.warmupError ? msMeta.warmupText : "";
+    }
     $("#statusChip .dot")?.classList.toggle("ok", !loadingModelId && !loadMismatchText && !!j.llama_ok);
     $("#statusChip .dot")?.classList.toggle("busy", !!loadingModelId);
     if ($("#popModel")) {
@@ -12990,9 +13591,11 @@ async function refreshStatus() {
         pop.textContent = loadMismatchText;
         pop.title = "";
       } else if (j.llama_ok) {
-        const warm = (j.llama_warmup && j.llama_warmup.status) || "";
-        const warming = /^(queued|waiting|running)$/i.test(String(warm));
-        pop.textContent = warming ? `Warming up… — ${named || "model"}` : (named || "ready");
+        const ms = modelServeState(j);
+        const nm = named || "model";
+        if (ms.warmupError) pop.textContent = `${nm} — ${ms.warmupText}`;
+        else if (ms.loaded && ms.warming) pop.textContent = `${nm} — Warming up… first reply may be slower`;
+        else pop.textContent = ms.loaded ? (named || "ready") : `loading — ${nm}`;
         pop.title = modelPath || named || "";
       } else if (strataSt === "loading") {
         pop.textContent = String(j.llama?.caption || "Loading Strata model…");

@@ -44,6 +44,49 @@ a0_ensure_seed() {
   fi
 }
 
+# After a successful reseed: dockerd up, re-attach seed, wait for image ref,
+# smoke again. Echo failures to journal (lab 16:53: reseed ok then quiet exit 0).
+# Returns 0 when smoke passes; 1 when the image is still unusable.
+a0_post_reseed_ready() {
+  local reason="${1:-reseed}" ref="" smoke_err="" attempt
+  ensure_dockerd agent
+  # Re-run ensure-seeded after dockerd is up so binds are in the live graph.
+  if ! "$PYBIN" "$LIB" ensure-seeded >/tmp/stickllm-a0-ensure-post-reseed.json \
+      2>/tmp/stickllm-a0-ensure-post-reseed.err; then
+    echo "stickllm-agent: ensure-seeded after ${reason} failed" >&2
+    if [[ -f /tmp/stickllm-a0-ensure-post-reseed.json ]]; then
+      echo "stickllm-agent: ensure json: $(tr '\n' ' ' </tmp/stickllm-a0-ensure-post-reseed.json | cut -c1-400)" >&2
+    fi
+    return 1
+  fi
+  for attempt in 1 2 3 4 5 6; do
+    if ref="$(run_ref)"; then
+      break
+    fi
+    ref=""
+    echo "stickllm-agent: post-${reason} waiting for image ref (try ${attempt}/6)" >&2
+    sleep 2
+  done
+  if [[ -z "$ref" ]]; then
+    echo "stickllm-agent: no image ref after ${reason}" >&2
+    docker_cli images 2>&1 | head -n 30 >&2 || true
+    "$PYBIN" "$LIB" graph-corrupt-reason 2>&1 | head -n 5 >&2 || true
+    "$PYBIN" "$LIB" write-status --state error --image_present true \
+      --message "Agent image missing after ${reason} (docker has no local tag)." >/dev/null || true
+    return 1
+  fi
+  echo "stickllm-agent: post-${reason} smoke ref=${ref}" >&2
+  if smoke_err="$(smoke_image "$ref" 2>&1)"; then
+    return 0
+  fi
+  smoke_err="${smoke_err:-smoke failed after ${reason}}"
+  smoke_err="$(printf '%s' "$smoke_err" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-280)"
+  echo "stickllm-agent: smoke failed after ${reason}: ${smoke_err}" >&2
+  "$PYBIN" "$LIB" write-status --state error --image_present true \
+    --message "Agent image on DATA is damaged after ${reason} (${smoke_err})." >/dev/null || true
+  return 1
+}
+
 # ISS-075: quarantine broken DATA graph and re-bind from ISO seed.
 # Caller must not hold dockerd open (we halt it). Returns 0 on success.
 a0_reseed_corrupt() {
@@ -60,9 +103,17 @@ a0_reseed_corrupt() {
   sleep 1
   if ! "$PYBIN" "$LIB" reseed-corrupt-graph --reason "$reason" >/tmp/stickllm-a0-reseed.json 2>/tmp/stickllm-a0-reseed.err; then
     local err
+    # ensure_seeded puts the real reason in JSON stdout; stderr is often empty
+    # (Nink saw "reseed failed: reseed failed" with no exception text).
     err="$(tr '\n' ' ' </tmp/stickllm-a0-reseed.err 2>/dev/null | cut -c1-200)"
+    if [[ -z "${err// /}" && -f /tmp/stickllm-a0-reseed.json ]]; then
+      err="$("$PYBIN" -c 'import json; d=json.load(open("/tmp/stickllm-a0-reseed.json")); print((d.get("error") or d.get("still_corrupt") or "")[:200])' 2>/dev/null || true)"
+    fi
     err="${err:-reseed failed}"
     echo "stickllm-agent: reseed failed: $err" >&2
+    if [[ -f /tmp/stickllm-a0-reseed.json ]]; then
+      echo "stickllm-agent: reseed json: $(tr '\n' ' ' </tmp/stickllm-a0-reseed.json | cut -c1-400)" >&2
+    fi
     "$PYBIN" "$LIB" write-status --state error --image_present true \
       --message "Agent image on DATA is damaged and could not be repaired. ${err}" >/dev/null || true
     return 1
@@ -570,6 +621,12 @@ cache_embedding() {
     "$PYBIN" "$LIB" seed-kokoro >/dev/null 2>&1 || true
     return 0
   fi
+  # ISS-341 / A0ML1: with HF offline (default), a network fetch cannot succeed.
+  # Log once and let the real container start; do not burn 120s + HF traceback.
+  if [[ "${STICKLLM_HF_OFFLINE:-1}" != "0" ]]; then
+    echo "stickllm-agent: MiniLM bundle missing (looked under A0_BUNDLE_DIRS + /usr/local/share/stickllm/agent-zero-minilm); HF offline — Agent Zero starts without embed cache" >&2
+    return 1
+  fi
   if ! image_present; then
     return 1
   fi
@@ -590,7 +647,7 @@ cache_embedding() {
   timeout 120 env DOCKER_HOST="unix://${SOCK}" "$(docker_bin)" run --rm --name stickllm-a0-embed \
     --network "$NETWORK" \
     "${DNS_ARGS[@]}" \
-    -e HF_HUB_OFFLINE="${STICKLLM_HF_OFFLINE:-1}" \
+    -e HF_HUB_OFFLINE=0 \
     -e HF_HUB_DISABLE_TELEMETRY=1 \
     -e HF_HUB_ETAG_TIMEOUT=5 \
     -e HF_HUB_DOWNLOAD_TIMEOUT=10 \
@@ -702,6 +759,12 @@ cmd_install() {
       a0_wipe_graph "$why"
     fi
   fi
+  # Item 34: the first-boot bundle load saturated the stick while Chromium was still
+  # trying to paint. Load only after the desktop painted (bounded), at idle priority;
+  # dockerd itself runs at idle IO class (stickllm-dockerd.service / start_daemon_background).
+  ionice -c3 -p $$ >/dev/null 2>&1 || true
+  renice -n 10 -p $$ >/dev/null 2>&1 || true
+  wait_for_desktop_first
   ensure_dockerd agent-install
   # Success or failure, the installer's own hold on dockerd ends with it.
   trap 'a0_dirty_restore; release_dockerd agent-install' EXIT
@@ -1023,17 +1086,9 @@ cmd_run_container() {
     if printf '%s' "$smoke_err" | "$PYBIN" "$LIB" corrupt-graph-error; then
       echo "stickllm-agent: smoke failed on corrupt graph; reseeding" >&2
       if a0_reseed_corrupt "smoke_bash"; then
-        ensure_dockerd agent
-        a0_ensure_seed
-        ref="$(run_ref)" || ref=""
-        smoke_err=""
-        if [[ -n "$ref" ]] && smoke_err="$(smoke_image "$ref" 2>&1)"; then
-          :
+        if a0_post_reseed_ready "smoke_bash"; then
+          ref="$(run_ref)" || ref=""
         else
-          smoke_err="${smoke_err:-smoke failed after reseed}"
-          smoke_err="$(printf '%s' "$smoke_err" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-280)"
-          "$PYBIN" "$LIB" write-status --state error --image_present true \
-            --message "Agent image on DATA is damaged (${smoke_err}). Retry after free space, or reflash." >/dev/null || true
           exit 0
         fi
       else
@@ -1222,8 +1277,9 @@ cmd_run_container() {
       reseeded_run=1
       stop_container || true
       if a0_reseed_corrupt "docker_run"; then
-        ensure_dockerd agent
-        a0_ensure_seed
+        if ! a0_post_reseed_ready "docker_run"; then
+          exit 0
+        fi
         ref="$(run_ref)" || true
         ensure_network
         start_step starting 5 "starting the container (after repair)"
@@ -1244,6 +1300,36 @@ cmd_run_container() {
   systemctl start stickllm-agent-ready.service >/dev/null 2>&1 \
     || "$PYBIN" "$LIB" a0-readiness >/dev/null 2>&1 &
   local restarts=0
+  # ISS-344 / A0EXIT1: when the in-place restart loop gives up, dump inspect +
+  # last 200 log lines to stderr (journal) *before* this unit exits — otherwise
+  # dockerd/sock often die with the service and post-mortem `docker logs` fails.
+  a0_dump_container_exit() {
+    local why="${1:-exit}" line
+    echo "stickllm-agent: === container ${why} dump: inspect ===" >&2
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      echo "stickllm-agent: $line" >&2
+    done < <(docker_cli inspect -f \
+      'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' \
+      "$CONTAINER" 2>&1 || echo "(inspect failed)")
+    # Lab 20:18: docker logs was empty with log-driver=local while exit=2; also dump
+    # the bind-mounted a0-init.log (entrypoint/pip often write there, not stdout).
+    echo "stickllm-agent: === container ${why} dump: a0-init.log (tail 120) ===" >&2
+    if [[ -f /run/stickllm/a0-init.log ]]; then
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        echo "stickllm-agent: $line" >&2
+      done < <(tail -n 120 /run/stickllm/a0-init.log 2>&1 || true)
+    else
+      echo "stickllm-agent: (no /run/stickllm/a0-init.log)" >&2
+    fi
+    echo "stickllm-agent: === container ${why} dump: logs (tail 200) ===" >&2
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      echo "stickllm-agent: $line" >&2
+    done < <(docker_cli logs --tail 200 "$CONTAINER" 2>&1 || echo "(logs failed / empty)")
+    # If local log-driver left stdout empty, say so explicitly.
+    if ! docker_cli logs --tail 1 "$CONTAINER" 2>/dev/null | grep -q .; then
+      echo "stickllm-agent: (docker logs empty — see a0-init.log dump above)" >&2
+    fi
+  }
   while docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; do
     docker_cli wait "$CONTAINER" >/dev/null 2>&1 || true
     if ! docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; then
@@ -1253,6 +1339,7 @@ cmd_run_container() {
     c_err="$(docker_cli inspect -f '{{.State.Error}}' "$CONTAINER" 2>/dev/null || true)"
     if printf '%s' "$c_err" | "$PYBIN" "$LIB" corrupt-graph-error; then
       echo "stickllm-agent: container error looks like corrupt graph: $c_err" >&2
+      a0_dump_container_exit "corrupt_graph"
       "$PYBIN" "$LIB" write-status --state error --image_present true \
         --message "Agent image on DATA is damaged (${c_err:0:200}). Use Retry to repair." >/dev/null || true
       break
@@ -1260,6 +1347,7 @@ cmd_run_container() {
     restarts=$((restarts + 1))
     if [[ "$restarts" -ge 5 ]]; then
       echo "stickllm-agent: container keeps exiting; stopping restart loop" >&2
+      a0_dump_container_exit "restart_loop"
       "$PYBIN" "$LIB" write-status --state error --image_present true \
         --message "Agent Zero container keeps exiting. Open Retry or check logs." >/dev/null || true
       break

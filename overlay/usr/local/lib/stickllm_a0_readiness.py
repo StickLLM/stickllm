@@ -20,7 +20,10 @@ STATUS_PATH = Path(os.environ.get("STICKLLM_AGENT_STATUS", "/run/stickllm/agent-
 A0_INIT_LOG = Path(os.environ.get("STICKLLM_A0_INIT_LOG", "/run/stickllm/a0-init.log"))
 HEALTH_URL = os.environ.get("STICKLLM_A0_HEALTH_URL", "http://127.0.0.1:5099/api/health")
 POLLER_STALE_S = float(os.environ.get("STICKLLM_A0_POLLER_STALE_S", "15"))
-DEFAULT_DEADLINE_S = float(os.environ.get("STICKLLM_A0_READY_DEADLINE_S", "360"))
+# ISS-321 / A0SLOW1: default matches first-install budget. Slow USB / cold
+# Docker pulls often need >6 minutes at phase=health (UI 94%); the old 360 s
+# deadline wrote a0_state=error while A0 was still booting.
+DEFAULT_DEADLINE_S = float(os.environ.get("STICKLLM_A0_READY_DEADLINE_S", "600"))
 FIRST_INSTALL_DEADLINE_S = float(os.environ.get("STICKLLM_A0_READY_FIRST_DEADLINE_S", "600"))
 WATCHDOG_DEADLINE_S = float(os.environ.get("STICKLLM_A0_WATCHDOG_DEADLINE_S", "240"))
 POLL_INTERVAL_S = float(os.environ.get("STICKLLM_A0_POLL_INTERVAL_S", "2"))
@@ -282,19 +285,53 @@ def a0_readiness_loop(
                 start_attempts=attempts,
             )
             if now >= deadline:
+                # ISS-321 / A0SLOW1: mid-watchdog deadlines must not publish
+                # state=error (startup-model + UI treat that as final while the
+                # hang watchdog is about to restart). Only the last attempt
+                # writes error; earlier attempts stay "starting" with a retry note.
+                if attempt < attempts:
+                    _write(
+                        state="starting",
+                        phase="health",
+                        step=6,
+                        steps=6,
+                        image_present=True,
+                        low_space=False,
+                        message=(
+                            f"Agent Zero still starting… will retry "
+                            f"({attempt} of {attempts})."
+                        ),
+                        poller_ts=now,
+                        poller_pid=pid,
+                        attempt=n,
+                        deadline=deadline,
+                        start_attempt=attempt,
+                        start_attempts=attempts,
+                        progress=None,
+                    )
+                    return {
+                        "ok": False,
+                        "state": "starting",
+                        "attempts": n,
+                        "reason": "deadline",
+                    }
                 _write(
                     state="error",
-                    phase="health",
-                    step=6,
-                    steps=6,
+                    phase="",
+                    step=None,
+                    steps=None,
                     image_present=True,
-                    message="Agent Zero did not answer in time (still on step 6). Check DATA space or Retry.",
+                    message=(
+                        "Agent Zero did not answer in time (still on step 6). "
+                        "Check DATA space or Retry."
+                    ),
                     poller_ts=now,
                     poller_pid=pid,
                     attempt=n,
                     deadline=deadline,
                     start_attempt=attempt,
                     start_attempts=attempts,
+                    progress=None,
                 )
                 return {"ok": False, "state": "error", "attempts": n, "reason": "deadline"}
         except Exception as exc:  # noqa: BLE001 — never die silently

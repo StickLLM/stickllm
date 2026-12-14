@@ -2171,6 +2171,23 @@ PY
 
 # --- Meta / recovery -------------------------------------------------------
 
+# Item 33: the recovery phrase's slot key, kept inside the encrypted vault
+# (root-only) so stickllm-vaults can give every other vault the same phrase
+# slot without showing a new phrase. Best effort; never on the plain USB.
+write_recovery_escrow() {
+  local key="$1" dir="$MNT_POINT/.stickllm-keys"
+  [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 0
+  findmnt -n "$MNT_POINT" >/dev/null 2>&1 || return 0
+  [[ -L "$MNT_POINT" || -L "$dir" ]] && return 0
+  (
+    umask 077
+    mkdir -p "$dir" && chown root:root "$dir" 2>/dev/null
+    chmod 700 "$dir" || exit 1
+    printf '{"version": 1, "key": "%s", "previous": []}\n' "$key" >"$dir/.recovery.json.$$" \
+      && mv -f "$dir/.recovery.json.$$" "$dir/recovery.json"
+  ) || true
+}
+
 ensure_dirs_in_vault() {
   mkdir -p "$MNT_POINT"/{models,chats,settings}
   # The file helper runs as stickllm. Own the mount directory only, not the
@@ -2720,14 +2737,6 @@ PY
   fi
 }
 
-stick_keyfile_path() {
-  if findmnt -n "$DATA_MNT" >/dev/null 2>&1; then
-    printf '%s\n' "$DATA_MNT/vault.key"
-  else
-    printf '%s\n' "/var/lib/stickllm/vault.key"
-  fi
-}
-
 settings_helper() {
   if [[ -x /usr/local/bin/stickllm-usb-settings ]]; then
     printf '%s\n' /usr/local/bin/stickllm-usb-settings
@@ -3243,7 +3252,7 @@ cmd_setup() {
   write_setup_progress 1 "preparing" "Preparing ${size_gb} GiB vault file"
 
   # ISS-216 / VP1: keygen is its own progress stage (not silent under preparing).
-  write_setup_progress 1 "keygen" "Generating recovery phrase and stick key"
+  write_setup_progress 1 "keygen" "Generating recovery phrase"
   local recovery
   recovery="$(gen_recovery)"
   echo
@@ -3253,14 +3262,8 @@ cmd_setup() {
   echo "===================================================="
   confirm_phrase "SAVED" "Type SAVED after writing the recovery phrase: "
 
-  # Optional stick keyfile (2nd factor material on DATA when present)
-  local keyfile
-  keyfile="$(stick_keyfile_path)"
-  mkdir -p "$(dirname "$keyfile")"
-  if [[ ! -f "$keyfile" ]]; then
-    openssl rand -out "$keyfile" 64
-    chmod 600 "$keyfile"
-  fi
+  # VKEY2: no stick key file (vault.key) and no phrase digest on the plain DATA
+  # partition. The vault opens with the passcode or the phrase only.
 
   # Create NEW sparse file only — never a block device
   is_block_device_path "$blob" && die "internal error: blob path looks like a device"
@@ -3272,16 +3275,11 @@ cmd_setup() {
     || { rm -f "$blob"; die "luksFormat failed — blob removed"; }
 
   mkdir -p "$META_DIR"
-  write_setup_progress 1 "keys" "Setting up recovery and key slots"
-  # Optional stick keyfile slot (best-effort)
-  luks_pass "$PASS" luksAddKey --batch-mode "$blob" "$keyfile" || true
+  write_setup_progress 1 "keys" "Setting up the recovery phrase key slot"
   local rec_key
   rec_key="$(printf '%s' "$recovery" | sha256sum | awk '{print $1}')"
-  # Recovery slot: unlock with pass, add hashed phrase as new passphrase file
-  printf '%s' "$rec_key" >"$META_DIR/.rec.key.$$"
-  chmod 600 "$META_DIR/.rec.key.$$"
-  luks_pass "$PASS" luksAddKey --batch-mode "$blob" "$META_DIR/.rec.key.$$" || true
-  rm -f "$META_DIR/.rec.key.$$"
+  # Recovery slot: the hashed phrase reaches cryptsetup through a pipe, never a file.
+  luks_pass "$PASS" luksAddKey --batch-mode "$blob" <(printf '%s' "$rec_key") || true
 
   # Drop stale mapper name from a prior crashed run (same name, wrong backing).
   if cryptsetup status "$MAPPER_NAME" >/dev/null 2>&1; then
@@ -3306,6 +3304,7 @@ cmd_setup() {
   mkdir -p "$MNT_POINT"
   mount "$MAPPER" "$MNT_POINT"
   ensure_dirs_in_vault
+  write_recovery_escrow "$rec_key"
 
   # Bind host models dir into vault mount for a unified tree (optional convenience)
   if [[ -d "$models" ]]; then
@@ -3313,8 +3312,6 @@ cmd_setup() {
     # Do not bind over if already has content conflict — leave both accessible
   fi
 
-  printf '%s\n' "$recovery" | sha256sum | awk '{print $1}' >"$META_DIR/recovery.sha256"
-  chmod 600 "$META_DIR/recovery.sha256"
   write_meta "$root" "$blob"
   # Same passcode. Formats the boot-USB settings slot only after this vault exists.
   write_setup_progress 1 "syncing" "Syncing USB settings"
@@ -3358,21 +3355,13 @@ cmd_grow() {
       (( new < 4294967295 )) || die "cannot grow vault past 4 GiB on FAT32 ($fs_type)"
       ;;
   esac
-  truncate -s "$new" "$blob"
   # LUKS2 resize may re-ask for passphrase even when mapper is open.
+  # Passcode only (VKEY2): never the plain-text vault.key on DATA.
   local pass=""
   read_pass_line pass "Vault passcode (for resize): "
-  if [[ -n "$pass" ]]; then
-    luks_pass "$pass" resize "$MAPPER_NAME" || die "cryptsetup resize failed"
-  else
-    local keyfile
-    keyfile="$(stick_keyfile_path)"
-    if [[ -f "$keyfile" ]]; then
-      cryptsetup resize --key-file "$keyfile" "$MAPPER_NAME" || die "cryptsetup resize failed"
-    else
-      die "resize needs the passcode on stdin or the stick keyfile (non-interactive)"
-    fi
-  fi
+  [[ -n "$pass" ]] || die "grow needs the vault passcode (stdin); nothing changed"
+  truncate -s "$new" "$blob"
+  luks_pass "$pass" resize "$MAPPER_NAME" || { unset pass; die "cryptsetup resize failed"; }
   unset pass
   resize2fs "$MAPPER"
   json_state unlocked "grew blob by ${add_gb} GiB"

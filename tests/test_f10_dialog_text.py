@@ -46,13 +46,48 @@ def test_tty_prompt_label():
 
 def test_result_screen_only_password_and_two_lines(monkeypatch):
     mod = _load(monkeypatch)
-    assert mod.result_lines(FAKE, None) == [FAKE, "", "Use within 5 minutes", "SSH stays open 59 minutes"]
+    assert mod.result_lines(FAKE, None) == [FAKE, "Use within 5 minutes", "SSH stays open 59 minutes"]
 
 
 def test_result_screen_keep_open_counts_down(monkeypatch):
     mod = _load(monkeypatch)
     lines = mod.result_lines(FAKE, 1000.0 + 3 * 3600, now=1000.0)
-    assert lines == [FAKE, "", "Use within 5 minutes", "SSH stays open 180 minutes"]
+    assert lines == [FAKE, "Use within 5 minutes", "SSH stays open 180 minutes"]
+
+
+def test_result_has_no_blank_line_item35(monkeypatch):
+    mod = _load(monkeypatch)
+    for keep in (None, 1000.0 + 3600):
+        assert "" not in mod.result_lines(FAKE, keep, now=1000.0)
+
+
+def test_result_title_names_the_login_item35(monkeypatch, tmp_path):
+    mod = _load(monkeypatch)
+    assert mod.result_title(["10.0.0.167"]) == "stickllm-test@10.0.0.167 SSH password"
+    assert mod.result_title(["10.0.0.167", "192.168.1.5"]) == "stickllm-test@10.0.0.167 / 192.168.1.5 SSH password"
+    assert mod.result_title([]) == "stickllm-test SSH password (no LAN IP yet)"
+    ipf = tmp_path / "lan-ip.txt"
+    monkeypatch.setattr(mod, "LAN_IP_PATH", ipf)
+    assert mod.result_title() == "stickllm-test SSH password (no LAN IP yet)"
+    ipf.write_text("\n", encoding="utf-8")
+    assert mod.lan_ips() == []
+    ipf.write_text("10.0.0.165\n", encoding="utf-8")
+    assert mod.result_title() == "stickllm-test@10.0.0.165 SSH password"
+    ipf.write_text("10.0.0.165 garbage 999.1.1.1 10.0.0.165 192.168.1.5\n", encoding="utf-8")
+    assert mod.lan_ips() == ["10.0.0.165", "192.168.1.5"]
+
+
+def test_close_and_focus_match_the_new_title_item35(monkeypatch):
+    import re as _re
+
+    mod = _load(monkeypatch)
+    rx = _re.compile(f"(zenity|yad) .*--title={mod.TITLE_PATTERN}")
+    assert rx.search("zenity --text-info --title=stickllm-test@10.0.0.165 SSH password --timeout=300")
+    assert rx.search("zenity --forms --title=StickLLM SSH --text=x")
+    assert rx.search("yad --text-info --title=stickllm-test SSH password (no LAN IP yet)")
+    src = GRANT.read_text(encoding="utf-8")
+    assert '"(zenity|yad) .*--title={TITLE_PATTERN}"' in src
+    assert '["wmctrl", "-a", RESULT_TITLE_SUFFIX]' in src
 
 
 def test_show_local_password_only_on_stdin(monkeypatch):
@@ -65,11 +100,13 @@ def test_show_local_password_only_on_stdin(monkeypatch):
         return 0, ""
 
     monkeypatch.setattr(mod, "_run_dialog", fake_dialog)
+    monkeypatch.setattr(mod, "lan_ips", lambda: ["10.0.0.167"])
     mod._show_local(FAKE, None)
     assert len(calls) == 1
     cmd, text_in = calls[0]
     assert all(FAKE not in part for part in cmd)
-    assert text_in == f"{FAKE}\n\nUse within 5 minutes\nSSH stays open 59 minutes\n"
+    assert "--title=stickllm-test@10.0.0.167 SSH password" in cmd
+    assert text_in == f"{FAKE}\nUse within 5 minutes\nSSH stays open 59 minutes\n"
     for gone in ("Host key", "@", "stickllm-test"):
         assert gone not in text_in
 

@@ -28,7 +28,7 @@ Public keys in tree: `docs/update-pubkey.lab-2026-12.json`, `docs/update-pubkey.
 
 ## Release: sign, verify, publish
 
-Inputs: the bake folder for version X.Y.Z (holds `StickLLM-vX.Y.Z.img` and `StickLLM-vX.Y.Z-ab-source.iso`, e.g. `E:\stickllm-v0820-out\v0.8.25`), `checksums/vX.Y.Z.sha256` committed on `main`, and Nink's USB with `update-signing-seed.bin`.
+Inputs: the bake folder for version X.Y.Z (holds `StickLLM-vX.Y.Z.img` and `StickLLM-vX.Y.Z-ab-source.iso`, e.g. `E:\stickllm-v0820-out\v0.8.25`), `checksums/vX.Y.Z.sha256` committed on `main`, and Nink's USB with `update-signing-seed.bin`. A folder made by `scripts/promote-to-prod.py` from a tested lab twin (ISS-312; [UPDATE-SIGNING-KEY.md section 8](UPDATE-SIGNING-KEY.md#8-promote-a-tested-lab-image-to-the-production-key-no-rebake)) is a bake folder like any other and goes through the same checks below.
 
 1. Double-click **StickLLM Update Admin**. It opens `http://127.0.0.1:8765/`.
 2. **1 Key:** insert the USB. The page shows the exact key file path it found and reads nothing until you click **Use this key file**; a new or changed path asks again. Then it shows the key id and fingerprint (never the seed).
@@ -119,3 +119,7 @@ C:\Python314\python.exe scripts\ship-update.py verify --channel stable --expect-
 Lab 0.8.17 (ISS-220) was signed with the lab seed through `ship-update.py` / `make-update-bundle.py`; stable 0.8.17 was prod-signed and published by Nink in Update Admin (launched from the OneDrive Desktop bat, running `C:\Users\peter\stickllm-v0812-int-wt`). Since ISS-297 (PR #28) Update Admin on `main` with the guards above is the only process.
 
 **First run, v0.8.25 → lab (2026-12-10, America/Toronto):** Nink signed in Update Admin on `main` (`f45f3e5`) from `E:\stickllm-v0820-out\v0.8.25` (IMG `bde3e6cd…`, image built from `7ff7e50`, tag `v0.8.25`), key `prod-2026-12`, min-from 0.8.16; all guard and verify checks passed; published to `v1/lab/` (tar `3bbd00b6…`, 2983710720 bytes). Independent read-only check: signature verifies with `prod-2026-12`, published manifest = signed one, tar hash/size match, tar slot = OS-A of the IMG, stable untouched (0.8.17). Lab test stick 10.0.0.165: 0.8.18 (slot a) → check offered 0.8.25 → install → trial slot b → committed b at 22:45 (`prod-2026-12` still trusted). Test **passed**.
+
+**Lab channel, 0.8.24 → 0.8.29 (2026-12-14, America/Toronto):** Stick `10.0.0.165` pointed at lab via LABURL1; OTA install → reboot; vault kept. Agent Zero showed step 6 ~1 min then OK (ISS-356 / A0OTA6 — expected readiness wait, not Data reinstall). Check → Current Version; model load + reboot stayed on **0.8.29**. Test **passed**.
+
+**Stable channel, 0.8.25 → 0.8.29 (2026-12-14, America/Toronto):** Nink production stick on default stable. First Check showed Current Version because the vault was corrupt (no WiFi → update host unreachable; UPK1 idle copy). After vault/WiFi restored: Check offered 0.8.29 → download/install → reboot; stayed on **0.8.29**. Test **passed**.

@@ -48,6 +48,9 @@ QUEUE_LOCK = threading.Lock()
 # Keep this much free on the models disk after every queued file.
 DOWNLOAD_SPARE_BYTES = 2 * 1024 ** 3
 DOWNLOAD_QUEUE_MAX = 32
+# ISS-347 / QWDEST1: never let a large Models download fill STICKLLM-DATA below
+# the A0PRE1 headroom (1 GiB) plus a small margin — Agent Zero shares that volume.
+A0_DATA_RESERVE_BYTES = 2 * 1024 ** 3
 
 
 def _data_mounted() -> bool:
@@ -1464,37 +1467,303 @@ def _host_ssd_models_candidates() -> list[Path]:
     return out
 
 
-def vault_download_models_dir() -> Path | None:
-    """Where catalog downloads land.
+def _on_stick_data(path: Path | str | None) -> bool:
+    """True when ``path`` lives on STICKLLM-DATA (shares disk with Agent Zero)."""
+    if path is None:
+        return False
+    try:
+        ps = str(Path(path))
+    except Exception:
+        return False
+    return ps.startswith(str(MNT))
 
-    0.6.3: prefer the user pick; else the host SSD models folder with the most
-    free space; else vault/models; else STICKLLM-DATA/models. Discovered roots
-    on the stick stay load-only unless chosen.
+
+def _models_download_usable_free(path: Path) -> int:
+    """Free bytes available for a Models download at ``path``.
+
+    On STICKLLM-DATA, subtract ``A0_DATA_RESERVE_BYTES`` so qwengine (~47 GB)
+    cannot starve Agent Zero (ISS-347 / QWDEST1; pairs with A0SPACE1).
     """
-    preferred = get_preferred_models_dir()
-    if preferred is not None:
-        return preferred
+    target = path if _path_is_dir(path) else (path.parent if path.parent.as_posix() != "." else path)
+    free = _free_bytes(target)
+    if _on_stick_data(path):
+        free = max(0, int(free) - int(A0_DATA_RESERVE_BYTES))
+    return int(free)
+
+
+def _models_download_candidates() -> list[Path]:
+    """Ordered-unique candidate models folders (host SSD first, then vault, DATA)."""
     cands: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(d: Path | None) -> None:
+        if d is None:
+            return
+        key = str(d)
+        if not key or key in seen:
+            return
+        seen.add(key)
+        cands.append(Path(d))
+
     for d in _host_ssd_models_candidates():
-        cands.append(d)
+        _add(d)
     root = vault_host_root()
     if root:
         rp = Path(root)
         if _path_is_dir(rp) and rp.name.lower() == "models":
-            cands.append(rp)
+            _add(rp)
         else:
-            cands.append(rp / "models")
+            _add(rp / "models")
     if _path_is_dir(MNT):
-        cands.append(MNT / "models")
+        _add(MNT / "models")
+    return cands
+
+
+def list_models_download_targets(need_bytes: int = 0) -> dict:
+    """Enumerate runtime drives for a large Models download (ISS-347 / QWDEST1).
+
+    Does **not** assume a host SSD exists. Lists whatever is present now:
+
+    * STICKLLM-DATA (with A0 reserve subtracted from usable free)
+    * Other mounted writable volumes (USB, internal SATA/NVMe under
+      ``/mnt/stickllm-host``, vault host roots, …)
+    * Unmounted ordinary filesystems that can be mounted (user must pick them;
+      we never write there until mounted)
+
+    Each candidate reports name/kind/size/free/usable/fits. ``recommended_id``
+    is the best *fitting mounted* target for UI pre-select only — downloads
+    still require an explicit user ``dest``.
+    """
+    need = max(0, int(need_bytes))
+    preferred = get_preferred_models_dir()
+    preferred_s = str(preferred) if preferred is not None else ""
+    storage = list_storage_targets()
+    targets: list[dict] = []
+    seen: set[str] = set()
+
+    def _add_mounted(
+        *,
+        cid: str,
+        label: str,
+        kind: str,
+        volume: Path,
+        models: Path,
+        total_gb: float | None,
+        free_bytes: int | None = None,
+    ) -> None:
+        key = str(models)
+        if key in seen:
+            return
+        seen.add(key)
+        vol = volume if _path_is_dir(volume) else models
+        free_b = int(free_bytes) if free_bytes is not None else _free_bytes(vol)
+        usable = max(0, free_b - (int(A0_DATA_RESERVE_BYTES) if _on_stick_data(models) else 0))
+        fits = need <= 0 or usable >= need
+        targets.append({
+            "id": cid,
+            "label": label,
+            "kind": kind,
+            "mounted": True,
+            "mountable": False,
+            "writable": True,
+            "path": str(models),
+            "volume": str(volume),
+            "free_bytes": free_b,
+            "free_gb": round(free_b / (1024**3), 2) if free_b else 0,
+            "usable_free_bytes": usable,
+            "usable_free_gb": round(usable / (1024**3), 2) if usable else 0,
+            "total_gb": total_gb,
+            "fits": fits,
+            "on_stick_data": _on_stick_data(models),
+            "is_preferred": preferred_s == str(models),
+            "a0_reserve_bytes": int(A0_DATA_RESERVE_BYTES) if _on_stick_data(models) else 0,
+            "device": "",
+            "suggested_mount": "",
+            "note": (
+                f"Keeps {_fmt_gb(A0_DATA_RESERVE_BYTES)} free for Agent Zero"
+                if _on_stick_data(models)
+                else ""
+            ),
+        })
+
+    for d in storage.get("drives") or []:
+        if not d.get("mounted") or not d.get("writable"):
+            continue
+        vol = Path(str(d.get("path") or ""))
+        if not vol.as_posix():
+            continue
+        models = Path(str(d.get("suggested_models") or (vol / "models")))
+        kind = str(d.get("kind") or "other")
+        label = str(d.get("label") or vol.name or str(vol))
+        total = d.get("total_gb")
+        try:
+            total_f = float(total) if total is not None else None
+        except (TypeError, ValueError):
+            total_f = None
+        free_hint = None
+        try:
+            if d.get("free_gb") is not None:
+                free_hint = int(float(d["free_gb"]) * (1024**3))
+        except (TypeError, ValueError):
+            free_hint = None
+        _add_mounted(
+            cid=str(d.get("id") or f"vol:{vol.name}"),
+            label=label,
+            kind=kind,
+            volume=vol,
+            models=models,
+            total_gb=total_f,
+            free_bytes=free_hint,
+        )
+
+    # Preferred sticky path even if outside storage_targets listing.
+    if preferred is not None and str(preferred) not in seen:
+        vol = preferred if preferred.name.lower() != "models" else preferred.parent
+        _add_mounted(
+            cid="preferred",
+            label=f"Saved Models location — {preferred}",
+            kind="preferred",
+            volume=vol,
+            models=preferred,
+            total_gb=None,
+        )
+
+    for u in storage.get("unmounted") or []:
+        cid = str(u.get("id") or "")
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        size_gb = u.get("size_gb")
+        try:
+            size_f = float(size_gb) if size_gb is not None else None
+        except (TypeError, ValueError):
+            size_f = None
+        # Unmounted: free unknown until mounted; never fits until user mounts.
+        targets.append({
+            "id": cid,
+            "label": str(u.get("label") or u.get("device") or cid),
+            "kind": str(u.get("kind") or "unmounted"),
+            "mounted": False,
+            "mountable": True,
+            "writable": False,
+            "path": "",
+            "volume": "",
+            "free_bytes": 0,
+            "free_gb": 0,
+            "usable_free_bytes": 0,
+            "usable_free_gb": 0,
+            "total_gb": size_f,
+            "fits": False,
+            "on_stick_data": False,
+            "is_preferred": False,
+            "a0_reserve_bytes": 0,
+            "device": str(u.get("device") or ""),
+            "suggested_mount": str(u.get("suggested_mount") or ""),
+            "note": "Not mounted — choose this to mount it first, then pick again if needed",
+        })
+
+    # Best fitting *mounted* target for UI pre-select (never auto-download).
+    recommended_id = ""
+    mounted_fit = [t for t in targets if t.get("mounted") and t.get("fits")]
+    if mounted_fit:
+        def _rank(t: dict) -> tuple:
+            # Prefer non-DATA, then preferred sticky, then most usable free.
+            return (
+                0 if not t.get("on_stick_data") else 1,
+                0 if t.get("is_preferred") else 1,
+                -int(t.get("usable_free_bytes") or 0),
+            )
+        best = sorted(mounted_fit, key=_rank)[0]
+        recommended_id = str(best.get("id") or "")
+
+    any_fit = bool(mounted_fit)
+    err = ""
+    if need > 0 and not any_fit:
+        err = (
+            f"Not enough free space on any available drive (need about {_fmt_gb(need)} "
+            f"after keeping {_fmt_gb(A0_DATA_RESERVE_BYTES)} free on the stick Data "
+            f"volume for Agent Zero). Plug in another drive or free space, then try again."
+        )
+
+    return {
+        "ok": True,
+        "need_bytes": need,
+        "need_gb": round(need / (1024**3), 2) if need else 0,
+        "a0_reserve_bytes": int(A0_DATA_RESERVE_BYTES),
+        "preferred": preferred_s,
+        "recommended_id": recommended_id,
+        "any_fits": any_fit,
+        "targets": targets,
+        "error": err,
+    }
+
+
+def validate_models_download_dest(dest: str, need_bytes: int = 0) -> dict:
+    """Require an explicit user-chosen dest; never invent a drive (QWDEST1)."""
+    dest = str(dest or "").strip()
+    if not dest:
+        return {
+            "ok": False,
+            "error": "choose a download location",
+            "need_dest": True,
+        }
+    set_r = set_preferred_models_dir(dest)
+    if not set_r.get("ok"):
+        return {"ok": False, "error": set_r.get("error") or "invalid data location"}
+    root = Path(str(set_r.get("path") or dest))
+    need = max(0, int(need_bytes))
+    usable = _models_download_usable_free(root)
+    free_b = _free_bytes(root if _path_is_dir(root) else root.parent)
+    if need > 0 and usable < need:
+        return {
+            "ok": False,
+            "error": (
+                f"Not enough free space at {root}. "
+                f"Need about {_fmt_gb(need)}"
+                + (
+                    f" after keeping {_fmt_gb(A0_DATA_RESERVE_BYTES)} free for Agent Zero"
+                    if _on_stick_data(root)
+                    else ""
+                )
+                + f"; {_fmt_gb(free_b)} is free"
+                + (f" ({_fmt_gb(usable)} usable)" if _on_stick_data(root) else "")
+                + ". Choose another drive or free space."
+            ),
+            "path": str(root),
+            "need_bytes": need,
+            "usable_free_bytes": usable,
+            "free_bytes": free_b,
+        }
+    return {
+        "ok": True,
+        "path": root,
+        "usable_free_bytes": usable,
+        "free_bytes": free_b,
+        "on_stick_data": _on_stick_data(root),
+    }
+
+
+def vault_download_models_dir() -> Path | None:
+    """Where catalog downloads land.
+
+    0.6.3: prefer the user pick (Models › Change…); else the mounted writable
+    models folder with the most usable free space among whatever is present
+    (USB, internal SATA/NVMe, DATA — never invents a host SSD). Discovered
+    roots on the stick stay load-only unless chosen.
+
+    Usable free on STICKLLM-DATA subtracts the A0 reserve (ISS-347 / QWDEST1).
+    Large qwengine downloads still require an explicit Models › Change… dest.
+    """
+    preferred = get_preferred_models_dir()
+    if preferred is not None:
+        return preferred
     best: Path | None = None
     best_free = -1
-    for d in cands:
-        # Skip stick DATA when a host candidate has more free space
-        free = _free_bytes(d if _path_is_dir(d) else (d.parent if d.parent.as_posix() != "." else d))
-        # Prefer non-stick when free is close
-        score = free
-        if str(d).startswith(str(MNT)):
-            score -= 1  # tiny tie-break against stick
+    for d in _models_download_candidates():
+        # Usable free already subtracts A0 reserve on DATA.
+        score = _models_download_usable_free(d)
+        if _on_stick_data(d):
+            score -= 1  # tiny tie-break against stick when equal
         if score > best_free:
             best_free = score
             best = d
@@ -3380,6 +3649,9 @@ def model_unload() -> dict:
                 except Exception:
                     pass
                 r = sh(["systemctl", "stop", "stickllm-exp-engine.service"], timeout=60)
+            elif engine == "qwengine":
+                # qwengine stays the default; Set default → qwengine starts it again.
+                r = sh(["systemctl", "stop", "stickllm-exp-engine.service"], timeout=60)
             else:
                 r = sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
         else:
@@ -3417,6 +3689,20 @@ WARMUP_PATH = RUN / "llama-warmup.json"
 WARMUP_PATH_FALLBACK = Path("/tmp/stickllm-llama-warmup.json")
 WARMUP_LOG = RUN / "warmup.log"
 WARMUP_LOG_FALLBACK = Path("/tmp/stickllm-warmup.log")
+LLAMA_BASE = os.environ.get("STICKLLM_LLAMA_BASE", "http://127.0.0.1:8080").rstrip("/")
+
+
+def _warmup_health_timeout_default() -> float:
+    try:
+        v = float(os.environ.get("STICKLLM_WARMUP_HEALTH_TIMEOUT", "180") or 180)
+    except ValueError:
+        v = 180.0
+    return v if v > 0 else 180.0
+
+
+# ITEM 38 / ISS-308: how long warmup waits for llama /health before it writes
+# status=error (never a silent "waiting" forever).
+WARMUP_HEALTH_TIMEOUT_S = _warmup_health_timeout_default()
 
 
 def _warmup_paths() -> list[Path]:
@@ -3542,7 +3828,7 @@ def _write_warmup_state(doc: dict) -> None:
     """
     text = json.dumps(doc) + "\n"
     wrote = False
-    if os.geteuid() == 0:
+    if getattr(os, "geteuid", lambda: -1)() == 0:
         try:
             RUN.mkdir(parents=True, exist_ok=True)
             # Keep group write for stickllm-llama; world-write the status file only.
@@ -3589,21 +3875,37 @@ def llama_warmup_state() -> dict:
     return {"status": "idle"}
 
 
-def llama_warmup(wait: float = 600.0, poll: float = 1.0) -> dict:
+def llama_warmup(wait: float | None = None, poll: float = 1.0) -> dict:
     """Tiny completion after /health is OK — pays CUDA/KV first-token cost off the
-    user's first Agent Zero message. Does not restart llama."""
-    _write_warmup_state({"status": "waiting", "ts": int(time.time())})
-    deadline = time.time() + max(0.0, wait)
+    user's first Agent Zero message. Does not restart llama.
+
+    Polls /health (connection refused / 503 while loading) until it answers or
+    ``wait`` seconds pass; on timeout the state file says status=error with the
+    reason, never a stale "waiting"."""
+    wait = WARMUP_HEALTH_TIMEOUT_S if wait is None else max(0.0, float(wait))
+    started = time.time()
+    deadline = started + wait
+    base = {"pid": os.getpid(), "timeout_s": int(wait), "deadline": int(deadline)}
+    _write_warmup_state({"status": "waiting", "ts": int(started), **base})
+    msg = ""
     while True:
         ok, msg = llama_health_ok()
         if ok:
             break
         if time.time() >= deadline:
-            out = {"ok": False, "status": "timeout", "error": msg or "llama not healthy", "ts": int(time.time())}
+            out = {
+                "ok": False,
+                "ready": False,
+                "status": "error",
+                "reason": "health_timeout",
+                "error": f"llama /health not ready after {int(wait)} s: {msg or 'no answer'}"[:200],
+                "seconds": round(time.time() - started, 2),
+                "ts": int(time.time()),
+            }
             _write_warmup_state(out)
             return out
-        time.sleep(max(0.2, poll))
-    _write_warmup_state({"status": "running", "ts": int(time.time())})
+        time.sleep(max(0.05, poll))
+    _write_warmup_state({"status": "running", "ts": int(time.time()), **base})
     # Short non-empty prompt + 8 tokens: enough to force CUDA graph / KV alloc
     # without a long generation. max_tokens=1 can return too fast to warm some builds.
     body = json.dumps({
@@ -3617,7 +3919,7 @@ def llama_warmup(wait: float = 600.0, poll: float = 1.0) -> dict:
         "stream": False,
     }).encode("utf-8")
     req = urllib.request.Request(
-        "http://127.0.0.1:8080/v1/chat/completions",
+        LLAMA_BASE + "/v1/chat/completions",
         data=body,
         headers={"Content-Type": "application/json", "X-StickLLM-Client": "warmup"},
         method="POST",
@@ -3656,13 +3958,43 @@ def llama_warmup(wait: float = 600.0, poll: float = 1.0) -> dict:
         return out
 
 
-def spawn_llama_warmup(wait: float = 600.0) -> None:
-    """Fire-and-forget warmup so Activate / restore stay non-blocking."""
+def _spawn_warmup_unit(cmd: list[str]) -> bool:
+    """Run warmup as its own transient unit. A plain child of the oneshot
+    stickllm-startup-model.service dies with that unit's cgroup as soon as
+    autoload returns, leaving llama-warmup.json at "waiting" forever."""
+    if getattr(os, "geteuid", lambda: -1)() != 0 or not shutil.which("systemd-run"):
+        return False
+    unit = f"stickllm-llama-warmup-{int(time.time() * 1000)}"
     try:
-        _write_warmup_state({"status": "queued", "ts": int(time.time())})
+        p = subprocess.run(
+            [
+                "systemd-run", "--quiet", "--collect", "--no-block",
+                f"--unit={unit}",
+                f"--property=StandardOutput=append:{WARMUP_LOG}",
+                f"--property=StandardError=append:{WARMUP_LOG}",
+                *cmd,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
+def spawn_llama_warmup(wait: float | None = None) -> None:
+    """Fire-and-forget warmup so Activate / restore stay non-blocking."""
+    w = int(WARMUP_HEALTH_TIMEOUT_S if wait is None else wait)
+    cmd = [sys.executable, "/usr/local/bin/stickllm-control", "--warmup", str(w)]
+    try:
+        _write_warmup_state({"status": "queued", "ts": int(time.time()), "timeout_s": w})
+        if _spawn_warmup_unit(cmd):
+            return
         logf = _open_warmup_log()
         subprocess.Popen(
-            [sys.executable, "/usr/local/bin/stickllm-control", "--warmup", str(int(wait))],
+            cmd,
             stdout=logf,
             stderr=logf,
             start_new_session=True,
@@ -3765,7 +4097,7 @@ def restore_last_model() -> dict:
         # model.env present but server down or still starting — kick the unit, then warm.
         sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
         sh(["systemctl", "start", "stickllm-llama.service"], timeout=60)
-        spawn_llama_warmup(600)
+        spawn_llama_warmup()
         return {"ok": True, "restored": False, "running": False, "note": "restarted", "warmup": "spawned"}
     last = read_last_model()
     mid = str(last.get("id") or "").strip()
@@ -3799,7 +4131,50 @@ def restore_last_model() -> dict:
     return r
 
 
-def run_startup_model_once(*, force: bool = False) -> dict:
+def _a0_startup_wait_is_terminal(st: dict) -> bool:
+    """True when startup-model may proceed (running or final failure / skip).
+
+    ISS-321 / A0SLOW1: mid-watchdog ``error`` with start_attempt < start_attempts
+    is recoverable — hang watchdog will restart. Do not treat that as terminal.
+    """
+    state = str(st.get("state") or "")
+    if state in ("running", "stopped", "needs_install", "settings_missing", "no_ssd"):
+        return True
+    if state != "error":
+        return False
+    try:
+        attempt = int(st.get("start_attempt") or 0)
+        attempts = int(st.get("start_attempts") or 0)
+    except (TypeError, ValueError):
+        return True
+    if attempts > 1 and 0 < attempt < attempts:
+        return False
+    return True
+
+
+def _a0_startup_still_progressing(st: dict, *, now: float, stale_s: float = 45.0) -> bool:
+    """Extend past the soft wait while A0 is starting and the poller heartbeats."""
+    state = str(st.get("state") or "")
+    if state not in ("starting", "installing"):
+        return False
+    try:
+        pts = float(st.get("poller_ts") or 0.0)
+    except (TypeError, ValueError):
+        pts = 0.0
+    if pts <= 0.0:
+        return True
+    return (now - pts) <= stale_s
+
+
+def run_startup_model_once(
+    *,
+    force: bool = False,
+    status_reader=None,
+    sleep_fn=None,
+    now_fn=None,
+    soft_wait_s: float | None = None,
+    hard_wait_s: float | None = None,
+) -> dict:
     """ISS-268: load startup model once per boot AFTER A0 is running (or errored)."""
     if not force and STARTUP_MODEL_ONCE.is_file():
         return {"ok": True, "skipped": True, "note": "already ran this boot"}
@@ -3811,22 +4186,52 @@ def run_startup_model_once(*, force: bool = False) -> dict:
         except OSError:
             pass
         return {"ok": True, "skipped": True, "note": "load_at_startup=false"}
-    # Ordering: wait until A0 is running or terminal error/deadline (never parallel with A0 init).
-    deadline = time.time() + 420
-    a0_state = "unknown"
-    while time.time() < deadline:
+    # ISS-321 / A0SLOW1: soft wait covers one full readiness budget (600 s) +
+    # margin; hard wait extends while phase=health poller is still alive so a
+    # slow USB start does not record a0_state=error at ~94% / poll attempt N.
+    _now = now_fn or time.time
+    _sleep = sleep_fn or time.sleep
+    soft = float(
+        soft_wait_s
+        if soft_wait_s is not None
+        else os.environ.get("STICKLLM_STARTUP_MODEL_A0_SOFT_S", "660")
+    )
+    hard = float(
+        hard_wait_s
+        if hard_wait_s is not None
+        else os.environ.get("STICKLLM_STARTUP_MODEL_A0_HARD_S", "900")
+    )
+    if hard < soft:
+        hard = soft
+    status_path = Path("/run/stickllm/agent-status.json")
+
+    def _read_status() -> dict:
+        if status_reader is not None:
+            raw = status_reader()
+            return raw if isinstance(raw, dict) else {}
         try:
-            st = json.loads(Path("/run/stickllm/agent-status.json").read_text(encoding="utf-8"))
-            a0_state = str(st.get("state") or "")
+            return json.loads(status_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, json.JSONDecodeError, TypeError):
+            return {}
+
+    t0 = _now()
+    soft_deadline = t0 + max(1.0, soft)
+    hard_deadline = t0 + max(1.0, hard)
+    a0_state = "unknown"
+    while _now() < hard_deadline:
+        st = _read_status()
+        if st:
+            a0_state = str(st.get("state") or "") or "unknown"
+            if _a0_startup_wait_is_terminal(st):
+                break
+            if _now() >= soft_deadline and not _a0_startup_still_progressing(st, now=_now()):
+                break
+        else:
             a0_state = "missing"
-        if a0_state in ("running", "error", "stopped", "needs_install", "settings_missing", "no_ssd"):
-            break
-        # No A0 image path: do not block forever.
-        if a0_state in ("", "missing") and not Path("/run/stickllm/agent-status.json").is_file():
-            time.sleep(2)
-            continue
-        time.sleep(2)
+            # No A0 image path: do not block forever past soft wait.
+            if _now() >= soft_deadline and not status_path.is_file():
+                break
+        _sleep(2)
     mid = str(settings.get("model_id") or "last").strip() or "last"
     if mid == "last":
         res = restore_last_model()
@@ -4143,8 +4548,38 @@ def _amd_driver_label() -> str:
     return ""
 
 
+def _nvidia_select_status() -> dict:
+    """Boot autoselect record from stickllm-nvidia-select (ISS-316 / LEG580)."""
+    path = RUN / "nvidia-driver.json"
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
 def _nvidia_driver_label() -> str:
-    """NVIDIA driver version only when nvidia-smi actually talks to a GPU."""
+    """NVIDIA driver version only when nvidia-smi actually talks to a GPU.
+
+    Prefer /run/stickllm/nvidia-driver.json (branch + version + reason) so About
+    surfaces legacy 580 vs R620 even when nvidia-smi is slow or missing.
+    """
+    st = _nvidia_select_status()
+    ver = str(st.get("version") or "").strip()
+    branch = str(st.get("branch") or "").strip()
+    if branch == "none":
+        reason = str(st.get("reason") or "no driver")
+        return f"NVIDIA driver not loaded ({reason})"
+    if ver and _looks_like_driver_version(ver):
+        tag = "legacy 580" if branch == "legacy" else ("R620" if branch == "main" else branch)
+        label = f"{ver}" + (f" ({tag})" if tag else "")
+        if st.get("fallback_from"):
+            label += f"; fallback from {st.get('fallback_from')}"
+        return label
     if not nvidia_gpu_rows():
         return ""
     if not shutil.which("nvidia-smi"):
@@ -4310,12 +4745,19 @@ def system_info() -> dict:
             )
     except Exception:
         active_engine = "llama.cpp"
+    # ISS-318 / BG1: machine-id is the break-glass stick_id (shown in About).
+    stick_id = ""
+    try:
+        stick_id = Path("/etc/machine-id").read_text(encoding="utf-8").strip()
+    except OSError:
+        stick_id = ""
     return {
         "ram_total_gb": round(total, 1),
         "driver": driver,
         "data_free_gb": free_gb,
         "llama_version": llama,
         "active_engine": active_engine,
+        "stick_id": stick_id,
     }
 
 
@@ -4440,7 +4882,7 @@ def detect_backend() -> str:
 def llama_health_ok() -> tuple[bool, str]:
     try:
         p = subprocess.run(
-            ["curl", "-fsS", "--max-time", "2", "http://127.0.0.1:8080/health"],
+            ["curl", "-fsS", "--max-time", "2", LLAMA_BASE + "/health"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -4575,12 +5017,20 @@ def llama_loaded_ctx() -> int | None:
 
 
 def ctx_status_for(mid: str, *, active: bool) -> dict:
-    """Requested vs loaded context for the Config card (ISS-279 CTXSHOW1)."""
+    """Requested vs loaded context for the Config card (ISS-279 CTXSHOW1).
+
+    qwengine/NInfer/Strata often have no llama ``/props``; fall back to
+    ``model.env`` / active-engine ctx so Config shows the live size (ISS-350).
+    """
     out: dict = {"active": bool(active), "default": LLAMA_CTX_DEFAULT, "floor": LLAMA_CTX_FLOOR}
     if not active:
         return out
     req = active_ctx_size()
     loaded = llama_loaded_ctx()
+    if not loaded and req:
+        # Engines without /props: the ctx Activate wrote is the live size.
+        loaded = req
+        out["source"] = "model.env"
     out["requested"] = req
     out["loaded"] = loaded
     if req and loaded and loaded < req:
@@ -5818,7 +6268,7 @@ def _experimental_applied_unlocks() -> dict:
 
 
 def experimental_engine_running() -> bool:
-    """True if stickllm-experimental-engine is still downloading any engine."""
+    """True if an experimental engine or qwengine model download is in flight (ISS-323)."""
     try:
         proc = subprocess.run(
             ["pgrep", "-f", "/usr/local/bin/stickllm-experimental-engine"],
@@ -5828,19 +6278,35 @@ def experimental_engine_running() -> bool:
             check=False,
         )
     except OSError:
-        return False
-    if proc.returncode != 0:
-        return False
-    for line in (proc.stdout or "").splitlines():
-        pid = (line or "").strip()
-        if not pid.isdigit():
-            continue
-        try:
-            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
-        except OSError:
-            continue
-        if "/usr/local/bin/stickllm-experimental-engine" in cmd and "--plan-only" not in cmd:
+        proc = None
+    if proc is not None and proc.returncode == 0:
+        for line in (proc.stdout or "").splitlines():
+            pid = (line or "").strip()
+            if not pid.isdigit():
+                continue
+            try:
+                cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+            except OSError:
+                continue
+            if "/usr/local/bin/stickllm-experimental-engine" in cmd and "--plan-only" not in cmd:
+                return True
+    # Catch `python3 /usr/local/bin/stickllm-qwengine model-download …` (shebang argv0).
+    try:
+        for pid_dir in Path("/proc").glob("[0-9]*"):
+            try:
+                raw = (pid_dir / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            args = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+            if "model-download" not in args:
+                continue
+            if not any(a.endswith("/stickllm-qwengine") or a == "stickllm-qwengine" for a in args):
+                continue
             return True
+    except OSError:
+        pass
     return False
 
 
@@ -5910,6 +6376,626 @@ def experimental_download_progress() -> dict:
     return out
 
 
+def _qwengine_lib(mod=None):
+    mod = mod if mod is not None else _experimental_mod()
+    if mod is None or not hasattr(mod, "qwengine_mod"):
+        return None
+    try:
+        return mod.qwengine_mod()
+    except Exception:
+        return None
+
+
+def _qwengine_gate(mod=None) -> dict | None:
+    """qwengine offer gate (GPU arch, VRAM, driver, RAM, published build)."""
+    import platform as _platform
+
+    mod = mod if mod is not None else _experimental_mod()
+    qw = _qwengine_lib(mod)
+    if qw is None:
+        return None
+    try:
+        pin = qw.load_pin()
+    except Exception as exc:
+        return {"engine": "qwengine", "offered": False, "reason": f"qwengine pin unreadable: {exc}", "cards": [], "env": {}}
+    try:
+        bus = str((mod.read_active_engine() or {}).get("card_bus") or "")
+    except Exception:
+        bus = ""
+    return qw.gate(
+        qw.query_gpus(),
+        pin=pin,
+        host_ram=qw.host_ram_mib(),
+        machine=_platform.machine(),
+        preferred_bus=bus,
+    )
+
+
+def _qwengine_models_root() -> Path | None:
+    pref = vault_download_models_dir() or get_preferred_models_dir()
+    return Path(pref) if pref is not None else None
+
+
+def _qwengine_model_search_roots() -> list[Path]:
+    """Candidate models folders for qwengine weights (ISS-342 / QWLOC1).
+
+    Download without Models › Change… used free-space ranking and did not pin
+    the chosen folder. Set-default then looked at a different root after space
+    shifted → 'qwengine model not downloaded' despite weights already on disk.
+    """
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path | None) -> None:
+        if p is None:
+            return
+        try:
+            key = str(Path(p))
+        except Exception:
+            return
+        if not key or key in seen:
+            return
+        seen.add(key)
+        roots.append(Path(p))
+
+    _add(get_preferred_models_dir())
+    _add(_qwengine_models_root())
+    for d in _host_ssd_models_candidates():
+        _add(d)
+    vroot = vault_host_root()
+    if vroot:
+        rp = Path(vroot)
+        if _path_is_dir(rp) and rp.name.lower() == "models":
+            _add(rp)
+        else:
+            _add(rp / "models")
+    if _path_is_dir(MNT):
+        _add(MNT / "models")
+    # Last qwengine download progress dest is …/qwengine/<variant-dir>.
+    try:
+        prog = experimental_download_progress() or {}
+        dest = str(prog.get("dest") or "").strip()
+        eng = str(prog.get("engine") or prog.get("id") or "").strip()
+        if dest and eng == "qwengine":
+            p = Path(dest)
+            if p.parent.name == "qwengine":
+                _add(p.parent.parent)
+            elif "qwengine" in p.parts:
+                idx = list(p.parts).index("qwengine")
+                if idx > 0:
+                    _add(Path(*p.parts[:idx]))
+    except Exception:
+        pass
+    return roots
+
+
+def _qwengine_resolve_installed(
+    pin: dict,
+    *,
+    prefer: str = "",
+    pin_preferred: bool = True,
+) -> tuple[Path | None, dict | None]:
+    """Find installed qwengine weights across sticky + candidate roots (QWLOC1)."""
+    qw = _qwengine_lib()
+    if qw is None:
+        return None, None
+    primary = _qwengine_models_root()
+    ordered: list[Path] = []
+    if primary is not None:
+        ordered.append(primary)
+    for cand in _qwengine_model_search_roots():
+        if primary is None or cand != primary:
+            ordered.append(cand)
+    for root in ordered:
+        try:
+            model = qw.find_installed_model(pin, root, prefer=prefer)
+        except Exception:
+            model = None
+        if model is None:
+            continue
+        if prefer and model.get("variant") != prefer:
+            continue
+        if pin_preferred and (primary is None or root != primary):
+            try:
+                set_preferred_models_dir(str(root))
+            except Exception:
+                pass
+        return root, model
+    return primary, None
+
+
+def _qwengine_status(mod, qgate: dict) -> dict:
+    qw = _qwengine_lib(mod)
+    out: dict = {
+        "offered": bool(qgate.get("offered")),
+        "reason": qgate.get("reason") or "",
+        "card": qgate.get("card"),
+        "env": qgate.get("env") or {},
+        "fallback": {},
+        "models": {},
+    }
+    if qw is None:
+        return out
+    out["fallback"] = qw.read_fallback()
+    try:
+        pin = qw.load_pin()
+    except Exception:
+        return out
+    out["commit"] = str((pin.get("engine") or {}).get("commit") or "")
+    roots = _qwengine_model_search_roots()
+    primary = _qwengine_models_root()
+    if primary is not None and primary not in roots:
+        roots = [primary] + roots
+    for variant, m in (pin.get("models") or {}).items():
+        row = {"label": m.get("label") or variant, "bytes": qw.model_bytes(pin, variant), "installed": False, "dir": ""}
+        for root in roots:
+            try:
+                d = qw.model_dir(root, pin, variant)
+            except Exception:
+                continue
+            if not row["dir"]:
+                row["dir"] = str(d)
+            if qw.verify_model_dir(pin, variant, d)["ok"]:
+                row["dir"] = str(d)
+                row["installed"] = True
+                break
+        out["models"][variant] = row
+    return out
+
+
+def experimental_qwengine_model_activate(params: dict | None = None) -> dict:
+    """Reload qwengine with Models-page context (and optional variant switch). ISS-327 / QWMOD1."""
+    params = params or {}
+    qw = _qwengine_lib()
+    if qw is None:
+        return {"ok": False, "error": "qwengine helper missing", "engine": "qwengine"}
+    mod = _experimental_mod()
+    if mod is None:
+        return {"ok": False, "error": "experimental helper missing", "engine": "qwengine"}
+    qgate = _qwengine_gate(mod) or {}
+    if not qgate.get("offered"):
+        return {
+            "ok": False,
+            "error": qgate.get("reason") or "qwengine is not supported on this PC",
+            "engine": "qwengine",
+        }
+    try:
+        pin = qw.load_pin()
+    except Exception as exc:
+        return {"ok": False, "error": f"qwengine pin unreadable: {exc}", "engine": "qwengine"}
+    prev = mod.read_active_engine() or {}
+    variant = str(params.get("id") or params.get("variant") or prev.get("model_key") or "").strip()
+    if variant not in (pin.get("models") or {}):
+        return {"ok": False, "error": f"unknown qwengine variant {variant!r}", "engine": "qwengine"}
+    # ISS-342 / QWLOC1: scan sticky + candidate roots (not only current free-space pick).
+    root, model = _qwengine_resolve_installed(pin, prefer=variant, pin_preferred=True)
+    if root is None:
+        return {"ok": False, "error": "models folder unavailable", "engine": "qwengine"}
+    if model is None or model.get("variant") != variant:
+        return {
+            "ok": False,
+            "error": "qwengine model not downloaded",
+            "engine": "qwengine",
+            "looked_in": str(root),
+            "hint": "Settings → Experimental → qwengine → Model, then Load here.",
+        }
+    prof = qw.serve_profile(pin, qgate.get("card") or {})
+    try:
+        ctx_cap = int(prof.get("ctx") or 65536)
+    except (TypeError, ValueError):
+        ctx_cap = 65536
+    if ctx_cap < 32768:
+        ctx_cap = 65536
+    try:
+        ctx_size = int(params.get("ctx_size") or params.get("ctx") or prev.get("max_context") or ctx_cap)
+    except (TypeError, ValueError):
+        ctx_size = ctx_cap
+    if ctx_size < 32768:
+        ctx_size = 32768
+    if ctx_size > ctx_cap:
+        ctx_size = ctx_cap
+    mmeta = (pin.get("models") or {}).get(variant) or {}
+    display = str(mmeta.get("label") or mmeta.get("directory") or variant)
+    model_id = str((pin.get("engine") or {}).get("model_id") or "qwen4-35b-a3b")
+    try:
+        info = (mod.scan_installed_engines() or {}).get("qwengine") or {}
+    except Exception:
+        info = {}
+    dest = Path(str(info.get("dest") or prev.get("dest") or ""))
+    ready = mod.ensure_engine_ready("qwengine", dest) if dest.is_dir() else {"ok": False, "error": "engine not installed"}
+    if not ready.get("ok"):
+        return {"ok": False, "error": ready.get("error") or "qwengine add-on not ready", "engine": "qwengine", "detail": ready}
+    card = qgate.get("card") or {}
+    note = (
+        f"qwengine serving {display} on :8080 ({card.get('name')} at {card.get('bus')}, "
+        f"ctx {ctx_size}). Sampling knobs apply on the next chat turn."
+    )
+    doc = mod.write_active_engine(
+        {
+            "engine": "qwengine",
+            "tag": info.get("tag") or prev.get("tag") or "",
+            "dest": str(dest),
+            "root": ready.get("root") or prev.get("root") or "",
+            "model_dir": model["dir"],
+            "model_key": variant,
+            "max_context": ctx_size,
+            "card_bus": card.get("bus") or prev.get("card_bus") or "",
+            "note": note,
+        }
+    )
+    qw.clear_fallback()
+    env_txt = (
+        f"STICKLLM_MODEL={model['dir']}\n"
+        f"STICKLLM_MODEL_ID={model_id}\n"
+        f"STICKLLM_MODEL_NAME={display}\n"
+        f"STICKLLM_ENGINE=qwengine\n"
+        f"STICKLLM_QWENGINE_VARIANT={variant}\n"
+        f"STICKLLM_CTX={ctx_size}\n"
+        f"STICKLLM_CTX_SIZE={ctx_size}\n"
+    )
+    try:
+        (RUN / "model.env").write_text(env_txt, encoding="utf-8")
+        try:
+            os.chmod(RUN / "model.env", 0o644)
+        except OSError:
+            pass
+    except OSError as e:
+        return {"ok": False, "error": f"cannot write model.env: {e}", "engine": "qwengine"}
+    sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
+    r = sh(["systemctl", "restart", "stickllm-exp-engine.service"], timeout=120)
+    started = bool(isinstance(r, dict) and r.get("ok"))
+    if not started:
+        st = sh(["systemctl", "is-active", "stickllm-exp-engine.service"], timeout=15)
+        active = ((st.get("stdout") or "") if isinstance(st, dict) else "").strip()
+        started = active in ("active", "activating")
+    # ISS-348 / A0QW1: same as NInfer/Strata/GGUF Load — A0 Default preset must
+    # follow the /v1/models id. Without this, Direct Chat works on :8080 while
+    # Agent Zero keeps a stale GGUF/NInfer name and fails tool/chat calls.
+    try:
+        subprocess.Popen(
+            ["/usr/local/bin/stickllm-agent", "sync-model", "600", model_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+    return {
+        "ok": True,
+        "engine": "qwengine",
+        "id": variant,
+        "name": display,
+        "model_id": model_id,
+        "ctx_size": ctx_size,
+        "ctx_max": ctx_cap,
+        "started": started,
+        "healthy": False,
+        "note": note,
+        "detail": doc,
+    }
+
+
+def experimental_qwengine_model_download(params: dict | None = None) -> dict:
+    """Download pinned qwengine weights into the **Models** data location.
+
+    ISS-347 / QWDEST1 (Nink): same path as every other model — Models page Download
+    after Models › Change… sets ``dest``. Never invents a host SSD or auto-writes
+    to a drive the user did not pick. Free-space check matches QWDL1 (next file +
+    ``DOWNLOAD_SPARE_BYTES``) and never fills STICKLLM-DATA below the A0 reserve.
+    """
+    params = params or {}
+    if not params.get("confirmed"):
+        return {"ok": False, "error": "confirmation required", "need_confirm": True}
+    variant = str(params.get("variant") or params.get("id") or "").strip().lower()
+    if variant not in ("base", "abliterated"):
+        return {"ok": False, "error": "variant must be base or abliterated"}
+    dest_param = str(params.get("dest") or params.get("path") or "").strip()
+    qw = _qwengine_lib()
+    if qw is None:
+        return {"ok": False, "error": "qwengine helper missing"}
+    try:
+        pin = qw.load_pin()
+    except Exception as exc:
+        return {"ok": False, "error": f"qwengine pin unreadable: {exc}"}
+    # Estimate need for refuse / inventory messaging (provisional root only).
+    provisional = Path(dest_param) if dest_param else (_qwengine_models_root() or (MNT / "models"))
+    try:
+        mdir_probe = qw.model_dir(provisional, pin, variant)
+        need = int(qw.next_file_need_bytes(pin, variant, mdir_probe))
+    except Exception:
+        try:
+            need = int(qw.model_bytes(pin, variant))
+        except Exception:
+            need = 0
+    need_with_spare = need + int(DOWNLOAD_SPARE_BYTES)
+    if not dest_param:
+        inv = list_models_download_targets(need_with_spare)
+        return {
+            "ok": False,
+            "error": (
+                "Choose a download location on the Models page (Change…) first. "
+                "Qwen weights use the same Models folder as every other model — "
+                "nothing is written until you pick a drive."
+            ),
+            "need_dest": True,
+            "need_bytes": need_with_spare,
+            "targets": inv.get("targets") or [],
+            "any_fits": bool(inv.get("any_fits")),
+            "hint": inv.get("error") or "Models › Change… lists whatever drives are mounted now.",
+        }
+    # Explicit user dest only — pin sticky (QWLOC1) and refuse if too small / A0 reserve.
+    checked = validate_models_download_dest(dest_param, need_with_spare)
+    if not checked.get("ok"):
+        inv = list_models_download_targets(need_with_spare)
+        out = {
+            "ok": False,
+            "error": checked.get("error") or "invalid data location",
+            "need_bytes": need_with_spare,
+            "targets": inv.get("targets") or [],
+            "any_fits": bool(inv.get("any_fits")),
+            "hint": (
+                inv.get("error")
+                or "Pick another drive under Models › Change…, or free space / plug one in."
+            ),
+        }
+        if checked.get("need_dest"):
+            out["need_dest"] = True
+        if checked.get("path"):
+            out["data_location"] = str(checked["path"])
+        if checked.get("usable_free_bytes") is not None:
+            out["usable_free_bytes"] = checked["usable_free_bytes"]
+        return out
+    root = Path(checked["path"])
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"cannot create models folder {root}: {exc}"}
+    try:
+        mdir = qw.model_dir(root, pin, variant)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    # Recompute need at the final root (partial .part may already live there).
+    try:
+        need = int(qw.next_file_need_bytes(pin, variant, mdir))
+    except Exception:
+        need = int(qw.model_bytes(pin, variant))
+    free_b = _free_bytes(root if _path_is_dir(root) else Path(root).parent)
+    usable_b = _models_download_usable_free(root)
+    free_gb = round(free_b / (1024**3), 2) if free_b else 0
+    if need > 0 and need + DOWNLOAD_SPARE_BYTES > usable_b:
+        return {
+            "ok": False,
+            "error": (
+                f"Not enough free space at the data location ({root}). "
+                f"Need about {_fmt_gb(need)} plus spare"
+                + (
+                    f" while keeping {_fmt_gb(A0_DATA_RESERVE_BYTES)} free for Agent Zero"
+                    if _on_stick_data(root)
+                    else ""
+                )
+                + f"; {_fmt_gb(free_b)} is free"
+                + (f" ({_fmt_gb(usable_b)} usable after A0 reserve)" if _on_stick_data(root) else "")
+                + ". Choose another drive under Models › Change…, or free space."
+            ),
+            "free_gb": free_gb,
+            "data_location": str(root),
+            "need_bytes": need,
+        }
+    if experimental_engine_running():
+        return {"ok": False, "error": "another engine download is running", "download": experimental_download_progress()}
+    bin_path = Path("/usr/local/bin/stickllm-qwengine")
+    if not bin_path.is_file():
+        return {"ok": False, "error": "qwengine helper missing"}
+    cmd = [str(bin_path), "model-download", "--variant", variant, "--models-root", str(root), "--i-understand"]
+    RUN.mkdir(parents=True, exist_ok=True)
+    log = open(RUN / "qwengine-model-download.log", "ab")
+    try:
+        subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"could not start model download: {exc}"}
+    finally:
+        log.close()
+    return {
+        "ok": True,
+        "started": True,
+        "engine": "qwengine",
+        "variant": variant,
+        "download_dir": str(root),
+        "free_gb": free_gb,
+        "auto_picked": False,
+        "note": (
+            f"qwengine model ({variant}) download started into {root}. "
+            "Per-file sha256 via stickllm-download-model; DFlash2 is included as a sidecar."
+        ),
+        "download": experimental_download_progress(),
+    }
+
+
+def _experimental_set_default_qwengine(mod) -> dict:
+    qw = _qwengine_lib(mod)
+    if qw is None:
+        return {"ok": False, "error": "qwengine helper missing", "engine": "qwengine"}
+    qgate = _qwengine_gate(mod) or {}
+    if not qgate.get("offered"):
+        return {
+            "ok": False,
+            "error": qgate.get("reason") or "qwengine is not supported on this PC",
+            "engine": "qwengine",
+            "hint": "llama.cpp stays the default engine.",
+        }
+    try:
+        info = (mod.scan_installed_engines() or {}).get("qwengine")
+    except Exception:
+        info = None
+    if not info:
+        return {"ok": False, "error": "engine not installed", "engine": "qwengine",
+                "hint": "Download the qwengine add-on first (Experimental → Download…), then Set default."}
+    dest = Path(str(info.get("dest") or ""))
+    ready = mod.ensure_engine_ready("qwengine", dest)
+    if not ready.get("ok"):
+        return {"ok": False, "error": ready.get("error") or "qwengine add-on not ready", "engine": "qwengine", "detail": ready}
+    pin = qw.load_pin()
+    prev = mod.read_active_engine() or {}
+    # ISS-342 / QWLOC1: recover weights that landed under a prior free-space pick.
+    root, model = _qwengine_resolve_installed(
+        pin, prefer=str(prev.get("model_key") or ""), pin_preferred=True
+    )
+    card = qgate.get("card") or {}
+    prof = qw.serve_profile(pin, card)
+    try:
+        ctx_default = int(prof.get("ctx") or 65536)
+    except (TypeError, ValueError):
+        ctx_default = 65536
+    if ctx_default < 32768:
+        ctx_default = 65536
+    # Items 51/53 / ISS-347: like NInfer — Set default without weights so Models
+    # lists base/abliterated Download rows. Do not start serve until Load.
+    if model is None:
+        note = (
+            f"qwengine is now StickLLM default"
+            + (f" ({card.get('name')} at {card.get('bus')})" if card.get("name") else "")
+            + ". Open Models, use Change… to pick a drive, Download base or abliterated "
+            "(~47 GB each, DFlash2 included), then Load. Chat stays offline until a model is loaded."
+        )
+        doc = mod.write_active_engine(
+            {
+                "engine": "qwengine",
+                "tag": info.get("tag") or "",
+                "dest": str(dest),
+                "root": ready.get("root") or "",
+                "model_dir": "",
+                "model_key": "",
+                "max_context": ctx_default,
+                "card_bus": card.get("bus") or "",
+                "note": note,
+            }
+        )
+        qw.clear_fallback()
+        env_path = RUN / "model.env"
+        env_gguf_bak = RUN / "model.env.gguf-prev"
+        if env_path.is_file():
+            try:
+                env_path.replace(env_gguf_bak)
+            except OSError:
+                pass
+        # Park GGUF env so Monitor/gateway do not pretend llama is still default.
+        try:
+            env_path.write_text(
+                "STICKLLM_ENGINE=qwengine\n"
+                "STICKLLM_MODEL_NAME=qwengine (download a model on the Models page)\n"
+                f"STICKLLM_CTX={ctx_default}\n"
+                f"STICKLLM_CTX_SIZE={ctx_default}\n",
+                encoding="utf-8",
+            )
+            try:
+                os.chmod(env_path, 0o644)
+            except OSError:
+                pass
+        except OSError as e:
+            return {"ok": False, "error": f"cannot write model.env: {e}", "engine": "qwengine"}
+        sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
+        sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
+        sh(["systemctl", "stop", "stickllm-exp-engine.service"], timeout=60)
+        sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
+        sh(["systemctl", "daemon-reload"], timeout=60)
+        return {
+            "ok": True,
+            "engine": "qwengine",
+            "active_engine": "qwengine",
+            "wired": True,
+            "installed": True,
+            "started": False,
+            "need_model": True,
+            "looked_in": str(root) if root is not None else "",
+            "card": card,
+            "env": qgate.get("env") or {},
+            "model_variant": "",
+            "model_name": "",
+            "service": "stickllm-exp-engine.service",
+            "note": note,
+            "hint": "Models page lists base and abliterated — Change… then Download, then Load.",
+            "detail": doc,
+        }
+    note = (
+        f"qwengine is now the StickLLM engine on :8080 ({card.get('name')} at {card.get('bus')}, "
+        f"{model['variant']} weights). If it fails to start, StickLLM switches back to llama.cpp."
+    )
+    doc = mod.write_active_engine(
+        {
+            "engine": "qwengine",
+            "tag": info.get("tag") or "",
+            "dest": str(dest),
+            "root": ready.get("root") or "",
+            "model_dir": model["dir"],
+            "model_key": model["variant"],
+            "max_context": ctx_default,
+            "card_bus": card.get("bus") or "",
+            "note": note,
+        }
+    )
+    qw.clear_fallback()
+    env_path = RUN / "model.env"
+    env_gguf_bak = RUN / "model.env.gguf-prev"
+    if env_path.is_file():
+        try:
+            env_path.replace(env_gguf_bak)
+        except OSError:
+            pass
+    # Same model.env contract as NInfer/Strata — System Monitor / tray / A0 sync.
+    mmeta = (pin.get("models") or {}).get(model["variant"]) or {}
+    display = str(mmeta.get("label") or mmeta.get("directory") or model["variant"])
+    model_id = str((pin.get("engine") or {}).get("model_id") or "qwen4-35b-a3b")
+    try:
+        env_txt = (
+            f"STICKLLM_MODEL={model['dir']}\n"
+            f"STICKLLM_MODEL_ID={model_id}\n"
+            f"STICKLLM_MODEL_NAME={display}\n"
+            f"STICKLLM_ENGINE=qwengine\n"
+            f"STICKLLM_QWENGINE_VARIANT={model['variant']}\n"
+            f"STICKLLM_CTX={ctx_default}\n"
+            f"STICKLLM_CTX_SIZE={ctx_default}\n"
+        )
+        env_path.write_text(env_txt, encoding="utf-8")
+        try:
+            os.chmod(env_path, 0o644)
+        except OSError:
+            pass
+    except OSError as e:
+        return {"ok": False, "error": f"cannot write model.env: {e}", "engine": "qwengine"}
+    sh(["systemctl", "stop", "stickllm-llama.service"], timeout=60)
+    sh(["systemctl", "reset-failed", "stickllm-llama.service"], timeout=30)
+    sh(["systemctl", "daemon-reload"], timeout=60)
+    sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
+    r = sh(["systemctl", "restart", "stickllm-exp-engine.service"], timeout=120)
+    started = bool(isinstance(r, dict) and r.get("ok"))
+    # ISS-348 / A0QW1: Agent Zero Default follows pin model_id (waits for :8080).
+    try:
+        subprocess.Popen(
+            ["/usr/local/bin/stickllm-agent", "sync-model", "600", model_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+    return {
+        "ok": True,
+        "engine": "qwengine",
+        "active_engine": "qwengine",
+        "wired": True,
+        "installed": True,
+        "started": started,
+        "need_model": False,
+        "card": card,
+        "env": qgate.get("env") or {},
+        "model_variant": model["variant"],
+        "model_name": display,
+        "service": "stickllm-exp-engine.service",
+        "note": note,
+        "detail": doc,
+    }
+
+
 def experimental_status() -> dict:
     """Detect GPUs + engine offers. Does not download, patch, or unlock."""
     mod = _experimental_mod()
@@ -5922,6 +7008,7 @@ def experimental_status() -> dict:
     except Exception:
         pass
     meta = _experimental_driver_meta()
+    qgate = _qwengine_gate(mod)
     snap = mod.experimental_snapshot(
         _experimental_gpu_rows(),
         os_release=os_release,
@@ -5931,8 +7018,11 @@ def experimental_status() -> dict:
         secure_boot=meta.get("secure_boot"),
         nvidia_open=meta.get("nvidia_open"),
         applied_unlocks=_experimental_applied_unlocks(),
+        qwengine_gate=qgate,
     )
     snap["prefs"] = prefs
+    if qgate is not None:
+        snap["qwengine"] = _qwengine_status(mod, qgate)
     # Generic engine-download progress for Strata / NInfer / future engines.
     snap["download"] = experimental_download_progress()
     return snap
@@ -5973,12 +7063,20 @@ def experimental_engine_download(params: dict | None = None) -> dict:
     # Allow future engine ids through to the helper; known ones are validated there.
     if not engine:
         return {"ok": False, "error": "engine required"}
-    if engine not in ("strata", "ninfer-all", "llama.cpp"):
+    if engine not in ("strata", "ninfer-all", "llama.cpp", "qwengine"):
         return {
             "ok": False,
             "error": f"unknown engine {engine!r}",
-            "hint": "Supported now: strata, ninfer-all, llama.cpp. Progress UI is shared for future engines.",
+            "hint": "Supported now: strata, ninfer-all, llama.cpp, qwengine. Progress UI is shared for future engines.",
         }
+    if engine == "qwengine":
+        qgate = _qwengine_gate() or {}
+        if not qgate.get("offered"):
+            return {
+                "ok": False,
+                "error": qgate.get("reason") or "qwengine is not supported on this PC",
+                "engine": engine,
+            }
     bin_path = Path("/usr/local/bin/stickllm-experimental-engine")
     if not bin_path.is_file():
         return {"ok": False, "error": "experimental engine helper missing"}
@@ -6207,12 +7305,14 @@ def experimental_engine_set_default(params: dict | None = None) -> dict:
     if mod is None:
         return {"ok": False, "error": "experimental lib missing"}
     engine = mod.normalize_engine_id(str(params.get("engine") or ""))
-    if engine not in ("llama.cpp", "ninfer-all", "strata"):
+    if engine not in ("llama.cpp", "ninfer-all", "strata", "qwengine"):
         return {
             "ok": False,
             "error": f"unknown engine {engine!r}",
-            "hint": "Supported: ninfer-all, strata, llama.cpp",
+            "hint": "Supported: ninfer-all, strata, qwengine, llama.cpp",
         }
+    if engine == "qwengine":
+        return _experimental_set_default_qwengine(mod)
 
     # --- restore llama.cpp ---
     if engine == "llama.cpp":
@@ -6431,21 +7531,74 @@ def _experimental_engine_id(mod, raw: str) -> str:
     return engine
 
 
+def _experimental_engine_reclaim_plan(mod, engine: str, info: dict | None) -> dict:
+    """Bytes that Delete will free (engine install + engine-owned models / .part)."""
+    eng_dest = ""
+    if isinstance(info, dict):
+        eng_dest = str(info.get("dest") or "")
+    if not eng_dest:
+        root = Path(getattr(mod, "ENGINES_ROOT", "/var/lib/stickllm/experimental/engines"))
+        cand = root / engine
+        if cand.is_dir():
+            eng_dest = str(cand)
+    models_root = None
+    try:
+        models_root = _qwengine_models_root() if engine == "qwengine" else (get_preferred_models_dir() or vault_download_models_dir())
+    except Exception:
+        models_root = None
+    if engine == "qwengine":
+        qw = _qwengine_lib(mod)
+        if qw is not None and hasattr(qw, "reclaim_plan"):
+            plan = qw.reclaim_plan(models_root, eng_dest or None)
+            plan["ok"] = True
+            return plan
+    # Generic: engine folder + models/<engine>/ if present (covers future engines).
+    eng_bytes = 0
+    if eng_dest and Path(eng_dest).is_dir():
+        for dirpath, _dns, fns in os.walk(eng_dest):
+            for name in fns:
+                try:
+                    eng_bytes += int((Path(dirpath) / name).stat().st_size)
+                except OSError:
+                    pass
+    models_bytes = 0
+    part_bytes = 0
+    model_paths: list[str] = []
+    if models_root:
+        tree = Path(models_root) / engine
+        if tree.is_dir():
+            model_paths.append(str(tree))
+            for dirpath, _dns, fns in os.walk(tree):
+                for name in fns:
+                    try:
+                        sz = int((Path(dirpath) / name).stat().st_size)
+                    except OSError:
+                        continue
+                    models_bytes += sz
+                    if name.endswith(".part") or name.endswith(".partial"):
+                        part_bytes += sz
+    return {
+        "ok": True,
+        "engine": engine,
+        "engine_bytes": eng_bytes,
+        "engine_path": eng_dest,
+        "models_bytes": models_bytes,
+        "part_bytes": part_bytes,
+        "models_paths": model_paths,
+        "total_bytes": eng_bytes + models_bytes,
+    }
+
+
 def experimental_engine_delete(params: dict | None = None) -> dict:
     """Remove an installed Experimental engine after the user types DELETE_ENGINE.
 
+    Also removes that engine's models folder and any ``*.part`` leftovers under it
+    (item 55 / QWENDEL1). Pass ``preview: true`` to learn sizes without deleting.
     If that engine is active, StickLLM switches back to llama.cpp first.
-    Downloaded models stay in the models folder.
     """
     params = params or {}
     phrase = str(params.get("confirm") or params.get("phrase") or "").strip()
-    if phrase != "DELETE_ENGINE":
-        return {
-            "ok": False,
-            "error": "type DELETE_ENGINE to confirm",
-            "need_confirm": True,
-            "hint": "The warning box must contain DELETE_ENGINE",
-        }
+    preview = bool(params.get("preview"))
     mod = _experimental_mod()
     if mod is None:
         return {"ok": False, "error": "experimental lib missing"}
@@ -6457,6 +7610,42 @@ def experimental_engine_delete(params: dict | None = None) -> dict:
     except Exception:
         installed = {}
     info = installed.get(engine) if isinstance(installed, dict) else None
+    plan = _experimental_engine_reclaim_plan(mod, engine, info if isinstance(info, dict) else None)
+    if preview:
+        total = int(plan.get("total_bytes") or 0)
+        return {
+            "ok": True,
+            "preview": True,
+            "need_confirm": True,
+            "engine": engine,
+            "engine_bytes": int(plan.get("engine_bytes") or 0),
+            "models_bytes": int(plan.get("models_bytes") or 0),
+            "part_bytes": int(plan.get("part_bytes") or 0),
+            "total_bytes": total,
+            "freed_gb": round(total / (1024**3), 2),
+            "models_paths": list(plan.get("models_paths") or []),
+            "engine_path": str(plan.get("engine_path") or ""),
+            "note": (
+                f"Delete frees about {_fmt_gb(total)} "
+                f"(engine {_fmt_gb(int(plan.get('engine_bytes') or 0))}, "
+                f"models {_fmt_gb(int(plan.get('models_bytes') or 0))}"
+                + (
+                    f", including {_fmt_gb(int(plan.get('part_bytes') or 0))} incomplete .part"
+                    if int(plan.get("part_bytes") or 0)
+                    else ""
+                )
+                + ")."
+            ),
+        }
+    if phrase != "DELETE_ENGINE":
+        return {
+            "ok": False,
+            "error": "type DELETE_ENGINE to confirm",
+            "need_confirm": True,
+            "hint": "The warning box must contain DELETE_ENGINE",
+            "total_bytes": int(plan.get("total_bytes") or 0),
+            "freed_gb": round(int(plan.get("total_bytes") or 0) / (1024**3), 2),
+        }
     if not info:
         return {"ok": False, "error": "engine not installed", "engine": engine}
     try:
@@ -6479,16 +7668,64 @@ def experimental_engine_delete(params: dict | None = None) -> dict:
         return {"ok": False, "error": "refusing to delete outside the engines folder", "engine": engine}
     if not dest.is_dir():
         return {"ok": False, "error": "engine folder missing", "engine": engine, "dest": str(dest)}
+    removed: list[str] = []
+    freed = 0
+    # Models + .part first so a failed engine rmtree still cleaned weights when possible.
+    models_root = None
     try:
+        models_root = _qwengine_models_root() if engine == "qwengine" else (get_preferred_models_dir() or vault_download_models_dir())
+    except Exception:
+        models_root = None
+    if engine == "qwengine":
+        qw = _qwengine_lib(mod)
+        if qw is not None and hasattr(qw, "delete_models_tree"):
+            mres = qw.delete_models_tree(models_root)
+            if not mres.get("ok"):
+                return {
+                    "ok": False,
+                    "error": f"could not remove qwengine models: {mres.get('error')}",
+                    "engine": engine,
+                }
+            removed.extend(list(mres.get("removed") or []))
+            freed += int(mres.get("freed_bytes") or 0)
+    elif models_root:
+        mtree = Path(models_root) / engine
+        if mtree.is_dir():
+            for dirpath, _dns, fns in os.walk(mtree):
+                for name in fns:
+                    try:
+                        freed += int((Path(dirpath) / name).stat().st_size)
+                    except OSError:
+                        pass
+            try:
+                shutil.rmtree(mtree)
+                removed.append(str(mtree))
+            except OSError as exc:
+                return {"ok": False, "error": f"could not remove models: {exc}", "engine": engine}
+    try:
+        for dirpath, _dns, fns in os.walk(dest):
+            for name in fns:
+                try:
+                    freed += int((Path(dirpath) / name).stat().st_size)
+                except OSError:
+                    pass
         shutil.rmtree(dest)
+        removed.append(str(dest))
     except OSError as exc:
         return {"ok": False, "error": f"delete failed: {exc}", "engine": engine, "dest": str(dest)}
     return {
         "ok": True,
         "engine": engine,
-        "removed": str(dest),
+        "removed": removed[0] if len(removed) == 1 else removed,
+        "removed_paths": removed,
+        "freed_bytes": freed,
+        "freed_gb": round(freed / (1024**3), 2),
         "active_engine": "llama.cpp",
-        "note": f"Deleted {engine}. Chat uses llama.cpp. Downloaded models were kept.",
+        "note": (
+            f"Deleted {engine} and its models"
+            + (f" (~{_fmt_gb(freed)} freed)" if freed else "")
+            + ". Chat uses llama.cpp."
+        ),
     }
 
 
@@ -6572,6 +7809,21 @@ def experimental_engine_update(params: dict | None = None) -> dict:
     engine = _experimental_engine_id(mod, str(params.get("engine") or ""))
     if not engine:
         return {"ok": False, "error": "engine required"}
+    if engine == "qwengine":
+        qw = mod.qwengine_mod() if hasattr(mod, "qwengine_mod") else None
+        commit = ""
+        if qw is not None:
+            try:
+                commit = str((qw.load_pin().get("engine") or {}).get("commit") or "")[:7]
+            except Exception:
+                commit = ""
+        return {
+            "ok": True,
+            "up_to_date": True,
+            "engine": engine,
+            "tag": commit,
+            "note": f"qwengine is pinned to commit {commit or '?'}; a newer pin ships with a StickLLM update.",
+        }
     try:
         api = mod.engine_api_for(engine)
     except ValueError as exc:
@@ -11087,6 +12339,17 @@ QWEN35_SAMPLE_DEFAULTS = {
     "presence_penalty": 1.5,
     "thinking": False,
 }
+# Qwen4 / qwengine NVFP4 (ISS-350): same sampling family; top_k capped at 20.
+QWENGINE_SAMPLE_DEFAULTS = {
+    "temp": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "presence_penalty": 1.5,
+    "thinking": False,
+    "repeat_penalty": 1.1,
+    "max_tokens": 32768,
+    "kv": "k8v8",
+}
 GGUF_SAMPLE_KEYS = {
     "general.sampling.temp": ("temp", float),
     "general.sampling.top_k": ("top_k", int),
@@ -11094,11 +12357,12 @@ GGUF_SAMPLE_KEYS = {
     "general.sampling.min_p": ("min_p", float),
 }
 _QWEN35_RE = re.compile(r"qwen[-_ ]?3[._]?5", re.I)
+_QWENGINE_RE = re.compile(r"qwen[-_ ]?4|qwengine|nvfp4", re.I)
 
 
 def model_sample_defaults(path: str, name: str = "") -> tuple[dict, str]:
     """Sampling defaults for one model: the GGUF's own general.sampling.* keys,
-    else the Qwen3.5 recommendation for Qwen3.5 files, else nothing."""
+    else the Qwen3.5 recommendation for Qwen3.5 files, else Qwen4/qwengine, else nothing."""
     meta = read_gguf_meta(path) if path else {}
     out: dict = {}
     for key, (field, cast) in GGUF_SAMPLE_KEYS.items():
@@ -11112,7 +12376,96 @@ def model_sample_defaults(path: str, name: str = "") -> tuple[dict, str]:
     label = " ".join(str(x) for x in (name, Path(path).name if path else "", meta.get("general.name") or ""))
     if _QWEN35_RE.search(label):
         return dict(QWEN35_SAMPLE_DEFAULTS), "qwen35"
+    if _QWENGINE_RE.search(label):
+        return dict(QWENGINE_SAMPLE_DEFAULTS), "qwengine"
     return {}, ""
+
+
+def effective_load_settings(
+    st: dict,
+    sample_defaults: dict,
+    ctx_status: dict | None = None,
+    *,
+    engine: str = "",
+    tune: dict | None = None,
+) -> tuple[dict, dict]:
+    """Merge saved card + sample defaults + live ctx into Config display values (ISS-350).
+
+    Returns ``(effective, sources)`` where ``sources[field]`` is
+    ``saved`` / ``live`` / ``default`` so the UI can label blanks that were filled.
+    """
+    st = st if isinstance(st, dict) else {}
+    sample_defaults = sample_defaults if isinstance(sample_defaults, dict) else {}
+    tune = tune if isinstance(tune, dict) else {}
+    ctx_status = ctx_status if isinstance(ctx_status, dict) else {}
+    eng = str(engine or "").strip().lower()
+    defaults = dict(sample_defaults)
+    if eng == "qwengine":
+        for k, v in QWENGINE_SAMPLE_DEFAULTS.items():
+            defaults.setdefault(k, v)
+        # Live serve KV from pin profile when available.
+        try:
+            pin_path = Path(
+                os.environ.get(
+                    "STICKLLM_QWENGINE_PIN",
+                    "/usr/local/lib/stickllm-qwengine.pin",
+                )
+            )
+            if pin_path.is_file():
+                # Minimal parse: kv_24gb / kv_32gb lines.
+                text = pin_path.read_text(encoding="utf-8")
+                kv_live = ""
+                for line in text.splitlines():
+                    s = line.strip()
+                    if s.startswith("kv_24gb") or s.startswith("kv_32gb"):
+                        kv_live = s.split("=", 1)[-1].strip().strip('"').strip("'")
+                if kv_live:
+                    defaults["kv"] = kv_live
+        except OSError:
+            pass
+    keys = (
+        "ctx",
+        "temp",
+        "top_p",
+        "top_k",
+        "min_p",
+        "presence_penalty",
+        "repeat_penalty",
+        "max_tokens",
+        "thinking",
+        "kv",
+        "ctk",
+        "ctv",
+    )
+    effective: dict = {}
+    sources: dict = {}
+    live_ctx = None
+    try:
+        live_ctx = int(ctx_status.get("loaded") or ctx_status.get("requested") or 0) or None
+    except (TypeError, ValueError):
+        live_ctx = None
+    if live_ctx is None:
+        live_ctx = active_ctx_size()
+    for key in keys:
+        if key in st and st[key] is not None and st[key] != "":
+            effective[key] = st[key]
+            sources[key] = "saved"
+            continue
+        if key == "ctx" and live_ctx:
+            effective[key] = live_ctx
+            sources[key] = "live"
+            continue
+        if key in tune and tune[key] is not None and tune[key] != "":
+            effective[key] = tune[key]
+            sources[key] = "advanced"
+            continue
+        if key in defaults and defaults[key] is not None and defaults[key] != "":
+            effective[key] = defaults[key]
+            sources[key] = "default"
+    if eng == "qwengine" and "kv" not in effective:
+        effective["kv"] = defaults.get("kv") or "k8v8"
+        sources["kv"] = "default"
+    return effective, sources
 
 
 # --override-tensor is a regex=buffer list. It goes to llama-server as one argv
@@ -11699,6 +13052,15 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
                     ),
                     "active_engine": _ae,
                 }
+            if _ae == "qwengine":
+                return {
+                    "ok": False,
+                    "error": (
+                        "active engine is qwengine (Experimental); GGUF Activate applies to llama.cpp only. "
+                        "Settings → Experimental → llama.cpp → Set default, then Activate."
+                    ),
+                    "active_engine": _ae,
+                }
             if _ae == "strata":
                 # ISS-081 / ST1: Models › Load under Strata → Strata load path + :8080 bridge.
                 return experimental_strata_model_activate(
@@ -12008,7 +13370,7 @@ def activate_model(model_id: str, ctx_size: int | None = None, kv_type: str | No
     except OSError:
         pass
     # Pay first-token CUDA/KV cost before the user's first A0 chat (no llama restart).
-    spawn_llama_warmup(600)
+    spawn_llama_warmup()
     # Brief health peek only — large GGUFs take minutes; UI polls Loading → Running.
     # (Previously waited ~20s and blocked the Activate response / Loading paint.)
     healthy = False
@@ -14082,6 +15444,7 @@ def _handle_action(action: str, params: dict) -> dict:
         strata_catalog: list = []
         strata_dl = {}
         strata_status: dict = {}
+        qwengine_catalog: list = []
         try:
             _emod = _experimental_mod()
             if _emod is not None and hasattr(_emod, "read_active_engine"):
@@ -14094,6 +15457,41 @@ def _handle_action(action: str, params: dict) -> dict:
                         active_key=str(_adoc.get("model_key") or ""),
                         serving=_healthy,
                     )
+                elif active_engine == "qwengine":
+                    _healthy, _ = llama_health_ok()
+                    qw = _qwengine_lib(_emod)
+                    if qw is not None:
+                        try:
+                            _pin = qw.load_pin()
+                            _qgate = _qwengine_gate(_emod) or {}
+                            try:
+                                _actx = int(_adoc.get("max_context") or 0)
+                            except (TypeError, ValueError):
+                                _actx = 0
+                            # ISS-342 / QWLOC1: catalog against a root that already has weights.
+                            _qroot, _ = _qwengine_resolve_installed(
+                                _pin, prefer="", pin_preferred=False
+                            )
+                            if _qroot is None:
+                                _qroot = _qwengine_models_root()
+                            qwengine_catalog = qw.catalog_rows(
+                                _pin,
+                                _qroot,
+                                active_key=str(_adoc.get("model_key") or ""),
+                                serving=_healthy,
+                                active_ctx=_actx,
+                                card=_qgate.get("card") if isinstance(_qgate, dict) else None,
+                            )
+                            if _healthy and qwengine_catalog:
+                                _hit = next((r for r in qwengine_catalog if r.get("active")), qwengine_catalog[0])
+                                loaded = {
+                                    "id": str(_hit.get("id") or ""),
+                                    "name": str(_hit.get("name") or ""),
+                                    "path": str(_hit.get("path") or ""),
+                                    "engine": "qwengine",
+                                }
+                        except Exception:
+                            qwengine_catalog = []
                 elif active_engine == "strata" and hasattr(_emod, "strata_catalog_rows"):
                     _healthy, _ = llama_health_ok()
                     _snat = _emod.strata_host_native(timeout=2.5) if hasattr(_emod, "strata_host_native") else None
@@ -14298,12 +15696,13 @@ def _handle_action(action: str, params: dict) -> dict:
             "strata_catalog": strata_catalog,
             "strata_download": strata_dl if isinstance(strata_dl, dict) else {},
             "strata_status": strata_status if isinstance(strata_status, dict) else {},
+            "qwengine_catalog": qwengine_catalog,
             "download": dl_prog,
             "download_queue": dl_queue,
             "watchdog": watchdog,
             "llama_service": llama_service_snapshot(),
             "stage": stage_progress_for_status(),
-            "offload": {} if active_engine in ("ninfer-all", "strata") else read_json(RUN / "llama-fit.json"),
+            "offload": {} if active_engine in ("ninfer-all", "strata", "qwengine") else read_json(RUN / "llama-fit.json"),
             "models_dirs": [str(p) for p in model_dirs()],
             "download_dir": str(dl_dir) if dl_dir else (str(preferred) if preferred else ""),
             "models_dir_preferred": str(preferred) if preferred else "",
@@ -14451,11 +15850,11 @@ def _handle_action(action: str, params: dict) -> dict:
                 return {"ok": False, "error": "ctx_size must be an integer"}
         return activate_model(mid, ctx_arg, params.get("kv_type"))
     if action == "llama_warmup":
-        wait = params.get("wait", 600)
+        wait = params.get("wait", WARMUP_HEALTH_TIMEOUT_S)
         try:
             wait_f = float(wait)
         except (TypeError, ValueError):
-            wait_f = 600.0
+            wait_f = WARMUP_HEALTH_TIMEOUT_S
         return llama_warmup(wait_f)
     if action == "restore_last_model":
         return restore_last_model()
@@ -14469,6 +15868,7 @@ def _handle_action(action: str, params: dict) -> dict:
         hw = card_hw_context()
         card_defaults = None
         is_moe = False
+        row_engine = ""
         try:
             row = next((x for x in enrich_models() if x.get("id") == mid), None)
             ctx_status = ctx_status_for(mid, active=bool((row or {}).get("active")))
@@ -14477,6 +15877,7 @@ def _handle_action(action: str, params: dict) -> dict:
                 p if p and Path(p).is_file() else "", str((row or {}).get("name") or mid)
             )
             card_defaults, is_moe = card_model_defaults(row or {"id": mid}, p, hw)
+            row_engine = str((row or {}).get("engine") or (row or {}).get("format") or "").strip().lower()
             if p and Path(p).is_file():
                 parent = Path(p).parent
                 for f in sorted(parent.glob("mmproj*.gguf")):
@@ -14486,10 +15887,35 @@ def _handle_action(action: str, params: dict) -> dict:
                     mm_list.insert(0, found)
         except Exception:
             pass
+        eng = row_engine
+        try:
+            _emod = _experimental_mod()
+            if _emod is not None and hasattr(_emod, "read_active_engine"):
+                ae = str((_emod.read_active_engine() or {}).get("engine") or "").strip().lower()
+                if ae:
+                    eng = ae
+        except Exception:
+            pass
+        if not eng:
+            try:
+                for line in (RUN / "model.env").read_text(encoding="utf-8").splitlines():
+                    if line.startswith("STICKLLM_ENGINE="):
+                        eng = line.split("=", 1)[1].strip().lower()
+                        break
+            except OSError:
+                pass
+        if (eng == "qwengine" or row_engine == "qwengine") and not sample_defaults:
+            sample_defaults = dict(QWENGINE_SAMPLE_DEFAULTS)
+            sample_source = sample_source or "qwengine"
+        effective, effective_sources = effective_load_settings(
+            st, sample_defaults, ctx_status, engine=eng or row_engine
+        )
         return {
             "ok": True,
             "id": mid,
             "settings": st,
+            "effective": effective,
+            "effective_sources": effective_sources,
             "cache_types": list(LOAD_CACHE_TYPES),
             "ctx_presets": list(LOAD_CTX_PRESETS),
             "vision_modes": list(LOAD_VISION_MODES),
@@ -14497,6 +15923,7 @@ def _handle_action(action: str, params: dict) -> dict:
             "spec_modes": list(LOAD_SPEC_MODES),
             "mmproj_choices": mm_list,
             "sample_defaults_qwen35": dict(QWEN35_SAMPLE_DEFAULTS),
+            "sample_defaults_qwengine": dict(QWENGINE_SAMPLE_DEFAULTS),
             "sample_defaults": sample_defaults,
             "sample_defaults_source": sample_source,
             "gpu": gpu_prefs(),
@@ -14542,6 +15969,37 @@ def _handle_action(action: str, params: dict) -> dict:
         return experimental_action_stub("engine_set_default", params)
     if action == "experimental_engine_delete":
         return experimental_engine_delete(params)
+    if action == "qwengine_model_download":
+        return experimental_qwengine_model_download(params)
+    if action == "models_download_targets":
+        need = 0
+        try:
+            need = int(params.get("need_bytes") or 0)
+        except (TypeError, ValueError):
+            need = 0
+        variant = str(params.get("variant") or params.get("id") or "").strip().lower()
+        if need <= 0 and variant in ("base", "abliterated"):
+            qw = _qwengine_lib()
+            if qw is not None:
+                try:
+                    pin = qw.load_pin()
+                    root = _qwengine_models_root() or (MNT / "models")
+                    mdir = qw.model_dir(root, pin, variant)
+                    need = int(qw.next_file_need_bytes(pin, variant, mdir)) + int(DOWNLOAD_SPARE_BYTES)
+                except Exception:
+                    try:
+                        need = int(qw.model_bytes(pin, variant)) + int(DOWNLOAD_SPARE_BYTES)
+                    except Exception:
+                        need = 0
+        return list_models_download_targets(need)
+
+    if action == "experimental_qwengine_model_activate":
+        return experimental_qwengine_model_activate(params)
+    if action == "qwengine_fallback_clear":
+        qw = _qwengine_lib()
+        if qw is not None:
+            qw.clear_fallback()
+        return {"ok": True}
     if action == "experimental_engine_update":
         return experimental_engine_update(params)
     if action == "experimental_llama_cpp_check":
@@ -15007,6 +16465,29 @@ def vaults_action(action: str, params: dict) -> dict:
             if new != str(params.get("new_passcode2") or new):
                 return {"ok": False, "error": "new passcodes do not match"}
             return extra_vaults_cli(["rekey"], [passcode, new], timeout=1800)
+        # Item 33: one recovery phrase for every vault. Phrase and passcodes on stdin only.
+        dry = ["--dry-run"] if params.get("dry_run") else []
+        phrase = str(params.get("phrase") or "")
+        if action == "vault_recover":
+            new = str(params.get("new_passcode") or "")
+            if new != str(params.get("new_passcode2") or new):
+                return {"ok": False, "error": "new passcodes do not match"}
+            skip = ["--skip-unrecoverable"] if params.get("skip_unrecoverable") else []
+            return extra_vaults_cli(["recover", *dry, *skip], [phrase, new], timeout=1800)
+        if action == "vault_recovery_enroll":
+            return extra_vaults_cli(["enroll-recovery", *dry], [phrase, passcode], timeout=1800)
+        if action == "vault_reset_phrase":
+            args = ["reset-phrase", "--confirm", str(params.get("confirm") or ""), *dry]
+            return extra_vaults_cli(args, [passcode], timeout=1800)
+        if action == "vault_verify_keys":
+            return extra_vaults_cli(["verify-keys"], [passcode, phrase], timeout=600)
+        # VKEY2: opt-in, dry run first; the engine refuses a real run without a recent check.
+        if action == "vault_secure_keys":
+            if len(passcode) < 8:
+                return {"ok": False, "error": "enter the vault passcode"}
+            args = ["secure-keys", *dry] if dry else [
+                "secure-keys", "--confirm", str(params.get("confirm") or "")]
+            return extra_vaults_cli(args, [passcode], timeout=1800)
         if not vid:
             return {"ok": False, "error": "vault id required"}
         if action == "vault_extra_grow":
@@ -15032,6 +16513,7 @@ def vaults_action(action: str, params: dict) -> dict:
         return {"ok": False, "error": "invalid number"}
     finally:
         passcode = ""
+        phrase = ""
     return {"ok": False, "error": f"unknown action: {action}"}
 
 
@@ -15126,6 +16608,11 @@ VAULTS_ACTIONS = (
     "vault_extra_delete",
     "vault_extra_move",
     "vault_extra_set",
+    "vault_recover",
+    "vault_recovery_enroll",
+    "vault_reset_phrase",
+    "vault_verify_keys",
+    "vault_secure_keys",
 )
 
 
@@ -15509,7 +16996,10 @@ def vault_action(cmd: str, params: dict) -> dict:
         # Item 24: the same passcode opens every extra vault. A missing or
         # failed extra is reported per vault and never blocks the main one.
         if passcode:
-            r["vaults"] = extra_vaults_cli(["unlock-extras"], [passcode], timeout=600).get("vaults") or []
+            extras = extra_vaults_cli(["unlock-extras"], [passcode], timeout=600)
+            r["vaults"] = extras.get("vaults") or []
+            if extras.get("recovery_needs_phrase"):
+                r["recovery_needs_phrase"] = True
         passcode = ""
         r = merge_vault_run(r)
         return r
@@ -15641,11 +17131,17 @@ def vault_action(cmd: str, params: dict) -> dict:
             return {"ok": False, "error": "add_gb required"}
         if confirm != "GROW-VAULT":
             return {"ok": False, "error": "typed confirm must be GROW-VAULT"}
+        # VKEY2: cryptsetup resize takes the passcode (stdin), never vault.key.
+        passcode = str(params.get("passcode") or "")
+        if len(passcode) < 8:
+            return {"ok": False, "error": "enter the vault passcode to grow the vault"}
         env = os.environ.copy()
         env["STICKLLM_VAULT_CONFIRM"] = "GROW-VAULT"
+        env["STICKLLM_VAULT_PASS_STDIN"] = "1"
         try:
             p = subprocess.run(
                 [script, "grow", add_gb],
+                input=passcode + "\n",
                 capture_output=True,
                 text=True,
                 timeout=1800,  # ISS-098: match gateway vault_grow budget
@@ -15799,12 +17295,12 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--plan-offload":
         return emit_offload_plan()
     if len(sys.argv) > 1 and sys.argv[1] == "--warmup":
-        wait = 600.0
+        wait = WARMUP_HEALTH_TIMEOUT_S
         if len(sys.argv) > 2:
             try:
                 wait = float(sys.argv[2])
             except ValueError:
-                wait = 600.0
+                wait = WARMUP_HEALTH_TIMEOUT_S
         out = llama_warmup(wait)
         print(json.dumps(out), flush=True)
         return 0 if out.get("ok") else 1

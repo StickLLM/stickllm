@@ -1,0 +1,8 @@
+# StickLLM llama.cpp source pin (v0.8.28). All CUDA/Vulkan/CPU variants build from this commit.
+# Full SHA so docker-build-llama can fetch without relying on a moving master tip.
+# Chosen = CUDA variant commit from the v0.8.27 bake (Vulkan/CPU had drifted to 3118aea on unpinned master).
+COMMIT=9a0a0c97b0614a1ac773eb3f7a5e36392bb3fea5
+# Short form also accepted by STICKLLM_LLAMA_TAG
+SHORT=9a0a0c9
+DATE=2026-12-11T16:37:55Z
+NOTE=mtmd: prevent Chatterbox heap overwrite (#33812); rebuild against CUDA 13.5.1 for driver 620.85.02

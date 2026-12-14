@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the StickLLM Experimental default engine on 127.0.0.1:8080.
 
-Replaces llama.cpp when active-engine.json selects ninfer-all or strata.
+Replaces llama.cpp when active-engine.json selects ninfer-all, strata or qwengine.
 OpenAI-compatible chat / health stay on the same loopback port the gateway
 and Agent Zero already use.
 
@@ -37,6 +37,17 @@ def _plan(mod) -> dict:
     dest = Path(str(doc.get("dest") or ""))
     if eng == "llama.cpp":
         return {"ok": False, "error": "active engine is llama.cpp — use stickllm-llama.service"}
+    if eng == "qwengine":
+        # The supervisor gates the GPU, serves on :8080 and falls back to llama.cpp itself.
+        qwbin = os.environ.get("STICKLLM_QWENGINE_BIN", "/usr/local/bin/stickllm-qwengine")
+        return {
+            "ok": True,
+            "engine": eng,
+            "cwd": "/",
+            "argv": [qwbin, "serve"],
+            "env": {},
+            "note": "qwengine (Experimental) on :8080; falls back to llama.cpp on failure.",
+        }
     if not root.is_dir() and dest.is_dir():
         ready = mod.ensure_engine_ready(eng, dest)
         if not ready.get("ok"):

@@ -27,6 +27,8 @@
     </label>
     <p class="hint">The update is taken from this bake's ISO and must equal OS-A of its IMG. Stable always signs from here.</p>
     <div id="file-banner" class="banner muted">Checking the bake folder…</div>
+    <div id="kind-banner" class="banner muted" hidden></div>
+    <div id="driver-banner" class="banner muted" hidden></div>
   </section>
 
   <section class="panel" id="ver-panel">
@@ -40,6 +42,11 @@
 
   <section class="panel" id="go-panel">
     <button type="button" id="btn-ship" class="primary big">Sign and publish</button>
+    <div id="ship-progress" class="progress-panel" hidden>
+      <progress id="ship-bar" max="100" value="0"></progress>
+      <span id="ship-pct" class="hint"></span>
+      <ul id="ship-steps" class="steps"></ul>
+    </div>
     <div id="ship-result" class="box"></div>
   </section>
 
@@ -128,6 +135,46 @@
       </div>
     </form>
   </dialog>
+
+  <section class="panel" id="break-glass-panel">
+    <h2>Break-glass</h2>
+    <p class="hint">Mint a short-lived maintenance grant with the same USB key as updates. Seed is never stored or shown. Confirm the key in step 1 first.</p>
+    <label class="block">Stick id (machine-id)
+      <input type="text" id="bg-stick-id" spellcheck="false" placeholder="806d7a7cadc54b56884be6c784e4d24f" autocomplete="off" />
+    </label>
+    <label class="block">Stick version
+      <input type="text" id="bg-version" spellcheck="false" placeholder="0.8.29" autocomplete="off" />
+    </label>
+    <label class="block">Build kind
+      <select id="bg-build-kind">
+        <option value="lab" selected>lab</option>
+        <option value="release">release</option>
+      </select>
+    </label>
+    <label class="block">Action
+      <select id="bg-action">
+        <option value="root_shell_boxed" selected>root_shell_boxed</option>
+        <option value="install_allowlisted_file">install_allowlisted_file</option>
+        <option value="run_named_maintenance">run_named_maintenance (stickllm-hotfix)</option>
+      </select>
+    </label>
+    <label class="block">Token TTL (seconds, max 900)
+      <input type="number" id="bg-ttl" min="60" max="900" value="900" />
+    </label>
+    <label class="block" id="bg-shell-ttl-wrap">Shell TTL for root_shell_boxed (default 300)
+      <input type="number" id="bg-shell-ttl" min="1" max="900" value="300" />
+    </label>
+    <label class="block" id="bg-install-path-wrap" hidden>Install path (allow-listed pin only)
+      <input type="text" id="bg-install-path" spellcheck="false" value="/usr/local/lib/stickllm-qwengine.pin" />
+    </label>
+    <label class="block">Save grant.json to
+      <input type="text" id="bg-out" spellcheck="false" value="D:\stickllm-build\grant.json" />
+    </label>
+    <div class="row">
+      <button type="button" id="btn-break-glass" class="primary">Sign break-glass grant</button>
+    </div>
+    <div id="bg-result" class="box"></div>
+  </section>
 
   <details class="panel advanced" id="advanced">
     <summary>Advanced (lab / paths)</summary>

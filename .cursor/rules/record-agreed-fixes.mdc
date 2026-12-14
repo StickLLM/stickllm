@@ -37,5 +37,5 @@ When the user and agent **agree on a fix** (user confirms, says “yes”, “do
 
 ## Current next version
 
-As of post-v0.8.18 ship: **v0.8.19** → `docs/NEXT-0.8.19.md`.
-Shipped bake for v0.8.18: tag `v0.8.18` on `71d8480` (R2 `downloads/v0.8.18/`).
+As of v0.8.29 bake/test: bake list still [docs/NEXT-0.8.29.md](docs/NEXT-0.8.29.md) until that NEXT is marked **SHIPPED** (tag + R2 GO-4). Then open **v0.8.30** → `docs/NEXT-0.8.30.md`.
+Shipped public N (rolling): **v0.8.29** (checksums in git; consumer `.img.xz` on R2) · N-1 **v0.8.18**.

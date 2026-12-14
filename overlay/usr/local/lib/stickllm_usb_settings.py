@@ -5,8 +5,8 @@ usually on the StickLLM boot USB beside the live image. On dual-USB reclaim
 (boot ISO + second-slot DATA) it may live on the same disk as STICKLLM-DATA
 (ISS-074). It is not a file inside the ISO and it is not the SSD vault.
 
-Encryption uses the SSD vault's existing LUKS2 passphrase (and, when those
-already exist, the same stick keyfile and recovery digest). There is no
+Encryption uses the SSD vault's existing LUKS2 passphrase and the vault
+recovery phrase's key (VKEY2: never the plain-text vault.key). There is no
 second password. This module does not format disks and does not touch host
 drives. stickllm-usb-claim creates the partition. stickllm-usb-settings
 opens it after the vault passcode is accepted.

@@ -164,8 +164,8 @@ mkdir -p "$DEST_DIR"
 
 if [[ -n "$HF_REPO" || -n "$HF_FILE" ]]; then
   case "$HF_FILE" in
-    *.gguf|*.ninfer|*.strata) ;;
-    *) echo "Refusing non-GGUF/.ninfer/.strata file: $HF_FILE"; exit 2 ;;
+    *.gguf|*.ninfer|*.strata|*.safetensors|*.json|*.jinja) ;;
+    *) echo "Refusing unsupported file: $HF_FILE"; exit 2 ;;
   esac
   case "$HF_FILE" in
     *..*|/*) echo "Refusing unsafe file path"; exit 2 ;;
@@ -343,19 +343,14 @@ i=0
 BYTES_BEFORE=0
 while IFS= read -r f; do
   [[ -z "$f" ]] && continue
-  # ISS-269: sanitize local basename (HF names like "…GGUF .gguf" with a space).
-  SAFE_BASE="$(python3 -c '
-import re, sys
-from pathlib import Path
-base = Path(sys.argv[1]).name
-base = re.sub(r"\s+", "", base).replace("\x00", "")
-base = re.sub(r"[^A-Za-z0-9._+\-]", "_", base)
-base = re.sub(r"_+", "_", base).strip("._") or "model.gguf"
-print(base)
-' "$f")"
-  DEST="${DEST_DIR}/${SAFE_BASE}"
+  # Keep relative paths (tokenizer-compat/…, dflash2/…) for multi-file engines (ISS-324).
+  SAFE_REL="$f"
+  case "$SAFE_REL" in *..*|/*) echo "Refusing unsafe file path"; exit 2 ;; esac
+  DEST="${DEST_DIR}/${SAFE_REL}"
+  mkdir -p "$(dirname "$DEST")"
   ENC="$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))' "$f")"
-  URL="https://huggingface.co/${REPO}/resolve/main/${ENC}"
+  REV="${HF_REVISION:-main}"
+  URL="https://huggingface.co/${REPO}/resolve/${REV}/${ENC}"
   expect="$(echo "$HASHES" | sed -n "$((i+1))p" | tr '[:upper:]' '[:lower:]')"
   if [[ -z "$expect" && "$ALLOW_UNPINNED" != "1" ]]; then
     echo "FATAL: no sha256 in catalog for $f — refusing unverified model"

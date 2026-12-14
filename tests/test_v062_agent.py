@@ -75,6 +75,24 @@ def test_minilm_seed_into_hub_layout(tmp_path):
     assert a.seed_embedding(root=root, hf_home=hf, dirs=(tmp_path / "none",)) is False
 
 
+def test_minilm_bundle_finds_squashfs_agent_zero_minilm(tmp_path, monkeypatch):
+    """ISS-341 / A0ML1: A/B bake ships MiniLM as agent-zero-minilm, not under A0_BUNDLE_DIRS."""
+    a = _load(AGENT, "stickllm_agent_a0ml1")
+    squash = tmp_path / "agent-zero-minilm"
+    files = squash / "files"
+    files.mkdir(parents=True)
+    (files / "model.safetensors").write_bytes(b"w" * 1_100_000)
+    rev = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+    (squash / "minilm.json").write_text(json.dumps({"revision": rev}))
+    monkeypatch.setattr(a, "MINILM_SQUASHFS_DIRS", (squash,))
+    monkeypatch.setattr(a, "A0_BUNDLE_DIRS", (tmp_path / "no-bundle",))
+    found = a.minilm_bundle_dir()
+    assert found == squash
+    root, hf = tmp_path / "st", tmp_path / "hf"
+    assert a.seed_embedding(root=root, hf_home=hf) is True
+    assert (hf / "hub" / "models--sentence-transformers--all-MiniLM-L6-v2" / "snapshots" / rev / "model.safetensors").is_file()
+
+
 def test_start_order_egress_before_network_steps():
     text = AGENT_SH.read_text()
     run = text.split("cmd_run_container()", 1)[1].split("\n}\n", 1)[0]
@@ -83,7 +101,8 @@ def test_start_order_egress_before_network_steps():
     assert idx == sorted(idx) and len(idx) >= 4
     emb = text.split("cache_embedding()", 1)[1].split("\n}\n", 1)[0]
     assert "seed-embedding" in emb and "timeout" in emb and "18080" in emb
-    assert 'HF_HUB_OFFLINE="${STICKLLM_HF_OFFLINE:-0}"' in text
+    # ISS-264 / A0OFF1: default offline; explicit STICKLLM_HF_OFFLINE=0 opts into HF fetch.
+    assert 'HF_HUB_OFFLINE="${STICKLLM_HF_OFFLINE:-1}"' in text
 
 
 def test_build_bundles_minilm():

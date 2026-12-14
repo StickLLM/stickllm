@@ -60,7 +60,7 @@ firmware-mediatek
 wpasupplicant
 wireless-tools
 # v0.8.19+: NVIDIA comes from live-build/nvidia-driver.pin via
-# hooks/normal/0120-nvidia-run-pin.hook.chroot (currently 575.57.08 proprietary).
+# hooks/normal/0120-nvidia-run-pin.hook.chroot (currently 620.85.02 proprietary, R620).
 # Do not commit the .run blob into the public tree — the hook downloads it at bake.
 # Debian trixie apt still only ships 550.x; that is below Strata cuda12 min 575.51.
 # Keep build tools + dkms here so the hook can compile the pin without re-adding

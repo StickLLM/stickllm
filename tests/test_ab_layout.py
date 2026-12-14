@@ -18,13 +18,15 @@ GIB = 1 << 30
 def test_plan_matches_the_agreed_layout():
     p = L.plan()
     assert [x["name"] for x in p] == ["boot", "os-a", "os-b", "settings", "data"]
-    assert [x["size_mib"] for x in p] == [512, 6144, 6144, 256, 12288]
+    assert [x["size_mib"] for x in p] == [512, 6144, 6144, 256, 14336]  # Data 14 GiB (v0.8.29)
     assert L.OS_MIB == 6 * 1024
+    assert L.DATA_FLASH_MIB == 14 * 1024
     assert p[0]["start_mib"] == 1
     for a, b in zip(p, p[1:]):
         assert a["end_mib"] == b["start_mib"], "no gaps or overlaps"
-    # 24.75 GiB partition sum + FIRST_START + TAIL
-    assert L.image_bytes() == int(24.75 * GIB) + 2 * L.MIB
+    # ~26.75 GiB (14 GiB Data) including FIRST_START + TAIL
+    assert L.image_bytes() == (p[-1]["end_mib"] + L.TAIL_MIB) * L.MIB
+    assert abs(L.image_bytes() / GIB - 26.75) < 0.02
 
 
 def test_expanded_data_for_common_stick_sizes():

@@ -3,7 +3,9 @@
 # Intended: scp files into /tmp/stickllm-hotfix/... then: sudo stickllm-hotfix [unit...]
 set -euo pipefail
 
-if [[ "$(id -u)" -ne 0 ]]; then
+# STICKLLM_HOTFIX_TEST_ROOT: pytest harness only. Prefixes pin-install destinations
+# and allows non-root. Unset on real sticks — never a new write allow-list.
+if [[ -z "${STICKLLM_HOTFIX_TEST_ROOT:-}" && "$(id -u)" -ne 0 ]]; then
   echo "Run as root: sudo stickllm-hotfix" >&2
   exit 1
 fi
@@ -13,6 +15,15 @@ if [[ ! -d "$SRC" ]]; then
   echo "Missing $SRC — copy overlay paths under it first." >&2
   exit 1
 fi
+_hotfix_dest() {
+  # Absolute path on stick; under TEST_ROOT when the harness sets it.
+  local rel="$1"
+  if [[ -n "${STICKLLM_HOTFIX_TEST_ROOT:-}" ]]; then
+    printf '%s/%s' "${STICKLLM_HOTFIX_TEST_ROOT%/}" "${rel#/}"
+  else
+    printf '%s' "$rel"
+  fi
+}
 
 installed=0
 if [[ -d "$SRC/usr/local/bin" ]]; then
@@ -35,13 +46,131 @@ if [[ -d "$SRC/usr/local/bin" ]]; then
 fi
 
 if [[ -d "$SRC/usr/local/lib" ]]; then
-  mkdir -p /usr/local/lib
+  mkdir -p "$(_hotfix_dest /usr/local/lib)"
   shopt -s nullglob
   for f in "$SRC/usr/local/lib"/stickllm_*.py; do
     [[ -f "$f" ]] || continue
     sed -i 's/\r$//' "$f" 2>/dev/null || true
-    install -m 644 "$f" "/usr/local/lib/$(basename "$f")"
-    echo "installed /usr/local/lib/$(basename "$f")"
+    install -m 644 "$f" "$(_hotfix_dest /usr/local/lib)/$(basename "$f")"
+    echo "installed $(_hotfix_dest /usr/local/lib)/$(basename "$f")"
+    installed=1
+  done
+  shopt -u nullglob
+fi
+
+# Experimental engine pins (ISS-313 / QW1 / PINHF1). Strict allow-list: only
+# stickllm-qwengine.pin. Same staging flow as .py (under /tmp/stickllm-hotfix/).
+# Backup → validate → atomic replace → sha256 check. Does not widen livepatch.
+if [[ -d "$SRC/usr/local/lib" ]]; then
+  shopt -s nullglob
+  for f in "$SRC/usr/local/lib"/stickllm-*.pin; do
+    [[ -e "$f" ]] || continue
+    base="$(basename "$f")"
+    case "$base" in
+      stickllm-qwengine.pin) ;;
+      *)
+        echo "refusing pin (not allow-listed): $base" >&2
+        exit 1
+        ;;
+    esac
+    if [[ -L "$f" ]]; then
+      echo "refusing pin symlink: $base" >&2
+      exit 1
+    fi
+    if [[ ! -f "$f" ]]; then
+      echo "refusing pin (not a regular file): $base" >&2
+      exit 1
+    fi
+    # Normalize CRLF / strip UTF-8 BOM (BOM breaks the leading '#'; PowerShell
+    # Set-Content has burned us before).
+    sed -i 's/\r$//' "$f" 2>/dev/null || true
+    if [[ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')" == "efbbbf" ]]; then
+      tail -c +4 "$f" >"${f}.nobom" && mv "${f}.nobom" "$f"
+      echo "stripped UTF-8 BOM from $base"
+    fi
+    # Content gate: must parse as the qwengine pin shape; refuse bad sha/bytes/url.
+    # STICKLLM_HOTFIX_PYTHON: pytest on Windows (Git Bash) points at CPython; sticks use python3.
+    if ! "${STICKLLM_HOTFIX_PYTHON:-python3}" - "$f" <<'PY'
+import configparser, re, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+raw = path.read_bytes()
+if b"\x00" in raw:
+    sys.stderr.write("refusing pin: NUL byte\n"); sys.exit(1)
+text = raw.decode("utf-8")
+if text.startswith("\ufeff"):
+    sys.stderr.write("refusing pin: UTF-8 BOM\n"); sys.exit(1)
+cp = configparser.ConfigParser(interpolation=None, comment_prefixes=("#",), inline_comment_prefixes=None)
+try:
+    cp.read_string(text)
+except configparser.Error as e:
+    sys.stderr.write("refusing pin: parse error: %s\n" % e); sys.exit(1)
+if "engine" not in cp:
+    sys.stderr.write("refusing pin: missing [engine]\n"); sys.exit(1)
+if (cp["engine"].get("id") or "").strip() != "qwengine":
+    sys.stderr.write("refusing pin: engine.id must be qwengine\n"); sys.exit(1)
+for arch in ("sm_86", "sm_89", "sm_120a"):
+    sec = "artifact.%s" % arch
+    if sec not in cp:
+        sys.stderr.write("refusing pin: missing [%s]\n" % sec); sys.exit(1)
+    sha = (cp[sec].get("sha256") or "").strip()
+    if sha and not re.fullmatch(r"[0-9a-f]{64}", sha):
+        sys.stderr.write("refusing pin: bad sha256 in [%s]\n" % sec); sys.exit(1)
+    nbytes = (cp[sec].get("bytes") or "").strip()
+    if nbytes and not nbytes.isdigit():
+        sys.stderr.write("refusing pin: bad bytes in [%s]\n" % sec); sys.exit(1)
+    url = (cp[sec].get("url") or "").strip()
+    if url and not url.startswith("https://updates.stickllm.com/"):
+        sys.stderr.write("refusing pin: url must be https://updates.stickllm.com/… in [%s]\n" % sec); sys.exit(1)
+sys.exit(0)
+PY
+    then
+      echo "refusing pin (bad content): $base" >&2
+      exit 1
+    fi
+    dest_dir="$(_hotfix_dest /usr/local/lib)"
+    dest="$dest_dir/$base"
+    mkdir -p "$dest_dir"
+    bak_root="$(_hotfix_dest /var/lib/stickllm/hotfix-pin-bak)"
+    ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    bak_dir="$bak_root/$ts"
+    mkdir -p "$bak_dir"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+      if [[ -L "$dest" ]]; then
+        echo "refusing to replace symlink at $dest" >&2
+        exit 1
+      fi
+      cp -a "$dest" "$bak_dir/$base"
+      echo "backed up $dest -> $bak_dir/$base"
+    else
+      echo "no prior pin at $dest (fresh install); backup dir $bak_dir"
+    fi
+    tmp="$dest.tmp.$$"
+    # install(1) then rename for atomic replace on the same filesystem.
+    install -m 644 "$f" "$tmp"
+    src_sha="$(sha256sum "$f" | awk '{print $1}')"
+    tmp_sha="$(sha256sum "$tmp" | awk '{print $1}')"
+    if [[ "$src_sha" != "$tmp_sha" ]]; then
+      rm -f "$tmp"
+      echo "refusing pin: staged sha256 mismatch before replace" >&2
+      exit 1
+    fi
+    mv -f "$tmp" "$dest"
+    dest_sha="$(sha256sum "$dest" | awk '{print $1}')"
+    if [[ "$dest_sha" != "$src_sha" ]]; then
+      echo "ERROR: installed pin sha256 mismatch (got $dest_sha want $src_sha)" >&2
+      if [[ -f "$bak_dir/$base" ]]; then
+        cp -a "$bak_dir/$base" "$dest"
+        echo "restored backup from $bak_dir/$base" >&2
+      fi
+      exit 1
+    fi
+    echo "installed $dest sha256=$dest_sha"
+    if [[ -f "$bak_dir/$base" ]]; then
+      echo "rollback: cp -a $bak_dir/$base $dest"
+    else
+      echo "rollback: rm -f $dest  # no prior pin; cold boot restores squashfs copy"
+    fi
     installed=1
   done
   shopt -u nullglob

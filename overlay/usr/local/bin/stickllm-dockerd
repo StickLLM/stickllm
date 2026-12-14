@@ -208,7 +208,11 @@ start_daemon_background() {
     return 1
   }
   # data-root is the host SSD folder. iptables stay off; nftables rules are ours.
-  "$bin" \
+  # Item 34: idle IO class + nice, same as stickllm-dockerd.service (containerd inherits).
+  local prio=()
+  command -v ionice >/dev/null 2>&1 && prio+=(ionice -c3)
+  command -v nice >/dev/null 2>&1 && prio+=(nice -n 10)
+  "${prio[@]}" "$bin" \
     --data-root "${DOCKER_DIR}" \
     --host "unix://${SOCK}" \
     --pidfile "$PIDFILE" \

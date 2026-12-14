@@ -82,12 +82,67 @@ def required_free_bytes(manifest: dict) -> int:
     return int(round(tenths * GIB / 10))
 
 
+# A0PRE1: when Data already has a bindable seed matching the pin, skip the
+# docker-load sized gate (~11.4 GiB) and only require writable headroom.
+PREINSTALL_WRITABLE_BYTES = int(0.5 * GIB)
+PREINSTALL_HEADROOM_BYTES = 2 * GIB
+PREINSTALLED_PATH = Path(
+    os.environ.get(
+        "STICKLLM_A0_PREINSTALLED",
+        str(DATA_MNT / "stickllm" / "agent-zero" / "PREINSTALLED.json"),
+    )
+)
+DATA_A0_SEED_PATH = Path(
+    os.environ.get(
+        "STICKLLM_A0_DATA_SEED",
+        str(DATA_MNT / "stickllm" / "a0-seed"),
+    )
+)
+
+
+def preinstall_gate_required_bytes() -> int:
+    raw = PREINSTALL_WRITABLE_BYTES + PREINSTALL_HEADROOM_BYTES
+    tenths = math.ceil(raw / GIB * 10 - 1e-9)
+    return int(round(tenths * GIB / 10))
+
+
+def a0_data_seed_skips_load(data_mnt: Path | None = None) -> bool:
+    """True when A0PRE1 Data seed is present and marked to skip docker load."""
+    pre_path = PREINSTALLED_PATH
+    seed_path = DATA_A0_SEED_PATH
+    if data_mnt is not None:
+        pre_path = Path(data_mnt) / "stickllm" / "agent-zero" / "PREINSTALLED.json"
+        seed_path = Path(data_mnt) / "stickllm" / "a0-seed"
+    try:
+        doc = json.loads(pre_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    form = str(doc.get("form") or "")
+    if form not in {"data-seed", "bindable-seed"}:
+        return False
+    if not doc.get("skips_docker_load"):
+        return False
+    if not (seed_path / "image").is_dir() or not (seed_path / "overlay2").is_dir():
+        return False
+    return True
+
+
 def gib(n: int) -> float:
     return round(n / GIB, 1)
 
 
-def space_gate(avail_bytes: int, manifest: dict) -> dict:
-    required = required_free_bytes(manifest)
+def space_gate(
+    avail_bytes: int,
+    manifest: dict,
+    *,
+    data_mnt: Path | None = None,
+) -> dict:
+    skip_load = a0_data_seed_skips_load(data_mnt)
+    required = (
+        preinstall_gate_required_bytes() if skip_load else required_free_bytes(manifest)
+    )
     missing = max(0, required - int(avail_bytes))
     ok = missing == 0
     doc = {
@@ -98,14 +153,19 @@ def space_gate(avail_bytes: int, manifest: dict) -> dict:
         "required_gib": gib(required),
         "avail_gib": gib(int(avail_bytes)),
         "missing_gib": math.ceil(missing / GIB * 10) / 10 if missing else 0.0,
+        "a0_preinstall_skip_load": skip_load,
     }
     if ok:
-        doc["message"] = "Enough free space for Agent Zero."
+        doc["message"] = (
+            "Enough free space for Agent Zero (pre-installed on Data)."
+            if skip_load
+            else "Enough free space for Agent Zero."
+        )
     else:
         doc["message"] = (
             f"This stick is too small. Agent Zero needs {doc['required_gib']} GiB free after setup "
             f"and this stick has {doc['avail_gib']} GiB free ({doc['missing_gib']} GiB missing). "
-            "A 64 GB stick is the minimum; 32 GB sticks are not supported. "
+            "A 32 GB stick is the minimum. "
             "Nothing was installed or changed."
         )
     return doc
@@ -434,7 +494,7 @@ def run_firstboot(
         }
         write_status(doc, status_path)
         return doc
-    gate = space_gate(parse_df_avail(out), man)
+    gate = space_gate(parse_df_avail(out), man, data_mnt=mnt)
     if not gate["ok"]:
         doc = {"state": "space_low", "message": gate["message"], "gate": gate, "grow": _public_grow(grow)}
         write_status(doc, status_path)

@@ -2,7 +2,7 @@
 
 Legend: [x] working today, [ ] planned. Priority: P0 = next, P1 = soon, P2 = later.
 
-Current ship: **v0.8.18** (R2 `downloads/v0.8.18/`, ISO sha `4d44e3c2…`, tag `v0.8.18` on `71d8480`). Next bake: [docs/NEXT-0.8.19.md](docs/NEXT-0.8.19.md) — that file is the source of truth for must-bake (VS3 / UPB1; HC1 decision), not this checklist and not chat. Security architecture is parked until the working product is settled. Do not start NINO, the client-stick lockdown, zero-trust remote access, or signed multi-signer updates before then.
+Current ship: **v0.8.29** (prefer `StickLLM-v0.8.29.img.xz`; raw img `fc337f0b…` in [`checksums/v0.8.29.sha256`](checksums/v0.8.29.sha256); bake `69495084`). Bake list: [docs/NEXT-0.8.29.md](docs/NEXT-0.8.29.md) — source of truth for remaining must-bake / observe items, not this checklist and not chat. Security architecture is parked until the working product is settled. Do not start NINO, the client-stick lockdown, zero-trust remote access, or signed multi-signer updates before then.
 
 **Next (P0 / v0.8.19):** VS3 capacity-aware vault default; UPB1 OS update progress bar (in tree, not in shipped 0.8.18 image). HC1 trial-commit vs model — awaiting Nink. Older backlog still open later: vault lock = ephemeral (ISS-076), dual-USB settings (ISS-074), A0 graph repair (ISS-075), model filter / Advanced knobs (ISS-021), AMD / Intel polish.
 
@@ -27,7 +27,7 @@ Working today:
 
 Still to build, in order. Each line points at the checklist section that owns it:
 
-1. **Next (v0.8.19).** VS3 / UPB1 (and HC1 decision) — [NEXT-0.8.19.md](docs/NEXT-0.8.19.md). Then older vault/A0 items ISS-076 / 074 / 075
+1. **v0.8.29 bake list.** Remaining observe/implement items (e.g. UPREB1) — [NEXT-0.8.29.md](docs/NEXT-0.8.29.md). Then older vault/A0 items ISS-076 / 074 / 075
 2. Finish model filters on installed models, and wire the greyed Advanced section — Models, Settings (ISS-021)
 3. Stronger AMD / Intel GPU paths and broader hardware coverage — Boot and hardware
 4. **Multi-device pairing (up to 8)** on one stick / shared vault — phone, LAN browser, AIKVM, speaker/mic, etc. (LAN + StickLink). Today = one paired device at a time. Admin / per-user vaults later — Client and networking (ISS-077)

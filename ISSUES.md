@@ -1,8 +1,8 @@
-# StickLLM Issues Log
+﻿# StickLLM Issues Log
 
 Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a GitHub Issues mirror.
 
-**Current ship:** **v0.8.18** (N) · lab **v0.8.22** flashed · lab **v0.8.23** flashed · next bake **v0.8.24** (ISS-272–287). See [docs/NEXT-0.8.24.md](docs/NEXT-0.8.24.md) / [docs/NEXT-BAKE-FIXES.md](docs/NEXT-BAKE-FIXES.md).
+**Current ship:** **v0.8.29** (N) · N-1 **v0.8.18** · bake list [docs/NEXT-0.8.29.md](docs/NEXT-0.8.29.md).
 
 **How to add an entry**
 1. Pick the next `ISS-NNN` ID.
@@ -20,11 +20,661 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-14 |
 | **Mode** | Maintainer tool (Update Admin on main worktree) |
-| **Status** | In tree → no ISO bake (host tool) |
+| **Status** | In tree → no ISO bake (host tool) — merged to main |
 | **Short id** | UABG1 / LABURL1 |
 | **Problem** | Desktop Admin (`stickllm-main-wt`) had no Break-glass panel and no way to flip a stick's `update-url` to lab; operators used CLI/PS1 only. |
 | **Fix** | Port UABG1 Break-glass (same `read_seed` + `stickllm_break_glass` / `sign-break-glass.py` process) and a **Stick update channel** panel that runs `scripts/lab/stick-set-lab-update-url.ps1` with UI-typed F10 password (`-PasswordFile`, wiped; never logged). ≤0.8.24 PasswordSudo; ≥0.8.25 BreakGlass grant. Tests: `tests/test_update_admin_break_glass.py`. |
-| **Launch** | Desktop → Update Admin (after merge to main). Until merge: `set STICKLLM_ADMIN_ANY_BRANCH=1` then `tools\update-admin\Update-Admin.bat` on branch `cursor/update-admin-channel-bg-c997`. |
+| **Launch** | Desktop → Update Admin (on `main`). |
+
+
+### ISS-356 — A0 “step 6” ~1 min after OTA with vault kept (A0OTA6)
+
+| | |
+|---|---|
+| **Date** | 2026-12-14 |
+| **Mode** | Agent Zero / A/B lab OTA |
+| **Status** | Open — observe / decide (not agreed fix) |
+| **Short id** | A0OTA6 |
+| **Found by** | Nink on lab stick `10.0.0.165` after **0.8.24 → 0.8.29** lab update (vault kept) |
+| **Observation** | First boot after the update, Agent Zero showed **step 6** setup for ~**1 minute**, then loaded fine. Nink earlier wanted A0 already set up on Data so no setup runs after update. |
+| **Code check** | Step 6 is `phase=health` — *“waiting for Agent Zero to answer”* — armed only **after** `docker run` succeeds (`stickllm-agent`, ISS-088). It is **not** first-boot unpack/`docker load` (steps 1–2). A0PRE1 pre-seeds Data so those install steps are skipped; it does **not** remove the cold-start HTTP readiness wait. A/B OTA keeps Data/vault; OS slot flips and A0 must `docker run` + answer on `:5099` again. |
+| **Verdict** | **Expected** after an A/B update (~1 min readiness), not a failed pre-seed. Only reopen as a product fix if Nink wants quieter UX (e.g. “Starting…” without step 6) or a faster warm path. |
+| **Related** | A0PRE1 / ISS-330; ISS-088; lab OTA pass on same stick (ISS-354 Lab). |
+
+### ISS-355 — Updates must say Reboot to update after install (UPREB1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-14 |
+| **Mode** | Kiosk About → Updates / A/B OTA |
+| **Status** | Open — Agreed → implement → bake next |
+| **Short id** | UPREB1 |
+| **Found by** | Nink on lab stick `10.0.0.165` after lab OTA to **0.8.29** |
+| **Problem** | After the update was written to the inactive slot, About still showed **0.8.24** and Updates still offered **Install**. Nothing on screen clearly said a reboot was required to switch over. |
+| **Cause (cross-check)** | Successful `install()` ends in **`state=trial`**, **`reboot_required=true`**, `version=<new>` with message *“Update X is installed. Restart to finish…”* (`stickllm_updater.py`). The running OS (and About version from `stickllm.json`) stays on the old slot until reboot — that part is correct. UI gaps: (1) `updPaint` only weakly falls back to “Restart to finish the update.” and does not force a clear **Reboot to update** + waiting version; (2) **Install stays visible for `available`/`staged`** — a post-install **Check** while still on the old version re-`evaluate`s as available (new > running) and can **overwrite** the trial/reboot status, re-showing Install; (3) no **Reboot now** control on Updates (gateway already allows `/api/system/power` `action=reboot`). `staged` alone is *not* reboot-needed (tar ready); reboot-needed is **`trial` + `reboot_required`** (slot written). |
+| **Fix (planned)** | When reboot is needed: show **Reboot to update**, name the waiting version, **hide Install**, add **Reboot now** (same power API). Do not let Check replace a pending trial/reboot_required with `available`. Align Settings → System paint. Related: USTAT1 / ULOC1 / UPB1. Short id **UPREB1**. |
+
+### ISS-354 — Lab update-url helper for older sticks (LABURL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-14 |
+| **Mode** | Lab / Update Admin ops |
+| **Status** | In tree → no ISO bake (host script) |
+| **Short id** | LABURL1 |
+| **Problem** | Older sticks on stable cannot see lab publishes (e.g. 0.8.24 → lab 0.8.29) without reflash; About on 0.8.24 has no channel picker (CHAN1 later). Break-glass grants are not in Desktop/main Update Admin. |
+| **Fix** | `scripts/lab/stick-set-lab-update-url.ps1` (+ `D:\stickllm-build\` copy): Show / SetLab / SetProd for `/mnt/stickllm-data/stickllm/update-url` → lab manifest. Auto: PasswordSudo (F10) for ≤0.8.24; BreakGlass grant for ≥0.8.25. `-SelfTest` mock ssh. Durable note: coordinator `workflows/lab-update-test-older-stick.md`. |
+| **Bugs fixed (same day)** | (1) password must not share `bash -s` stdin; (2) no empty PS argv for `-p ''`; (3) never `sudo -n` with `-S`. |
+| **Lab** | Nink SetLab on 10.0.0.165 (0.8.24) → updating. **PASS (2026-12-14 America/Toronto):** 0.8.24 → **0.8.29** lab channel; vault kept; A0 step 6 ~1 min then OK (ISS-356); Check → Current Version; model load + reboot stayed on 0.8.29. |
+| **Stable** | Nink production stick **PASS (2026-12-14 America/Toronto):** **0.8.25 → 0.8.29** via stable channel; stayed on **0.8.29**. First Check showed Current Version only because vault was corrupt (no WiFi); after vault/WiFi restored, Check offered 0.8.29 and OTA completed. |
+
+### ISS-353 — A0 under qwengine BadRequestError (A0TOPK1) — CONFIRMED LIVE
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero / qwengine |
+| **Status** | In tree + lab stick → bake next (no rebake) — **CONFIRMED LIVE** Nink 10:15pm ET “WORKED !!!” |
+| **Short id** | A0TOPK1 |
+| **Problem** | Nink 9:47–10:10pm ET: A0 BadRequest under qwengine; Direct Chat fine/fast. |
+| **Capture 10:10pm** | A0 hits relay `172.30.0.1:8080`. Wire keys: `chat_template_kwargs, enable_thinking, messages, model, n, parallel_tool_calls, reasoning_effort, stream, top_k`. Rejected: **`reasoning_effort: false` (bool)**. 400: `{"message":"reasoning_effort must be a string or null","param":"reasoning_effort","type":"invalid_request_error"}`. |
+| **Cause** | LiteLLM maps preset `"off"` → bool `false`; A0 bypasses gateway. Also need int `top_k`≤20 + full accept-set sanitize. |
+| **Fix (in tree + lab)** | Bridge relay logs raw body then sanitizes: drop non-string `reasoning_effort`, int-clamp `top_k`, `n=1`, `parallel_tool_calls`, tool_choice/strict/name/repetition_penalty/…; stop seeding `reasoning_effort` in kwargs/presets. Tip `39f9c990` installed via `a0-qwen-a0-capture.ps1`. |
+| **Lab proof** | Nink 10:15pm ET: A0 chat works on qwengine lab twin after tip install. Scripts: `a0-qwen-diag.ps1`, `a0-qwen-topk-override.ps1` (`OVERRIDE_OK`), `a0-qwen-a0-capture.ps1`, `a0-qwen-a0-pull.ps1`. **Chat naming/utility:** not confirmed this turn — do not claim. |
+| **Tests** | `test_iss353_a0_topk_qwengine.py`, `test_iss353_a0_relay_sanitize.py` (replays 10:10 body). |
+
+### ISS-352 — qwengine Reload leaves footer stuck at “loading 1%” (QWLOAD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Models / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | QWLOAD1 |
+| **Problem** | Nink 9:45pm ET: changed context on Qwen card, Load via Models — engine reloaded at new ctx, but bottom status bar stayed **“loading 1%”** (“we have seen this before”). |
+| **Earlier fix (quote)** | **ISS-308 / WARM1** — load bar stuck ~92% after autoload because UI keyed “loaded” off warmup; tip commits `3e0a5e95`…`3226d350` (CHANGELOG: model counts as loaded when `/health` 200 + `/v1/models`). Related UI: `7fe7b915` (stuck 92% → indeterminate pulse). **ISS-211 / LF1** (`b2eba676`) cleared sticky “Load failed”. None covered qwengine Reload. |
+| **Cause** | `loadFinishedOk` has Strata/NInfer completion branches; **qwengine missing**. Catalog id is `base`/`abliterated` while `connect.model_id` is pin `qwen4-35b-a3b`, so the poll never called `finishLoadSuccess`. Footer stayed at `beginModelLoadUi`’s fake **1%**. Also qwengine was outside `expMode`, so llama-down looked like a crash / no progress. |
+| **Fix (in tree)** | `qwengineLoadActive` + NInfer-parity `loadFinishedOk` (settle + `llama_ok` clears bar); include qwengine in `expMode`; Config Test Load calls `loadQwengineModel`. |
+| **Tests** | `tests/test_iss352_qwengine_load_bar.js` (+ `qwengine_ui.test.js` asserts). **Live footer clear: no proof this turn.** |
+
+### ISS-351 — System Monitor under qwengine shows no ctx / tok/s (MONQWTOK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | System Monitor / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | MONQWTOK1 |
+| **Problem** | Nink 9:40pm ET: after MONQW1 name fix, Monitor still shows model but **no context size and no tok/s** under qwengine. |
+| **Cause** | Monitor `llama_live` reads llama.cpp `/metrics` + `/props` (and Strata JSON `/metrics`). qwengine exposes `/health` only — no Prometheus rates and no `n_ctx`. MONQW1 only fixed the name via `model.env` / unit recognition. |
+| **Fix (in tree)** | Fallback: `n_ctx` from `model.env` / active-engine; tok/s from gateway-written `/run/stickllm/last-engine-timings.json`. Gateway records OpenAI `timings` when present, else derives gen tok/s from `usage.completion_tokens` / wall elapsed (`source=gateway_usage`). |
+| **Tests** | `tests/test_iss350_qwengine_monitor_config.py` (ctx + last_gen_tok_s fallback; gateway source contract). **Live Monitor UI: no proof this turn.** |
+
+### ISS-350 — Qwen Config/Advanced blank instead of current effective values (QWCFG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Models Config / Advanced / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | QWCFG1 |
+| **Problem** | Nink 9:40pm ET: Qwen model card appeared, but he will not change settings because the card does **not show live/current values** (ctx, temp, top_p, top_k, rep, max tokens, thinking, KV). |
+| **Cause** | Config fills only saved `load_settings` (often empty). `ctx_status` used llama `/props` for loaded ctx (missing on qwengine). Sample defaults were GGUF/Qwen3.5-only — Qwen4/qwengine names got none. Advanced stayed on stale localStorage / llama defaults (top_k 40). |
+| **Fix (in tree)** | `load_settings_get` returns `effective` + `effective_sources` (saved › live ctx › defaults). Qwen4/qwengine sample defaults; `ctx_status` falls back to `model.env`. UI fills blanks from effective and syncs Advanced; KV labelled engine (`k8v8`). |
+| **Tests** | `test_iss350_qwengine_monitor_config.py` + `qwengine_ui.test.js` effective asserts. **Live Config screenshot: no proof this turn.** |
+
+### ISS-349 — qwengine sticky Load/Reload fell through to GGUF activate (QWMOD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Models / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | QWMOD1 (sticky activate) |
+| **Problem** | Nink 21:38 ET: “note a model card did appear to change configs for the qwenengine models after it loaded” (appear/not unclear). List `data-load` already called `loadQwengineModel`; sticky **Load model / Reload with these settings** (`#activate`) only branched Strata/NInfer — qwengine fell through to GGUF `model_activate`. |
+| **Fix (in tree)** | `#activate` → `loadQwengineModel` when `activeEngine === qwengine`. Config Save also syncs `settings.ctx` into Advanced `#ctx` so Reload uses the Config context. |
+| **Tests** | `tests/qwengine_ui.test.js` sticky-route + ctx-sync asserts |
+
+### ISS-348 — Agent Zero broken under qwengine while Direct Chat works (A0QW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | A0QW1 |
+| **Problem** | Nink 21:03 ET: qwengine loaded; **Direct Chat works**, **Agent Zero does not**. Diag 21:37 ET (`a0-qwen-diag-output.txt`). |
+| **Cause (diag-confirmed)** | (1) **A0 container missing** (`container_id=NONE`) while `stickllm-agent` reports active — A0 cannot answer. Journal still has A0SUP1 supervisord `/var/run` failures from 20:22. (2) **Stick control lacks sync-model on qwengine** (`activate_has_sync_model= False`, `set_default_qw_has_sync_model= False`) — A0QW1 product gap vs NInfer. (3) **Thinking-only empty `content`**: A0-shaped call `chat1_content_len= 0` / `chat1_has_reasoning=1`; log `completion=16 reasoning=16`. Direct Chat remaps via gateway; A0 reads `content` only. |
+| **Also in diag (not primary)** | `top_k=40` → 400 `top_k must be in [0,20]` (A0 bypasses gateway clamp; A0 presets omit top_k). Tools stub **OK** (`chat3_content_preview= 'Hi there!'`). Ctx **OK** (65536). Stale GGUF name → 404 (class proven; settings unread because container down). |
+| **Fix (in tree)** | Spawn `sync-model` after qwengine Load/Set-default; under qwengine disable thinking on A0 chat+util kwargs/presets; lab hotfix `a0-qwen-hotfix.ps1` (start A0 + sync + prove). |
+| **Tests** | activate/set-default sync-model Popen; agent merge/preset thinking-off when engine=qwengine |
+
+### ISS-347 — Qwen weights must use Models page (not Experimental Download) (QWDEST1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Models download / Experimental |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | QWDEST1 |
+| **Problem** | Nink (20:31–20:36 ET): Experimental Model Install is Confirm-only (“I cant choose where it goes”); ~47 GB filled STICKLLM-DATA and starved Agent Zero. He had already asked (2026-12-12 direction / items 51+53) that Qwen weights use the **Models page** like every other model — not a separate Experimental download. |
+| **Cause** | QW1 left Experimental `Model: base/abliterated` buttons. QWLIST1/QWDL1 partially wired Models rows + per-file helper but left Experimental Confirm-only. A first QWDEST1 pass auto-picked a host SSD (assumed it exists) — rejected. |
+| **Fix (in tree)** | Items **51 + 53 IN**: download only via Models page after Change… (explicit `dest`); `list_models_download_targets` enumerates whatever is mounted/mountable (DATA/USB/SATA/none — never invents a host SSD); A0 reserve on DATA; refuse clearly if nothing fits / no dest. Experimental Model buttons redirect to Models. Set default without weights so Models can list Download rows. Item 53 data-driven: each pin `[model.*]` declares `engines = qwengine` (or comma list); `catalog_rows` / UI show only rows that declare the active engine — adding a later compatible model is one pin entry, no code/name-list change. Same per-engine Models listing as Strata/NInfer/llama: `status` fills `qwengine_catalog` when active; UI `applyActiveEngineCatalog` swaps `lastCatalog` (refresh + download poll — poll no longer clobbers with GGUF). Lab-only: `scripts/lab/qw-models-root-ssd.ps1`. |
+| **Tests** | `test_qwdest1_list_targets_*` (only DATA, DATA+USB, SATA, no extra, nothing fits); `test_control_model_download_location_and_free_space`; `test_catalog_engines_field_data_driven_second_entry`; `test_control_set_default_without_model_lists_models_page`; `tests/qwengine_ui.test.js` (`applyActiveEngineCatalog`) |
+
+### ISS-346 — Bake must prove A0 starts from staged seed (:5099) (A0BOOT1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Bake / A/B assemble |
+| **Status** | In tree → bake next (opt-in `A0_BAKE_BOOT_GATE=1`; no bake now) |
+| **Short id** | A0BOOT1 |
+| **Problem** | Lab twin shipped with a “valid” A0PRE1 seed that still could not start A0 (empty `overlay2/l`, missing usr-merge `/bin`, missing MiniLM, missing `/var/run`). Static gates caught some of this after the fact; nothing required a live `:5099` HTTP 200 from the staged seed before the image left the bake host. |
+| **Fix (in tree, propose)** | `scripts/lib/a0_bake_boot_gate.sh`: copy seed with hardlink preservations, start temp dockerd on that data-root, run container with product entrypoint, require `http://127.0.0.1:5099/` **200**. Wired in `build-ab-image.sh` behind `A0_BAKE_BOOT_GATE=1` (default off until Nink GO). RCA: [docs/A0-CHAIN-RCA-0.8.29.md](docs/A0-CHAIN-RCA-0.8.29.md). **Do not bake now.** |
+
+### ISS-345 — A0 container exit=2: supervisord /var/run missing (A0SUP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero start / container entrypoint |
+| **Status** | In tree + lab stick → bake next (no rebake) |
+| **Short id** | A0SUP1 |
+| **Problem** | Lab 20:18–20:22: after MiniLM/space/A0BIN1 OK, container exits **2** in a restart loop. `a0-init` / dump: `Error: The directory named as part of the path /var/run/supervisord.pid does not exist` then `For help, use /usr/bin/supervisord -h`. Not OOM. |
+| **Cause** | `initialize.sh` starts supervisord with `pidfile=/var/run/supervisord.pid` but `/var/run` is missing inside the container (often after `/per` overlay copy on A0PRE1 graph; same symlink-to-dir class as A0SYM1/A0BIN1 may also drop image `var/run`). |
+| **Fix (in tree)** | `stickllm-agent-entrypoint`: `mkdir -p /run /var/run` (+ under `/per` so copy recreates), `pidfile=/tmp/supervisord.pid`, wrap `/usr/bin/supervisord` (and `/per`) so mkdir runs immediately before the real binary. Lab `a0-start-only.ps1` installs the patched entrypoint. |
+| **Lab** | 20:27 America/Toronto: `entrypoint_has_a0sup1=7`, `a0_http=ok`, `START_OK`. |
+
+### ISS-344 — A0 restart loop exits without saving container logs (A0EXIT1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero start / lab diagnose |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | A0EXIT1 |
+| **Problem** | Lab 17:51: after A0BIN1+A0ML1+free space OK, container starts (`plugins: stickllm_apps`) then `container exited; restarting in place` ×4 and stops. Post-mortem `docker logs` fails (`Cannot connect to the Docker daemon`) because dockerd/sock die with the unit — **no exit reason captured**. |
+| **Cause** | Restart loop in `stickllm-agent` only printed host restart lines; did not dump `docker logs`/`inspect` to the journal before giving up. Lab repair/start scripts also sampled logs only *after* the wait loop. |
+| **Fix (in tree)** | On loop stop (and corrupt-graph break): dump inspect + last **200** log lines to stderr/journal (`a0_dump_container_exit`). Lab `a0-start-only.ps1`: mid-wait `docker ps -a` / inspect / logs / dockerd journal / dmesg OOM / RAM+engine procs; keep dockerd for final capture. |
+| **Lab** | Nink runs `D:\stickllm-build\a0-start-only.ps1` → `a0-start-output.txt` with the real traceback. |
+
+### ISS-343 — A0 free-space refuse while qwengine download fills DATA (A0SPACE1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero start / DATA free space |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | A0SPACE1 |
+| **Problem** | Lab 17:42: after MiniLM repair, agent logged `Not enough free space… (5.9 GB free; need about 8 GB)` / `Mount a drive for Agent Zero`; `:5099` down. Nink was re-downloading qwengine (~47 GB) onto **the same** STICKLLM-DATA (`models-dir` → `/mnt/stickllm-data/models`). |
+| **Cause** | Start always calls `docker-dir` → `docker_root_or_explain` (not the “needs install” path). Hardcoded **8 GiB** was leftover from ISO-bundle unpack; A0PRE1 `ensure_seeded` only hardlinks/binds. Bash then prints generic `Mount a drive for Agent Zero` whenever `docker-dir` fails — same line as a true missing-drive case. Concurrent qwengine download on DATA dropped free to 5.9 GiB and tripped the floor. |
+| **Fix (in tree)** | Delete `.broken.*` before measuring; when `seed_ready()` need = **1 GiB** headroom (else 8 GiB). Error text mentions pausing large downloads / Models › Change… to host SSD. Lab: `a0-start-only.ps1` (no model deletes). |
+| **Later (product)** | Done as ISS-347 / QWDEST1 (Models-page download + A0 reserve on DATA; no auto drive). |
+
+### ISS-342 — qwengine Set-default: model already downloaded, “not found” (QWLOC1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Experimental qwengine / Models data location |
+| **Status** | In tree → bake next (low priority; no rebake) |
+| **Short id** | QWLOC1 |
+| **Problem** | Nink (lab stick, 17:34 ET): Qwen engine weights already downloaded; **Set default** failed with model-not-found / `qwengine model not downloaded`, so he re-downloaded. |
+| **Cause** | Experimental → Model download often ran **without** Models › Change…, so `_qwengine_models_root` followed `vault_download_models_dir()` free-space ranking and **never sticky-pinned** that folder. Set-default / Load then looked only at the current pick — which can change after disk free-space shifts (host SSD vs DATA) — while weights stayed under the prior path. Same class of data-location mismatch as mount/seed path bugs; not a missing pin or incomplete DFlash2 layout. |
+| **Fix (in tree)** | Always `set_preferred_models_dir` when a qwengine model download starts; Set-default / Load / status scan sticky + host SSD + DATA + last download progress dest via `_qwengine_resolve_installed` / `_qwengine_model_search_roots` and re-pin when recovered. Error includes `looked_in`. Tests: recover-from-other-root + download pins preferred. |
+| **Notes** | Separate from A0 repair run. No rebake / sign / publish / tag. |
+
+### ISS-341 — A0 exits: MiniLM not seeded offline (A0ML1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero start / HF offline |
+| **Status** | In tree → lab hotfix; bake next (no GO) |
+| **Short id** | A0ML1 |
+| **Problem** | After A0BIN1, container starts then exit-loops. Journal: transformers `OSError` can't reach huggingface.co / no cache; `MiniLM download failed…`; restart ×4; `:5099` never up. |
+| **Cause** | A0PRE1 A/B (`STICKLLM_A0_SEED=0`) left MiniLM only on ISO9660 `/stickllm/agent-zero/minilm`; partitioned IMG has no that medium, and squashfs never got `agent-zero-minilm`. Lab 17:26: `squashfs_minilm=NO`, `MiniLM bundle missing…`. Empty cache + `HF_HUB_OFFLINE=1` → main container embed load fails → restart×4. |
+| **Fix (live)** | Break-glass packs bake-cache MiniLM (sha256 `53aa5117…`), stages to stick, installs `/mnt/stickllm-data/stickllm/agent-zero/minilm` + seeds `ADDON/cache/hf`. |
+| **Lab note (17:34–17:37 ET)** | (1) PowerShell `tar \| ssh` re-encodes binary → `tar: Skipping to next header`. Fixed: local `.tar` + `scp` + remote extract + sha256 abort. (2) Multi-line verify as ssh `-c` arg → `syntax error near unexpected token (` (CRLF/quoting). Fixed: LF-only stdin via `ssh … bash -s` (`Invoke-RemoteBashS`); same for redeem/final verify. Never pass multi-line remote scripts as one ssh argument. |
+| **Fix (next bake)** | Always copy MiniLM into squashfs; stage onto Data in `build-ab-image.sh`; refuse bake if missing. |
+
+### ISS-340 — A0 smoke: /bin/sh missing after successful reseed (A0BIN1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | A0 seed layer diffs / smoke |
+| **Status** | In tree + lab hotfix ready → bake next (no GO; live seed repair first) |
+| **Short id** | A0BIN1 |
+| **Problem** | Lab 17:09: reseed `ok:true` mounts=23, `docker_l=23`, image ref `stickllm/agent-zero:v2.15`, then smoke `exec: "/bin/sh": stat /bin/sh: no such file or directory` (rc=125). |
+| **Cause (confirmed 17:14 diag)** | Seed: `diff_bin_symlink_to_dir=0`, `paths_bin_sh=0`, `paths_usr_bin_sh=1`, `paths_usr_bin_bash=1`; only layer `64d21368…` has `usr/bin/sh→dash` + bash — **no** `diff/bin`. Same class as A0SYM1 (symlink-to-dir drop); bake gate only counted `overlay2/l`. |
+| **Live fix** | Break-glass repair: create missing `bin`/`sbin`/`lib`/`lib64` → `usr/…` on seed layer(s) with shell, wipe `stickllm-docker`, restart agent. |
+| **Proper fix** | Rebuild A0 data seed with current `copy_tree_preserving_hardlinks` + `assert_seed` A0BIN1 gate (`plan_usrmerge_symlinks`). **Needs new GO / rebake** (budget used). |
+
+### ISS-339 — Update Admin needs Break-glass grant UI (UABG1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Local / PC tooling |
+| **Status** | In tree → no ISO bake (Update Admin host tool; PR #36) |
+| **Summary** | Nink asked to mint break-glass grants from Update Admin (same app that signs updates), not only via CLI/PS1. |
+| **Problem** | Break-glass signing lived only in `scripts/sign-break-glass.py` + lab PS1. Update Admin already holds the USB seed confirm/`read_seed` path for updates; operators had to leave that flow for grants. |
+| **Fix** | Update Admin **Break-glass** panel + `/api/break-glass/sign`: stick-id, version, build-kind, action, TTL → signed `grant.json` via the same confirmed USB seed (no new signing wrapper; seed never stored/printed). Shows scp/redeem steps + lab one-shot PS1. Appends `%LOCALAPPDATA%\StickLLM\break-glass-grants.log` (stick-id, action, ttl, time, key_id only). Shared `normalize_root_shell_args` with the CLI. Tests: `tests/test_update_admin_break_glass.py`. |
+
+### ISS-338 — Runtime reseed/ensure copies Docker device nodes with copy2 (A0DEV2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Status** | In tree → bake next (lab stick still needs fresh break-glass after A0SYM1) |
+| **Short id** | A0DEV2 |
+| **Mode** | stickllm-agent ensure_seeded / reseed_corrupt_graph |
+| **Problem** | After A0SYM1 repaired `a0-seed/overlay2/l` (23 links), agent started, `ensure-seeded` mounted 23 layers, then smoke failed and reseed quarantined `stickllm-docker`. Reseed then failed: `Errno 6 No such device or address` copying `a0-seed/volumes/backingFsBlockDev` (block device `8,48`). Left `stickllm-docker` without `overlay2/` (`docker_l=0`); A0 inactive; `:5099` down. |
+| **Cause (known)** | `_copy_tree_small` used `shutil.copytree`/`copy2`, which cannot recreate block/char devices (same class as bake A0DEV1). |
+| **Fix** | `_copy_special_file` + `_copy_tree_small` recreate chr/blk via `os.mknod`, FIFOs via `mkfifo`, symlinks via `symlink`. Lab one-shot repair installs patched `stickllm_agent.py` before restart. |
+| **Lab** | 16:48 ET: reseed JSON Errno 6 on `backingFsBlockDev`. 16:53 ET one-shot: redeem OK; **reseed JSON `ok:true` mounts=23** (A0DEV2 patch present); then quiet **Deactivated** — post-reseed `run_ref`/smoke failed with `exit 0` and no journal line (stderr captured). Diag 17:06: no `nodev`; seed_l=23; patch markers on; stickllm-test PermissionError reading docker root. |
+| **Follow-on (in tree)** | Surface JSON error in `a0_reseed_corrupt`; wipe `volumes` on in-place reseed; redo half-copied `volumes/`; always wipe `stickllm-docker` in lab repair; abort if A0DEV2 markers missing; **`a0_post_reseed_ready`** (re-ensure after dockerd, wait for image ref, log smoke failures). |
+| **Tests** | extend hardlink/device stage coverage where mknod available |
+
+### ISS-337 — A0 seed stage drops overlay2/l symlink-to-dir shortlinks (A0SYM1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Status** | In tree + lab seed repaired → bake next (A0 still down until ISS-338 stick pass) |
+| **Short id** | A0SYM1 |
+| **Mode** | A/B assemble / Data seed / stick boot |
+| **Problem** | Lab twin v0.8.29 shipped the preinstalled A0 seed (`PREINSTALLED.json` `skips_docker_load=true`, seed **8.6G**, **479** devices, **71636** hardlinks) but Agent Zero never started. Journal: `agent image is not installed`. Stick `a0-seed/overlay2/l` and `stickllm-docker/overlay2/l` were **empty** (0 entries) while the host seed volume still has **23** shortlinks (e.g. `PZY7U5ENRZ72SERNWROP7NLKY6` → `../71bc88…/diff`). |
+| **Cause (known)** | `copy_tree_preserving_hardlinks` walked with `os.walk` and only processed `files`. Docker `overlay2/l/*` entries are **symlink-to-directory**; `os.walk` classifies them as `dirs`, and with `followlinks=False` they are never recursed into and never recreated → empty `l/`. Hardlinks + mknod whiteouts were fine (not A0HL1 / A0DEV1). ISS-075 dangling-link detection also missed **empty** `l/` (only checked existing dangling targets). |
+| **Fix** | (1) Recreate symlink-to-dir entries from `dirs` in `copy_tree_preserving_hardlinks` and strip them so walk does not enter targets. (2) Post-copy gate: refuse when `dst overlay2/l` symlink count &lt; source. (3) Runtime: `overlay_link_farm_broken` treats empty `l/` as corrupt; `repair_overlay2_link_farm` rebuilds shortlinks from each layer’s `link` file inside `ensure_seeded`. |
+| **Lab** | 2026-12-13 ~16:46 ET break-glass repair rebuilt **seed_l=23 created=23** (and briefly docker_l=23). Agent then hit ISS-338 reseed failure; seed_l remains 23, docker_l=0, A0 not running. Helper: `scripts/lab/a0-break-glass-repair.ps1` / `D:\stickllm-build\a0-break-glass-repair.ps1`. |
+| **Tests** | `tests/test_a0_seed_hardlink_stage.py` (symlink-to-dir + empty-l gate) |
+
+### ISS-336 — A0 seed hardlink copy EPERM on Docker whiteouts / backingFsBlockDev (A0DEV1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Status** | In tree → bake v0.8.29 |
+| **Short id** | A0DEV1 |
+| **Mode** | A/B assemble / Data seed |
+| **Problem** | v0.8.29 lab bake 1/2 (tip `17d07cee`) built the ISO, then A/B staging failed: `PermissionError: [Errno 1] Operation not permitted: '.../volumes/backingFsBlockDev'`. Overlay2 whiteouts are char devices `0,0`; Docker also stores `volumes/backingFsBlockDev` as a block device. `copy_tree_preserving_hardlinks` treated them as regular files and `shutil.copy2` EPERMed (ro volume or no mknod). |
+| **Fix** | Recreate char/block with `os.mknod`, FIFOs with `os.mkfifo`; skip sockets. `build.sh` A/B `docker run` adds `--cap-add MKNOD`. |
+| **Open** | Lab bake 2/2 from tip `2e75bf18` PASS + Lexar Disk2 flash+readback OK. Release twin needs a **new GO** (budget exhausted). |
+| **Tests** | `tests/test_a0_seed_hardlink_stage.py` (whiteout/mknod); Docker proof vs seed volume |
+
+### ISS-335 — A0PRE1 stage used shutil.copytree and expanded overlay2 hardlinks (A0HL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Status** | In tree → bake v0.8.29 (do **not** bake until Nink says; GO4 lab bake 1/2 stopped) |
+| **Short id** | A0HL1 |
+| **Mode** | A/B assemble / Data seed |
+| **Problem** | `a0_data_seed.stage` copied the expanded A0 seed with `shutil.copytree` (default `copy2`). Overlay2 seeds share layer blobs via hardlinks (~**8.6 GiB** unique). `copytree` rewrote each name as a new file (~**55–59 GiB** staged). That cannot fit **14 GiB** Data; VHDX ballooned for hours. GO4 lab evidence: source `du -xsh` **8.6G**; console stuck after `[ab-image] A0PRE1 staging…`; code line was `shutil.copytree(seed_dir, dest_seed)`. |
+| **Fix** | `copy_tree_preserving_hardlinks` (inode→first-path `os.link` map); `assert_seed_copy_not_expanded` post-copy gate (unique + path-sum vs source / 15 GiB budget); `build-ab-image.sh` A0HL1 re-check + Data unique vs path_sum log. Isolated proof: `tests/test_a0_seed_hardlink_stage.py` + `scripts/prove-a0-seed-hardlinks.sh` (mke2fs -d). |
+| **Open** | Nink must OK the next bake; GO4 bake 1/2 consumed by stopped lab; no bake 2 until ordered. |
+| **Tests** | `tests/test_a0_seed_hardlink_stage.py`; optional Linux `scripts/prove-a0-seed-hardlinks.sh` |
+
+### ISS-334 — Bake host preflight missing cache / NVIDIA / A0 inputs (PREFLIGHT1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 |
+| **Short id** | PREFLIGHT1 |
+| **Mode** | Bake host |
+| **Problem** | v0.8.29 bake attempts failed mid-run on missing Spark (junction), Kokoro ONNX, and incomplete host cache. Failures burned the 2-bake budget. |
+| **Fix** | `scripts/preflight-bake.sh` checks every cache input, Spark via Docker bind-mount (no junctions), A0 seed squashfs + `stickllm-a0-seed-work` volume, NVIDIA `.run` sha256 vs pin, free space, and driver/add-on/A0 gates. Prints the missing path and last-found hint. `build.sh` calls it first and refuses to start the container unless green. |
+| **Tests** | `tests/test_preflight_bake.py` |
+
+### ISS-332 — qwengine: Models Download missing uninstalled NVFP4 rows (QWLIST1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 |
+| **Short id** | QWLIST1 |
+| **Mode** | Models / Experimental |
+| **Problem** | With qwengine default, Models Browse only showed installed weight cards (QWMOD1). Uninstalled base/abliterated had no Download row; download stayed Settings → Experimental. DFlash2 must not appear as its own card. |
+| **Fix** | `catalog_rows` lists every pin weight variant (`installed` true/false); never emits drafter/DFlash2 as a row. Models Download / `#dlModel` call `qwengine_model_download` with Models › Change… `dest`; control does QWDL1-style next-file + `DOWNLOAD_SPARE_BYTES` free-space check, then `stickllm-qwengine model-download`. |
+| **Tests** | `tests/test_qwengine_engine.py` (listing, hidden drafter, location + free-space), `tests/qwengine_ui.test.js` |
+
+### ISS-333 — Engine Delete leaves models and .part files (QWENDEL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 |
+| **Short id** | QWENDEL1 |
+| **Mode** | Settings → Experimental |
+| **Problem** | Experimental engine Delete removed only `/var/lib/stickllm/experimental/engines/<engine>/`. qwengine weight dirs and incomplete `.part` files stayed under the models folder. |
+| **Fix** | `experimental_engine_delete` preview returns reclaim sizes (engine + models + `.part`); confirm dialog shows GB freed. On `DELETE_ENGINE`, delete `models/<engine>/` (qwengine via `delete_models_tree`) then the engine install. |
+| **Tests** | `tests/test_qwengine_engine.py`, `tests/test_engine_delete_update.py`, `tests/qwengine_ui.test.js` |
+
+### ISS-330 — Ship Agent Zero pre-installed on Data; no first-boot docker load (A0PRE1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (expanded seed on Data; 15 GiB budget; 14 GiB Data flash; no compressed bundle when seed present; 32 GB min stick) |
+| **Short id** | A0PRE1 |
+| **Mode** | First boot / A/B image |
+| **Problem** | A/B ships A0 as a compressed DATA bundle and `docker load`s on first boot (`STICKLLM_A0_SEED=0`). On USB 2 that unpack is ~20 minutes and surfaces false errors; power-cut mid-load corrupts layers (ISS-254). Nink: pre-install A0 in the stick image; compress the upload instead. |
+| **History** | 0.6.3 seeded into squashfs (`60e536d`/`b15d7db`/`34001d8`); v0.8.16 A/B turned seed off so OS slots stay OS-only and flash Data stays 12 GiB with a ~3.2 GB bundle (`76e3efc`). Brief design pass put A0 in OS slots — **rejected** by Nink. Seed squashfs built + published 2026-12-12 (`277fcf79…`, image id `6eca4f31…`). Mid-bake-run: `build.sh` A/B docker run did not pass `$A0_DATA_SEED` into the assemble container (NTFS also cannot hold overlay2); fixed with `A0_DATA_SEED_VOLUME` / `A0_DATA_SEED_DOCKER_PATH`. GO2 lab bake failed staging expanded tree under old 5 GiB budget (tree ~8.6–14 GiB). Option 2 (Nink): when expanded seed is present, **do not** stage the compressed `stickllm/agent-zero` tar.parts; `DATA_FLASH_MIB=14 GiB` (seed+model + ≥1 GiB headroom). |
+| **Fix (Agreed)** | A0 on **Data** only; keep `STICKLLM_A0_SEED=0`. Stage the **fully expanded** bindable seed (unique-inode ≤**15 GiB** + manifest hash) from the pinned squashfs; write `PREINSTALLED.json` with `skips_docker_load`; **omit** compressed bundle when seed is staged. Boot uses `stickllm/a0-seed` directly (no first-boot unpack/`docker load`). `DATA_FLASH_MIB=14 GiB`; IMG ~26.75 GiB; min stick **32 GB**; bake/preflight refuse staged Data payload above Data−1 GiB. Field: `a0_data_package.py` stage/verify/switch/rollback. Pair with UPLOADZ1 / `.img.xz`. |
+| **Open** | Stick proof after lab twin flash. |
+| **Tests** | `tests/test_a0pre1_data_sizing.py`, `tests/test_a0pre1_data_seed_and_package.py`, `tests/test_a0_data_seed_gate.py` (pass+fail), `tests/test_a0_data_package_sign.py`, `tests/test_a0_data_seed_ab_wire.py` |
+
+### ISS-331 — R2 upload should ship compressed A/B IMG (.img.zst) with dual sha256 (UPLOADZ1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (publish tooling; no image bake required to use) |
+| **Short id** | UPLOADZ1 |
+| **Mode** | Release / downloads |
+| **Problem** | A/B flashable `.img` is ~26.75 GiB after A0PRE1 (14 GiB Data). Public download must stay manageable. Today `publish-downloads.py` refuses any IMG (ISS-304 / DL2) while FLASH/RESTORE still say prefer `.img` on R2. Agreed consumer upload form: `.img.xz` (Rufus/Etcher); tooling may still use zstd internally until wired. |
+| **Fix** | `scripts/compress-image-for-upload.py` + `scripts/lib/image_upload_compress.py`: zstd-compress the raw `.img`; publish-folder `SHA256SUMS` lists **both** decompressed flash digest and `.img.zst` digest; `publish-downloads.py` uploads `.img.zst` (and ISO) but never a raw `.img`; `latest.json` carries `flash_digests`. PC decompresses before Rufus/`dd`/flash-image-win. |
+| **Tests** | `tests/test_uploadz1_image_compress.py` |
+
+
+### ISS-329 — Boot screen shows unit names / raw NVIDIA reasons / checkmark on failure (BOOTCLEAN1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | BOOTCLEAN1 |
+| **Mode** | Local / desktop splash |
+| **Problem** | Loading splash painted systemd unit names (`! Problem: …service`), raw NVIDIA `reason` strings (Errno / paths), and a checkmark next to “NVIDIA driver not loaded (…)”. |
+| **Cause** | `stickllm-bootstatus` forwarded `systemctl --failed` unit ids and `nvidia-driver.json` reason verbatim; `draw_plain` always prefixed the NVIDIA line with ✓. |
+| **Fix** | Map failed units through `plain_failed_unit` (plain sentences only). NVIDIA line uses `ok|` / `err|` tags: success keeps ✓ + version; real load failure shows `! Graphics driver could not start` (no reason); `no_nvidia_pci` stays silent. Tests: `tests/test_bootstatus_clean_errors.py`. |
+
+### ISS-328 — False “NVIDIA driver not loaded” from ETXTBSY overwrite (NVSEL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | NVSEL1 |
+| **Mode** | Local / NVIDIA boot |
+| **Problem** | Boot splash / status can say NVIDIA driver not loaded even when the module is (or would be) fine — false failure after LEG580 select. |
+| **Cause** | `stickllm-nvidia-select` `install_modules_from_stash` always `shutil.copy2` into `/lib/modules/$KVER/updates/dkms/*.ko`. If udev/modprobe already mapped those inodes, copy hits ETXTBSY → `*_activate_failed` → `branch: none`. Unit was `Before=modules-load` only, not before udev. |
+| **Fix** | Skip when stash and active bytes match; otherwise sibling temp + `os.replace` (unlink+rename if replace still ETXTBSY). `Before=` also lists `systemd-udevd.service`. Helpers in `stickllm_nvidia_select.py`. Tests: `tests/test_nvidia_select_nvsel1.py`. **Not verified on a stick this pass.** |
+
+### ISS-327 — qwengine: Models list has no entry / no settings (QWMOD1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | QWMOD1 |
+| **Mode** | Models / Experimental |
+| **Problem** | With qwengine Set-default, Models shows no card for the loaded Qwen4 NVFP4 weights, so Context / Advanced / Config (thinking) cannot be changed like other engines. |
+| **Cause** | Status only filled `ninfer_catalog` / `strata_catalog` / GGUF `catalog`. When `active_engine=qwengine`, UI fell through to the GGUF catalog (empty for NVFP4). Serve used pin VRAM profile `--ctx` only; no Models Load path. |
+| **Fix** | `stickllm_qwengine.catalog_rows` + status `qwengine_catalog`; UI uses that catalog with engine-agnostic Preset/Context/Advanced/Config. Load/Reload → `experimental_qwengine_model_activate` writes `max_context` + `model.env` CTX and restarts serve with `--ctx` (capped by VRAM profile). Sampling still via Advanced (top_k max 20); Thinking via Config → `localStorage stickllm.qwengine.thinking`. Tests: `tests/test_qwengine_engine.py`, `tests/qwengine_ui.test.js`. |
+| **0.8.28 workaround** | Context not changeable in UI. Sampling: Models → Advanced (temp/top_p/top_k≤20) still applies to Direct Chat if the Advanced panel is reachable with a selected GGUF row — otherwise use Chat chrome if present; Thinking not exposed in Direct Chat. Prefer hotfix/bake for real Models entry. |
+
+### ISS-326 — Direct Chat fails under qwengine: UI top_k=40 rejected (QWTOPK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | QWTOPK1 |
+| **Mode** | Direct Chat / Experimental |
+| **Problem** | With qwengine loaded, Direct Chat shows `Error: Model error: … invalid_request_error` for `top_k`. Stick loopback: `{"message":"top_k must be in [0,20]","param":"top_k","type":"invalid_request_error"}` when UI sends default `top_k=40`. |
+| **Cause** | Gateway forwarded Models → Advanced `top_k` with llama.cpp range [0,200]. qwengine’s OpenAI server only accepts [0,20]. |
+| **Fix** | `_chat_sampling_knobs()` clamps `top_k` to 20 when active engine is qwengine; still passes through for llama.cpp / NInfer / Strata. Tests: `tests/test_tune_052.py`. |
+
+### ISS-325 — System Monitor shows wrong model name when qwengine is loaded (MONQW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | MONQW1 |
+| **Mode** | System Monitor / Experimental |
+| **Problem** | After qwengine loads weights into RAM, the Monitor Model card still shows a leftover llama.cpp GGUF name (or blank), not the qwengine weights. |
+| **Cause** | `_experimental_set_default_qwengine` parked GGUF `model.env` → `model.env.gguf-prev` but never wrote a new `model.env` (unlike NInfer/Strata). `model_block()` then fell back to `llama-runtime.env`’s old GGUF path basename. Separately, `stickllm_system._normalize_engine` did not recognize `qwengine` (treated as llama.cpp) and `_ENGINE_UNITS` had no qwengine → wrong unit. |
+| **Expected name** | Pin label e.g. `Qwen4-35B-A3B NVFP4 Abliterated v3 (qwengine upstream default)` once Set-default writes `model.env`; or folder `Qwen4-35B-A3B-NVFP4-Abliterated` from `active-engine.json` `model_dir` when env was parked. |
+| **Shown (pre-fix)** | Previous GGUF basename from `llama-runtime.env` (e.g. whatever llama last loaded), with engine misreported as `llama.cpp`. Exact live string needs stick SSH to quote; code path is unambiguous. |
+| **Fix** | Write `STICKLLM_MODEL` / `STICKLLM_MODEL_NAME` / `STICKLLM_ENGINE=qwengine` on Set-default. Recognize qwengine in `_normalize_engine` + `_ENGINE_UNITS` (`stickllm-exp-engine.service`). `model_block` / fast snapshot: for non-llama engines prefer `active-engine.json` identity; never invent a name from leftover `llama-runtime.env`. Tests: `tests/test_monitor_cleanup_059.py`, `tests/test_qwengine_engine.py`. |
+
+### ISS-324 — qwengine aggregate free-space check + private downloader (not regular catalog flow) (QWDL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | QWDL1 |
+| **Mode** | Experimental / Models |
+| **Problem** | Stock `stickllm-qwengine model-download` refused with “need 46 GB free” (`Σ bytes − have + 2 GiB`) before any shard. Stick DATA (~44G) can never pass; host with ~41G free also failed while a corrupt oversized `.part` sat on disk. Private `download_file` path diverged from catalog `stickllm-download-model` (no safetensors allow-list / revision / relative paths). |
+| **Fix** | Per-file downloads via `stickllm-download-model` (allow `*.safetensors|*.json|*.jinja`, `HF_REVISION`, keep relative paths). Per-file free check = that file + 512 MiB. Drop leftover oversized legacy `.part` before each file; keep `download_file` oversize unlink for any remaining private path. Nink direction: install engine → filter compatible models → regular download. Tests: `tests/test_qwengine_engine.py`. |
+
+### ISS-323 — qwengine model-download can double-start (kiosk + API); no lockfile (QWLOCK1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (branch `cursor/release-0.8.28`) |
+| **Short id** | QWLOCK1 |
+| **Mode** | Experimental |
+| **Problem** | Control gate `experimental_engine_running()` returned false when only a qwengine model-download was live (early return when experimental-engine pgrep missed; shebang argv0 is `python3`). Kiosk Download + control API both started helpers writing the same `.part` → size mismatch corruption. |
+| **Fix** | Exclusive flock on `/run/stickllm/qwengine-model-download.lock` in `stickllm-qwengine model-download`. Gate walks `/proc` for argv containing `stickllm-qwengine` + `model-download` even when experimental-engine is idle. Tests: source asserts in `tests/test_qwengine_engine.py`. |
+
+### ISS-322 — Lab break-glass redeem needs root; stickllm-test cannot sudo the helper (BG2)
+
+| | |
+|---|---|
+| **Date** | 2026-12-12 |
+| **Status** | In tree → bake v0.8.29 (also on `cursor/release-0.8.28`; **not in flashed 0.8.28 lab ISO**) |
+| **Short id** | BG2 |
+| **Mode** | lab SSH (`stickllm.ssh`); release unchanged |
+| **Problem** | v0.8.28 baked break-glass (ISS-318) as CLI-only. Helper requires root; test-mode sudoers omitted it; kiosk Terminal has no sudo. Signed grants could be staged as `stickllm-test` but not redeemed → chicken-and-egg on already-flashed lab sticks. |
+| **Fix** | Add `/usr/local/sbin/stickllm-break-glass` (bare path, any args) to lab-only `STICKLLM_TESTMODE` NOPASSWD in `stickllm-ssh-bootstrap`. Still no `stickllm-hotfix`, no `ALL`, no wildcards. Privilege stays the signed grant (nonce/TTL/stick_id/allow-list). Release boots never write `/etc/sudoers.d/stickllm-testmode`. Docs: `BREAK-GLASS-GRANT.md` redeem via `sudo -n`; `RELEASE-PROCESS.md` diff gate notes lab runtime sudoers include the helper. Tests: `tests/test_break_glass.py` + `tests/test_testmode_livepatch_sudo.py`. **Cannot land on an already-flashed 0.8.28 stick without a bake/update** (editing sudoers needs root; break-glass redeem is the gap). |
+
+### ISS-321 — Slow Agent Zero start ends in a0_state=error / stalled health 94% (item 38 A0)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Short id** | A0SLOW1 |
+| **Mode** | Local / kiosk |
+| **Problem** | On a slow A0 first answer (USB IO, cold container), the readiness poller sits in phase=health (UI band 94–99%, poll `attempt` N) then writes `state=error` at the old 360 s default deadline. Mid-watchdog attempt deadlines also published `error`, so `run_startup_model_once` (hard 420 s wait) recorded `a0_state=error` and the UI looked stalled at 94% then failed — even when hang watchdog would still retry. |
+| **Fix** | Default readiness deadline 600 s (env override kept). Mid-watchdog deadlines (`attempt < attempts`) stay `state=starting` with a retry message (only the final attempt writes `error`, and clears `phase`/`progress`). Startup-model wait: soft 660 s / hard 900 s, extends while poller heartbeats, ignores recoverable mid-watchdog error. Tests: `tests/test_a0_readiness_poller.py` (mid/final deadline + default ≥600), `tests/test_startup_model.py` (wait through mid-error → running). |
+
+### ISS-320 — Bake must refuse unpublished / empty-sha engine add-on pins (item 40 gate)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Short id** | ADDON1 |
+| **Mode** | bake |
+| **Problem** | A filled pin in git with empty `sha256` (or a pin that does not match the published R2 object) can still bake, so Download stays blocked or installs the wrong blob. |
+| **Fix** | `scripts/lib/addon_publish_gate.py` runs from `scripts/build.sh` before any build work: every `[artifact.*]` must have a 64-hex sha256 and https URL; the downloaded body sha256 (and optional `bytes`) must match. Empty sha256 = FAIL. Fixture tests with a local HTTP server: `tests/test_addon_publish_gate.py`. |
+
+### ISS-319 — llama.cpp was unpinned across CUDA/Vulkan/CPU variants (item 6b)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Short id** | LLAMA1 |
+| **Mode** | bake |
+| **Problem** | v0.8.27 baked llama.cpp from moving `master`: CUDA landed on `9a0a0c9`, Vulkan/CPU on `3118aea`. No pin file; stamp only recorded `llama_cpp_tag=master`. |
+| **Fix** | `live-build/llama.cpp.pin` COMMIT=`9a0a0c97b0614a1ac773eb3f7a5e36392bb3fea5`. `build-llama-server.sh` reads the pin (env override allowed); `docker-build-llama.sh` clones by commit SHA for CUDA/Vulkan/CPU; stamp writes `llama_cpp_commit`; bake `build-manifest.json` records `llama_cpp`. Release notes name the pin. |
+
+### ISS-318 — Break-glass signed grant for Nink-only maintenance (pin / hotfix / boxed root)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`) |
+| **Short id** | BG1 |
+| **Mode** | lab (default on via flag / `stickllm.ssh`); release default off |
+| **Problem** | No shared root password by design; `stickllm-test` sudoers omit `stickllm-hotfix`; release has no maintenance SSH. After R2 published qwengine add-ons, a filled pin could not be installed on a live lab stick without a rebake or widening sudoers/livepatch. |
+| **Fix** | Signed short-lived per-stick grant (`stickllm-break-glass-v1`) verified with baked `update-pubkey.json` (`stickllm_ed25519` + `stickllm_updater.canonical`, same as livepatch). Helper `stickllm-break-glass` (root); library `stickllm_break_glass.py`; signer `scripts/sign-break-glass.py --seed-file` (never prints seed). Actions: `install_allowlisted_file` → only `/usr/local/lib/stickllm-qwengine.pin` (PINHF1 validate + backup); `run_named_maintenance` → only `stickllm-hotfix` with `SRC=/tmp/stickllm-hotfix`; `root_shell_boxed` ≤ remaining TTL, max 900 s. stick_id = `/etc/machine-id` (About + CLI). Lab bake writes empty `etc/stickllm/break-glass-enabled`; release does not (opt-in flag or `stickllm.breakglass=1`). Nonce store `/var/lib/stickllm/break-glass/used/`; log `/var/log/stickllm-break-glass.log`. F10 unchanged. Tests: `tests/test_break_glass.py`. Design: `docs/design/BREAK-GLASS-GRANT.md`. |
+
+### ISS-316 — Driver 620.85.02 drops Maxwell / Pascal / Volta NVIDIA GPUs; no legacy 580 path (item 41)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (branch `cursor/release-0.8.28`). Isolated Docker proof PASS 2026-12-12; Maxwell/Pascal/Volta load not proven (lab has RTX 3090 + RX 570) |
+| **Short id** | LEG580 |
+| **Mode** | all (NVIDIA Maxwell / Pascal / Volta) |
+| **Problem** | v0.8.27 pins NVIDIA 620.85.02 (R620, ISS-309 / DRV1). R620 has no support for Maxwell, Pascal or Volta GPUs (GTX 9xx, GTX 10xx, TITAN X/Xp, TITAN V, Tesla V100); NVIDIA keeps them on the legacy 580.xx branch. On those boxes v0.8.27 loads no NVIDIA driver (the installer also disables nouveau): llama.cpp uses Vulkan on another GPU if there is one, otherwise the CPU, and the screen runs on the basic framebuffer. Not tested on such a card. Earlier images (575.57.08) worked on them. **Bake-1 (2026-12-12):** `0120-nvidia-run-pin` failed — `nvidia-installer: unrecognized option: "--library-path-prefix"` on 580.119.02 (flag also invalid on 620; never a real NVIDIA option). Follow-on: each `nvidia-installer` run uninstalls the other set’s userspace. |
+| **Fix** | Bake both sets from `live-build/nvidia-driver.pin`: main `VERSION=620.85.02` (active default under `updates/dkms`) and `LEGACY_*=580.119.02` modules under `/lib/modules/<kver>/stickllm-nvidia/<ver>/` plus prefixed userspace `/usr/lib/stickllm/nvidia/580.119.02/`. Boot `stickllm-nvidia-select` maps PCI device id → legacy (Maxwell/Pascal/Volta) or main (Turing+), loads preferred, falls back to the other, else CPU/Vulkan; status `/run/stickllm/nvidia-driver.json`. About + bootstatus surface the loaded driver. Freshness (ISS-310) still judges VERSION only; LEGACY_* is a recorded exception. Release notes: `docs/RELEASE-NOTES-0.8.28.md`. **Bake-1 fix:** shared argv builder `nvidia_userspace_installer_args.sh` (no `--library-path-prefix`; `--opengl-libdir=lib` / `--utility-libdir=lib`; `--no-systemd`); hook snapshots legacy prefix, restores main userspace, restores legacy snapshot. Tests: `tests/test_nvidia_legacy_580_select.py` + isolated `scripts/lib/nvidia-leg580-isolated-proof.sh`. |
+
+### ISS-315 — Promote's ISO repack silently degrades the ISO structure; first real run needed gate fixes (item 36 follow-up)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | Open: gates in tree → bake v0.8.27 (maintainer tool + docs; no image change; branch `cursor/promote-run-0.8.27`). ISO rebuild fix not done; promote must not be used for stable |
+| **Short id** | PROMO2 |
+| **Mode** | maintainer tooling (`scripts/promote-to-prod.py`) |
+| **Problem** | First real container run of ISS-312 (v0.8.26 lab twin, trial harness because that twin already trusts `prod-2026-12`; the v0.8.25 lab-key bake no longer exists). Squashfs and IMG OS-A were correct, but: (1) the `unsquashfs -lln` gate refused 39 directories whose listed size grew 12 bytes (added inode shifts directory tables); (2) the ISO gate refused `isolinux/boot.cat` and `isolinux/isolinux.bin`, which xorriso replay always rewrites (LBA fields only); (3) the xorriso replay repack dropped Joliet, moved the session start LBA 0 → 48, randomized the GPT GUIDs and moved the EFI partition LBA 820 → 752, and no gate saw it. Boot of a promoted image unproven. |
+| **Fix** | (1) listing gate ignores directory sizes (strict manifest still covers dirs); (2) boot files allowed to change only in their LBA fields, byte-checked from `proof/iso-boot/` copies; (3) fail-safe ISO structure gate on xorriso's El Torito / system-area / TOC reports (refuses Joliet loss, session move, partition-offset / GPT GUID change, EFI LBA move, unreadable report), so replay output is always REFUSED. `docs/UPDATE-SIGNING-KEY.md` section 8 marks the ISO path known-degraded and UNPROVEN, not for stable. **Follow-up:** rebuild the ISO from the bake's recorded `.disk/mkisofs` command with `SOURCE_DATE_EPOCH` + restored hard links + kept mtimes (partial trial matched size and MBR/GPT), then a boot test of a promoted image, and a real lab-key input. Tests: `tests/test_promote_to_prod.py` (73). |
+
+### ISS-314 — vault.key and recovery.sha256 on STICKLLM-DATA open vaults without the passcode
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-vault-secure-vkey2` off `cursor/release-0.8.27` 92693d2). Header logic proven on real LUKS2 image files in WSL; nothing proven on a stick |
+| **Short id** | VKEY2 |
+| **Mode** | all |
+| **Problem** | `stickllm-vault setup` wrote `vault.key` (64 random bytes) and `vault-meta/recovery.sha256` (`sha256(phrase + newline)`) in plain text on STICKLLM-DATA. `vault.key` is a full key slot on the main vault and the USB settings partition; `recovery.sha256` is the settings partition's phrase slot. Copying DATA opened them without the passcode or phrase. Main-vault Grow (control `vault_grow`, UI) sent no passcode and relied on `vault.key` for `cryptsetup resize`; the migrate fresh-format fallback added a `vault.key` slot; setup briefly wrote the phrase slot key to `vault-meta/.rec.key.$$` on DATA. No unlock or boot flow used `vault.key`. |
+| **Fix** | New vaults never create key material on DATA: setup makes no `vault.key` / `recovery.sha256` and adds the phrase slot through a pipe; a new USB settings volume takes the vault phrase key from inside the unlocked main vault (legacy digest only when a pre-0.8.27 main vault never stored it; never `vault.key`); Grow takes the passcode (control passes it on stdin, UI field); migrate fresh-format adds no key-file slot; New recovery phrase writes no digest. Existing sticks change only on request: `stickllm-vaults secure-keys` (`--dry-run` first; real run needs `SECURE-KEYS` and a matching check from the last hour), control `vault_secure_keys`, Settings → Vault → **Secure my vaults** (shown only while unlocked with the old files present). It confirms the passcode and the phrase open every vault and the settings partition, kills only the slots the plain files open, re-checks, then shreds the two files; any failure before that puts every killed slot back. Self-test VAULT-07/08/09. Tests: `tests/test_vault_secure_keys.py`, `tests/test_vault_secure_keys_real_luks.py`, `tests/test_vault_secure_keys_wiring.py`. Doc: `docs/VAULT.md` (Secure my vaults). |
+
+### ISS-317 — stickllm-hotfix can install stickllm-qwengine.pin (lab pin fill without rebake)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.28 (local branch `cursor/qwengine-addon-pins-982b`; not pushed). **Does not unlock already-flashed v0.8.27** — `stickllm-hotfix` is baked into the image |
+| **Short id** | PINHF1 |
+| **Problem** | After R2 published the qwengine add-on tarballs and the pin was filled in git, the live lab stick still had empty `bytes`/`sha256` in `/usr/local/lib/stickllm-qwengine.pin`. `stickllm-hotfix` only installed `stickllm_*.py` under `usr/local/lib`, and livepatch's allow-list excludes that path, so there was no documented one-shot way to put the filled pin on a stick without a rebake. |
+| **Fix** | `stickllm-hotfix` installs `usr/local/lib/stickllm-*.pin` with a strict allow-list of **only** `stickllm-qwengine.pin`: refuse other names/symlinks, strip BOM/CRLF, validate `[engine]` + `artifact.sm_{86,89,120a}` (sha256/bytes/url shape), backup under `/var/lib/stickllm/hotfix-pin-bak/<UTC>/`, atomic replace, post-install sha256 match, print rollback `cp -a`. Livepatch unchanged. Tests: `tests/test_hotfix_qwengine_pin.py`. Docs: `docs/QWENGINE.md`, `docs/DEV-WORKFLOW.md`. |
+
+### ISS-313 — qwengine as an optional experimental engine (item 40)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (engine code). Add-on tarballs **published on R2 2026-12-11** and pin `bytes`/`sha256` filled in local `185556f` / `723c331` (`cursor/qwengine-addon-pins-982b`, not pushed). Flashed 0.8.27 still has empty pin → Download blocked until rebake/update (or PINHF1 hotfix tool in a later image). On-stick self-test not run |
+| **Short id** | QW1 |
+| **Mode** | all (NVIDIA sm_86 / sm_89 / sm_120a, ≥ 24 GB VRAM, driver ≥ 580) |
+| **Problem** | qwengine (CUDA 13, Qwen4-35B-A3B NVFP4, OpenAI server; ~21.3 GB VRAM at 128K k8v4 on a 3090) should be selectable in the existing Experimental engine picker without growing the base image, and without leaving the user with no engine when it fails. |
+| **Fix** | Pins in `overlay/usr/local/lib/stickllm-qwengine.pin` (commit `c1a62a3`, source sha256, per-arch add-on URL + sha256, base and abliterated weights + DFlash2 drafter at exact HF revisions with per-file sha256). `stickllm_qwengine.py`: gate (x86_64, driver ≥ 580, RAM ≥ 30 GiB, sm_86/89/120a with ≥ 24000 MiB), cards in PCI bus order with `CUDA_DEVICE_ORDER=PCI_BUS_ID` + `CUDA_VISIBLE_DEVICES`, add-on install, resumable verified model download, serve plan on loopback :8080, supervisor, fallback to llama.cpp (record, restore `model.env`, start llama, exit 78), self-test. CLI `stickllm-qwengine`. Wired into `stickllm_experimental.py`, `stickllm-experimental-engine`, `stickllm-experimental-serve`, `stickllm-control` (set default / download / model download / fallback clear / unload), gateway, UI Experimental tab (Model buttons, fallback banner). Tests: `tests/test_qwengine_engine.py`, `tests/qwengine_ui.test.js`. Doc: `docs/QWENGINE.md`. Related: ISS-317 / PINHF1 (hotfix installs the pin). |
+
+### ISS-312 — A hardware-tested lab image needs a full rebake to ship with the production key (item 36)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (maintainer tool + docs; no image change; merged into `cursor/release-0.8.27`). Container stage and a real promotion not yet run |
+| **Short id** | PROMO1 |
+| **Problem** | v0.8.25 was baked and hardware-tested with the lab key `lab-2026-12`, then had to be fully rebaked with `prod-2026-12` to ship, so the shipped bytes were not the tested bytes (FIX-LIST item 36, Nink 2026-12-10). |
+| **Fix** | `scripts/promote-to-prod.py` (+ `scripts/lib/promote_image_tool.py`, `scripts/lib/promote-tools.Dockerfile`): input = the tested lab ISO + IMG and their recorded sha256, and the public prod `update-pubkey.json` (public fields only, fingerprint = recorded, = staged docs file). An offline container (`--network none`) replaces only `update-pubkey.json` (for `--target-kind release` also `build-kind` → `release` + the release marker, exactly what `build.sh --kind release` writes), repacks the squashfs with the lab squashfs's superblock options, maps it into a copy of the ISO and rewrites OS-A of a copy of the IMG (same offset/size/label/UUID). Gates refuse on any other difference: squashfs file manifests (content, mode, owner, mtime, xattrs) + `unsquashfs -lln`, ISO file list, OS-A file list, superblock options, IMG bytes outside OS-A, slot guard, host re-read with `check-release-key.py` / `check-build-kind.py`, version stamp unchanged, trust self-test with public material only. Writes a bake folder for Update Admin + `SHA256SUMS` + `PROMOTE-PROOF.json`. Never signs, uploads or tags; refuses an existing output folder or an existing `checksums/vX.Y.Z.sha256`. Runbook: `docs/UPDATE-SIGNING-KEY.md` section 8; `docs/RELEASE.md`, `docs/UPDATE-SHIP.md` point at it. Tests: `tests/test_promote_to_prod.py` (60). |
+
+### ISS-311 — Extra vaults have no recovery phrase; the phrase opens only the main vault (item 33)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-item-33-vault-single-passcode`, merged into `cursor/release-0.8.27`). Header logic proven on real LUKS2 image files; nothing proven on a stick |
+| **Short id** | VKEY1 |
+| **Problem** | v0.8.25 (item 24) gives extra vaults only a passcode slot. The recovery phrase is a slot on the main vault (key `sha256(phrase)`) and nowhere else, so it cannot open the others or reset their passcode. The system cannot add it later either: `vault-meta/recovery.sha256` is `sha256(phrase + newline)`, a different value, and the real slot key is never stored. |
+| **Fix** | `stickllm-vaults`: every vault carries a passcode slot and a phrase slot. `stickllm-vault setup` keeps the phrase slot key inside the main vault (`.stickllm-keys/recovery.json`, root 0600); new vaults get that slot at creation (no new phrase). Migration: after each explicit unlock, a vault that opens with the passcode and lacks the phrase slot gets it added (add only; never removes, changes or formats; interrupted add resumes without a second slot). v0.8.25 main vaults never stored the key, so the user types the phrase once (Settings → Recovery phrase → Add phrase to all vaults, `enroll-recovery`). `recover` (phrase + new passcode), `rekey` and `reset-phrase` change every vault together or none (added slots killed on failure); an unplugged vault is flagged and finished on next attach (re-keyed through the stored phrase key; a flagged vault never counts a wrong passcode or wipes). `--dry-run` on all of them; `verify-keys` for self-test VAULT-04/05. Tests: `tests/test_vault_one_recovery_phrase.py`, `tests/test_vault_recovery_real_luks.py` (real cryptsetup on throwaway image files), `tests/test_vault_recovery_ui_selftest.py`. |
+
+### ISS-310 — Nothing stops a bake shipping an old NVIDIA driver (item 39)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-items-37-39-nvidia-driver`). Not proven in a bake or on a stick |
+| **Short id** | DRVGATE1 |
+| **Problem** | The NVIDIA pin was set by hand once (575.57.08, v0.8.19) and nothing compared it with NVIDIA's releases, so images kept shipping an old driver. The image did not record which driver/CUDA it carried in a form Update Admin or the self-test could check. |
+| **Fix** | `scripts/lib/nvidia_driver_freshness.py` reads NVIDIA's latest Linux x86_64 Production Branch from NVIDIA's driver lookup (the JSON behind nvidia.com/drivers/unix; IsRecommended, not beta, not New Feature Branch). `scripts/build.sh` runs it before any work and exits 1 when the pin is behind, or when the lookup cannot be done, unless `--allow-old-driver "<reason>"`; pin consistency (R-branch = driver major, CUDA 13.x, image tag) is always enforced; `--check-driver-only` for preflight. Offline: `STICKLLM_NVIDIA_PB_FIXTURE` / `STICKLLM_NVIDIA_PB_URL`. The record (driver, CUDA, latest PB, source, reason) ships as `etc/stickllm/build-manifest.json`. Chroot gate `--expect` checks the exact driver (pin.env, `libcuda.so.<ver>`, modinfo). After the bake `scripts/check-nvidia-stamp.py` reads driver/CUDA from the squashfs and writes `out/vX.Y.Z/bake-report.json` with the IMG/ISO SHA-256. Update Admin shows the driver and refuses stable (prepare, `/api/sign`, `/api/publish`) when behind without a reason, or when the image has no record (`nvidia-driver.json` bound to the tar sha). Self-test HW-10 (nvidia-smi driver + CUDA = manifest; SKIP without NVIDIA GPU) and HW-11 (shipped libcudart = manifest CUDA). Tests: `tests/test_nvidia_driver_freshness.py`, `tests/test_nvidia_stamp_check.py`, `tests/test_update_admin_driver_gate.py`, `tests/test_selftest_nvidia_judges.py`, `tests/test_nvidia_driver_pin.py`. |
+
+### ISS-309 — NVIDIA driver 575.57.08 / CUDA 12.4 llama build is far behind NVIDIA's production branch (item 37)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-items-37-39-nvidia-driver`). Not proven in a bake or on a stick |
+| **Short id** | DRV1 |
+| **Problem** | Images ship the 575.57.08 `.run` (pinned v0.8.19) while NVIDIA's Linux production branch is R620 (620.85.02, 2026-12-01). llama.cpp's CUDA build and its shipped `libcudart`/`libcublas` came from `nvidia/cuda:12.4.1`, and `build-llama-server.sh` reused existing binaries, so a new toolkit would never have been picked up. |
+| **Fix** | `live-build/nvidia-driver.pin`: 620.85.02 proprietary (SHA256 from NVIDIA's `.run.sha256sum`), `DRIVER_BRANCH=R620`, `CUDA_DRIVER_API=13.5`, `CUDA_RUNTIME=13.5.1`, `CUDA_DEVEL_IMAGE=nvidia/cuda:13.5.1-devel-ubuntu22.04` + digest (CUDA 13.5 ↔ R620 per the CUDA 13.5 release notes). `build-llama-server.sh` builds in that image by digest; `docker-build-llama.sh` refuses a container whose `CUDA_VERSION` is not the pin, drops older `libcudart`/`libcublas`/`libnccl`, checks `libggml-cuda` NEEDs `libcudart.so.13`, and writes `opt/stickllm/lib/cuda-runtime.env`; a missing or different stamp forces a full rebuild. 0120 hook records branch + CUDA in `nvidia-driver.pin.env`. RX 570 / Vulkan and CPU builds unchanged. **Hardware cost:** R620 drops Maxwell / Pascal / Volta (GTX 9xx/10xx, TITAN V; NVIDIA legacy 580.xx branch): those boxes lose the NVIDIA driver (Vulkan via Mesa/CPU at best). Blackwell still needs the open modules (pin stays proprietary). |
+
+### ISS-308 — Model-load bar stuck at 92% after autoload; warmup frozen at "waiting" (item 38)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | In tree → bake v0.8.27 (branch `cursor/fix-item38-model-warmup`). On-stick self-test not yet run (needs an image) |
+| **Short id** | WARM1 |
+| **Mode** | all (kiosk seen on v0.8.25, 3090) |
+| **Problem** | Autoload of the startup model at boot: llama "model loaded" 00:03:38, `/health` 200, chat works, but `/run/stickllm/llama-warmup.json` stayed `{"status":"waiting"}`, `warmup.log` empty, no warmup process; footer stuck at "Loading model… first reply takes a long time" (~92–95%) for 12+ min. Cause: autoload runs in `stickllm-startup-model.service` (`Type=oneshot`, default `KillMode=control-group`); `spawn_llama_warmup()` Popen'd the warmup as a child of that unit, so systemd killed it with the cgroup the moment `run_startup_model_once()` returned, while it was still polling a refusing `/health`. The UI then keyed "loaded" off the warmup state. Manual Models load runs in `stickllm-control.service` (`KillMode=process`), so it was not hit. |
+| **Fix** | Warmup runs as its own transient unit (`systemd-run --collect`, Popen fallback) and the startup unit gets `KillMode=process`. `llama_warmup()` polls `/health` until 200 with `STICKLLM_WARMUP_HEALTH_TIMEOUT` (default 180 s), records pid + deadline, writes `ready` or `error` + reason (`health_timeout`; old `timeout` status gone). Gateway `/api/health` adds `model_listed` / `model_loaded` (= `/health` 200 + a model in loopback `/v1/models`; 401/403/404 → health only) and turns a dead / overdue / never-started warmup into `status:error`. UI: loaded = `model_loaded`, warmup never draws the bar; warmup error shows in the chip meta ("warmup failed", warn colour, tooltip), the model popover, and one toast. Tests: `tests/test_item38_model_warmup.py`. On-stick check: `scripts/selftest-model-warmup.py boot|manual` (RELEASE.md hardware gate). |
+
+### ISS-307 — Bake container downloads fail on Docker Desktop's network (v0.8.26 bake 1 + retry)
+
+| | |
+|---|---|
+| **Date** | 2026-12-11 |
+| **Status** | Option in tree → bake v0.8.26 (`STICKLLM_DOCKER_NETWORK`, default `host`). Root cause on the bake host not fixed: see Problem |
+| **Short id** | NET1 |
+| **Problem** | v0.8.26 lab-twin bake 1 and its retry failed rc=123 in `lb build` package download (`E: Failed to fetch http://deb.debian.org/… connection timed out [IP: 140.248.162.132 80]`, after ~500 good downloads). Isolated runs (no bake), bulk trixie download of the bake's package set: `--network host` failed 4/4 (two mirrors); bridge passed 2/3 with plain flags but failed with the bake's own `docker run` flags (427 debs, then `connection timed out`). Control without Docker: Windows `curl` fetched all 1225 URLs, 0 failures. So the drop is inside Docker Desktop 4.27.2's networking on this host, not the mirror or the code. |
+| **Fix** | `scripts/build.sh` reads `STICKLLM_DOCKER_NETWORK` (`host` default, `bridge` opt-in; anything else exit 2 before any docker work) for both bake containers (`lb build` and the A/B image), and prints `docker_network=` at start. Tests: `tests/test_build_docker_network.py` (14). Host remedy (restart/update Docker Desktop) needs Nink's go. |
+
+### ISS-306 — First boot: black screen for minutes before the UI shows (item 34)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 |
+| **Short id** | BOOT34 |
+| **Problem** | On first boot the kiosk window stays black for a long time. The UI posted `ui-boot` (which lets Agent Zero start loading) before Chromium had actually painted, so the multi-GB Agent Zero image load plus dockerd/containerd saturated the USB stick's IO while the first frame was still pending. A GPU that never paints had no fallback once a window existed, and the "waiting" page was white. |
+| **Fix** | UI posts `/api/ui-boot` only after two animation frames (a real paint). `stickllm-agent install` runs at idle IO / nice 10 and waits for the desktop first; `stickllm-dockerd.service` and the background dockerd run with idle IO class, low CPU weight and nice 10. `stickllm-xfce-open` restarts Chromium with `--disable-gpu` when the window has been mapped for 20 s without a paint (`STICKLLM_KIOSK_NO_PAINT_S`), logged as `no-paint-20s-after-window`. Dark splash and a dark `loading.html` that hands over to the gateway when it answers. Tests: `tests/test_v0826_first_boot_paint.py` (12), `tests/test_v0825_boot_kiosk.py`. |
+
+### ISS-305 — F10 SSH dialog hides its third line; title does not name the login (item 35)
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 |
+| **Short id** | F10T1 |
+| **Problem** | The F10 result dialog had a blank line, so only two of the three lines showed, and the title did not say which user and address to log in with. |
+| **Fix** | Result is exactly three lines (password, login line, session line); title `stickllm-test@<LAN IP> SSH password`, or `stickllm-test SSH password (no LAN IP yet)`; window 480×220; single-instance kill/focus match the new title. Tests: `tests/test_f10_dialog_text.py` (22). |
+
+### ISS-304 — publish-downloads could upload an IMG, guess N-1, and prune without asking
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 (maintainer script; no image change) |
+| **Short id** | DL2 |
+| **Problem** | `scripts/publish-downloads.py` defaulted `--previous`, would upload any file in the bake folder (including the multi-GB IMG) and pruned old R2 versions automatically. Nink: enforce the R2 rules in the script, not only in the doc. |
+| **Fix** | `--previous` is required (no default; must differ from the version). Only `*.iso` and checksum files may be uploaded; anything else (IMG) fails non-zero before any upload. Pruning happens only with `--prune`: it lists exactly what would be deleted and deletes only after a typed `DELETE` on a TTY; non-interactive or no confirmation deletes nothing. `docs/RELEASE-PROCESS.md` step 14. Tests: `tests/test_publish_downloads_guards.py` (21). For 0.8.26 use `--previous 0.8.18`. |
+
+### ISS-302 — v0.8.25 "release" bake came out as a lab build
+
+| | |
+|---|---|
+| **Date** | 2026-12-10 |
+| **Status** | In tree → bake v0.8.26 |
+| **Short id** | KIND1 |
+| **Problem** | `scripts/build.sh` never forwarded the build kind into the build container, so `docker-build-live.sh` fell back to `lab` and the v0.8.25 image says `lab` in `etc/stickllm/build-kind` (and Update Admin correctly refused stable). Store reports: `internal/v0825-lab-vs-release-stable-block.md`, `internal/v0825-how-it-became-lab.md`. |
+| **Fix** | `build.sh --kind lab\|release` is mandatory: no default, env `STICKLLM_BUILD_KIND` / `BUILD_KIND` alone is refused, invalid values refused, exit 2 before any docker work. The kind goes into the container (`-e STICKLLM_BUILD_KIND`), the container refuses an empty/unknown kind, the kind is printed at start and end, and after the bake `scripts/check-build-kind.py` reads `etc/stickllm/build-kind` from the ISO's squashfs and fails the bake on mismatch. Update Admin shows the kind of the bake and refuses stable unless it is `release` on every path (`/api/ship`, `/api/sign`, `/api/publish` via `build-kind.json` bound to the tar sha). Tests: `tests/test_build_kind_flag.py` (23), `tests/test_update_admin_kind_progress.py` (13); docker forwarding and the checker proven on the real v0.8.25 ISO (lab PASS, release FAIL). |
 
 ### ISS-301 — Version tag created before the update test, on a merge commit instead of the baked commit
 
@@ -41,7 +691,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | | |
 |---|---|
 | **Date** | 2026-12-10 |
-| **Status** | Agreed → implement (bake v0.8.26; Nink) |
+| **Status** | In tree → bake v0.8.26. Settings → Updates picker (Production / Lab); `stickllm-updater set-url --default \| --channel lab\|stable` writes one of two fixed URLs atomically or removes the override; lab refused on release builds unless booted with `stickllm.ssh`; kiosk reaches it only via `stickllm-updater-channel@lab/stable.service` (loopback + UI client); exact test-mode sudo entries. Tests: `tests/test_chan1_update_channel.py` (21) |
 | **Short id** | CHAN1 |
 | **Problem** | The only switch is the root-owned file `Data/stickllm/update-url`. On 0.8.25 nobody can clear it in the field: `stickllm-test` sudo is a fixed list (livepatch, `stickllm-updater check/install/commit/status`; item 31) and the kiosk Terminal has no sudo password. Found when removing the lab override on 10.0.0.165 after the 0.8.18 → 0.8.25 lab update test. |
 | **Fix** | Kiosk UI channel picker (About → Updates): shows the current channel / manifest URL clearly; choosing **lab** or **prod** writes or clears the override through a privileged helper (e.g. the updater service or a root-owned helper with a fixed allow-list of two URLs), never by widening `stickllm-test` sudo and never via a shell. Guard so prod users cannot land on lab by accident: lab offered only on test-mode boots (`stickllm.ssh`) and/or behind an explicit confirmation; prod (clear override) always allowed. Alternative or companion: updater subcommand `stickllm-updater set-url --default` / `--channel lab|stable`, added to the test-mode sudo list as a fixed command. Tests: picker state matches resolved URL; lab hidden on release boots; no arbitrary URL accepted. |
@@ -51,7 +701,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | | |
 |---|---|
 | **Date** | 2026-12-10 |
-| **Status** | Agreed → implement (bake v0.8.26; Nink, during the v0.8.25 lab publish) |
+| **Status** | In tree → bake v0.8.26 (maintainer tool). Update Admin progress bar + step list for prepare (bake check, build kind, sign, verify) and publish (upload tar with bytes, upload manifest, verify host) via `/api/progress`. Tests: `tests/test_update_admin_kind_progress.py` |
 | **Short id** | SHIPPROG1 |
 | **Problem** | After **Sign and publish** the page shows one static line until the whole sign + upload finishes; a multi-GB tar upload looks hung. |
 | **Fix** | Live status/progress per step: sign (+ post-sign verify), upload tar (bytes sent / total), upload manifest; each step ends done/failed. No change to signing, guards or seed handling. |

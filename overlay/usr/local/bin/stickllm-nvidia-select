@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Activate the baked NVIDIA driver set that matches the host GPU (ISS-316 / LEG580).
+
+Runs early (Before=systemd-modules-load) so modules-load.d sees the right .ko in
+updates/dkms. Writes /run/stickllm/nvidia-driver.json for About / bootstatus.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+LIB = Path("/usr/local/lib")
+if str(LIB) not in sys.path:
+    sys.path.insert(0, str(LIB))
+
+import stickllm_nvidia_select as sel  # noqa: E402
+
+KVER = os.environ.get("STICKLLM_SHIPPED_KVER") or os.uname().release
+MODULES_ROOT = Path(os.environ.get("STICKLLM_MODULES_ROOT", "/lib/modules"))
+ACTIVE_DIR = MODULES_ROOT / KVER / "updates" / "dkms"
+USERSPACE_ROOT = Path(os.environ.get("STICKLLM_NVIDIA_USERSPACE_ROOT", "/usr/lib/stickllm/nvidia"))
+LD_CONF = Path("/etc/ld.so.conf.d/00-stickllm-nvidia-active.conf")
+SMI_PATH = Path("/usr/bin/nvidia-smi")
+SMI_MAIN_BAK = Path("/usr/bin/nvidia-smi.stickllm-main")
+STATUS = Path(os.environ.get("STICKLLM_NVIDIA_STATUS", sel.STATUS_PATH_DEFAULT))
+PIN_ENV = Path(os.environ.get("STICKLLM_NVIDIA_PIN_ENV", sel.PIN_ENV_DEFAULT))
+SYSFS = Path(os.environ.get("STICKLLM_PCI_SYSFS", sel.PCI_SYSFS_DEFAULT))
+DRY_RUN = os.environ.get("STICKLLM_NVIDIA_SELECT_DRY_RUN", "") == "1"
+SKIP_LOAD = os.environ.get("STICKLLM_NVIDIA_SELECT_SKIP_LOAD", "") == "1"
+
+REQUIRED = ("nvidia.ko", "nvidia-modeset.ko", "nvidia-drm.ko", "nvidia-uvm.ko")
+
+
+def _run(cmd: list[str], timeout: float = 60) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def stash_present(version: str) -> bool:
+    if not version:
+        return False
+    stash = sel.module_stash_path(KVER, version, MODULES_ROOT)
+    return (stash / "nvidia.ko").is_file()
+
+
+def install_modules_from_stash(version: str) -> str:
+    # ISS-328 / NVSEL1: never shutil.copy2 into a mapped updates/dkms .ko (ETXTBSY
+    # → false "NVIDIA driver not loaded"). Skip identical bytes; else temp+rename.
+    stash, actions = sel.install_modules_from_stash(
+        version,
+        kver=KVER,
+        modules_root=MODULES_ROOT,
+        required=REQUIRED,
+    )
+    ACTIVE_DIR.mkdir(parents=True, exist_ok=True)
+    if not DRY_RUN and any(a.endswith(":installed") for a in actions):
+        _run(["depmod", "-a", KVER], timeout=120)
+    return stash
+
+
+def activate_userspace(branch: str, version: str) -> str:
+    """Point ldconfig / nvidia-smi at the chosen userspace. Main = system paths."""
+    if branch == "main":
+        if LD_CONF.is_file() and not DRY_RUN:
+            LD_CONF.unlink()
+            _run(["ldconfig"], timeout=60)
+        if SMI_MAIN_BAK.is_file() and not DRY_RUN:
+            shutil.copy2(SMI_MAIN_BAK, SMI_PATH)
+        return "system"
+    prefix = sel.userspace_prefix(version, USERSPACE_ROOT)
+    lib = prefix / "lib"
+    bin_smi = prefix / "bin" / "nvidia-smi"
+    if not DRY_RUN:
+        if lib.is_dir():
+            LD_CONF.write_text(f"{lib}\n", encoding="utf-8", newline="\n")
+            _run(["ldconfig"], timeout=60)
+        if bin_smi.is_file():
+            if SMI_PATH.is_file() and not SMI_MAIN_BAK.is_file():
+                shutil.copy2(SMI_PATH, SMI_MAIN_BAK)
+            shutil.copy2(bin_smi, SMI_PATH)
+    return str(prefix)
+
+
+def unload_nvidia() -> None:
+    if DRY_RUN or SKIP_LOAD:
+        return
+    for mod in ("nvidia_drm", "nvidia_uvm", "nvidia_modeset", "nvidia", "nvidia_current_drm",
+                "nvidia_current_uvm", "nvidia_current_modeset", "nvidia_current"):
+        _run(["modprobe", "-r", mod], timeout=30)
+
+
+def load_nvidia() -> tuple[bool, str]:
+    if DRY_RUN or SKIP_LOAD:
+        return True, "skip_load"
+    # Match stickllm-nvidia-prep order; modeset=1 for Local KMS.
+    steps = [
+        ["modprobe", "nvidia"],
+        ["modprobe", "nvidia_modeset"],
+        ["modprobe", "nvidia_uvm"],
+        ["modprobe", "nvidia_drm", "modeset=1"],
+    ]
+    for cmd in steps:
+        p = _run(cmd, timeout=60)
+        if p.returncode != 0 and "nvidia_drm" not in cmd[1]:
+            # soft-continue for drm; hard-fail if nvidia itself refuses
+            if cmd[1] == "nvidia":
+                err = (p.stderr or p.stdout or "modprobe nvidia failed").strip().splitlines()
+                return False, (err[-1] if err else "modprobe nvidia failed")
+    if not Path("/sys/module/nvidia").is_dir():
+        return False, "nvidia module not present after modprobe"
+    return True, "loaded"
+
+
+def try_branch(plan: sel.SelectPlan, branch: str) -> sel.SelectResult:
+    version = sel.version_for_branch(plan, branch)
+    if not stash_present(version):
+        return sel.SelectResult(
+            schema=sel.SCHEMA,
+            version=version or "",
+            branch=branch,
+            preferred=plan.preferred,
+            reason=f"{branch}_stash_missing",
+            pci_ids=list(plan.pci_ids),
+            load_ok=False,
+        )
+    try:
+        modules_path = install_modules_from_stash(version)
+        userspace = activate_userspace(branch, version)
+    except (OSError, FileNotFoundError) as exc:
+        return sel.SelectResult(
+            schema=sel.SCHEMA,
+            version=version,
+            branch=branch,
+            preferred=plan.preferred,
+            reason=f"{branch}_activate_failed:{exc}",
+            pci_ids=list(plan.pci_ids),
+            load_ok=False,
+        )
+    unload_nvidia()
+    ok, detail = load_nvidia()
+    return sel.SelectResult(
+        schema=sel.SCHEMA,
+        version=version,
+        branch=branch,
+        preferred=plan.preferred,
+        reason=plan.reason if ok else f"{branch}_load_failed:{detail}",
+        pci_ids=list(plan.pci_ids),
+        modules_path=modules_path,
+        userspace=userspace,
+        load_ok=ok,
+    )
+
+
+def main() -> int:
+    plan = sel.plan_from_sysfs(sysfs=SYSFS, pin_env=PIN_ENV)
+    if plan.preferred == "none":
+        result = sel.result_none(plan, "no_nvidia_pci")
+        if not DRY_RUN:
+            sel.write_status(result, STATUS)
+        print(f"stickllm-nvidia-select: {result.reason}")
+        return 0
+
+    attempts = sel.order_attempts(plan.preferred)
+    # Only attempt branches that were baked.
+    attempts = [b for b in attempts if stash_present(sel.version_for_branch(plan, b))]
+    if not attempts:
+        result = sel.result_none(plan, "no_baked_module_stash")
+        if not DRY_RUN:
+            sel.write_status(result, STATUS)
+        print(f"stickllm-nvidia-select: {result.reason}", file=sys.stderr)
+        return 0
+
+    first = try_branch(plan, attempts[0])
+    if first.load_ok:
+        if not DRY_RUN:
+            sel.write_status(first, STATUS)
+        print(f"stickllm-nvidia-select: loaded {first.branch} {first.version} ({first.reason})")
+        return 0
+
+    if len(attempts) > 1:
+        second = try_branch(plan, attempts[1])
+        second.fallback_from = first.branch
+        second.fallback_reason = first.reason
+        if second.load_ok:
+            second.reason = f"fallback_to_{second.branch}_after_{first.branch}_failed"
+            if not DRY_RUN:
+                sel.write_status(second, STATUS)
+            print(
+                f"stickllm-nvidia-select: fallback loaded {second.branch} {second.version} "
+                f"(after {first.reason})"
+            )
+            return 0
+        # Both failed → CPU/Vulkan path; leave modules unloaded.
+        unload_nvidia()
+        result = sel.result_none(
+            plan,
+            f"both_failed:{first.reason}|{second.reason}",
+        )
+        result.fallback_from = first.branch
+        result.fallback_reason = first.reason
+        if not DRY_RUN:
+            sel.write_status(result, STATUS)
+        print(f"stickllm-nvidia-select: {result.reason}", file=sys.stderr)
+        return 0
+
+    unload_nvidia()
+    result = sel.result_none(plan, first.reason)
+    if not DRY_RUN:
+        sel.write_status(result, STATUS)
+    print(f"stickllm-nvidia-select: {result.reason}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

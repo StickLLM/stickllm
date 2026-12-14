@@ -34,6 +34,8 @@ FSCTL_LOCK_VOLUME = 0x00090018
 FSCTL_DISMOUNT_VOLUME = 0x00090020
 BS = 4 * 1024 * 1024
 INVALID = ctypes.c_void_p(-1).value
+# v0.8.29+: expanded A0 on Data; refuse sticks smaller than 32 GB (decimal).
+MIN_STICK_BYTES = 32 * (1000**3)
 
 
 class Refuse(Exception):
@@ -84,6 +86,11 @@ def check_identity(d: dict, a: argparse.Namespace, image_size: int) -> None:
         raise Refuse(f"disk has {d.get('Partitions')} partition(s); expected blank")
     if image_size > int(d["Size"]):
         raise Refuse("image is larger than the disk")
+    if int(d["Size"]) < MIN_STICK_BYTES:
+        raise Refuse(
+            f"This USB stick is too small ({int(d['Size'])} bytes). "
+            "StickLLM needs a 32 GB or larger USB stick."
+        )
 
 
 def main() -> int:

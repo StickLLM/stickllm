@@ -75,6 +75,96 @@ def test_strata_monitor_uses_strata_unit_not_llama(tmp_path, monkeypatch):
     assert block["name"] == "ornith-1.5-35b-a3b-q4_k_m"
 
 
+def test_qwengine_monitor_name_not_stale_gguf(tmp_path, monkeypatch):
+    """ISS-325 / MONQW1: qwengine must not show a leftover llama GGUF name."""
+    m = _load()
+    run = tmp_path / "run"
+    run.mkdir()
+    # Parked/missing model.env + stale llama-runtime (the pre-fix Set-default path).
+    (run / "llama-runtime.env").write_text(
+        "model=/opt/stickllm/models/Spark-X2.6-4B-Q8_0.gguf\n",
+        encoding="utf-8",
+    )
+    active = tmp_path / "active-engine.json"
+    active.write_text(
+        '{"engine":"qwengine","model_key":"abliterated",'
+        '"model_dir":"/mnt/stickllm-data/sdc2/models/qwengine/Qwen4-35B-A3B-NVFP4-Abliterated"}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(m, "ACTIVE_ENGINE_FILE", active)
+    monkeypatch.setattr(m, "RUN_DIR", run)
+
+    def fake_run(argv, **_kw):
+        unit = " ".join(argv)
+        stdout = "ActiveState=inactive\nSubState=dead\nMainPID=0\n"
+        if "stickllm-exp-engine.service" in unit:
+            stdout = "ActiveState=active\nSubState=running\nMainPID=4242\n"
+        if "stickllm-llama.service" in unit:
+            raise AssertionError("monitor asked llama while qwengine is the engine")
+        return type("P", (), {"stdout": stdout, "returncode": 0})()
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return b'{"status":"ok","loaded":true}'
+
+    import urllib.request
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Resp())
+    block = m.model_block(run)
+    assert block["engine"] == "qwengine"
+    assert block["service"] == "active"
+    assert block["llama_up"] is True
+    assert block["name"] == "Qwen4-35B-A3B-NVFP4-Abliterated"
+    assert "Spark" not in block["name"]
+    assert block["path"].endswith("Qwen4-35B-A3B-NVFP4-Abliterated")
+
+
+def test_qwengine_monitor_uses_model_env_label(tmp_path, monkeypatch):
+    """When Set-default wrote model.env, the pin label is the monitor name."""
+    m = _load()
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "model.env").write_text(
+        "STICKLLM_ENGINE=qwengine\n"
+        "STICKLLM_MODEL=/models/qwengine/Qwen4-35B-A3B-NVFP4-Abliterated\n"
+        "STICKLLM_MODEL_NAME=Qwen4-35B-A3B NVFP4 Abliterated v3 (qwengine upstream default)\n",
+        encoding="utf-8",
+    )
+
+    def fake_run(argv, **_kw):
+        unit = " ".join(argv)
+        stdout = "ActiveState=inactive\nSubState=dead\nMainPID=0\n"
+        if "stickllm-exp-engine.service" in unit:
+            stdout = "ActiveState=active\nSubState=running\nMainPID=99\n"
+        return type("P", (), {"stdout": stdout, "returncode": 0})()
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return b'{"status":"ok"}'
+
+    import urllib.request
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Resp())
+    block = m.model_block(run)
+    assert block["engine"] == "qwengine"
+    assert block["name"].startswith("Qwen4-35B-A3B NVFP4 Abliterated")
+    assert block["service"] == "active"
+
+
 def test_strata_metrics_json_feeds_tok_s():
     m = _load()
     doc = {

@@ -205,8 +205,9 @@ def test_strata_driver_ok_on_new_enough():
 def test_nvidia_driver_pin_file_present():
     pin = ROOT / "live-build" / "nvidia-driver.pin"
     text = pin.read_text(encoding="utf-8")
-    assert "VERSION=575.57.08" in text
-    assert "SHA256=2aa701dac180a7b20a6e578cccd901ded8d44e57d60580f08f9d28dd1fffc6f2" in text
+    # DRV1 (item 37): NVIDIA's production branch on 2026-12-11; SHA256 = NVIDIA's .run.sha256sum.
+    assert "VERSION=620.85.02" in text
+    assert "SHA256=7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534" in text
     assert "MODULE_TYPE=proprietary" in text
     hook = ROOT / "live-build" / "hooks" / "normal" / "0120-nvidia-run-pin.hook.chroot"
     assert hook.is_file()

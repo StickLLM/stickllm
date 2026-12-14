@@ -61,9 +61,17 @@ DATA_MNT = Path(os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data"))
 # "usb", "ssd" or "auto" (default). Portable: on the settings partition.
 DOCKER_DRIVE_PREF = Path(os.environ.get(
     "STICKLLM_DOCKER_DRIVE_PREF", str(SETTINGS_MNT / "agent-docker-drive")))
+# Default OS path (0.6.3). A0PRE1 also allows a Data-side seed at
+# $DATA/stickllm/a0-seed — resolved by effective_seed_dir() (never re-enable
+# squashfs seed for ab; STICKLLM_A0_SEED stays 0).
+_DEFAULT_OS_SEED = Path("/opt/stickllm/docker")
 SEED_DIR = Path(os.environ.get(
     "STICKLLM_A0_DOCKER_DIR",
-    os.environ.get("STICKLLM_A0_SEED_DIR", "/opt/stickllm/docker")))
+    os.environ.get("STICKLLM_A0_SEED_DIR", str(_DEFAULT_OS_SEED))))
+DATA_A0_SEED = Path(os.environ.get(
+    "STICKLLM_A0_DATA_SEED",
+    str(Path(os.environ.get("STICKLLM_DATA_MNT", "/mnt/stickllm-data")) / "stickllm" / "a0-seed"),
+))
 MOVE_STATUS = Path(os.environ.get(
     "STICKLLM_A0_MOVE_STATUS", "/run/stickllm/a0-move.json"))
 # Agent Zero image bundled on the ISO (scripts/lib/a0_bundle.py).
@@ -649,22 +657,43 @@ def docker_drive_pref() -> str:
 
 
 
-def seed_meta() -> dict | None:
-    """Metadata for the OS-installed docker graph in filesystem.squashfs.
-
-    Ordinary directories at SEED_DIR (/opt/stickllm/docker) — not a separate A0
-    squashfs file and not an ISO tar installer.
-    """
+def _seed_meta_at(root: Path) -> dict | None:
     for name in ("stickllm-docker.json", "stickllm-seed.json"):
-        path = SEED_DIR / name
+        path = root / name
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(doc, dict) and (SEED_DIR / "image").is_dir():
+        if isinstance(doc, dict) and (root / "image").is_dir():
             return doc
     return None
 
+
+def effective_seed_dir() -> Path:
+    """OS seed if present; else A0PRE1 Data-side seed; else configured SEED_DIR.
+
+    Env STICKLLM_A0_SEED_DIR / STICKLLM_A0_DOCKER_DIR wins when set explicitly
+    to a ready tree. Never puts A0 into OS squashfs for ab builds.
+    """
+    # Explicit env pointing at a ready tree.
+    for key in ("STICKLLM_A0_DOCKER_DIR", "STICKLLM_A0_SEED_DIR"):
+        raw = os.environ.get(key)
+        if raw:
+            p = Path(raw)
+            if _seed_meta_at(p) is not None:
+                return p
+    if _seed_meta_at(SEED_DIR) is not None:
+        return SEED_DIR
+    if _seed_meta_at(_DEFAULT_OS_SEED) is not None:
+        return _DEFAULT_OS_SEED
+    if _seed_meta_at(DATA_A0_SEED) is not None:
+        return DATA_A0_SEED
+    return SEED_DIR
+
+
+def seed_meta() -> dict | None:
+    """Metadata for a bindable A0 docker seed (OS path or Data a0-seed)."""
+    return _seed_meta_at(effective_seed_dir())
 
 
 def seed_ready() -> bool:
@@ -672,7 +701,7 @@ def seed_ready() -> bool:
 
 
 def installed_graph_ready() -> bool:
-    """True when the OS-installed A0 docker graph is present."""
+    """True when a bindable A0 docker seed is present (OS or Data)."""
     return seed_ready()
 
 
@@ -735,14 +764,67 @@ def _bind_ro(src: Path, dst: Path) -> None:
     )
 
 
+def _copy_special_file(src: Path, dst: Path) -> None:
+    """Copy one filesystem object, recreating devices/FIFOs (A0DEV1 / ISS-338).
+
+    ``shutil.copy2`` / ``copytree`` raise ``Errno 6`` on Docker
+    ``volumes/backingFsBlockDev`` and overlay whiteouts. Match bake-time
+    ``a0_data_seed.copy_tree_preserving_hardlinks`` behaviour for these nodes.
+    """
+    import stat as statmod
+
+    if src.is_symlink():
+        dst.symlink_to(os.readlink(src))
+        return
+    try:
+        st = src.lstat()
+    except OSError:
+        return
+    mode = st.st_mode
+    if statmod.S_ISREG(mode):
+        shutil.copy2(src, dst, follow_symlinks=False)
+        return
+    if statmod.S_ISCHR(mode) or statmod.S_ISBLK(mode):
+        os.mknod(dst, mode, st.st_rdev)
+        try:
+            os.chmod(dst, statmod.S_IMODE(mode))
+        except OSError:
+            pass
+        return
+    if statmod.S_ISFIFO(mode):
+        os.mkfifo(dst, statmod.S_IMODE(mode))
+        return
+    # Sockets / unknown: skip (not required for bindable A0 data-root).
+
+
 def _copy_tree_small(src: Path, dst: Path) -> None:
+    """Copy a small metadata tree; recreate device nodes instead of copy2."""
     if dst.exists():
         return
     if src.is_dir():
-        shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=False)
-    elif src.is_file():
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        dst.mkdir(parents=True, exist_ok=False)
+        try:
+            shutil.copystat(src, dst, follow_symlinks=False)
+        except OSError:
+            pass
+        for root, dirs, files in os.walk(src, followlinks=False):
+            rel = Path(root).relative_to(src)
+            dest_root = dst / rel
+            dest_root.mkdir(parents=True, exist_ok=True)
+            # Symlink-to-dir entries land in dirs; recreate, do not walk into.
+            keep: list[str] = []
+            for name in dirs:
+                s_path = Path(root) / name
+                if s_path.is_symlink():
+                    _copy_special_file(s_path, dest_root / name)
+                else:
+                    keep.append(name)
+            dirs[:] = keep
+            for name in files:
+                _copy_special_file(Path(root) / name, dest_root / name)
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    _copy_special_file(src, dst)
 
 
 def repair_reference_store(seed_image: Path, root_image: Path) -> list[str]:
@@ -862,16 +944,100 @@ def overlay_bash_state(root: Path | None = None) -> str:
     return "not_exec"
 
 
+def repair_overlay2_link_farm(root: Path | None = None) -> dict:
+    """Recreate ``overlay2/l/<short>`` → ``../<layer>/diff`` from each layer ``link`` file.
+
+    A0SYM1 / ISS-337: bake copy can drop symlink-to-dir shortlinks while leaving
+    layer dirs + their ``link`` files intact. Dockerd then fails readlink on
+    ``overlay2/l/…``. Safe to call repeatedly; never overwrites a good symlink.
+    """
+    root = Path(root) if root is not None else Path(SEED_DIR)
+    overlay = root / "overlay2"
+    out: dict = {"ok": False, "created": 0, "skipped": 0, "root": str(root)}
+    if not overlay.is_dir():
+        out["error"] = "overlay2_missing"
+        return out
+    link_dir = overlay / "l"
+    try:
+        link_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        out["error"] = f"mkdir_l_failed:{exc}"
+        return out
+    try:
+        for ent in overlay.iterdir():
+            if ent.name == "l" or not ent.is_dir() or ent.is_symlink():
+                continue
+            meta = ent / "link"
+            diff = ent / "diff"
+            if not meta.is_file() or not diff.is_dir():
+                continue
+            try:
+                short = meta.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if not short or "/" in short or short in (".", ".."):
+                continue
+            dest = link_dir / short
+            target = f"../{ent.name}/diff"
+            if dest.is_symlink():
+                try:
+                    if os.readlink(dest) == target:
+                        out["skipped"] += 1
+                        continue
+                except OSError:
+                    pass
+                try:
+                    dest.unlink()
+                except OSError as exc:
+                    out["error"] = f"unlink_failed:{dest}:{exc}"
+                    return out
+            elif dest.exists():
+                out["skipped"] += 1
+                continue
+            try:
+                dest.symlink_to(target)
+            except OSError as exc:
+                out["error"] = f"symlink_failed:{dest}:{exc}"
+                return out
+            out["created"] += 1
+    except OSError as exc:
+        out["error"] = f"walk_failed:{exc}"
+        return out
+    out["ok"] = True
+    return out
+
+
 def overlay_link_farm_broken(root: Path | None = None) -> bool:
-    """True when ``overlay2/l`` has dangling symlinks (dockerd readlink fails)."""
+    """True when ``overlay2/l`` is empty/missing links or has dangling symlinks.
+
+    Empty ``l/`` (A0SYM1 bake drop) makes dockerd fail ``readlink …/overlay2/l/…``
+    the same way dangling targets do — treat both as a broken link farm.
+    """
     root = root or SEED_DIR
     link_dir = Path(root) / "overlay2" / "l"
+    overlay = Path(root) / "overlay2"
+    if not overlay.is_dir():
+        return False
+    # Layer dirs present but no shortlink farm → unusable graph (A0SYM1 / ISS-337).
+    layer_dirs = 0
+    try:
+        for ent in overlay.iterdir():
+            if ent.name == "l":
+                continue
+            if ent.is_dir() and not ent.is_symlink():
+                layer_dirs += 1
+    except OSError:
+        return True
+    if layer_dirs > 0 and (not link_dir.is_dir()):
+        return True
     if not link_dir.is_dir():
         return False
+    saw_symlink = False
     try:
         for link in link_dir.iterdir():
             if not link.is_symlink():
                 continue
+            saw_symlink = True
             try:
                 target = Path(os.readlink(link))
             except OSError:
@@ -881,6 +1047,8 @@ def overlay_link_farm_broken(root: Path | None = None) -> bool:
             if not resolved.exists():
                 return True
     except OSError:
+        return True
+    if layer_dirs > 0 and not saw_symlink:
         return True
     return False
 
@@ -980,18 +1148,27 @@ def graph_corrupt_reason(root: Path | None = None) -> str | None:
     image_dir = root / "image"
     overlay = root / "overlay2"
     # Nothing seeded yet — ensure_seeded / install owns that path.
-    if not image_dir.is_dir() and not overlay.is_dir():
+    # PermissionError: stickllm-test cannot read root-only docker roots (lab diag).
+    try:
+        image_ok = image_dir.is_dir()
+        overlay_ok = overlay.is_dir()
+    except PermissionError:
+        return "docker_root_unreadable"
+    if not image_ok and not overlay_ok:
         return None
-    repos = sorted(image_dir.glob("*/repositories.json")) if image_dir.is_dir() else []
+    try:
+        repos = sorted(image_dir.glob("*/repositories.json")) if image_ok else []
+    except PermissionError:
+        return "docker_root_unreadable"
     for path in repos:
         try:
             if path.stat().st_size <= 0:
                 return "empty_repositories_json"
         except OSError:
             return "repositories_json_unreadable"
-    if image_dir.is_dir() and not overlay.is_dir():
+    if image_ok and not overlay_ok:
         return "overlay2_missing"
-    if not overlay.is_dir():
+    if not overlay_ok:
         return None
     if overlay_link_farm_broken(root):
         return "overlay2_dangling_links"
@@ -1097,7 +1274,12 @@ def reseed_corrupt_graph(root: Path | None = None, *, reason: str = "") -> dict:
     except OSError as exc:
         # In-place wipe when rename fails (e.g. cross-device / busy name).
         out["rename_error"] = f"{exc.__class__.__name__}: {exc}"[:200]
-        for name in ("overlay2", "image", "containers", "containerd", "runtimes", "tmp"):
+        # Include volumes/network/… — a half-copied volumes/ (Errno 6 mid-copy)
+        # would otherwise be skipped by ensure_seeded's ``not dst.exists()`` gate.
+        for name in (
+            "overlay2", "image", "containers", "containerd", "runtimes", "tmp",
+            "volumes", "network", "plugins", "buildkit", "trust", "swarm",
+        ):
             path = root / name
             if not path.exists():
                 continue
@@ -2065,17 +2247,21 @@ def seed_binds_attached(root: Path, seed: Path | None = None) -> int:
 
 
 def ensure_seeded(root: Path | None = None) -> dict:
-    """Attach the OS-installed A0 docker graph at the writable data-root.
+    """Attach a bindable A0 docker seed at the writable data-root.
 
-    Layer content exists once under SEED_DIR (/opt/stickllm/docker) as ordinary
-    files inside the whole-OS filesystem.squashfs. Writable USB/SSD data-root
-    gets small metadata plus RO binds of overlay2/*/diff. Never full-copies
-    layers onto DATA; never docker load/import at runtime. copied=False.
+    Layer content lives once under effective_seed_dir() — historically
+    SEED_DIR (/opt/stickllm/docker) inside filesystem.squashfs; A0PRE1 also
+    accepts Data ``stickllm/a0-seed``. Writable USB/SSD data-root gets small
+    metadata plus RO binds of overlay2/*/diff. Never full-copies layers onto
+    DATA on the happy path; never docker load/import when a matching seed is
+    ready. copied=False.
     """
     root = root or choose_docker_root()
+    seed = effective_seed_dir()
     out: dict = {
         "ok": False,
         "root": str(root) if root else "",
+        "seed": str(seed),
         "copied": False,
         "mounted": False,
         "skipped": False,
@@ -2096,19 +2282,19 @@ def ensure_seeded(root: Path | None = None) -> dict:
         return out
     # ExecCondition (image-ready) and ExecStart both seed; the second pass must
     # not re-walk every layer when all diffs are already bound.
-    attached = seed_binds_attached(root)
+    attached = seed_binds_attached(root, seed=seed)
     if attached and (root / "image").is_dir():
         out.update(ok=True, skipped=True, already_attached=True, mounted=True, mounts=attached)
         return out
     # Seed has no +x: RO binds would make every container exit 126. Prefer chmod
     # on the seed (writable overlays); if still broken, materialize onto the
     # data-root. Never keep a half-seeded graph that references missing layers.
-    if not seed_layers_executable():
+    if not seed_layers_executable(seed):
         try:
-            out["seed_chmod_fixed"] = chmod_overlay_exec(SEED_DIR / "overlay2")
+            out["seed_chmod_fixed"] = chmod_overlay_exec(seed / "overlay2")
         except OSError:
             out["seed_chmod_fixed"] = 0
-        if seed_layers_executable():
+        if seed_layers_executable(seed):
             # Seed is executable now — fall through to bind-mount path below.
             pass
         else:
@@ -2126,15 +2312,18 @@ def ensure_seeded(root: Path | None = None) -> dict:
         (root / "image").is_dir()
         and (root / "overlay2").is_dir()
         and seed_layers_executable(root)
-        and not seed_layers_executable()
+        and not seed_layers_executable(seed)
     ):
         out["ok"] = True
         out["skipped"] = True
         out["seed_exec_broken"] = True
         return out
     root.mkdir(parents=True, exist_ok=True)
-    seed = SEED_DIR
     try:
+        # A0SYM1: rebuild empty/broken overlay2/l from layer ``link`` files before
+        # bind-mounting. Seed and writable root both need a complete shortlink farm.
+        if overlay_link_farm_broken(seed):
+            out["seed_link_farm_repair"] = repair_overlay2_link_farm(seed)
         for name in (
             "containerd", "containers", "network", "plugins", "runtimes",
             "swarm", "tmp", "trust", "volumes", "buildkit",
@@ -2142,6 +2331,16 @@ def ensure_seeded(root: Path | None = None) -> dict:
             src = seed / name
             dst = root / name
             if src.exists() and not dst.exists():
+                _copy_tree_small(src, dst)
+            elif (
+                name == "volumes"
+                and src.exists()
+                and dst.is_dir()
+                and (src / "backingFsBlockDev").exists()
+                and not (dst / "backingFsBlockDev").exists()
+            ):
+                # Half-copied volumes/ from a prior Errno 6 — wipe and redo (A0DEV2).
+                shutil.rmtree(dst, ignore_errors=True)
                 _copy_tree_small(src, dst)
             else:
                 dst.mkdir(parents=True, exist_ok=True)
@@ -2181,6 +2380,8 @@ def ensure_seeded(root: Path | None = None) -> dict:
                     continue
                 if link.is_symlink():
                     dest.symlink_to(os.readlink(link))
+        if overlay_link_farm_broken(root):
+            out["root_link_farm_repair"] = repair_overlay2_link_farm(root)
         mounts = 0
         if seed_overlay.is_dir():
             for ent in seed_overlay.iterdir():
@@ -2200,10 +2401,11 @@ def ensure_seeded(root: Path | None = None) -> dict:
                     else:
                         dst_child = layer / child.name
                         if not dst_child.exists():
-                            if child.is_dir():
-                                shutil.copytree(child, dst_child, symlinks=True)
+                            # A0DEV2: work/ may hold whiteouts; never copy2 devices.
+                            if child.is_dir() and not child.is_symlink():
+                                _copy_tree_small(child, dst_child)
                             else:
-                                shutil.copy2(child, dst_child)
+                                _copy_special_file(child, dst_child)
         out["ok"] = (root / "image").is_dir()
         out["mounted"] = mounts > 0
         out["mounts"] = mounts
@@ -2233,17 +2435,18 @@ def materialize_seed(root: Path) -> dict:
     if not seed_matches_pin():
         out["error"] = "seed_pin_mismatch"
         return out
+    seed = effective_seed_dir()
     root.mkdir(parents=True, exist_ok=True)
     try:
         proc = subprocess.run(
-            ["rsync", "-a", "--delete", str(SEED_DIR) + "/", str(root) + "/"],
+            ["rsync", "-a", "--delete", str(seed) + "/", str(root) + "/"],
             capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
             raise OSError(proc.stderr or "rsync failed")
     except FileNotFoundError:
         proc = subprocess.run(
-            ["cp", "-a", str(SEED_DIR) + "/.", str(root) + "/"],
+            ["cp", "-a", str(seed) + "/.", str(root) + "/"],
             capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
@@ -2453,20 +2656,60 @@ def drive_status() -> dict:
 
 
 
+def _docker_graph_link_count(root: Path) -> int:
+    """Count Docker overlay2/l shortlinks when the graph is already present."""
+    link_dir = Path(root) / "overlay2" / "l"
+    try:
+        if not link_dir.is_dir():
+            return 0
+        return sum(1 for _ in link_dir.iterdir())
+    except OSError:
+        return 0
+
+
+def docker_root_need_bytes(root: Path | None = None) -> int:
+    """Free-space floor before Agent Zero may use ``root`` (ISS-343 / A0SPACE1).
+
+    Legacy ISO-bundle unpack needed ~8 GiB unique. A0PRE1 keeps a preinstalled
+    seed on Data; ``ensure_seeded`` hardlinks/binds layers (no full unpack), so
+    when ``seed_ready()`` a 1 GiB headroom is enough — whether or not the
+    writable graph already has overlay2/l shortlinks. Keep the 8 GiB floor only
+    when there is no seed (old pull/unpack path).
+    """
+    floor = 8 * 1024**3
+    headroom = 1 * 1024**3
+    try:
+        if seed_ready():
+            return headroom
+    except Exception:
+        pass
+    return floor
+
+
 def docker_root_or_explain(**kwargs) -> tuple[Path | None, str]:
     """0.6.3: pick docker data-root or a clear free-space / mount error."""
     root = choose_docker_root(**kwargs)
     if root is None:
         return None, "Mount a drive for Agent Zero (host SSD or the StickLLM stick DATA partition)."
     parent = root.parent if root.name == DOCKER_DIR_NAME else root
+    # Drop quarantined stickllm-docker.broken.* before measuring (ISS-343).
+    try:
+        _delete_broken_docker_roots(parent)
+    except Exception:
+        pass
     free = free_bytes(parent)
-    # Bundle + unpack headroom (~8 GiB min)
-    need = 8 * 1024**3
+    need = docker_root_need_bytes(root)
     if free is not None and free < need:
         gb = round(free / (1024**3), 1)
+        gb_need = round(need / (1024**3), 1)
+        hint = (
+            " Free space on this drive, pause large model downloads that land here "
+            "(qwengine is ~47 GB — use Models › Change… to a host SSD), "
+            "or pick another drive in Setup."
+        )
         return None, (
             f"Not enough free space for Agent Zero at {root} "
-            f"({gb} GB free; need about 8 GB). Free space or pick another drive in Setup."
+            f"({gb} GB free; need about {gb_need} GB).{hint}"
         )
     return root, ""
 
@@ -3862,15 +4105,28 @@ def run_tcp_relay(listen_host: str, listen_port: int, target_host: str, target_p
     def handle(client: socket.socket) -> None:
         with _RELAY_LOCK:
             _RELAY_LIVE.add(client)
+        # Always buffer one HTTP request so qwengine can sanitize A0/LiteLLM
+        # bodies (ISS-353). Raw byte-pump left LiteLLM injects (message name,
+        # parallel_tool_calls=false, float top_k, …) through untouched.
+        try:
+            req = _read_request(client)
+        except OSError:
+            req = b""
+        if not req:
+            try:
+                client.close()
+            except OSError:
+                pass
+            with _RELAY_LOCK:
+                _RELAY_LIVE.discard(client)
+            return
         try:
             upstream = socket.create_connection((target_host, target_port), timeout=10)
         except OSError:
             # llama-server is not listening: no model loaded (or still
             # starting). Answer in plain words instead of dropping the call.
             try:
-                req = _read_request(client)
-                if req:
-                    client.sendall(no_model_reply(req))
+                client.sendall(no_model_reply(req))
             except OSError:
                 pass
             try:
@@ -3883,11 +4139,50 @@ def run_tcp_relay(listen_host: str, listen_port: int, target_host: str, target_p
         with _RELAY_LOCK:
             _RELAY_LIVE.add(upstream)
         upstream.settimeout(None)
-        left = threading.Thread(target=pump, args=(client, upstream), daemon=True)
-        right = threading.Thread(target=pump, args=(upstream, client), daemon=True)
-        left.start()
+        try:
+            req = maybe_sanitize_a0_openai_request(req)
+            upstream.sendall(req)
+        except OSError:
+            for s in (client, upstream):
+                try:
+                    s.close()
+                except OSError:
+                    pass
+                with _RELAY_LOCK:
+                    _RELAY_LIVE.discard(s)
+            return
+        # Request fully sent; only pump the upstream response (supports SSE).
+        # Also stash a 400 OpenAI error body for lab capture.
+        def pump_and_note(src: socket.socket, dst: socket.socket) -> None:
+            buf = b""
+            try:
+                while True:
+                    data = src.recv(65536)
+                    if not data:
+                        break
+                    if len(buf) < 65536:
+                        buf += data
+                    dst.sendall(data)
+            except OSError:
+                pass
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            # Best-effort: record qwengine/OpenAI 400 bodies for A0 chat+util.
+            try:
+                if b"HTTP/1.1 400" in buf[:80] or b"HTTP/1.0 400" in buf[:80]:
+                    _h, _s, body = buf.partition(b"\r\n\r\n")
+                    if body:
+                        A0_LAST_OPENAI_ERROR.parent.mkdir(parents=True, exist_ok=True)
+                        A0_LAST_OPENAI_ERROR.write_text(
+                            body[:4000].decode("utf-8", "replace"), encoding="utf-8"
+                        )
+            except OSError:
+                pass
+
+        right = threading.Thread(target=pump_and_note, args=(upstream, client), daemon=True)
         right.start()
-        left.join()
         right.join()
         for s in (client, upstream):
             try:
@@ -5982,7 +6277,7 @@ def _mmproj_path() -> str:
 
 
 def _active_engine_id() -> str:
-    """llama.cpp | ninfer-all | strata from Experimental active-engine.json."""
+    """llama.cpp | ninfer-all | strata | qwengine from Experimental active-engine.json."""
     try:
         p = Path(
             os.environ.get(
@@ -5997,6 +6292,367 @@ def _active_engine_id() -> str:
         return eng or "llama.cpp"
     except (OSError, ValueError, TypeError):
         return "llama.cpp"
+
+
+# qwengine OpenAI server rejects top_k > 20 (ISS-326 / ISS-353). A0 hits
+# 172.30.0.1:8080 directly and bypasses the StickLLM gateway clamp.
+# Full reject set: satellitedown/qwengine openai_chat_request.cpp + translate.cpp
+# (pinned c1a62a3) — top_k int∈[0,20], n=1, parallel_tool_calls≠false w/ tools,
+# repetition_penalty only 1, response_format text-only, no forced tool_choice, …
+QWENGINE_TOP_K_MAX = 20
+QWENGINE_LITELLM_DROP = (
+    "min_p",
+    "logit_bias",
+    "logprobs",
+    "top_logprobs",
+    "repetition_penalty",
+    "repeat_penalty",
+    "response_format",
+    "functions",
+    "function_call",
+    "grammar",
+    "structured_outputs",
+    "guided_json",
+    "guided_regex",
+    "guided_choice",
+    "guided_grammar",
+    "web_search_options",
+    "moderation",
+    "store",
+    "verbosity",
+    "modalities",
+    "mm_processor_kwargs",
+    "service_tier",
+    "user",
+)
+# Same drop set the gateway uses for OpenAI-shaped bodies (minus sampling clamps).
+QWENGINE_DROP_KEYS = (
+    "logit_bias",
+    "logprobs",
+    "top_logprobs",
+    "user",
+    "service_tier",
+    "functions",
+    "function_call",
+    "grammar",
+    "structured_outputs",
+    "guided_json",
+    "guided_regex",
+    "guided_choice",
+    "guided_grammar",
+    "web_search_options",
+    "moderation",
+    "mm_processor_kwargs",
+    "store",
+    "verbosity",
+    "modalities",
+)
+A0_QWENGINE_RELAY_LOG = Path("/run/stickllm/a0-qwengine-relay.jsonl")
+A0_LAST_OPENAI_ERROR = Path("/run/stickllm/a0-last-openai-error.json")
+A0_LAST_OPENAI_REQUEST = Path("/run/stickllm/a0-last-openai-request.json")
+
+
+def sanitize_qwengine_openai_body(req: dict, engine: str = "") -> dict:
+    """Clamp/drop OpenAI-chat fields so qwengine does not 400 (ISS-353 / A0TOPK1).
+
+    Live lab 9:56pm: int top_k=18 OK; LiteLLM still 400s on float top_k,
+    parallel_tool_calls=false+tools, repetition_penalty≠1, message name,
+    tool_choice=required, strict tools, response_format≠text, n≠1, …
+    Applied in the A0 bridge relay (kwargs alone cannot strip per-call injects).
+    """
+    if not isinstance(req, dict):
+        return {}
+    eng = (engine or _active_engine_id() or "").strip().lower()
+    out = dict(req)
+    if eng != "qwengine":
+        return out
+
+    def _fix_one(body: dict) -> dict:
+        body = dict(body)
+        if body.get("top_k") is not None:
+            try:
+                k = int(float(body.get("top_k")))
+            except (TypeError, ValueError):
+                k = QWENGINE_TOP_K_MAX
+            body["top_k"] = max(0, min(QWENGINE_TOP_K_MAX, k))
+        if body.get("min_p") is not None:
+            try:
+                body["min_p"] = max(0.0, min(1.0, float(body.get("min_p"))))
+            except (TypeError, ValueError):
+                body.pop("min_p", None)
+        for pen in ("presence_penalty", "frequency_penalty"):
+            if body.get(pen) is not None:
+                try:
+                    body[pen] = max(-2.0, min(2.0, float(body.get(pen))))
+                except (TypeError, ValueError):
+                    body.pop(pen, None)
+        if body.get("temperature") is not None:
+            try:
+                body["temperature"] = max(0.0, min(2.0, float(body.get("temperature"))))
+            except (TypeError, ValueError):
+                body.pop("temperature", None)
+        if body.get("top_p") is not None:
+            try:
+                body["top_p"] = max(0.0, min(1.0, float(body.get("top_p"))))
+            except (TypeError, ValueError):
+                body.pop("top_p", None)
+        for key in QWENGINE_DROP_KEYS:
+            body.pop(key, None)
+        for key in ("repetition_penalty", "repeat_penalty"):
+            if body.get(key) is None:
+                continue
+            try:
+                if float(body.get(key)) != 1.0:
+                    body.pop(key, None)
+                elif key == "repeat_penalty":
+                    body.pop(key, None)
+                else:
+                    body[key] = 1.0
+            except (TypeError, ValueError):
+                body.pop(key, None)
+        try:
+            body["n"] = 1 if int(body.get("n") or 1) != 1 else int(body.get("n") or 1)
+        except (TypeError, ValueError):
+            body["n"] = 1
+        tools = body.get("tools")
+        has_tools = isinstance(tools, list) and len(tools) > 0
+        if body.get("parallel_tool_calls") is False and has_tools:
+            body["parallel_tool_calls"] = True
+        tc = body.get("tool_choice")
+        if tc == "required" or (
+            isinstance(tc, dict) and tc.get("type") in ("function", "custom", "allowed_tools")
+        ):
+            body["tool_choice"] = "auto"
+        rf = body.get("response_format")
+        if isinstance(rf, dict) and str(rf.get("type") or "") != "text":
+            body.pop("response_format", None)
+        elif rf is not None and not isinstance(rf, dict):
+            body.pop("response_format", None)
+        if has_tools:
+            fixed_tools = []
+            for t in tools:
+                if not isinstance(t, dict):
+                    fixed_tools.append(t)
+                    continue
+                t2 = dict(t)
+                fn = t2.get("function")
+                if isinstance(fn, dict) and fn.get("strict") is True:
+                    fn = dict(fn)
+                    fn["strict"] = False
+                    t2["function"] = fn
+                fixed_tools.append(t2)
+            body["tools"] = fixed_tools
+        # Live A0 capture 10:10pm ET: LiteLLM sends reasoning_effort=false (bool).
+        # qwengine 400: "reasoning_effort must be a string or null".
+        reff = body.get("reasoning_effort")
+        if reff is not None and not isinstance(reff, str):
+            # Keep thinking off without a bool: drop (null) rather than invent a level.
+            body.pop("reasoning_effort", None)
+        msgs = body.get("messages")
+        if isinstance(msgs, list):
+            cleaned = []
+            for m in msgs:
+                if not isinstance(m, dict):
+                    cleaned.append(m)
+                    continue
+                m2 = dict(m)
+                role = str(m2.get("role") or "")
+                if role != "tool" and m2.get("name"):
+                    m2.pop("name", None)
+                cleaned.append(m2)
+            body["messages"] = cleaned
+        return body
+
+    out = _fix_one(out)
+    extra = out.get("extra_body")
+    if isinstance(extra, dict):
+        out["extra_body"] = _fix_one(extra)
+    return out
+
+
+def _rewrite_http_json_body(request: bytes, new_doc: dict) -> bytes:
+    """Replace the JSON body of an HTTP request; refresh Content-Length."""
+    head, sep, _body = request.partition(b"\r\n\r\n")
+    if not sep:
+        return request
+    payload = json.dumps(new_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    lines = head.split(b"\r\n")
+    out_lines = [lines[0]]
+    saw_len = False
+    for raw in lines[1:]:
+        name, _, _value = raw.partition(b":")
+        if name.strip().lower() == b"content-length":
+            out_lines.append(b"Content-Length: " + str(len(payload)).encode("ascii"))
+            saw_len = True
+        elif name.strip().lower() == b"transfer-encoding":
+            continue
+        else:
+            out_lines.append(raw)
+    if not saw_len:
+        out_lines.append(b"Content-Length: " + str(len(payload)).encode("ascii"))
+    return b"\r\n".join(out_lines) + b"\r\n\r\n" + payload
+
+
+def maybe_sanitize_a0_openai_request(request: bytes) -> bytes:
+    """Sanitize A0→qwengine chat/completions bodies on the bridge relay.
+
+    Kwargs/presets cannot stop LiteLLM from injecting per-call fields
+    (message name, parallel_tool_calls=false, float top_k, …). Lab OVERRIDE_OK
+    9:56pm proved clean probes work; live A0 still 400'd until the relay
+    rewrites the wire body. Chat + utility share this path (single qwengine).
+    """
+    if _active_engine_id() != "qwengine":
+        return request
+    head, sep, body = request.partition(b"\r\n\r\n")
+    if not sep:
+        return request
+    line = head.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+    parts = line.split()
+    if len(parts) < 2:
+        return request
+    method = parts[0].upper()
+    path = parts[1].split("?", 1)[0].rstrip("/")
+    if method != "POST" or not path.endswith("/chat/completions"):
+        return request
+    try:
+        doc = json.loads(body.decode("utf-8", "replace") or "{}")
+    except ValueError:
+        return request
+    if not isinstance(doc, dict):
+        return request
+    # Capture A0/LiteLLM wire shape BEFORE sanitize (Nink 9:59: Direct Chat OK;
+    # only A0 fails — need the actual request keys, not guesses).
+    try:
+        A0_LAST_OPENAI_REQUEST.parent.mkdir(parents=True, exist_ok=True)
+        msgs = doc.get("messages") if isinstance(doc.get("messages"), list) else []
+        msg_roles = []
+        msg_names = []
+        for m in msgs[:40]:
+            if not isinstance(m, dict):
+                continue
+            msg_roles.append(str(m.get("role") or ""))
+            if m.get("name"):
+                msg_names.append(
+                    {"role": str(m.get("role") or ""), "name": str(m.get("name"))[:64]}
+                )
+        snap = {
+            "ts": int(time.time()),
+            "model": str(doc.get("model") or "")[:160],
+            "keys": sorted(str(k) for k in doc.keys()),
+            "top_k": doc.get("top_k"),
+            "top_k_type": type(doc.get("top_k")).__name__,
+            "n": doc.get("n"),
+            "temperature": doc.get("temperature"),
+            "top_p": doc.get("top_p"),
+            "max_tokens": doc.get("max_tokens"),
+            "max_completion_tokens": doc.get("max_completion_tokens"),
+            "stream": doc.get("stream"),
+            "stream_options": doc.get("stream_options"),
+            "parallel_tool_calls": doc.get("parallel_tool_calls"),
+            "tool_choice": doc.get("tool_choice"),
+            "response_format": doc.get("response_format"),
+            "repetition_penalty": doc.get("repetition_penalty"),
+            "repeat_penalty": doc.get("repeat_penalty"),
+            "presence_penalty": doc.get("presence_penalty"),
+            "frequency_penalty": doc.get("frequency_penalty"),
+            "min_p": doc.get("min_p"),
+            "seed": doc.get("seed"),
+            "logit_bias": doc.get("logit_bias") is not None,
+            "logprobs": doc.get("logprobs"),
+            "stop": doc.get("stop"),
+            "enable_thinking": doc.get("enable_thinking"),
+            "reasoning_effort": doc.get("reasoning_effort"),
+            "tools_count": len(doc.get("tools") or [])
+            if isinstance(doc.get("tools"), list)
+            else 0,
+            "tools_strict": any(
+                isinstance(t, dict)
+                and isinstance(t.get("function"), dict)
+                and t["function"].get("strict") is True
+                for t in (doc.get("tools") or [])
+                if isinstance(t, dict)
+            ),
+            "message_count": len(msgs),
+            "message_roles": msg_roles,
+            "message_names": msg_names,
+            "extra_body_keys": sorted(str(k) for k in (doc.get("extra_body") or {}).keys())
+            if isinstance(doc.get("extra_body"), dict)
+            else [],
+        }
+        A0_LAST_OPENAI_REQUEST.write_text(
+            json.dumps(snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        with A0_QWENGINE_RELAY_LOG.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": snap["ts"], "capture": "request", **{
+                k: snap[k]
+                for k in (
+                    "top_k",
+                    "top_k_type",
+                    "n",
+                    "parallel_tool_calls",
+                    "tool_choice",
+                    "repetition_penalty",
+                    "tools_count",
+                    "message_names",
+                    "keys",
+                )
+            }}, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+    cleaned = sanitize_qwengine_openai_body(doc, "qwengine")
+    return _rewrite_http_json_body(request, cleaned)
+
+
+def _thinking_off_kwargs() -> dict[str, object]:
+    """LiteLLM + qwengine/NInfer shapes that disable native thinking.
+
+    ISS-348 follow-on (lab 21:37): qwengine short completions can fill
+    ``reasoning_content`` and leave ``content`` empty. Direct Chat remaps via
+    the gateway; Agent Zero hits ``172.30.0.1:8080`` and only reads ``content``.
+    """
+    think_off = {"enable_thinking": False}
+    # Do NOT set reasoning_effort here: LiteLLM maps "off" → bool false on the
+    # wire; qwengine 400s with "reasoning_effort must be a string or null"
+    # (live A0 capture 10:10pm ET). Relay sanitize drops non-string RE.
+    return {
+        "extra_body": {
+            "chat_template_kwargs": dict(think_off),
+            "enable_thinking": False,
+        },
+        "chat_template_kwargs": dict(think_off),
+        "enable_thinking": False,
+    }
+
+
+def _qwengine_litellm_kwargs() -> dict[str, object]:
+    """LiteLLM kwargs so A0→:8080 stays inside qwengine's OpenAI accept set.
+
+    ISS-353 / A0TOPK1: diag 21:37 ``top_k must be in [0,20]`` when LiteLLM
+    sent top_k=40 (gateway clamps Direct Chat; A0 bypasses). Nink 9:50pm:
+    UI top_k=18 still BadRequest — other LiteLLM fields also 400 (notably
+    ``parallel_tool_calls=false`` with tools, ``repetition_penalty≠1``,
+    non-int top_k). Force safe values; drop unsupported; thinking-off (ISS-348).
+    Do not route A0 through gateway /api/chat — that path strips tools.
+    """
+    out = dict(_thinking_off_kwargs())
+    out["top_k"] = int(QWENGINE_TOP_K_MAX)  # must be JSON integer, not 20.0
+    out["n"] = 1
+    # LiteLLM/OpenAI clients often default parallel_tool_calls=false → 400
+    # whenever tools are enabled on qwengine.
+    out["parallel_tool_calls"] = True
+    out["tool_choice"] = "auto"
+    # Ask LiteLLM to drop provider-unknown / listed params when possible.
+    out["drop_params"] = True
+    out["additional_drop_params"] = list(QWENGINE_LITELLM_DROP)
+    extra = dict(out.get("extra_body") or {})
+    extra["top_k"] = int(QWENGINE_TOP_K_MAX)
+    extra["n"] = 1
+    extra["parallel_tool_calls"] = True
+    for key in QWENGINE_LITELLM_DROP:
+        extra.pop(key, None)
+        out.pop(key, None)
+    out["extra_body"] = extra
+    return out
 
 
 def llama_model_ctx_length(default: int = 32768) -> int:
@@ -6105,30 +6761,40 @@ def llama_model_id(fallback: str | None = None) -> str:
 
 
 def _model_kwargs() -> dict[str, object]:
-    return {"api_base": LLAMA_BASE, "api_key": "dummy", "timeout": MODEL_TIMEOUT}
+    """Chat kwargs for the :8080 bridge.
+
+    Under qwengine, also disable thinking (same shapes as util): lab diag
+    2026-12-13 showed ``content=''`` + ``reasoning``-only on short chat while
+    Direct Chat still worked via the gateway remap.
+    """
+    kwargs: dict[str, object] = {
+        "api_base": LLAMA_BASE,
+        "api_key": "dummy",
+        "timeout": MODEL_TIMEOUT,
+    }
+    if _active_engine_id() == "qwengine":
+        kwargs.update(_qwengine_litellm_kwargs())
+    return kwargs
 
 
 def _util_model_kwargs() -> dict[str, object]:
     """Utility calls (chat naming, memory) need a non-empty ``content`` field.
 
-    Thinking models (Qwen3.5 / Qwen3.8 on llama.cpp or NInfer) fill
-    ``reasoning_content`` and often leave ``content`` empty on short
-    completions; Agent Zero's ``call_utility_model`` returns only ``content``
-    and chat naming then toasts failure. Disable thinking for the utility
-    slot only (chat can keep native reasoning).
+    Thinking models (Qwen3.5 / Qwen3.8 / qwengine) fill ``reasoning_content``
+    and often leave ``content`` empty on short completions; Agent Zero's
+    ``call_utility_model`` returns only ``content`` and chat naming then
+    toasts failure. Disable thinking for the utility slot always.
 
-    Pass both shapes: LiteLLM needs ``extra_body``; NInfer ignores that and
-    reads top-level ``enable_thinking`` / ``chat_template_kwargs`` (lab
-    2026-11-23: extra_body alone → empty content; top-level → real titles).
+    Pass both shapes: LiteLLM needs ``extra_body``; NInfer/qwengine also read
+    top-level ``enable_thinking`` / ``chat_template_kwargs`` (lab 2026-11-23:
+    extra_body alone → empty content; top-level → real titles).
     """
     kwargs = dict(_model_kwargs())
-    think_off = {"enable_thinking": False}
-    kwargs["extra_body"] = {
-        "chat_template_kwargs": dict(think_off),
-        "enable_thinking": False,
-    }
-    kwargs["chat_template_kwargs"] = dict(think_off)
-    kwargs["enable_thinking"] = False
+    if _active_engine_id() == "qwengine":
+        kwargs.update(_qwengine_litellm_kwargs())
+    else:
+        # Always force thinking off for util even if chat kept it (non-qwengine).
+        kwargs.update(_thinking_off_kwargs())
     return kwargs
 
 
@@ -6175,6 +6841,41 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
     name = json.dumps(model_name)
     sees = _model_vision() if vision is None else bool(vision)
     vision_line = "true" if sees else "false"
+    # ISS-348/353: qwengine chat — thinking off + top_k≤20 (A0 bypasses gateway).
+    qw_chat_kw = ""
+    if _active_engine_id() == "qwengine":
+        qw_chat_kw = (
+            f"      top_k: {QWENGINE_TOP_K_MAX}\n"
+            "      n: 1\n"
+            "      parallel_tool_calls: true\n"
+            "      tool_choice: auto\n"
+            "      drop_params: true\n"
+            "      enable_thinking: false\n"
+            "      chat_template_kwargs:\n"
+            "        enable_thinking: false\n"
+            "      extra_body:\n"
+            f"        top_k: {QWENGINE_TOP_K_MAX}\n"
+            "        n: 1\n"
+            "        parallel_tool_calls: true\n"
+            "        enable_thinking: false\n"
+            "        chat_template_kwargs:\n"
+            "          enable_thinking: false\n"
+        )
+    qw_util_extra = ""
+    if _active_engine_id() == "qwengine":
+        qw_util_extra = (
+            f"      top_k: {QWENGINE_TOP_K_MAX}\n"
+            "      n: 1\n"
+            "      parallel_tool_calls: true\n"
+            "      drop_params: true\n"
+        )
+        qw_util_extra_body = (
+            f"        top_k: {QWENGINE_TOP_K_MAX}\n"
+            "        n: 1\n"
+            "        parallel_tool_calls: true\n"
+        )
+    else:
+        qw_util_extra_body = ""
     return (
         "- name: Default\n"
         "  chat:\n"
@@ -6189,6 +6890,7 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
         "      api_key: dummy\n"
         f"      timeout: {MODEL_TIMEOUT}\n"
         "      max_tokens: 6144\n"
+        f"{qw_chat_kw}"
         "  utility:\n"
         f"    provider: {LOCAL_PROVIDER}\n"
         f"    name: {name}\n"
@@ -6199,11 +6901,13 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
         f"      api_base: {LLAMA_BASE}\n"
         "      api_key: dummy\n"
         f"      timeout: {MODEL_TIMEOUT}\n"
+        f"{qw_util_extra}"
         # Thinking off for naming/memory (see _util_model_kwargs): LiteLLM + NInfer.
         "      enable_thinking: false\n"
         "      chat_template_kwargs:\n"
         "        enable_thinking: false\n"
         "      extra_body:\n"
+        f"{qw_util_extra_body}"
         "        enable_thinking: false\n"
         "        chat_template_kwargs:\n"
         "          enable_thinking: false\n"
@@ -6229,15 +6933,23 @@ def embedding_cache_root() -> Path:
 
 def embedding_cached(root: Path | None = None) -> bool:
     """True when MiniLM weights are already in the container cache."""
-    base = root or embedding_cache_root()
-    if not base.is_dir():
-        return False
-    try:
-        for path in base.rglob("model.safetensors"):
-            if path.is_file() and path.stat().st_size > 1_000_000:
-                return True
-    except OSError:
-        return False
+    bases: list[Path] = []
+    if root is not None:
+        bases.append(Path(root))
+    else:
+        bases.append(embedding_cache_root())
+        # ISS-264 / A0ML1: also accept HF_HOME hub layout under ADDON/cache/hf.
+        bases.append(addon_root() / "cache" / "hf")
+        bases.append(addon_root() / "state" / ".cache" / "huggingface")
+    for base in bases:
+        if not base.is_dir():
+            continue
+        try:
+            for path in base.rglob("model.safetensors"):
+                if path.is_file() and path.stat().st_size > 1_000_000:
+                    return True
+        except OSError:
+            continue
     return False
 
 
@@ -6250,15 +6962,49 @@ SPACY_SEED_WHEEL = Path(
 )
 
 
+# A/B seed bake (docker-build-live): MiniLM lives in squashfs as its own tree
+# (ISO9660 agent-zero/minilm is deleted after packing). Look here first.
+MINILM_SQUASHFS_DIRS = (
+    Path("/usr/local/share/stickllm/agent-zero-minilm"),
+)
+
+
+def _minilm_bundle_ok(cand: Path) -> bool:
+    try:
+        doc = json.loads((cand / "minilm.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(doc, dict)
+        and bool(doc.get("revision"))
+        and (cand / "files" / "model.safetensors").is_file()
+    )
+
+
 def minilm_bundle_dir(dirs: tuple[Path, ...] | None = None) -> Path | None:
-    """0.6.2 (A1): MiniLM files shipped next to the A0 image on the ISO."""
+    """0.6.2 (A1): MiniLM files shipped next to the A0 image on the ISO.
+
+    ISS-341 / A0ML1: with expanded Data seed the ISO bundle is removed and
+    MiniLM is at ``/usr/local/share/stickllm/agent-zero-minilm`` (the bundle
+    root itself, not ``…/minilm`` under ``A0_BUNDLE_DIRS``).
+    """
+    seen: set[Path] = set()
+    candidates: list[Path] = []
     for base in dirs if dirs is not None else A0_BUNDLE_DIRS:
-        cand = base / "minilm"
+        candidates.append(Path(base) / "minilm")
+        # Caller may pass the squashfs minilm dir itself.
+        candidates.append(Path(base))
+    if dirs is None:
+        candidates.extend(MINILM_SQUASHFS_DIRS)
+    for cand in candidates:
         try:
-            doc = json.loads((cand / "minilm.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            key = cand.resolve()
+        except OSError:
+            key = cand
+        if key in seen:
             continue
-        if isinstance(doc, dict) and doc.get("revision") and (cand / "files" / "model.safetensors").is_file():
+        seen.add(key)
+        if _minilm_bundle_ok(cand):
             return cand
     return None
 
@@ -6273,9 +7019,15 @@ def seed_embedding(root: Path | None = None, hf_home: Path | None = None,
     doc = json.loads((src / "minilm.json").read_text(encoding="utf-8"))
     rev = str(doc["revision"])
     folder = "models--" + MINILM_REPO.replace("/", "--")
-    targets = [root or embedding_cache_root()]
-    hub = (hf_home or (addon_root() / "state" / ".cache" / "huggingface")) / "hub"
-    targets.append(hub)
+    # ISS-264 docker mounts HF_HOME=/a0/cache/hf → ADDON/cache/hf (not
+    # state/.cache/huggingface). Seed both modern + legacy hubs.
+    targets: list[Path] = [root or embedding_cache_root()]
+    if hf_home is not None:
+        targets.append(Path(hf_home) / "hub")
+    else:
+        addon = addon_root()
+        targets.append(addon / "cache" / "hf" / "hub")
+        targets.append(addon / "state" / ".cache" / "huggingface" / "hub")
     ok = False
     for base in targets:
         repo = base / folder

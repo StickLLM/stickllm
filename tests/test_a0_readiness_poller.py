@@ -196,6 +196,70 @@ def test_never_answering_port_errors_at_deadline(readiness):
     assert not any(h.get("state") == "running" for h in heartbeats)
 
 
+def test_mid_watchdog_deadline_stays_starting_not_error(readiness):
+    """ISS-321 / A0SLOW1: attempt 1 of 3 must not publish state=error at 94% health."""
+    mod, _status, _init = readiness
+    clock = {"t": 0.0}
+    heartbeats: list[dict] = []
+
+    def write_fn(**kw):
+        heartbeats.append(dict(kw))
+        return kw
+
+    res = mod.a0_readiness_loop(
+        deadline_s=3.0,
+        interval_s=1.0,
+        http_get=lambda *_: (None, ""),
+        sleep_fn=lambda d: clock.__setitem__("t", clock["t"] + d),
+        now_fn=lambda: clock["t"],
+        write_fn=write_fn,
+        attempt=1,
+        attempts=3,
+    )
+    assert res.get("reason") == "deadline"
+    assert res["state"] == "starting"
+    assert res.get("ok") is False
+    assert not any(h.get("state") == "error" for h in heartbeats)
+    assert heartbeats[-1]["state"] == "starting"
+    assert "will retry" in str(heartbeats[-1].get("message") or "")
+    assert heartbeats[-1].get("start_attempt") == 1
+    assert heartbeats[-1].get("start_attempts") == 3
+
+
+def test_final_watchdog_deadline_clears_health_phase(readiness):
+    """ISS-321: final attempt writes error without leaving phase=health (94% UI)."""
+    mod, _status, _init = readiness
+    clock = {"t": 0.0}
+    heartbeats: list[dict] = []
+
+    def write_fn(**kw):
+        heartbeats.append(dict(kw))
+        return kw
+
+    res = mod.a0_readiness_loop(
+        deadline_s=2.0,
+        interval_s=1.0,
+        http_get=lambda *_: (None, ""),
+        sleep_fn=lambda d: clock.__setitem__("t", clock["t"] + d),
+        now_fn=lambda: clock["t"],
+        write_fn=write_fn,
+        attempt=3,
+        attempts=3,
+    )
+    assert res["state"] == "error"
+    last = heartbeats[-1]
+    assert last["state"] == "error"
+    assert last.get("phase") in ("", None)
+    assert last.get("progress") is None
+
+
+def test_default_ready_deadline_covers_slow_usb_boot(readiness):
+    """Default readiness budget is >= 600 s (was 360 — false error at health 94%)."""
+    mod, _status, _init = readiness
+    assert float(mod.DEFAULT_DEADLINE_S) >= 600.0
+    assert float(mod.FIRST_INSTALL_DEADLINE_S) >= 600.0
+
+
 def test_healthy_start_running_within_interval(readiness):
     mod, status, _init = readiness
     ready_after = {"n": 0}

@@ -118,6 +118,21 @@ Success for v0.8.21: both digests equal `804cfe71…1c3f`, process exit `0` (fla
 
 ## Findings (append; do not delete)
 
+### 2026-12-14 — v0.8.29 `.img.xz` via Rufus DD (Lexar Disk 2) — PASS
+
+Consumer/lab path for the release twin compressed image (not the Lexar CreateFileW script):
+
+| | |
+|---|---|
+| Image | `D:\stickllm-build\outs\v0.8.29\publish-img-xz\StickLLM-v0.8.29.img.xz` |
+| xz / raw | `e8206041…` / `fc337f0b…` (28 724 690 944 B) |
+| Tool | Rufus **4.16** DD Image → READY ~16:35 |
+| Disk | Lexar USB Disk **2**, size `61865984000`, GPT after write |
+| Layout check | ESP 512 MiB + 2×6 GiB + 256 MiB + 14 GiB Data; `AllocatedSize` == raw IMG |
+| Boot | v0.8.29; Agent Zero opened; StickLink register/transfer account — **PASS** |
+
+Use this for **consumer** flash docs ([FLASH.md](FLASH.md), [UPGRADE.md](UPGRADE.md)). Keep CreateFileW + full SHA readback for maintainer Lexar identity-gated flashes below.
+
 ### 2026-12-09 — v0.8.21 same-image reflash (Lexar `21c4:0cd1`)
 
 **Context:** Nink reported slow boots and possible wear/fault. Reflash only (no bake) of the same img `804cfe71…1c3f`.

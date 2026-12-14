@@ -1,0 +1,11 @@
+[Unit]
+Description=StickLLM updater: switch update channel to %i (lab or stable)
+ConditionKernelCommandLine=stickllm.layout=ab
+
+[Service]
+Type=oneshot
+# ISS-300 / CHAN1: the updater accepts only lab or stable here and writes one of two
+# fixed manifest URLs (or removes the override for stable). Started by the gateway
+# for the kiosk's Settings > Updates channel picker.
+ExecStart=/usr/local/bin/stickllm-updater set-url --channel %i
+TimeoutStartSec=30

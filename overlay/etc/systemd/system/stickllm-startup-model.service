@@ -9,5 +9,8 @@ Type=oneshot
 ExecStart=/usr/bin/python3 /usr/local/bin/stickllm-control --run-startup-model
 Nice=5
 TimeoutStartSec=900
+# Warmup is detached from this oneshot; with the default control-group mode
+# systemd killed it on exit and llama-warmup.json stayed "waiting" (ISS-308).
+KillMode=process
 
 # No Install= — vault unlock / agent start path enables it.

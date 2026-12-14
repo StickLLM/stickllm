@@ -18,6 +18,10 @@ sys.path.insert(0, "/usr/local/lib")
 import stickllm_ssh_grant as g  # noqa: E402
 
 DIALOG_TITLE = "StickLLM SSH"
+# Result window title names the login (item 35); close/focus match both titles.
+RESULT_TITLE_SUFFIX = "SSH password"
+TITLE_PATTERN = f"(StickLLM SSH|.* {RESULT_TITLE_SUFFIX})"
+LAN_IP_PATH = Path(os.environ.get("STICKLLM_LAN_IP_FILE", "/run/stickllm/lan-ip.txt"))
 DIALOG_TIMEOUT_S = 60
 RESULT_TIMEOUT_S = 300
 # Grace on top of zenity's own --timeout before the whole process group is killed.
@@ -98,7 +102,11 @@ def _lock_holder_pid() -> int:
 
 
 def _focus_existing_dialog() -> None:
-    for tool in (["wmctrl", "-a", DIALOG_TITLE], ["xdotool", "search", "--name", DIALOG_TITLE, "windowactivate"]):
+    for tool in (
+        ["wmctrl", "-a", DIALOG_TITLE],
+        ["wmctrl", "-a", RESULT_TITLE_SUFFIX],
+        ["xdotool", "search", "--name", TITLE_PATTERN, "windowactivate"],
+    ):
         try:
             subprocess.run(
                 _kiosk_cmd(tool),
@@ -127,7 +135,7 @@ def close_dialogs() -> int:
         probe.close()
     try:
         subprocess.run(
-            ["pkill", "-TERM", "-u", _kiosk_user(), "-f", f"zenity .*--title={DIALOG_TITLE}"],
+            ["pkill", "-TERM", "-u", _kiosk_user(), "-f", f"(zenity|yad) .*--title={TITLE_PATTERN}"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -274,21 +282,43 @@ def _ask_keep_open_gui() -> bool:
 
 
 def result_lines(password: str, keep_until: float | None, *, now: float | None = None) -> list[str]:
-    """Result screen: the password and two plain lines; no user, host or key."""
+    """Result screen: the password and two plain lines, no blank line, so all three fit."""
     session_line = RESULT_SESSION_LINE
     if keep_until:
         left = max(0, int(keep_until - (time.time() if now is None else now)))
         session_line = "SSH stays open %d minutes" % max(1, left // 60)
-    return [password, "", RESULT_LOGIN_LINE, session_line]
+    return [password, RESULT_LOGIN_LINE, session_line]
+
+
+def lan_ips() -> list[str]:
+    try:
+        raw = LAN_IP_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    out: list[str] = []
+    for tok in raw.split():
+        parts = tok.split(".")
+        if len(parts) == 4 and all(p.isdigit() and int(p) < 256 for p in parts) and tok not in out:
+            out.append(tok)
+    return out
+
+
+def result_title(ips: list[str] | None = None) -> str:
+    """The login the grant unlocks, e.g. 'stickllm-test@10.0.0.167 SSH password'."""
+    ips = lan_ips() if ips is None else ips
+    if not ips:
+        return f"{g.TEST_USER} {RESULT_TITLE_SUFFIX} (no LAN IP yet)"
+    return f"{g.TEST_USER}@{' / '.join(ips)} {RESULT_TITLE_SUFFIX}"
 
 
 def _show_local(password: str, keep_until: float | None) -> None:
     body = "\n".join(result_lines(password, keep_until)) + "\n"
     if _gui_available():
         t = RESULT_TIMEOUT_S
+        title = result_title()
         for tool in (
-            ["zenity", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=420", "--height=200"],
-            ["yad", "--text-info", f"--title={DIALOG_TITLE}", f"--timeout={t}", "--width=420", "--height=200"],
+            ["zenity", "--text-info", f"--title={title}", f"--timeout={t}", "--width=480", "--height=220"],
+            ["yad", "--text-info", f"--title={title}", f"--timeout={t}", "--width=480", "--height=220"],
             ["xmessage", "-center", "-timeout", str(t), "-buttons", "OK:0", "-default", "OK", "-file", "-"],
         ):
             rc, _ = _run_dialog(_kiosk_cmd(tool), text_in=body, timeout_s=t)
