@@ -10,8 +10,10 @@ import hashlib
 import json
 import os
 import sys
+import subprocess
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 import webbrowser
@@ -22,11 +24,15 @@ from urllib.parse import parse_qs, urlparse
 HOST = "127.0.0.1"
 PORT = 8765
 # Bump when routes/UI contract changes so a stale process is obvious.
-UI_BUILD = "2026-12-10-sign2"
+UI_BUILD = "2026-12-14-channel-bg"
 ROOT = Path(__file__).resolve().parents[2]  # repo root (…/stickllm-v0812-int-wt)
 STATIC = Path(__file__).resolve().parent / "static"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "StickLLM"
 CONFIG_PATH = CONFIG_DIR / "update-admin.json"
+BREAK_GLASS_LOG = CONFIG_DIR / "break-glass-grants.log"
+DEFAULT_BREAK_GLASS_PUBKEY = ROOT / "overlay" / "usr" / "local" / "share" / "stickllm" / "update-pubkey.json"
+LAB_REPAIR_PS1 = ROOT / "scripts" / "lab" / "a0-break-glass-repair.ps1"
+STICK_CHANNEL_PS1 = ROOT / "scripts" / "lab" / "stick-set-lab-update-url.ps1"
 DEFAULT_TOKEN = Path(r"C:\Users\peter\.stickllm-secrets\cloudflare-r2-token.txt")
 PUBLIC_BASE = "https://updates.stickllm.com"
 SEED_NAMES = ("update-signing-seed.bin", "seed.bin")
@@ -34,6 +40,7 @@ SEED_NAMES = ("update-signing-seed.bin", "seed.bin")
 sys.path.insert(0, str(ROOT / "overlay" / "usr" / "local" / "lib"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
+import stickllm_break_glass as bg  # noqa: E402
 import stickllm_ed25519 as ed  # noqa: E402
 import stickllm_updater as updater  # noqa: E402
 
@@ -47,6 +54,191 @@ def _bundle_module():
     assert spec.loader
     spec.loader.exec_module(mod)
     return mod
+
+
+
+
+def log_break_glass_grant(*, stick_id: str, action: str, ttl_seconds: int, key_id: str) -> None:
+    """Append one grant metadata line (no seed, no signature, no token)."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "stick_id": stick_id,
+        "action": action,
+        "ttl_seconds": int(ttl_seconds),
+        "key_id": key_id,
+    }
+    with BREAK_GLASS_LOG.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, separators=(",", ":")) + "\n")
+
+
+def break_glass_redeem_steps(*, grant_path: str, stick_host: str = "stickllm-test@10.0.0.165") -> str:
+    remote = "/tmp/grant.json"
+    lines = [
+        f"scp {grant_path} {stick_host}:{remote}",
+        f"ssh {stick_host}",
+        f"sudo -n /usr/local/sbin/stickllm-break-glass redeem {remote}",
+        "",
+        "Lab one-shot (if present):",
+        f"powershell -NoProfile -ExecutionPolicy Bypass -File {LAB_REPAIR_PS1}",
+    ]
+    return "\n".join(lines)
+
+
+def sign_break_glass_grant(
+    *,
+    seed_path: Path,
+    stick_id: str,
+    version: str,
+    build_kind: str,
+    action: str,
+    token_ttl: int,
+    action_args: dict | None,
+    out_path: Path,
+    pubkey_path: Path | None = None,
+) -> dict:
+    """Sign a break-glass grant with the same USB seed gate as update signing (ISS-339 / UABG1).
+
+    Same process as scripts/sign-break-glass.py: confirm path → read_seed → match pubkey →
+    bg.build_payload / bg.sign_payload. Never stores or returns the seed.
+    """
+    if not seed_path_confirmed(seed_path):
+        raise SeedNotConfirmed("Confirm the key file path first.")
+    resolved = seed_path.resolve()
+    if ROOT in resolved.parents or resolved == ROOT:
+        raise ValueError("refusing a seed file inside the repo")
+    pub_path = Path(pubkey_path or DEFAULT_BREAK_GLASS_PUBKEY)
+    pub_doc = bg.load_pubkey_doc(pub_path)
+
+    raw = read_seed(seed_path)
+    seed = bytes(raw)
+    for i in range(len(raw)):
+        raw[i] = 0
+    try:
+        if len(seed) != 32:
+            raise ValueError("seed must be 32 bytes")
+        got = ed.public_key(seed)
+        want = updater.b64d(pub_doc["public_key"])
+        if got != want:
+            raise ValueError(
+                f"seed does not match update-pubkey.json key_id={pub_doc.get('key_id')} "
+                "(wrong USB for this tree)"
+            )
+        args = dict(action_args or {})
+        if action == "root_shell_boxed":
+            args = bg.normalize_root_shell_args(args, token_ttl)
+        elif action == "install_allowlisted_file":
+            if not str(args.get("path") or "").strip():
+                args["path"] = "/usr/local/lib/stickllm-qwengine.pin"
+        elif action == "run_named_maintenance":
+            args["name"] = "stickllm-hotfix"
+        payload = bg.build_payload(
+            key_id=str(pub_doc["key_id"]),
+            stick_id=stick_id.strip(),
+            version=str(version).strip().lstrip("v"),
+            build_kind=build_kind,
+            action=action,
+            args=args,
+            ttl_seconds=int(token_ttl),
+        )
+        doc = bg.sign_payload(payload, seed)
+    finally:
+        seed_ba = bytearray(seed)
+        for i in range(len(seed_ba)):
+            seed_ba[i] = 0
+        del seed_ba
+        del seed
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    log_break_glass_grant(
+        stick_id=payload["stick_id"],
+        action=payload["action"],
+        ttl_seconds=token_ttl,
+        key_id=payload["key_id"],
+    )
+    return {
+        "ok": True,
+        "grant_path": str(out_path.resolve()),
+        "grant": doc,
+        "payload": payload,
+        "steps": break_glass_redeem_steps(grant_path=str(out_path.resolve())),
+        "one_command": str(LAB_REPAIR_PS1) if LAB_REPAIR_PS1.is_file() else "",
+        "log_path": str(BREAK_GLASS_LOG),
+    }
+
+
+def run_stick_channel(
+    *,
+    stick_ip: str,
+    version: str,
+    mode: str,
+    password: str,
+    grant_path: str = "",
+    method: str = "Auto",
+) -> dict:
+    """Run scripts/lab/stick-set-lab-update-url.ps1. Password never logged or returned."""
+    if mode not in ("Show", "SetLab", "SetProd"):
+        raise ValueError("mode must be Show, SetLab, or SetProd")
+    if not STICK_CHANNEL_PS1.is_file():
+        raise FileNotFoundError(f"missing {STICK_CHANNEL_PS1}")
+    pass_path = None
+    try:
+        fd, pass_path_s = tempfile.mkstemp(prefix="stick-updurl-ui-", suffix=".txt")
+        os.close(fd)
+        pass_path = Path(pass_path_s)
+        pass_path.write_bytes(password.encode("utf-8"))
+        # Wipe ASAP in finally. Prefer powershell for the .ps1.
+        ps = [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(STICK_CHANNEL_PS1),
+            "-StickIp",
+            stick_ip,
+            "-Version",
+            version,
+            "-Mode",
+            mode,
+            "-Method",
+            method,
+            "-PasswordFile",
+            str(pass_path),
+        ]
+        if grant_path.strip():
+            ps.extend(["-GrantPath", grant_path.strip()])
+        proc = subprocess.run(
+            ps,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=180,
+            check=False,
+        )
+        out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+        # Scrub password if it ever appears
+        if password and password in out:
+            out = out.replace(password, "<redacted>")
+        return {
+            "ok": proc.returncode == 0,
+            "exit_code": proc.returncode,
+            "output": out[-8000:],
+            "script": str(STICK_CHANNEL_PS1),
+        }
+    finally:
+        if pass_path is not None:
+            try:
+                pass_path.write_bytes(b"\0" * max(1, pass_path.stat().st_size))
+            except OSError:
+                pass
+            try:
+                pass_path.unlink()
+            except OSError:
+                pass
 
 
 def fingerprint(pub: bytes) -> str:
@@ -560,6 +752,37 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             json_response(self, 200, check_bake_folder((qs.get("dir") or [""])[0], (qs.get("version") or [""])[0]))
             return
+        if path == "/api/break-glass/meta":
+            json_response(
+                self,
+                200,
+                {
+                    "ok": True,
+                    "actions": sorted(bg.ACTIONS),
+                    "default_token_ttl": bg.DEFAULT_TTL_SECONDS,
+                    "max_ttl": bg.MAX_ROOT_SHELL_TTL,
+                    "default_shell_ttl": 300,
+                    "default_out": str(Path(r"D:\stickllm-build\grant.json")),
+                    "one_command": str(LAB_REPAIR_PS1) if LAB_REPAIR_PS1.is_file() else "",
+                    "log_path": str(BREAK_GLASS_LOG),
+                    "ui_build": UI_BUILD,
+                },
+            )
+            return
+        if path == "/api/stick-channel/meta":
+            json_response(
+                self,
+                200,
+                {
+                    "ok": True,
+                    "script": str(STICK_CHANNEL_PS1),
+                    "modes": ["Show", "SetLab", "SetProd"],
+                    "lab_url": "https://updates.stickllm.com/v1/lab/manifest.json",
+                    "note": "F10 password is typed in the UI, written to a temp file for the script, then wiped. Never logged.",
+                    "ui_build": UI_BUILD,
+                },
+            )
+            return
         self.send_error(404)
 
     def do_POST(self) -> None:
@@ -605,6 +828,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sign":
             self._sign(body)
             return
+        if path == "/api/break-glass/sign":
+            self._break_glass_sign(body)
+            return
+        if path == "/api/stick-channel":
+            self._stick_channel(body)
+            return
         if path == "/api/publish":
             self._publish(body)
             return
@@ -625,6 +854,113 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
+
+
+    def _break_glass_sign(self, body: dict) -> None:
+        cfg = load_config()
+        seed_path = Path(str(body.get("seed_path") or cfg.get("seed_path") or ""))
+        if not seed_path.is_file():
+            json_response(self, 400, {"ok": False, "error": "Insert the USB and confirm the key file first."})
+            return
+        if not seed_path_confirmed(seed_path):
+            json_response(self, 400, _key_status(seed_path, "break-glass") | {"error": "Confirm the key file path first."})
+            return
+        stick_id = str(body.get("stick_id") or "").strip()
+        version = str(body.get("version") or "").strip().lstrip("v")
+        build_kind = str(body.get("build_kind") or "lab").strip()
+        action = str(body.get("action") or "root_shell_boxed").strip()
+        out_raw = str(body.get("out_path") or r"D:\stickllm-build\grant.json").strip()
+        if not stick_id or len(stick_id) < 8:
+            json_response(self, 400, {"ok": False, "error": "stick-id is required (About / stickllm-break-glass --stick-id)."})
+            return
+        if build_kind not in ("lab", "release"):
+            json_response(self, 400, {"ok": False, "error": "build-kind must be lab or release"})
+            return
+        if action not in bg.ACTIONS:
+            json_response(self, 400, {"ok": False, "error": f"action must be one of: {', '.join(sorted(bg.ACTIONS))}"})
+            return
+        try:
+            updater.version_tuple(version)
+        except Exception:
+            json_response(self, 400, {"ok": False, "error": "version must look like X.Y.Z"})
+            return
+        try:
+            token_ttl = int(body.get("ttl_seconds") if body.get("ttl_seconds") not in (None, "") else bg.DEFAULT_TTL_SECONDS)
+        except (TypeError, ValueError):
+            json_response(self, 400, {"ok": False, "error": "ttl_seconds must be an integer"})
+            return
+        if token_ttl < 1 or token_ttl > bg.MAX_ROOT_SHELL_TTL:
+            json_response(self, 400, {"ok": False, "error": f"ttl_seconds must be 1..{bg.MAX_ROOT_SHELL_TTL}"})
+            return
+        action_args: dict = {}
+        if action == "root_shell_boxed":
+            raw_shell = body.get("shell_ttl_seconds")
+            if raw_shell not in (None, ""):
+                action_args["ttl_seconds"] = raw_shell
+        elif action == "install_allowlisted_file":
+            action_args["path"] = str(body.get("install_path") or "/usr/local/lib/stickllm-qwengine.pin").strip()
+        elif action == "run_named_maintenance":
+            action_args["name"] = "stickllm-hotfix"
+        try:
+            result = sign_break_glass_grant(
+                seed_path=seed_path,
+                stick_id=stick_id,
+                version=version,
+                build_kind=build_kind,
+                action=action,
+                token_ttl=token_ttl,
+                action_args=action_args,
+                out_path=Path(out_raw),
+            )
+        except SeedNotConfirmed:
+            json_response(self, 400, _key_status(seed_path, "break-glass") | {"error": "Confirm the key file path first."})
+            return
+        except bg.BreakGlassError as exc:
+            json_response(self, 400, {"ok": False, "error": str(exc)[:300]})
+            return
+        except Exception as exc:
+            json_response(self, 400, {"ok": False, "error": str(exc)[:300]})
+            return
+        json_response(self, 200, result)
+
+    def _stick_channel(self, body: dict) -> None:
+        stick_ip = str(body.get("stick_ip") or "").strip()
+        version = str(body.get("version") or "").strip().lstrip("v")
+        mode = str(body.get("mode") or "Show").strip()
+        password = str(body.get("password") or "")
+        grant_path = str(body.get("grant_path") or "").strip()
+        method = str(body.get("method") or "Auto").strip() or "Auto"
+        # Drop password from body dict ASAP so accidental dumps cannot see it.
+        if isinstance(body, dict) and "password" in body:
+            body["password"] = ""
+        if not stick_ip:
+            json_response(self, 400, {"ok": False, "error": "stick_ip is required"})
+            return
+        if not version:
+            json_response(self, 400, {"ok": False, "error": "version is required"})
+            return
+        if not password and mode != "Show":
+            # Show still needs SSH password on these sticks
+            pass
+        if not password:
+            json_response(self, 400, {"ok": False, "error": "F10 SSH password is required (typed here; not stored)"})
+            return
+        try:
+            result = run_stick_channel(
+                stick_ip=stick_ip,
+                version=version,
+                mode=mode,
+                password=password,
+                grant_path=grant_path,
+                method=method,
+            )
+        except Exception as exc:
+            json_response(self, 400, {"ok": False, "error": str(exc)[:300]})
+            return
+        finally:
+            password = ""
+        json_response(self, 200 if result.get("ok") else 400, result)
+
 
     def _sign(self, body: dict) -> None:
         cfg = load_config()

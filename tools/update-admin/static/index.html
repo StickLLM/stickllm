@@ -43,6 +43,81 @@
     <div id="ship-result" class="box"></div>
   </section>
 
+  <section class="panel" id="stick-channel-panel">
+    <h2>Stick update channel</h2>
+    <p class="hint">Point one stick at lab (or back to stable) without reflash. Same as <code>scripts/lab/stick-set-lab-update-url.ps1</code>. F10 password is typed here only — never stored or logged. ≤0.8.24 uses password sudo; ≥0.8.25 needs a Break-glass grant below first.</p>
+    <label class="block">Stick IP
+      <input type="text" id="sc-ip" spellcheck="false" placeholder="10.0.0.165" autocomplete="off" />
+    </label>
+    <label class="block">Stick version
+      <input type="text" id="sc-version" spellcheck="false" placeholder="0.8.24" autocomplete="off" />
+    </label>
+    <label class="block">Mode
+      <select id="sc-mode">
+        <option value="Show" selected>Show (read-only)</option>
+        <option value="SetLab">Set lab</option>
+        <option value="SetProd">Set stable (remove override)</option>
+      </select>
+    </label>
+    <label class="block">Method
+      <select id="sc-method">
+        <option value="Auto" selected>Auto (≤0.8.24 password sudo / ≥0.8.25 break-glass)</option>
+        <option value="PasswordSudo">PasswordSudo</option>
+        <option value="BreakGlass">BreakGlass</option>
+      </select>
+    </label>
+    <label class="block">Grant path (BreakGlass only)
+      <input type="text" id="sc-grant" spellcheck="false" value="D:\stickllm-build\grant.json" />
+    </label>
+    <label class="block">F10 SSH password (once; not stored)
+      <input type="password" id="sc-password" autocomplete="off" />
+    </label>
+    <div class="row">
+      <button type="button" id="btn-stick-channel" class="primary">Run</button>
+    </div>
+    <div id="sc-result" class="box"></div>
+  </section>
+
+  <section class="panel" id="break-glass-panel">
+    <h2>Break-glass</h2>
+    <p class="hint">Mint a short-lived maintenance grant with the same USB key as updates (same process as <code>scripts/sign-break-glass.py</code>). Seed is never stored or shown. Confirm the key in step 1 first.</p>
+    <label class="block">Stick id (machine-id)
+      <input type="text" id="bg-stick-id" spellcheck="false" placeholder="806d7a7cadc54b56884be6c784e4d24f" autocomplete="off" />
+    </label>
+    <label class="block">Stick version
+      <input type="text" id="bg-version" spellcheck="false" placeholder="0.8.29" autocomplete="off" />
+    </label>
+    <label class="block">Build kind
+      <select id="bg-build-kind">
+        <option value="lab" selected>lab</option>
+        <option value="release">release</option>
+      </select>
+    </label>
+    <label class="block">Action
+      <select id="bg-action">
+        <option value="root_shell_boxed" selected>root_shell_boxed</option>
+        <option value="install_allowlisted_file">install_allowlisted_file</option>
+        <option value="run_named_maintenance">run_named_maintenance (stickllm-hotfix)</option>
+      </select>
+    </label>
+    <label class="block">Token TTL (seconds, max 900)
+      <input type="number" id="bg-ttl" min="60" max="900" value="900" />
+    </label>
+    <label class="block" id="bg-shell-ttl-wrap">Shell TTL for root_shell_boxed (default 300)
+      <input type="number" id="bg-shell-ttl" min="1" max="900" value="300" />
+    </label>
+    <label class="block" id="bg-install-path-wrap" hidden>Install path (allow-listed pin only)
+      <input type="text" id="bg-install-path" spellcheck="false" value="/usr/local/lib/stickllm-qwengine.pin" />
+    </label>
+    <label class="block">Save grant.json to
+      <input type="text" id="bg-out" spellcheck="false" value="D:\stickllm-build\grant.json" />
+    </label>
+    <div class="row">
+      <button type="button" id="btn-break-glass" class="primary">Sign break-glass grant</button>
+    </div>
+    <div id="bg-result" class="box"></div>
+  </section>
+
   <dialog id="confirm-dialog">
     <form method="dialog" id="confirm-form">
       <h2>Confirm publish</h2>

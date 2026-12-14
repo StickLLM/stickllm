@@ -308,9 +308,96 @@ async function confirmKey() {
   refreshReady();
 }
 
+function syncBreakGlassFields() {
+  const action = el("bg-action").value;
+  el("bg-shell-ttl-wrap").hidden = action !== "root_shell_boxed";
+  el("bg-install-path-wrap").hidden = action !== "install_allowlisted_file";
+}
+
+async function signBreakGlass() {
+  setBox("bg-result", "Signing…", "muted");
+  el("btn-break-glass").disabled = true;
+  try {
+    const body = {
+      stick_id: el("bg-stick-id").value.trim(),
+      version: el("bg-version").value.trim(),
+      build_kind: el("bg-build-kind").value,
+      action: el("bg-action").value,
+      ttl_seconds: Number(el("bg-ttl").value || 900),
+      out_path: el("bg-out").value.trim(),
+    };
+    if (body.action === "root_shell_boxed") {
+      const shell = el("bg-shell-ttl").value;
+      if (shell !== "") body.shell_ttl_seconds = Number(shell);
+    }
+    if (body.action === "install_allowlisted_file") {
+      body.install_path = el("bg-install-path").value.trim();
+    }
+    const data = await api("/api/break-glass/sign", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (!data.ok) {
+      setBox("bg-result", plainError(data), "bad");
+      return;
+    }
+    const p = data.payload || {};
+    setBox(
+      "bg-result",
+      "Grant written\n" +
+        "Path: " + data.grant_path + "\n" +
+        "Action: " + p.action + "\n" +
+        "Stick: " + p.stick_id + "\n" +
+        "Expires: " + (p.expires_at || "") + "\n" +
+        "Logged (no secrets): " + (data.log_path || "") + "\n\n" +
+        "Redeem steps:\n" + (data.steps || "") +
+        (data.one_command ? "\n\nOne-command lab repair:\n" + data.one_command : ""),
+      "ok"
+    );
+  } finally {
+    el("btn-break-glass").disabled = false;
+  }
+}
+
+async function runStickChannel() {
+  setBox("sc-result", "Running…", "muted");
+  el("btn-stick-channel").disabled = true;
+  const pw = el("sc-password");
+  try {
+    const body = {
+      stick_ip: el("sc-ip").value.trim(),
+      version: el("sc-version").value.trim(),
+      mode: el("sc-mode").value,
+      method: el("sc-method").value,
+      grant_path: el("sc-grant").value.trim(),
+      password: pw.value,
+    };
+    const data = await api("/api/stick-channel", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    // Clear password field immediately after send (never keep in the DOM longer than needed).
+    pw.value = "";
+    if (!data.ok) {
+      setBox("sc-result", plainError(data) + (data.output ? "\n\n" + data.output : ""), "bad");
+      return;
+    }
+    setBox("sc-result", (data.output || "OK") + "\nexit=" + data.exit_code, "ok");
+  } catch (err) {
+    pw.value = "";
+    setBox("sc-result", String(err), "bad");
+  } finally {
+    el("btn-stick-channel").disabled = false;
+  }
+}
+
 el("btn-retry-key").onclick = refreshReady;
 el("btn-confirm-key").onclick = confirmKey;
 el("btn-ship").onclick = shipPrepare;
+el("btn-break-glass").onclick = signBreakGlass;
+el("bg-action").addEventListener("change", syncBreakGlassFields);
+syncBreakGlassFields();
+el("btn-stick-channel").onclick = runStickChannel;
 el("version").addEventListener("input", validateVersionLocal);
 el("channel").addEventListener("change", () => {
   if (state.ready) applyReady(state.ready);
