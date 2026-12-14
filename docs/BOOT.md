@@ -1,8 +1,8 @@
 ﻿# Booting StickLLM
 
-Current ship: **v0.8.18** (R2 `downloads/v0.8.18/` + [`checksums/v0.8.18.sha256`](../checksums/v0.8.18.sha256) → ISO `4d44e3c2…`).
-N-1 restore: **v0.8.15**. Do **not** flash **v0.3.5** (truncated). Flash notes: [FLASH.md](FLASH.md). Vault after
-reflash: [VAULT.md](VAULT.md).
+Current ship: **v0.8.29** (prefer flash `StickLLM-v0.8.29.img.xz` · [`checksums/v0.8.29.sha256`](../checksums/v0.8.29.sha256) → img `fc337f0b…`).
+N-1 restore: **v0.8.18**. Do **not** flash **v0.3.5** (truncated). Flash notes: [FLASH.md](FLASH.md). Upgrade: [UPGRADE.md](UPGRADE.md). Vault after
+reflash: [VAULT.md](VAULT.md). USB **64 GB or larger**.
 
 ## Always prefer the USB (recommended)
 
@@ -14,7 +14,7 @@ boot order does.
 3. Save & exit.
 
 Until USB is first, another OS’s bootloader may keep winning after reboot.
-Secure Boot: turn **off** (or enroll custom keys later — not required for v0.8.18).
+Secure Boot: turn **off** (or enroll custom keys later — not required for v0.8.29).
 
 Example lab host (AMD desktop / ROMED8-class board with Ubuntu on NVMe): same
 steps — USB above the NVMe entry. That hardware is an example, not a requirement.

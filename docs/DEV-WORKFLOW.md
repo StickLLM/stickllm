@@ -3,7 +3,7 @@
 Goal: ship features without rebuilding (or patching) an ISO for every tweak.
 Hardware validation stays on real sticks (example: 3090 desktop + ASUS laptop).
 
-**Product ISO (this repo / GitHub `StickLLM/stickllm`):** current ship **v0.8.18**, next bake [NEXT-0.8.19.md](NEXT-0.8.19.md). Work on a local disk clone (e.g. `C:\Users\peter\stickllm-sticklink-wt` or `C:\Users\peter\stickllm`). Never use OneDrive. `main` tracks the shipping line.
+**Product ISO (this repo / GitHub `StickLLM/stickllm`):** current ship **v0.8.29**, bake list [NEXT-0.8.29.md](NEXT-0.8.29.md). Work on a local disk clone (e.g. `C:\Users\peter\stickllm-sticklink-wt` or `C:\Users\peter\stickllm`). Never use OneDrive. `main` tracks the shipping line.
 
 ## Agent Zero fork (separate)
 
@@ -70,7 +70,7 @@ Through **v0.3.6**, ships used `stickllm-amd-rtx3090-v….hybrid.iso` — leave 
 paths and checksums unchanged. Details: [BUILD.md](BUILD.md).
 
 Preserve **N / N-1** restore slots — see [RESTORE.md](RESTORE.md). Current public **N** is
-**v0.8.18** (R2 `downloads/v0.8.18/`); **N-1** is **v0.8.15**. Never overwrite
+**v0.8.29** (R2 `downloads/v0.8.29/` · prefer `.img.xz`); **N-1** is **v0.8.18**. Never overwrite
 published checksums or shipping tags. **Do not flash v0.3.5** (truncated).
 
 ## v0.8.16 A/B image bake (partitioned disk image)
@@ -166,7 +166,7 @@ Limits and gotchas:
 - **Deploy vs rebuild:** the SSH hotfix path deploys `/usr/local/bin`, UI, systemd units, and `etc/chromium/policies/managed/stickllm-*.json`. From v0.8.28 it also installs **only** `usr/local/lib/stickllm-qwengine.pin` (strict allow-list, backup + sha256 + rollback; see `docs/QWENGINE.md` / ISS-317). Other `/etc` drop-ins may still need a hand install or rebuild. Livepatch stays narrow (appagent / share / ui apps) and does not install the pin.
 - **Real-browser tests:** Playwright on the host in `C:\StickLLM-VM\browser-test`, with `--host-resolver-rules=MAP stickllm.test 127.0.0.1` so the LAN path isn't seen as local (with hostname 127.0.0.1 the UI shows "local"). Reach the kiosk through `ssh -N -L 28080:127.0.0.1:80`. Extra NAT rules (e.g. 5451 for add-ons) are runtime only; remove them afterwards.
 - **Realistic stick image:** test with the ISO converted and resized to ~60 GB (`VBoxManage modifymedium --resize 61184`). The raw ISO size has no free space, so there is no settings partition and no agent.
-- **Build (product ISO):** Git Bash (not WSL), never on OneDrive. `STICKLLM_VERSION=0.8.18 ./scripts/build.sh` → `out/v0.8.18/`. Keep N/N-1 under `out/` — see [RESTORE.md](RESTORE.md). (Historical Agent Zero fork ISOs lived under `build-agentzero\`; do not confuse those with the public product ship.)
+- **Build (product ISO):** Git Bash (not WSL), never on OneDrive. `STICKLLM_VERSION=0.8.29 ./scripts/build.sh --kind release` → `out/v0.8.29/`. Keep N/N-1 under `out/` — see [RESTORE.md](RESTORE.md). (Historical Agent Zero fork ISOs lived under `build-agentzero\`; do not confuse those with the public product ship.)
 - **Copying files:** the agent box copies files into `C:\Users\peter\...`, then you move them into `C:\StickLLM-VM`.
 - **Snapshots for 0.5.2** (powered off): `v052-dev-state`, `v052-reflash-base`, `v052-60g-base` (60 GB stick + test-vault SSD), `v052-fresh-base` (fresh 60 GB stick + blank SSD).
 - **Flash:** `out\_flash-agentzero-v052-safe-elev.ps1` (elevated) refuses every disk except the USB Samsung Type-C with serial `AA00000000000489`, then reads the stick back and verifies (`out\verify-boot-v052.out`).

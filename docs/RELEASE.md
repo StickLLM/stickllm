@@ -2,7 +2,7 @@
 
 Maintainer-only. Never overwrite a published tag, R2 download object, or checksum file with different contents. Rolling window: [RESTORE.md](RESTORE.md). Bake loop: [DEV-WORKFLOW.md](DEV-WORKFLOW.md) · [BUILD.md](BUILD.md).
 
-Current **N** = **v0.8.18** · **N-1** = **v0.8.15** · next cut = **v0.8.27** ([NEXT-0.8.27.md](NEXT-0.8.27.md)).
+Current **N** = **v0.8.29** · **N-1** = **v0.8.18** · bake list [NEXT-0.8.29.md](NEXT-0.8.29.md) · consumer flash **`.img.xz`** (64 GB+) — [FLASH.md](FLASH.md) / [UPGRADE.md](UPGRADE.md).
 
 ## Before bake
 

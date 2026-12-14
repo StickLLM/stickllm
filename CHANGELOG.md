@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **README + ship docs for v0.8.29 / `.img.xz`.** Front door, RESTORE N/N-1 (N=0.8.29, N-1=0.8.18), BOOT, docs index, and cursor ship rules point at `StickLLM-v0.8.29.img.xz` (64 GB+), OTA on stable, and StickLink transfer after reflash.
 - **Upgrade / flash docs for `.img.xz` (64 GB+).** New [docs/UPGRADE.md](docs/UPGRADE.md): in-place About→Updates **or** reflash `StickLLM-vX.Y.Z.img.xz` (Rufus DD / Etcher / `xzcat|dd`) then StickLink register/transfer. [FLASH.md](docs/FLASH.md) rewritten for compressed consumer path; USB Upgrade Review v3 marked physically validated; FLASH-USB-RUNBOOK finding for Lexar Rufus PASS.
 - **Stable OTA test PASS (0.8.25 → 0.8.29).** Nink production stick via stable channel; stayed on **0.8.29** (2026-12-14 America/Toronto). First Check showed Current Version only while vault was corrupt (no WiFi); after vault/WiFi restored, Check offered 0.8.29 and OTA completed.
 - **Lab OTA test PASS (ISS-354 / LABURL1).** Stick `10.0.0.165`: **0.8.24 → 0.8.29** via lab channel; vault kept; Check → Current Version; model load + reboot stayed on 0.8.29 (2026-12-14 America/Toronto).

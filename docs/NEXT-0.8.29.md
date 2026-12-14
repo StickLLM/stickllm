@@ -1,6 +1,6 @@
 # NEXT — v0.8.29
 
-**Status:** Open — **GO-1 (Nink, 2026-12-13 America/Toronto):** twin bake approved (lab then release, same commit; flash lab twin to Lexar 64 GB; no sign/publish/tag).
+**Status:** Open — bake/test **PASS** (lab+prod OTA; new-stick Rufus `.img.xz`). **GO-4** R2 upload of `.img.xz` + **GO-3** tag still pending Nink when credentials/website are ready. Do not mark SHIPPED until tag + R2 objects exist.
 
 ## Must bake
 

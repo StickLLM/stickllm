@@ -5,11 +5,11 @@ alwaysApply: true
 
 # StickLLM context
 
-**Current ship:** v0.8.18 · **Next:** [docs/NEXT-0.8.19.md](docs/NEXT-0.8.19.md) · **Docs index:** [docs/README.md](docs/README.md)
+**Current ship:** v0.8.29 · **Bake list:** [docs/NEXT-0.8.29.md](docs/NEXT-0.8.29.md) · **Docs index:** [docs/README.md](docs/README.md) · **Upgrade:** [docs/UPGRADE.md](docs/UPGRADE.md)
 
 ## Product ISO (this repo)
 
-Work on a local-disk clone (e.g. `C:\Users\peter\stickllm-sticklink-wt` or `C:\Users\peter\stickllm`). Never use OneDrive. `main` tracks the shipping line. Product ISOs go in `out/vX.Y.Z/`. Do not print stick SSH / vault / HF secrets.
+Work on a local-disk clone (e.g. `C:\Users\peter\stickllm-sticklink-wt` or `C:\Users\peter\stickllm`). Never use OneDrive. `main` tracks the shipping line. Product ISOs/IMGs go in `out/vX.Y.Z/` (lab bake outs may live under `D:\stickllm-build\outs\`). Do not print stick SSH / vault / HF secrets.
 
 Read before changing product behavior:
 
@@ -18,7 +18,7 @@ Read before changing product behavior:
 - `docs/APPS.md` — catalog install path
 - `docs/DEV-WORKFLOW.md` — hotfix, build, product vs A0 fork
 - `docs/VAULT.md` — passcode, key file, recovery phrase
-- `docs/FLASH.md` / `docs/RESTORE.md` — flash + N/N-1
+- `docs/FLASH.md` / `docs/UPGRADE.md` / `docs/RESTORE.md` — flash (`.img.xz`, 64 GB+), OTA, N/N-1
 
 **Agreed fixes:** same turn → `ISSUES.md` + `docs/NEXT-<next>.md` + CHANGELOG Unreleased. See `record-agreed-fixes.mdc`. Chat is not the bake list.
 
