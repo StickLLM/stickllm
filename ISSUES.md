@@ -14,6 +14,20 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-356 — A0 “step 6” ~1 min after OTA with vault kept (A0OTA6)
+
+| | |
+|---|---|
+| **Date** | 2026-12-14 |
+| **Mode** | Agent Zero / A/B lab OTA |
+| **Status** | Open — observe / decide (not agreed fix) |
+| **Short id** | A0OTA6 |
+| **Found by** | Nink on lab stick `10.0.0.165` after **0.8.24 → 0.8.29** lab update (vault kept) |
+| **Observation** | First boot after the update, Agent Zero showed **step 6** setup for ~**1 minute**, then loaded fine. Nink earlier wanted A0 already set up on Data so no setup runs after update. |
+| **Code check** | Step 6 is `phase=health` — *“waiting for Agent Zero to answer”* — armed only **after** `docker run` succeeds (`stickllm-agent`, ISS-088). It is **not** first-boot unpack/`docker load` (steps 1–2). A0PRE1 pre-seeds Data so those install steps are skipped; it does **not** remove the cold-start HTTP readiness wait. A/B OTA keeps Data/vault; OS slot flips and A0 must `docker run` + answer on `:5099` again. |
+| **Verdict** | **Expected** after an A/B update (~1 min readiness), not a failed pre-seed. Only reopen as a product fix if Nink wants quieter UX (e.g. “Starting…” without step 6) or a faster warm path. |
+| **Related** | A0PRE1 / ISS-330; ISS-088; lab OTA pass on same stick (ISS-354 Lab). |
+
 ### ISS-355 — Updates must say Reboot to update after install (UPREB1)
 
 | | |
@@ -38,7 +52,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Problem** | Older sticks on stable cannot see lab publishes (e.g. 0.8.24 → lab 0.8.29) without reflash; About on 0.8.24 has no channel picker (CHAN1 later). Break-glass grants are not in Desktop/main Update Admin. |
 | **Fix** | `scripts/lab/stick-set-lab-update-url.ps1` (+ `D:\stickllm-build\` copy): Show / SetLab / SetProd for `/mnt/stickllm-data/stickllm/update-url` → lab manifest. Auto: PasswordSudo (F10) for ≤0.8.24; BreakGlass grant for ≥0.8.25. `-SelfTest` mock ssh. Durable note: coordinator `workflows/lab-update-test-older-stick.md`. |
 | **Bugs fixed (same day)** | (1) password must not share `bash -s` stdin; (2) no empty PS argv for `-p ''`; (3) never `sudo -n` with `-S`. |
-| **Lab** | Nink SetLab on 10.0.0.165 (0.8.24) → stick updating. |
+| **Lab** | Nink SetLab on 10.0.0.165 (0.8.24) → updating. **PASS (2026-12-14 America/Toronto):** 0.8.24 → **0.8.29** lab channel; vault kept; A0 step 6 ~1 min then OK (ISS-356); Check → Current Version; model load + reboot stayed on 0.8.29. |
 
 ### ISS-353 — A0 under qwengine BadRequestError (A0TOPK1) — CONFIRMED LIVE
 
