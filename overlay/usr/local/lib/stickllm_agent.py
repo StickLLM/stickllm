@@ -6442,6 +6442,12 @@ def sanitize_qwengine_openai_body(req: dict, engine: str = "") -> dict:
                     t2["function"] = fn
                 fixed_tools.append(t2)
             body["tools"] = fixed_tools
+        # Live A0 capture 10:10pm ET: LiteLLM sends reasoning_effort=false (bool).
+        # qwengine 400: "reasoning_effort must be a string or null".
+        reff = body.get("reasoning_effort")
+        if reff is not None and not isinstance(reff, str):
+            # Keep thinking off without a bool: drop (null) rather than invent a level.
+            body.pop("reasoning_effort", None)
         msgs = body.get("messages")
         if isinstance(msgs, list):
             cleaned = []
@@ -6605,15 +6611,16 @@ def _thinking_off_kwargs() -> dict[str, object]:
     the gateway; Agent Zero hits ``172.30.0.1:8080`` and only reads ``content``.
     """
     think_off = {"enable_thinking": False}
+    # Do NOT set reasoning_effort here: LiteLLM maps "off" → bool false on the
+    # wire; qwengine 400s with "reasoning_effort must be a string or null"
+    # (live A0 capture 10:10pm ET). Relay sanitize drops non-string RE.
     return {
         "extra_body": {
             "chat_template_kwargs": dict(think_off),
             "enable_thinking": False,
-            "reasoning_effort": "off",
         },
         "chat_template_kwargs": dict(think_off),
         "enable_thinking": False,
-        "reasoning_effort": "off",
     }
 
 
@@ -6844,7 +6851,6 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
             "      tool_choice: auto\n"
             "      drop_params: true\n"
             "      enable_thinking: false\n"
-            "      reasoning_effort: off\n"
             "      chat_template_kwargs:\n"
             "        enable_thinking: false\n"
             "      extra_body:\n"
@@ -6852,7 +6858,6 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
             "        n: 1\n"
             "        parallel_tool_calls: true\n"
             "        enable_thinking: false\n"
-            "        reasoning_effort: off\n"
             "        chat_template_kwargs:\n"
             "          enable_thinking: false\n"
         )
@@ -6863,13 +6868,11 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
             "      n: 1\n"
             "      parallel_tool_calls: true\n"
             "      drop_params: true\n"
-            "      reasoning_effort: off\n"
         )
         qw_util_extra_body = (
             f"        top_k: {QWENGINE_TOP_K_MAX}\n"
             "        n: 1\n"
             "        parallel_tool_calls: true\n"
-            "        reasoning_effort: off\n"
         )
     else:
         qw_util_extra_body = ""

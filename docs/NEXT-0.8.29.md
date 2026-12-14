@@ -37,7 +37,7 @@
 | QWCFG1 | Qwen Config/Advanced show current effective values (ctx/temp/top_p/top_k/rep/max/thinking/KV) from live+defaults (ISS-350); blanks labelled (no rebake) | In tree → bake next |
 | MONQWTOK1 | System Monitor under qwengine shows ctx + tok/s via model.env + gateway timings/usage (ISS-351); MONQW1 was name-only (no rebake) | In tree → bake next |
 | QWLOAD1 | qwengine Reload left footer at “loading 1%” (ISS-352); `loadFinishedOk` NInfer-parity + expMode (earlier stuck-bar: ISS-308/WARM1 `3226d350`, `7fe7b915`) (no rebake) | In tree → bake next |
-| A0TOPK1 | A0 (not Direct Chat) → qwengine 400 (ISS-353); OVERRIDE_OK proved per-field rejects; bridge relay logs+sanitizes A0 wire body; capture script for live request (no rebake) | In tree → bake next |
+| A0TOPK1 | A0 → qwengine 400 (ISS-353); live wire `reasoning_effort:false` → 400 “must be a string or null”; relay drops non-string RE (no rebake) | In tree → bake next |
 
 ## Truth table
 
