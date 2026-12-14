@@ -30,9 +30,71 @@ $Stick = 'stickllm-test@10.0.0.165'
 $StickId = '806d7a7cadc54b56884be6c784e4d24f'
 $Version = '0.8.29'
 
-function Fail([string]$Message) {
-    Write-Host "ERROR: $Message" -ForegroundColor Red
+function Fail {
+    param(
+        [Parameter(Mandatory = $true)][string]$Step,
+        [Parameter(Mandatory = $true)][string]$Message,
+        [int]$ExitCode = 1,
+        [string]$Detail = '',
+        [string]$Hint = ''
+    )
+    $lines = New-Object System.Collections.Generic.List[string]
+    [void]$lines.Add("STEP_FAILED=$Step")
+    [void]$lines.Add("rc=$ExitCode")
+    [void]$lines.Add("ERROR: $Message")
+    if (-not [string]::IsNullOrWhiteSpace($Detail)) {
+        [void]$lines.Add('--- detail (no secrets) ---')
+        foreach ($ln in ($Detail -split "`r?`n")) {
+            if ($ln -match '(?i)password|passphrase|askpass') { continue }
+            [void]$lines.Add($ln)
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Hint)) {
+        [void]$lines.Add("HINT: $Hint")
+    }
+    $text = ($lines -join "`n") + "`n"
+    Write-Host $text.TrimEnd() -ForegroundColor Red
+    try {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutFile) | Out-Null
+        Set-Content -LiteralPath $OutFile -Value $text -Encoding utf8
+        Write-Host "Wrote $OutFile"
+    } catch { }
     exit 1
+}
+
+function Invoke-Native {
+    param(
+        [Parameter(Mandatory = $true)][string]$FileName,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [string]$StepName = 'native'
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FileName
+    $psi.Arguments = ($Arguments | ForEach-Object {
+        if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    foreach ($key in @('SSH_ASKPASS', 'SSH_ASKPASS_REQUIRE', 'DISPLAY', 'PATH', 'SystemRoot', 'USERPROFILE', 'HOME')) {
+        $val = [Environment]::GetEnvironmentVariable($key)
+        if (-not [string]::IsNullOrEmpty($val)) { $psi.EnvironmentVariables[$key] = $val }
+    }
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    [void]$p.Start()
+    $stdout = $p.StandardOutput.ReadToEnd()
+    $stderr = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    $combined = $stdout
+    if (-not [string]::IsNullOrEmpty($stderr)) {
+        if ([string]::IsNullOrEmpty($combined)) { $combined = $stderr }
+        else { $combined = $combined.TrimEnd() + "`n" + $stderr }
+    }
+    return @{ ExitCode = $p.ExitCode; Output = $combined; Step = $StepName }
 }
 
 function ConvertTo-UnixLf([string]$Text) {
@@ -99,13 +161,26 @@ function Invoke-RemoteBashS {
 }
 
 Write-Host '=== A0 start + exit capture (lab) ==='
-if (-not (Test-Path -LiteralPath $Python)) { Fail "Python missing: $Python" }
-if (-not (Test-Path -LiteralPath $Signer)) { Fail "signer missing: $Signer" }
-if (-not (Test-Path -LiteralPath 'G:\')) { Fail 'USB G: missing (update-signing seed)' }
-if (-not (Test-Path -LiteralPath $Seed)) { Fail "seed missing: $Seed" }
+Write-Host 'Grant path: sign (USB seed G:) -> scp /tmp/grant.json -> redeem (single-use nonce, TTL).'
+if (-not (Test-Path -LiteralPath $Python)) {
+    Fail -Step 'preflight_python' -Message "Python missing: $Python" -Hint 'Install/fix C:\Python314\python.exe'
+}
+if (-not (Test-Path -LiteralPath $Signer)) {
+    Fail -Step 'preflight_signer' -Message "signer missing: $Signer" -Hint 'Use repo C:\Users\peter\stickllm-v056-wt on this PC'
+}
+if (-not (Test-Path -LiteralPath 'G:\')) {
+    Fail -Step 'preflight_seed_usb' -Message 'USB G: missing (update-signing seed drive)' `
+        -Hint 'Insert the update-signing USB so it mounts as G:, then re-run (fresh grant each run).'
+}
+if (-not (Test-Path -LiteralPath $Seed)) {
+    Fail -Step 'preflight_seed_file' -Message "seed missing: $Seed" `
+        -Hint 'Confirm G:\stickllm-update-key-prod-2026-12\update-signing-seed.bin exists on the signing USB.'
+}
 
 $secure = Read-Host -AsSecureString 'stickllm-test SSH password (once)'
-if ($null -eq $secure -or $secure.Length -eq 0) { Fail 'empty password' }
+if ($null -eq $secure -or $secure.Length -eq 0) {
+    Fail -Step 'preflight_password' -Message 'empty password' -Hint 'Use stickllm-test SSH password (5 real words).'
+}
 $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
 try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
 finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
@@ -127,30 +202,54 @@ try {
     )
 
     Write-Host 'Signing start grant...'
-    & $Python $Signer `
-        --seed-file $Seed `
-        --stick-id $StickId `
-        --version $Version `
-        --build-kind lab `
-        --action root_shell_boxed `
-        --arg ttl_seconds=300 `
-        --ttl 500 `
-        --out $GrantOut
-    if ($LASTEXITCODE -ne 0) { Fail "sign-break-glass.py exited $LASTEXITCODE" }
+    $sign = Invoke-Native -FileName $Python -StepName 'sign_grant' -Arguments @(
+        $Signer,
+        '--seed-file', $Seed,
+        '--stick-id', $StickId,
+        '--version', $Version,
+        '--build-kind', 'lab',
+        '--action', 'root_shell_boxed',
+        '--arg', 'ttl_seconds=300',
+        '--ttl', '500',
+        '--out', $GrantOut
+    )
+    if ($sign.ExitCode -ne 0) {
+        Fail -Step 'sign_grant' -Message "sign-break-glass.py exited $($sign.ExitCode)" `
+            -ExitCode $sign.ExitCode -Detail $sign.Output `
+            -Hint 'Check update-signing USB on G:; wrong/missing seed shows key mismatch. Stick id must be 806d7a7cadc54b56884be6c784e4d24f.'
+    }
+    if (-not (Test-Path -LiteralPath $GrantOut)) {
+        Fail -Step 'sign_grant' -Message "grant file not written: $GrantOut" -Detail $sign.Output
+    }
+    Write-Host $sign.Output.TrimEnd()
 
     Write-Host "scp grant -> ${Stick}:/tmp/grant.json"
-    & scp @sshBase $GrantOut "${Stick}:/tmp/grant.json"
-    if ($LASTEXITCODE -ne 0) { Fail "scp grant failed ($LASTEXITCODE)" }
+    $scpGrant = Invoke-Native -FileName 'scp' -StepName 'scp_grant' -Arguments ($sshBase + @($GrantOut, "${Stick}:/tmp/grant.json"))
+    if ($scpGrant.ExitCode -ne 0) {
+        Fail -Step 'scp_grant' -Message "scp grant.json to stick failed (rc=$($scpGrant.ExitCode))" `
+            -ExitCode $scpGrant.ExitCode -Detail $scpGrant.Output `
+            -Hint 'Wrong stickllm-test password, stick unreachable at 10.0.0.165, or SSH blocked. Re-check password; ping/ssh stickllm-test@10.0.0.165.'
+    }
 
     $agentPy = Join-Path $Repo 'overlay\usr\local\lib\stickllm_agent.py'
     $agentBin = Join-Path $Repo 'overlay\usr\local\bin\stickllm-agent'
-    if (-not (Test-Path -LiteralPath $agentPy)) { Fail "missing $agentPy" }
-    if (-not (Test-Path -LiteralPath $agentBin)) { Fail "missing $agentBin" }
+    if (-not (Test-Path -LiteralPath $agentPy)) {
+        Fail -Step 'preflight_overlay' -Message "missing $agentPy"
+    }
+    if (-not (Test-Path -LiteralPath $agentBin)) {
+        Fail -Step 'preflight_overlay' -Message "missing $agentBin"
+    }
     Write-Host 'scp patched stickllm_agent.py + stickllm-agent...'
-    & scp @sshBase $agentPy "${Stick}:/tmp/stickllm_agent.py"
-    if ($LASTEXITCODE -ne 0) { Fail "scp stickllm_agent.py failed ($LASTEXITCODE)" }
-    & scp @sshBase $agentBin "${Stick}:/tmp/stickllm-agent"
-    if ($LASTEXITCODE -ne 0) { Fail "scp stickllm-agent failed ($LASTEXITCODE)" }
+    $scpPy = Invoke-Native -FileName 'scp' -StepName 'scp_agent_py' -Arguments ($sshBase + @($agentPy, "${Stick}:/tmp/stickllm_agent.py"))
+    if ($scpPy.ExitCode -ne 0) {
+        Fail -Step 'scp_agent_py' -Message "scp stickllm_agent.py failed (rc=$($scpPy.ExitCode))" `
+            -ExitCode $scpPy.ExitCode -Detail $scpPy.Output -Hint 'SSH/password same as scp_grant.'
+    }
+    $scpBin = Invoke-Native -FileName 'scp' -StepName 'scp_agent_bin' -Arguments ($sshBase + @($agentBin, "${Stick}:/tmp/stickllm-agent"))
+    if ($scpBin.ExitCode -ne 0) {
+        Fail -Step 'scp_agent_bin' -Message "scp stickllm-agent failed (rc=$($scpBin.ExitCode))" `
+            -ExitCode $scpBin.ExitCode -Detail $scpBin.Output -Hint 'SSH/password same as scp_grant.'
+    }
 
     $startSh = @'
 #!/bin/bash
@@ -248,15 +347,26 @@ exit 3
 '@
     $startPath = 'D:\stickllm-build\a0-start-only-remote.sh'
     Write-UnixScriptFile $startPath $startSh
-    & 'C:\Program Files\Git\bin\bash.exe' -n $startPath
-    if ($LASTEXITCODE -ne 0) { Fail "bash -n failed on remote start script" }
-    & scp @sshBase $startPath "${Stick}:/tmp/a0-start-only-remote.sh"
-    if ($LASTEXITCODE -ne 0) { Fail "scp start script failed ($LASTEXITCODE)" }
+    $bashN = Invoke-Native -FileName 'C:\Program Files\Git\bin\bash.exe' -StepName 'bash_n' -Arguments @('-n', $startPath)
+    if ($bashN.ExitCode -ne 0) {
+        Fail -Step 'bash_n' -Message 'bash -n failed on remote start script' `
+            -ExitCode $bashN.ExitCode -Detail $bashN.Output
+    }
+    $scpRemote = Invoke-Native -FileName 'scp' -StepName 'scp_remote_sh' -Arguments ($sshBase + @($startPath, "${Stick}:/tmp/a0-start-only-remote.sh"))
+    if ($scpRemote.ExitCode -ne 0) {
+        Fail -Step 'scp_remote_sh' -Message "scp a0-start-only-remote.sh failed (rc=$($scpRemote.ExitCode))" `
+            -ExitCode $scpRemote.ExitCode -Detail $scpRemote.Output -Hint 'SSH/password same as scp_grant.'
+    }
 
     $remoteRedeem = @'
 set -euo pipefail
+echo "STEP=redeem_precheck"
 chmod 755 /tmp/a0-start-only-remote.sh
-test -f /tmp/grant.json
+if [ ! -f /tmp/grant.json ]; then
+  echo "STEP_FAILED=redeem_missing_grant"
+  echo "ERROR: /tmp/grant.json missing on stick (scp grant did not land)"
+  exit 1
+fi
 redeem_log=`mktemp`
 set +e
 printf '%s\n' \
@@ -267,10 +377,18 @@ printf '%s\n' \
   >"$redeem_log" 2>&1
 rc=$?
 set -e
+echo "STEP=redeem_done rc=$rc"
 cat "$redeem_log"
 rm -f /tmp/grant.json
 if grep -q 'a password is required' "$redeem_log"; then
-  echo "ERROR: sudo asked for a password" >&2
+  echo "STEP_FAILED=redeem_sudo"
+  echo "ERROR: sudo asked for a password (lab NOPASSWD for break-glass missing)"
+  rm -f "$redeem_log"; exit 1
+fi
+if grep -qiE 'expired|ttl|invalid|reject|BreakGlass|nonce already|clock|not yet valid' "$redeem_log" && [ "$rc" -ne 0 ]; then
+  echo "STEP_FAILED=redeem_grant"
+  echo "ERROR: break-glass rejected the grant (TTL/nonce/clock/stick_id)"
+  echo "HINT: Re-run this script for a fresh single-use grant. Check PC vs stick clock skew; do not reuse an old grant.json."
   rm -f "$redeem_log"; exit 1
 fi
 rm -f "$redeem_log"
@@ -287,7 +405,19 @@ exit $rc
         Write-Host '=== finished — A0 :5099 up ===' -ForegroundColor Green
         exit 0
     }
-    Write-Host 'A0 not up — capture written. Paste a0-start-output.txt (mid-wait snap / logs / OOM).' -ForegroundColor Yellow
+    if ($res.Output -match 'STEP_FAILED=redeem_grant' -or $res.Output -match '(?i)expired|nonce already|not yet valid') {
+        Fail -Step 'redeem_grant' -Message 'break-glass rejected the grant' -ExitCode $res.ExitCode -Detail $res.Output `
+            -Hint 'Re-run for a fresh grant. Check PC/stick clocks; grants are single-use (nonce). stick_id must match this stick.'
+    }
+    if ($res.Output -match 'STEP_FAILED=redeem_sudo' -or $res.Output -match 'a password is required') {
+        Fail -Step 'redeem_sudo' -Message 'sudo asked for a password on redeem' -ExitCode $res.ExitCode -Detail $res.Output `
+            -Hint 'Lab stick needs NOPASSWD for stickllm-break-glass (BG2).'
+    }
+    if ($res.Output -match 'STEP_FAILED=redeem_missing_grant') {
+        Fail -Step 'redeem_missing_grant' -Message '/tmp/grant.json missing on stick' -ExitCode $res.ExitCode -Detail $res.Output `
+            -Hint 'scp grant step failed or file was deleted; re-run.'
+    }
+    Write-Host 'A0 not up — capture written. Paste a0-start-output.txt lines: STEP_FAILED= / mid-wait snap / exit= / oom= / docker logs / dmesg.' -ForegroundColor Yellow
     exit 3
 }
 finally {
