@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-355 — Updates must say Reboot to update after install (UPREB1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-14 |
+| **Mode** | Kiosk About → Updates / A/B OTA |
+| **Status** | Open — Agreed → implement → bake next |
+| **Short id** | UPREB1 |
+| **Found by** | Nink on lab stick `10.0.0.165` after lab OTA to **0.8.29** |
+| **Problem** | After the update was written to the inactive slot, About still showed **0.8.24** and Updates still offered **Install**. Nothing on screen clearly said a reboot was required to switch over. |
+| **Cause (cross-check)** | Successful `install()` ends in **`state=trial`**, **`reboot_required=true`**, `version=<new>` with message *“Update X is installed. Restart to finish…”* (`stickllm_updater.py`). The running OS (and About version from `stickllm.json`) stays on the old slot until reboot — that part is correct. UI gaps: (1) `updPaint` only weakly falls back to “Restart to finish the update.” and does not force a clear **Reboot to update** + waiting version; (2) **Install stays visible for `available`/`staged`** — a post-install **Check** while still on the old version re-`evaluate`s as available (new > running) and can **overwrite** the trial/reboot status, re-showing Install; (3) no **Reboot now** control on Updates (gateway already allows `/api/system/power` `action=reboot`). `staged` alone is *not* reboot-needed (tar ready); reboot-needed is **`trial` + `reboot_required`** (slot written). |
+| **Fix (planned)** | When reboot is needed: show **Reboot to update**, name the waiting version, **hide Install**, add **Reboot now** (same power API). Do not let Check replace a pending trial/reboot_required with `available`. Align Settings → System paint. Related: USTAT1 / ULOC1 / UPB1. Short id **UPREB1**. |
+
 ### ISS-354 — Lab update-url helper for older sticks (LABURL1)
 
 | | |
