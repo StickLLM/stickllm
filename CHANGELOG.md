@@ -1,5 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
+- **Stable OTA test PASS (0.8.25 → 0.8.29).** Nink production stick via stable channel; stayed on **0.8.29** (2026-12-14 America/Toronto). First Check showed Current Version only while vault was corrupt (no WiFi); after vault/WiFi restored, Check offered 0.8.29 and OTA completed.
 - **Lab OTA test PASS (ISS-354 / LABURL1).** Stick `10.0.0.165`: **0.8.24 → 0.8.29** via lab channel; vault kept; Check → Current Version; model load + reboot stayed on 0.8.29 (2026-12-14 America/Toronto).
 - **A0 step 6 after OTA with vault kept (ISS-356 / A0OTA6).** ~1 min “step 6” on first post-update boot then OK. Observe/decide only: step 6 is wait-for-`:5099` after `docker run` (not Data reinstall); A0PRE1 does not remove it — expected cold start unless quieter UX is wanted.
 - **Reboot to update after OTA install (ISS-355 / UPREB1).** After the inactive slot is written (`trial` + `reboot_required`), About → Updates must clearly show **Reboot to update**, the waiting version, hide Install, and offer Reboot now; Check must not re-offer Install while a trial reboot is pending. Agreed → implement (next bake). Nink: lab stick after 0.8.29 install still showed 0.8.24 + Install with no reboot cue.

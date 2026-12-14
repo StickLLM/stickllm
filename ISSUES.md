@@ -53,6 +53,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Fix** | `scripts/lab/stick-set-lab-update-url.ps1` (+ `D:\stickllm-build\` copy): Show / SetLab / SetProd for `/mnt/stickllm-data/stickllm/update-url` → lab manifest. Auto: PasswordSudo (F10) for ≤0.8.24; BreakGlass grant for ≥0.8.25. `-SelfTest` mock ssh. Durable note: coordinator `workflows/lab-update-test-older-stick.md`. |
 | **Bugs fixed (same day)** | (1) password must not share `bash -s` stdin; (2) no empty PS argv for `-p ''`; (3) never `sudo -n` with `-S`. |
 | **Lab** | Nink SetLab on 10.0.0.165 (0.8.24) → updating. **PASS (2026-12-14 America/Toronto):** 0.8.24 → **0.8.29** lab channel; vault kept; A0 step 6 ~1 min then OK (ISS-356); Check → Current Version; model load + reboot stayed on 0.8.29. |
+| **Stable** | Nink production stick **PASS (2026-12-14 America/Toronto):** **0.8.25 → 0.8.29** via stable channel; stayed on **0.8.29**. First Check showed Current Version only because vault was corrupt (no WiFi); after vault/WiFi restored, Check offered 0.8.29 and OTA completed. |
 
 ### ISS-353 — A0 under qwengine BadRequestError (A0TOPK1) — CONFIRMED LIVE
 
