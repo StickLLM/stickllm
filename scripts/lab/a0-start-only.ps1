@@ -311,6 +311,8 @@ while [ "$i" -le 24 ]; do
   docker ps -a --no-trunc 2>&1 || echo "(docker ps failed)"
   docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' \
     stickllm-agent-zero 2>&1 || echo "(no container yet)"
+  echo "--- a0-init.log (tail 80) ---"
+  tail -n 80 /run/stickllm/a0-init.log 2>&1 || echo "(no a0-init.log)"
   echo "--- docker logs --tail 200 ---"
   docker logs --tail 200 stickllm-agent-zero 2>&1 || echo "(no container logs yet)"
   case "$code" in 200|302|401) ok=1; break ;; esac
@@ -322,7 +324,10 @@ while [ "$i" -le 24 ]; do
     docker ps -a --no-trunc 2>&1 || true
     docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' \
       stickllm-agent-zero 2>&1 || true
+    echo "--- a0-init.log final (tail 120) ---"
+    tail -n 120 /run/stickllm/a0-init.log 2>&1 || echo "(no a0-init.log)"
     docker logs --tail 200 stickllm-agent-zero 2>&1 || true
+    journalctl -u stickllm-agent.service -n 40 --no-pager 2>/dev/null | grep -E 'dump:|a0-entrypoint|Error|Traceback|exit=' || true
     break
   fi
   sleep 5

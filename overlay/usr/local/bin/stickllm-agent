@@ -1311,10 +1311,24 @@ cmd_run_container() {
     done < <(docker_cli inspect -f \
       'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' \
       "$CONTAINER" 2>&1 || echo "(inspect failed)")
+    # Lab 20:18: docker logs was empty with log-driver=local while exit=2; also dump
+    # the bind-mounted a0-init.log (entrypoint/pip often write there, not stdout).
+    echo "stickllm-agent: === container ${why} dump: a0-init.log (tail 120) ===" >&2
+    if [[ -f /run/stickllm/a0-init.log ]]; then
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        echo "stickllm-agent: $line" >&2
+      done < <(tail -n 120 /run/stickllm/a0-init.log 2>&1 || true)
+    else
+      echo "stickllm-agent: (no /run/stickllm/a0-init.log)" >&2
+    fi
     echo "stickllm-agent: === container ${why} dump: logs (tail 200) ===" >&2
     while IFS= read -r line || [[ -n "$line" ]]; do
       echo "stickllm-agent: $line" >&2
-    done < <(docker_cli logs --tail 200 "$CONTAINER" 2>&1 || echo "(logs failed)")
+    done < <(docker_cli logs --tail 200 "$CONTAINER" 2>&1 || echo "(logs failed / empty)")
+    # If local log-driver left stdout empty, say so explicitly.
+    if ! docker_cli logs --tail 1 "$CONTAINER" 2>/dev/null | grep -q .; then
+      echo "stickllm-agent: (docker logs empty — see a0-init.log dump above)" >&2
+    fi
   }
   while docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; do
     docker_cli wait "$CONTAINER" >/dev/null 2>&1 || true
