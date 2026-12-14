@@ -29,6 +29,7 @@
 | QWLOC1 | qwengine Set-default “model not downloaded” after download (ISS-342): sticky-pin models root on download; scan candidate roots on Set-default/Load (low priority; no rebake) | In tree → bake next |
 | A0SPACE1 | A0 free-space refuse while qwengine fills DATA (ISS-343): drop `.broken.*` before check; 1 GiB need whenever `seed_ready()` (A0PRE1 hardlink, not unpack); message points to host SSD for ~47 GB downloads (no rebake) | In tree → bake next |
 | A0EXIT1 | A0 restart loop gives up without journal dump of container logs (ISS-344). Dump inspect+200 log lines on loop stop; lab start-only mid-wait capture (no rebake) | In tree → bake next |
+| A0SUP1 | A0 exit=2: supervisord `/var/run/supervisord.pid` parent missing (ISS-345). Entrypoint mkdir (+/per) + pidfile=/tmp + /usr/bin supervisord wrap (no rebake) | In tree → bake next |
 
 ## Truth table
 
@@ -54,3 +55,4 @@
 | QWLOC1 | Unit: Set-default recovers weights on other root + re-pins; download without dest pins preferred | After bake/hotfix: Set-default finds prior download without re-fetch |
 | A0SPACE1 | Unit: need=1 GiB when seed ready (even empty graph); deletes `.broken.*`; message mentions qwengine/host SSD | After bake: A0 starts with healthy seed under 8 GiB free; DATA+qwengine race called out |
 | A0EXIT1 | Source: `a0_dump_container_exit` on restart-loop stop; lab start-only mid-wait docker logs | Stick: `a0-start-output.txt` shows ExitCode + traceback before sock dies |
+| A0SUP1 | Lab 20:22 dump: supervisord `/var/run` missing; entrypoint A0SUP1 wrap in tree | Stick: start-only installs entrypoint → `:5099` up |

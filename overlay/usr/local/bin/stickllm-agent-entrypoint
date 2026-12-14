@@ -468,5 +468,74 @@ if [[ -f "$SPACY_WHEEL" ]]; then
   fi
 fi
 
+# ISS-345 / A0SUP1 (lab 20:22): initialize.sh → supervisord dies with
+#   Error: The directory named as part of the path /var/run/supervisord.pid does not exist
+# (exit 2). Seed/graph often lacks /var/run; initialize.sh `cp -r /per/* /` can
+# also drop it. Ensure runtime dirs (incl. under /per so the copy recreates them),
+# force pidfile under /tmp (always present), and wrap supervisord so mkdir runs
+# immediately before the real binary — even if initialize.sh calls the absolute
+# path /usr/bin/supervisord.
+a0sup1_ensure_run() {
+  mkdir -p /run /var/run /tmp 2>/dev/null || true
+  if [[ ! -d /var/run && ! -L /var/run ]]; then
+    rm -f /var/run 2>/dev/null || true
+    ln -sfn /run /var/run 2>/dev/null || mkdir -p /var/run
+  fi
+  # Survive initialize.sh copying /per over /
+  mkdir -p /per/run /per/var/run /per/tmp 2>/dev/null || true
+}
+a0sup1_ensure_run
+for conf in \
+  /etc/supervisor/conf.d/supervisord.conf \
+  /etc/supervisord.conf \
+  /per/etc/supervisor/conf.d/supervisord.conf \
+  /per/etc/supervisord.conf
+do
+  if [[ -f "$conf" ]]; then
+    if grep -q '^pidfile=' "$conf" 2>/dev/null; then
+      sed -i 's|^pidfile=.*|pidfile=/tmp/supervisord.pid|' "$conf" || true
+    else
+      printf '\npidfile=/tmp/supervisord.pid\n' >>"$conf" || true
+    fi
+  fi
+done
+mkdir -p /stickllm-bin /per/usr/bin
+# Keep a stable real binary outside /usr ( /per copy may rewrite /usr/bin ).
+# Never promote our own wrap into supervisord.real (restart / writable layer).
+if [[ ! -x /stickllm-bin/supervisord.real ]]; then
+  for cand in /usr/bin/supervisord /per/usr/bin/supervisord; do
+    if [[ -x "$cand" ]] && ! grep -q 'A0SUP1' "$cand" 2>/dev/null; then
+      cp -a "$cand" /stickllm-bin/supervisord.real
+      break
+    fi
+  done
+fi
+cat >/stickllm-bin/supervisord <<'A0SUP1'
+#!/bin/bash
+# A0SUP1: supervisord needs a live pidfile parent after /per overlay.
+mkdir -p /run /var/run /tmp 2>/dev/null || true
+if [[ ! -d /var/run && ! -L /var/run ]]; then
+  rm -f /var/run 2>/dev/null || true
+  ln -sfn /run /var/run 2>/dev/null || mkdir -p /var/run
+fi
+REAL=/stickllm-bin/supervisord.real
+if [[ ! -x "$REAL" ]]; then
+  REAL=/usr/bin/supervisord.real
+fi
+if [[ ! -x "$REAL" ]]; then
+  echo "a0-entrypoint A0SUP1: no supervisord.real" >&2
+  exit 2
+fi
+exec "$REAL" "$@"
+A0SUP1
+chmod 755 /stickllm-bin/supervisord
+# Absolute-path callers (/usr/bin/supervisord) + /per copy both get the wrap.
+if [[ -x /stickllm-bin/supervisord.real ]]; then
+  cp -a /stickllm-bin/supervisord /usr/bin/supervisord
+  cp -a /stickllm-bin/supervisord.real /per/usr/bin/supervisord.real
+  cp -a /stickllm-bin/supervisord /per/usr/bin/supervisord
+fi
+export PATH="/stickllm-bin:${PATH}"
+
 echo "a0-entrypoint $(date -u +%Y-%m-%dT%H:%M:%SZ) starting initialize.sh"
 exec /exe/initialize.sh main

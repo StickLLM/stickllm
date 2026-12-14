@@ -14,6 +14,18 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-345 — A0 container exit=2: supervisord /var/run missing (A0SUP1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero start / container entrypoint |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | A0SUP1 |
+| **Problem** | Lab 20:18–20:22: after MiniLM/space/A0BIN1 OK, container exits **2** in a restart loop. `a0-init` / dump: `Error: The directory named as part of the path /var/run/supervisord.pid does not exist` then `For help, use /usr/bin/supervisord -h`. Not OOM. |
+| **Cause** | `initialize.sh` starts supervisord with `pidfile=/var/run/supervisord.pid` but `/var/run` is missing inside the container (often after `/per` overlay copy on A0PRE1 graph). |
+| **Fix (in tree)** | `stickllm-agent-entrypoint`: `mkdir -p /run /var/run` (+ under `/per` so copy recreates), `pidfile=/tmp/supervisord.pid`, wrap `/usr/bin/supervisord` (and `/per`) so mkdir runs immediately before the real binary. Lab `a0-start-only.ps1` installs the patched entrypoint. |
+
 ### ISS-344 — A0 restart loop exits without saving container logs (A0EXIT1)
 
 | | |

@@ -233,13 +233,17 @@ try {
 
     $agentPy = Join-Path $Repo 'overlay\usr\local\lib\stickllm_agent.py'
     $agentBin = Join-Path $Repo 'overlay\usr\local\bin\stickllm-agent'
+    $agentEntry = Join-Path $Repo 'overlay\usr\local\bin\stickllm-agent-entrypoint'
     if (-not (Test-Path -LiteralPath $agentPy)) {
         Fail -Step 'preflight_overlay' -Message "missing $agentPy"
     }
     if (-not (Test-Path -LiteralPath $agentBin)) {
         Fail -Step 'preflight_overlay' -Message "missing $agentBin"
     }
-    Write-Host 'scp patched stickllm_agent.py + stickllm-agent...'
+    if (-not (Test-Path -LiteralPath $agentEntry)) {
+        Fail -Step 'preflight_overlay' -Message "missing $agentEntry"
+    }
+    Write-Host 'scp patched stickllm_agent.py + stickllm-agent + entrypoint...'
     $scpPy = Invoke-Native -FileName 'scp' -StepName 'scp_agent_py' -Arguments ($sshBase + @($agentPy, "${Stick}:/tmp/stickllm_agent.py"))
     if ($scpPy.ExitCode -ne 0) {
         Fail -Step 'scp_agent_py' -Message "scp stickllm_agent.py failed (rc=$($scpPy.ExitCode))" `
@@ -249,6 +253,11 @@ try {
     if ($scpBin.ExitCode -ne 0) {
         Fail -Step 'scp_agent_bin' -Message "scp stickllm-agent failed (rc=$($scpBin.ExitCode))" `
             -ExitCode $scpBin.ExitCode -Detail $scpBin.Output -Hint 'SSH/password same as scp_grant.'
+    }
+    $scpEntry = Invoke-Native -FileName 'scp' -StepName 'scp_entrypoint' -Arguments ($sshBase + @($agentEntry, "${Stick}:/tmp/stickllm-agent-entrypoint"))
+    if ($scpEntry.ExitCode -ne 0) {
+        Fail -Step 'scp_entrypoint' -Message "scp stickllm-agent-entrypoint failed (rc=$($scpEntry.ExitCode))" `
+            -ExitCode $scpEntry.ExitCode -Detail $scpEntry.Output -Hint 'SSH/password same as scp_grant.'
     }
 
     $startSh = @'
@@ -273,8 +282,10 @@ if [ -n "$avail_b" ] && [ "$avail_b" -lt "$need" ]; then
 fi
 install -m 0644 /tmp/stickllm_agent.py /usr/local/lib/stickllm_agent.py
 install -m 0755 /tmp/stickllm-agent /usr/local/bin/stickllm-agent
+install -m 0755 /tmp/stickllm-agent-entrypoint /usr/local/bin/stickllm-agent-entrypoint
 echo -n "agent_has_a0exit1="; grep -c 'a0_dump_container_exit\|A0EXIT1\|ISS-344' /usr/local/bin/stickllm-agent || true
 echo -n "agent_has_a0space1="; grep -c 'docker_root_need_bytes\|ISS-343' /usr/local/lib/stickllm_agent.py || true
+echo -n "entrypoint_has_a0sup1="; grep -c 'A0SUP1\|ISS-345\|/var/run/supervisord.pid' /usr/local/bin/stickllm-agent-entrypoint || true
 echo -n "seed_l="; ls /mnt/stickllm-data/stickllm/a0-seed/overlay2/l 2>/dev/null | wc -l
 echo -n "docker_l="; ls /mnt/stickllm-data/stickllm-docker/overlay2/l 2>/dev/null | wc -l
 echo -n "data_minilm="; test -f /mnt/stickllm-data/stickllm/agent-zero/minilm/files/model.safetensors && echo yes || echo NO
