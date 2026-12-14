@@ -48,6 +48,9 @@ QUEUE_LOCK = threading.Lock()
 # Keep this much free on the models disk after every queued file.
 DOWNLOAD_SPARE_BYTES = 2 * 1024 ** 3
 DOWNLOAD_QUEUE_MAX = 32
+# ISS-347 / QWDEST1: never let a large Models download fill STICKLLM-DATA below
+# the A0PRE1 headroom (1 GiB) plus a small margin — Agent Zero shares that volume.
+A0_DATA_RESERVE_BYTES = 2 * 1024 ** 3
 
 
 def _data_mounted() -> bool:
@@ -1464,37 +1467,148 @@ def _host_ssd_models_candidates() -> list[Path]:
     return out
 
 
+def _on_stick_data(path: Path | str | None) -> bool:
+    """True when ``path`` lives on STICKLLM-DATA (shares disk with Agent Zero)."""
+    if path is None:
+        return False
+    try:
+        ps = str(Path(path))
+    except Exception:
+        return False
+    return ps.startswith(str(MNT))
+
+
+def _models_download_usable_free(path: Path) -> int:
+    """Free bytes available for a Models download at ``path``.
+
+    On STICKLLM-DATA, subtract ``A0_DATA_RESERVE_BYTES`` so qwengine (~47 GB)
+    cannot starve Agent Zero (ISS-347 / QWDEST1; pairs with A0SPACE1).
+    """
+    target = path if _path_is_dir(path) else (path.parent if path.parent.as_posix() != "." else path)
+    free = _free_bytes(target)
+    if _on_stick_data(path):
+        free = max(0, int(free) - int(A0_DATA_RESERVE_BYTES))
+    return int(free)
+
+
+def _models_download_candidates() -> list[Path]:
+    """Ordered-unique candidate models folders (host SSD first, then vault, DATA)."""
+    cands: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(d: Path | None) -> None:
+        if d is None:
+            return
+        key = str(d)
+        if not key or key in seen:
+            return
+        seen.add(key)
+        cands.append(Path(d))
+
+    for d in _host_ssd_models_candidates():
+        _add(d)
+    root = vault_host_root()
+    if root:
+        rp = Path(root)
+        if _path_is_dir(rp) and rp.name.lower() == "models":
+            _add(rp)
+        else:
+            _add(rp / "models")
+    if _path_is_dir(MNT):
+        _add(MNT / "models")
+    return cands
+
+
+def pick_models_root_for_download(need_bytes: int) -> dict:
+    """Pick a models root that fits ``need_bytes`` without starving A0 on DATA.
+
+    ISS-347 / QWDEST1: Experimental qwengine Download has no drive picker — only
+    Confirm. Prefer the sticky Models › Change… path when it still fits (after
+    A0 reserve on DATA); otherwise auto-choose the host SSD / vault root with
+    the most usable free space. Never start a download that would leave DATA
+    under the A0 reserve.
+    """
+    need = max(0, int(need_bytes))
+    preferred = get_preferred_models_dir()
+    ranked: list[tuple[int, Path, str]] = []
+
+    def _consider(d: Path, label: str) -> None:
+        usable = _models_download_usable_free(d)
+        ranked.append((usable, d, label))
+
+    if preferred is not None:
+        _consider(preferred, "preferred")
+    for d in _models_download_candidates():
+        if preferred is not None and d == preferred:
+            continue
+        label = "stick_data" if _on_stick_data(d) else "host_or_vault"
+        _consider(d, label)
+
+    # Prefer any non-DATA root that fits; among equals, highest usable free.
+    fitting_host = [
+        (u, p, lab) for (u, p, lab) in ranked if u >= need and not _on_stick_data(p)
+    ]
+    fitting_any = [(u, p, lab) for (u, p, lab) in ranked if u >= need]
+    pick = None
+    if fitting_host:
+        pick = max(fitting_host, key=lambda t: (t[0], 0 if t[2] == "preferred" else 1))
+    elif fitting_any:
+        # DATA only if it still has need + A0 reserve (usable already subtracted).
+        pick = max(fitting_any, key=lambda t: t[0])
+
+    if pick is None:
+        detail = []
+        for u, p, lab in sorted(ranked, key=lambda t: -t[0])[:6]:
+            detail.append(f"{p}: usable {_fmt_gb(u)} ({lab})")
+        return {
+            "ok": False,
+            "error": (
+                f"Not enough free space for this download (need about {_fmt_gb(need)} "
+                f"after keeping {_fmt_gb(A0_DATA_RESERVE_BYTES)} free on STICKLLM-DATA "
+                f"for Agent Zero). Mount a host SSD or free space, then try again."
+            ),
+            "need_bytes": need,
+            "candidates": detail,
+        }
+
+    usable, path, label = pick
+    auto = preferred is None or path != preferred
+    return {
+        "ok": True,
+        "path": path,
+        "usable_free_bytes": usable,
+        "auto_picked": auto,
+        "label": label,
+        "on_stick_data": _on_stick_data(path),
+        "preferred_was": str(preferred) if preferred is not None else "",
+        "note": (
+            f"Using {path}"
+            + (" (auto-chose host drive; keeps Agent Zero space on the stick)" if auto and not _on_stick_data(path) else "")
+            + (" (STICKLLM-DATA)" if _on_stick_data(path) else "")
+        ),
+    }
+
+
 def vault_download_models_dir() -> Path | None:
     """Where catalog downloads land.
 
     0.6.3: prefer the user pick; else the host SSD models folder with the most
     free space; else vault/models; else STICKLLM-DATA/models. Discovered roots
     on the stick stay load-only unless chosen.
+
+    ISS-347 / QWDEST1: ranking uses usable free (DATA minus A0 reserve) so a
+    host SSD with more real headroom wins over a nearly-full stick DATA volume.
     """
     preferred = get_preferred_models_dir()
     if preferred is not None:
         return preferred
-    cands: list[Path] = []
-    for d in _host_ssd_models_candidates():
-        cands.append(d)
-    root = vault_host_root()
-    if root:
-        rp = Path(root)
-        if _path_is_dir(rp) and rp.name.lower() == "models":
-            cands.append(rp)
-        else:
-            cands.append(rp / "models")
-    if _path_is_dir(MNT):
-        cands.append(MNT / "models")
     best: Path | None = None
     best_free = -1
-    for d in cands:
-        # Skip stick DATA when a host candidate has more free space
-        free = _free_bytes(d if _path_is_dir(d) else (d.parent if d.parent.as_posix() != "." else d))
-        # Prefer non-stick when free is close
-        score = free
-        if str(d).startswith(str(MNT)):
-            score -= 1  # tiny tie-break against stick
+    for d in _models_download_candidates():
+        # Usable free already subtracts A0 reserve on DATA.
+        score = _models_download_usable_free(d)
+        if _on_stick_data(d):
+            score -= 1  # tiny tie-break against stick when equal
         if score > best_free:
             best_free = score
             best = d
@@ -6404,17 +6518,6 @@ def experimental_qwengine_model_download(params: dict | None = None) -> dict:
         set_r = set_preferred_models_dir(dest_param)
         if not set_r.get("ok"):
             return {"ok": False, "error": set_r.get("error") or "invalid data location"}
-    root = _qwengine_models_root()
-    if root is None:
-        return {
-            "ok": False,
-            "error": "choose a data location (Models › Change…) before downloading",
-        }
-    # ISS-342 / QWLOC1: always pin the chosen root so Set-default does not chase
-    # a later free-space ranking after Experimental download (no Models › Change…).
-    pin_r = set_preferred_models_dir(str(root))
-    if not pin_r.get("ok"):
-        return {"ok": False, "error": pin_r.get("error") or "could not pin data location"}
     qw = _qwengine_lib()
     if qw is None:
         return {"ok": False, "error": "qwengine helper missing"}
@@ -6422,24 +6525,64 @@ def experimental_qwengine_model_download(params: dict | None = None) -> dict:
         pin = qw.load_pin()
     except Exception as exc:
         return {"ok": False, "error": f"qwengine pin unreadable: {exc}"}
+    # Estimate need against a provisional root (preferred / ranked) for picker.
+    provisional = _qwengine_models_root() or (MNT / "models")
+    try:
+        mdir_probe = qw.model_dir(provisional, pin, variant)
+        need = int(qw.next_file_need_bytes(pin, variant, mdir_probe))
+    except Exception:
+        try:
+            need = int(qw.model_bytes(pin, variant))
+        except Exception:
+            need = 0
+    # ISS-347 / QWDEST1: Experimental has no drive picker — auto-choose a root
+    # that fits need+spare without draining STICKLLM-DATA below the A0 reserve.
+    # Models › Change… dest is honored only when it still fits after reserve.
+    pick = pick_models_root_for_download(need + DOWNLOAD_SPARE_BYTES)
+    if not pick.get("ok"):
+        return {
+            "ok": False,
+            "error": pick.get("error") or "not enough free space",
+            "need_bytes": pick.get("need_bytes") or need,
+            "candidates": pick.get("candidates") or [],
+            "hint": "Models › Change… can pin a host SSD folder; Experimental Download auto-picks one when possible.",
+        }
+    root = Path(pick["path"])
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"cannot create models folder {root}: {exc}"}
+    # ISS-342 / QWLOC1: always pin the chosen root so Set-default does not chase
+    # a later free-space ranking after Experimental download (no Models › Change…).
+    pin_r = set_preferred_models_dir(str(root))
+    if not pin_r.get("ok"):
+        return {"ok": False, "error": pin_r.get("error") or "could not pin data location"}
     try:
         mdir = qw.model_dir(root, pin, variant)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    # Per-file free-space (item 47 / QWDL1): next shard remaining + Models spare.
+    # Recompute need at the final root (partial .part may already live there).
     try:
         need = int(qw.next_file_need_bytes(pin, variant, mdir))
     except Exception:
         need = int(qw.model_bytes(pin, variant))
     free_b = _free_bytes(root if _path_is_dir(root) else Path(root).parent)
+    usable_b = _models_download_usable_free(root)
     free_gb = round(free_b / (1024**3), 2) if free_b else 0
-    if need > 0 and free_b > 0 and need + DOWNLOAD_SPARE_BYTES > free_b:
+    if need > 0 and need + DOWNLOAD_SPARE_BYTES > usable_b:
         return {
             "ok": False,
             "error": (
                 f"Not enough free space at the data location ({root}). "
-                f"Need about {_fmt_gb(need)} plus spare for the next file; "
-                f"{_fmt_gb(free_b)} is free."
+                f"Need about {_fmt_gb(need)} plus spare"
+                + (
+                    f" while keeping {_fmt_gb(A0_DATA_RESERVE_BYTES)} free for Agent Zero"
+                    if _on_stick_data(root)
+                    else ""
+                )
+                + f"; {_fmt_gb(free_b)} is free"
+                + (f" ({_fmt_gb(usable_b)} usable after A0 reserve)" if _on_stick_data(root) else "")
+                + "."
             ),
             "free_gb": free_gb,
             "data_location": str(root),
@@ -6459,6 +6602,14 @@ def experimental_qwengine_model_download(params: dict | None = None) -> dict:
         return {"ok": False, "error": f"could not start model download: {exc}"}
     finally:
         log.close()
+    auto_note = ""
+    if pick.get("auto_picked") and not pick.get("on_stick_data"):
+        auto_note = (
+            f" Auto-chose host drive (keeps {_fmt_gb(A0_DATA_RESERVE_BYTES)} free "
+            "on STICKLLM-DATA for Agent Zero)."
+        )
+    elif pick.get("preferred_was") and str(pick.get("preferred_was")) != str(root):
+        auto_note = f" Moved off {pick.get('preferred_was')} — not enough free space after A0 reserve."
     return {
         "ok": True,
         "started": True,
@@ -6466,8 +6617,9 @@ def experimental_qwengine_model_download(params: dict | None = None) -> dict:
         "variant": variant,
         "download_dir": str(root),
         "free_gb": free_gb,
+        "auto_picked": bool(pick.get("auto_picked")),
         "note": (
-            f"qwengine model ({variant}) download started into {root}. "
+            f"qwengine model ({variant}) download started into {root}.{auto_note} "
             "Per-file sha256 via stickllm-download-model; DFlash2 is included as a sidecar."
         ),
         "download": experimental_download_progress(),

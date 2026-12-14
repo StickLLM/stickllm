@@ -1014,16 +1014,40 @@ def test_control_model_download_location_and_free_space(ctl, monkeypatch, exp, q
         lambda p: set_calls.append(p) or {"ok": True, "path": p},
     )
     monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: models)
-    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 10)
     monkeypatch.setattr(ctl, "_path_is_dir", lambda p: True)
+    monkeypatch.setattr(
+        ctl,
+        "pick_models_root_for_download",
+        lambda need: {
+            "ok": False,
+            "error": "Not enough free space at the data location",
+            "need_bytes": need,
+            "candidates": [],
+        },
+    )
     out = ctl.experimental_qwengine_model_download(
         {"variant": "base", "confirmed": True, "dest": str(models)}
     )
     assert out["ok"] is False
     assert "Not enough free space" in out["error"]
-    # dest_param + QWLOC1 sticky pin of the resolved root
-    assert set_calls == [str(models), str(models)]
+    # dest_param pins before the space picker runs
+    assert set_calls == [str(models)]
+    monkeypatch.setattr(
+        ctl,
+        "pick_models_root_for_download",
+        lambda need: {
+            "ok": True,
+            "path": models,
+            "usable_free_bytes": 10**12,
+            "auto_picked": False,
+            "label": "preferred",
+            "on_stick_data": False,
+            "preferred_was": str(models),
+            "note": f"Using {models}",
+        },
+    )
     monkeypatch.setattr(ctl, "_free_bytes", lambda p: 10**12)
+    monkeypatch.setattr(ctl, "_models_download_usable_free", lambda p: 10**12)
     pops = []
     monkeypatch.setattr(
         ctl.subprocess,
@@ -1049,6 +1073,104 @@ def test_control_model_download_location_and_free_space(ctl, monkeypatch, exp, q
     assert pops and "--models-root" in pops[0] and str(models) in pops[0]
     # ISS-342 / QWLOC1: even without dest, download pins the resolved models root.
     assert set_calls == [str(models)]
+
+
+def test_qwdest1_pick_models_root_prefers_host_keeps_a0_reserve(ctl, monkeypatch, tmp_path):
+    """ISS-347 / QWDEST1: sticky DATA that cannot fit → auto host SSD; A0 reserve on DATA."""
+    data = tmp_path / "stick-data" / "models"
+    host = tmp_path / "host-ssd" / "models"
+    data.mkdir(parents=True)
+    host.mkdir(parents=True)
+    monkeypatch.setattr(ctl, "MNT", tmp_path / "stick-data")
+    monkeypatch.setattr(ctl, "A0_DATA_RESERVE_BYTES", 2_000)
+    monkeypatch.setattr(ctl, "DOWNLOAD_SPARE_BYTES", 100)
+    monkeypatch.setattr(ctl, "get_preferred_models_dir", lambda: data)
+    monkeypatch.setattr(ctl, "_host_ssd_models_candidates", lambda: [host])
+    monkeypatch.setattr(ctl, "vault_host_root", lambda: None)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: Path(p).is_dir() or Path(p) in (data, host))
+
+    def free(p):
+        ps = str(p)
+        if "host-ssd" in ps:
+            return 80_000
+        if "stick-data" in ps:
+            return 5_000  # less than need+spare+reserve
+        return 0
+
+    monkeypatch.setattr(ctl, "_free_bytes", free)
+    # need 10k + spare 100 = 10100; DATA usable = 5000-2000=3000 → refuse DATA; host 80k OK
+    pick = ctl.pick_models_root_for_download(10_000 + 100)
+    assert pick["ok"] is True
+    assert Path(pick["path"]) == host
+    assert pick["auto_picked"] is True
+    assert pick["on_stick_data"] is False
+
+    # Nothing fits → clear error mentioning A0 reserve
+    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 500)
+    bad = ctl.pick_models_root_for_download(10_000)
+    assert bad["ok"] is False
+    assert "Agent Zero" in bad["error"]
+
+
+def test_qwdest1_download_auto_picks_host(ctl, monkeypatch, exp, qw, tmp_path):
+    """Experimental download without dest auto-pins host SSD when DATA is too small."""
+    pin_t, _data, _draft = _tiny_pin(qw)
+    host = tmp_path / "host" / "models"
+    host.mkdir(parents=True)
+    real_qw = qw
+    monkeypatch.setattr(real_qw, "load_pin", lambda *a, **k: pin_t)
+    monkeypatch.setattr(exp, "qwengine_mod", lambda: real_qw)
+    monkeypatch.setattr(ctl, "_experimental_mod", lambda: exp)
+    monkeypatch.setattr(ctl, "_qwengine_lib", lambda mod=None: real_qw)
+    monkeypatch.setattr(ctl, "experimental_engine_running", lambda: False)
+    monkeypatch.setattr(ctl, "experimental_download_progress", lambda: {})
+    monkeypatch.setattr(ctl, "DOWNLOAD_SPARE_BYTES", 100)
+    monkeypatch.setattr(
+        ctl,
+        "pick_models_root_for_download",
+        lambda need: {
+            "ok": True,
+            "path": host,
+            "usable_free_bytes": 10**12,
+            "auto_picked": True,
+            "label": "host_or_vault",
+            "on_stick_data": False,
+            "preferred_was": "/mnt/stickllm-data/models",
+            "note": f"Using {host}",
+        },
+    )
+    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: host)
+    monkeypatch.setattr(ctl, "_free_bytes", lambda p: 10**12)
+    monkeypatch.setattr(ctl, "_models_download_usable_free", lambda p: 10**12)
+    monkeypatch.setattr(ctl, "_path_is_dir", lambda p: True)
+    set_calls = []
+    monkeypatch.setattr(
+        ctl,
+        "set_preferred_models_dir",
+        lambda p: set_calls.append(p) or {"ok": True, "path": p},
+    )
+    pops = []
+    monkeypatch.setattr(
+        ctl.subprocess,
+        "Popen",
+        lambda *a, **k: pops.append(a[0]) or types.SimpleNamespace(pid=1),
+    )
+    monkeypatch.setattr(ctl, "RUN", tmp_path / "run")
+    (tmp_path / "run").mkdir()
+    orig_is_file = Path.is_file
+
+    def fake_is_file(self):
+        if str(self).replace("\\", "/").endswith("/stickllm-qwengine"):
+            return True
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    out = ctl.experimental_qwengine_model_download({"variant": "base", "confirmed": True})
+    assert out["ok"] is True and out["auto_picked"] is True, out
+    assert out["download_dir"] == str(host)
+    assert "Auto-chose host drive" in out["note"]
+    assert set_calls == [str(host)]
+    assert pops and str(host) in pops[0]
 
 
 def test_reclaim_and_delete_models_tree_cleans_parts(qw, tmp_path):

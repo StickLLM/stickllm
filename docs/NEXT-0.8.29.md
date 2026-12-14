@@ -31,6 +31,7 @@
 | A0EXIT1 | A0 restart loop gives up without journal dump of container logs (ISS-344). Dump inspect+200 log lines on loop stop; lab start-only mid-wait capture (no rebake) | In tree → bake next |
 | A0SUP1 | A0 exit=2: supervisord `/var/run/supervisord.pid` parent missing (ISS-345). Entrypoint mkdir (+/per) + pidfile=/tmp + /usr/bin supervisord wrap (no rebake) | In tree + lab START_OK → bake next |
 | A0BOOT1 | Bake sandbox must start A0 from staged seed and require `:5099` HTTP 200 (ISS-346). `a0_bake_boot_gate.sh` + `A0_BAKE_BOOT_GATE=1` in build-ab (default off until GO; no bake now) | In tree → bake next (opt-in) |
+| QWDEST1 | Experimental qwengine Download has no drive picker; auto-pick host SSD + A0 reserve on DATA (ISS-347). Lab pin script for today (no rebake) | In tree → bake next |
 
 ## Truth table
 
@@ -58,3 +59,4 @@
 | A0EXIT1 | Source: `a0_dump_container_exit` on restart-loop stop; lab start-only mid-wait docker logs | Stick: `a0-start-output.txt` shows ExitCode + traceback before sock dies |
 | A0SUP1 | Lab 20:22 dump + 20:27 `START_OK` / `a0_http=ok` after entrypoint install | Next bake ships entrypoint in ISO |
 | A0BOOT1 | Script + opt-in wire + RCA doc in tree | Nink GO → set `A0_BAKE_BOOT_GATE=1` on next bake |
+| QWDEST1 | Unit: auto-pick host when DATA too small; download pins host | Lab: `qw-models-root-ssd.ps1` then Experimental Download |

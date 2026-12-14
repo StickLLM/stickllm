@@ -10483,15 +10483,16 @@ function paintExperimental(j) {
           const v = b.dataset.expQwmodel || "base";
           const ok = await expConfirm(
             "Download qwengine model — " + v,
-            "Continue downloads the pinned Qwen4-35B-A3B NVFP4 " + v + " weights (about 47 GB) plus the DFlash2 drafter into the StickLLM models folder. Every file is checked against its pinned sha256. Nothing changes the active engine. Cancel leaves the stick unchanged."
+            "Continue downloads the pinned Qwen4-35B-A3B NVFP4 " + v + " weights (about 47 GB) plus the DFlash2 drafter. There is no drive picker on this button — StickLLM picks a folder with enough free space (host SSD preferred) and keeps room on the stick for Agent Zero. Every file is sha256-checked. Nothing changes the active engine. Cancel leaves the stick unchanged."
           );
           if (!ok) return;
           try {
             const r = await control("qwengine_model_download", { variant: v, confirmed: true });
             if (r && r.ok === false) throw new Error(r.error || r.hint || "Model download failed");
+            if (r && r.download_dir && $("#modelDir")) $("#modelDir").textContent = r.download_dir;
             renderExpDownload((r && r.download) || { state: "starting", name: "qwengine model", percent: 0 });
             startExpDlPoll();
-            toast((r && r.note) || "qwengine model download started", { ms: 14000 });
+            toast((r && r.note) || "qwengine model download started", { ms: 16000 });
           } catch (e) { toast(plainError(e.message || String(e)) || (e.message || String(e))); }
         };
       });

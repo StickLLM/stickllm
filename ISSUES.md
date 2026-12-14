@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-347 — Qwen model Install has no drive picker; fills DATA (QWDEST1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Experimental / Models download |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | QWDEST1 |
+| **Problem** | Nink (20:31 ET): “I cant choose where it goes all I can do is click a button” for qwengine ~47 GB weights. We told him Models › Change… → host SSD, but Experimental Download is Confirm-only (no dest). Install landed on STICKLLM-DATA (~45 G / ~30 G free), which cannot fit ~47 GB and starves Agent Zero. |
+| **Cause** | Experimental `qwengine_model_download` never passed `dest`; sticky preferred / ranking often kept DATA. Models › Change… exists on the Models page as a folder browser, not a drive picker on the Install button. Per-file free-space check did not reserve A0 headroom on DATA. |
+| **Fix (in tree)** | `pick_models_root_for_download`: require need+spare; subtract `A0_DATA_RESERVE_BYTES` (2 GiB) from DATA usable free; auto-choose host SSD when preferred DATA cannot fit; pin chosen root (QWLOC1). Clear refuse text if nothing fits. Experimental confirm copy explains auto-pick. Lab: `scripts/lab/qw-models-root-ssd.ps1` pins `/run/stickllm/models-dir.json` to host SSD today. |
+| **Tests** | `test_qwdest1_pick_models_root_prefers_host_keeps_a0_reserve`, `test_qwdest1_download_auto_picks_host` |
+
 ### ISS-346 — Bake must prove A0 starts from staged seed (:5099) (A0BOOT1)
 
 | | |
@@ -62,7 +75,7 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 | **Problem** | Lab 17:42: after MiniLM repair, agent logged `Not enough free space… (5.9 GB free; need about 8 GB)` / `Mount a drive for Agent Zero`; `:5099` down. Nink was re-downloading qwengine (~47 GB) onto **the same** STICKLLM-DATA (`models-dir` → `/mnt/stickllm-data/models`). |
 | **Cause** | Start always calls `docker-dir` → `docker_root_or_explain` (not the “needs install” path). Hardcoded **8 GiB** was leftover from ISO-bundle unpack; A0PRE1 `ensure_seeded` only hardlinks/binds. Bash then prints generic `Mount a drive for Agent Zero` whenever `docker-dir` fails — same line as a true missing-drive case. Concurrent qwengine download on DATA dropped free to 5.9 GiB and tripped the floor. |
 | **Fix (in tree)** | Delete `.broken.*` before measuring; when `seed_ready()` need = **1 GiB** headroom (else 8 GiB). Error text mentions pausing large downloads / Models › Change… to host SSD. Lab: `a0-start-only.ps1` (no model deletes). |
-| **Later (product)** | Prefer refusing/warning qwengine download onto DATA when remaining free would leave A0 under its floor; default Models location to host SSD when one is mounted. |
+| **Later (product)** | Done as ISS-347 / QWDEST1 (auto-pick host SSD + A0 reserve on DATA). |
 
 ### ISS-342 — qwengine Set-default: model already downloaded, “not found” (QWLOC1)
 
