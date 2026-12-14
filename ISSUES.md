@@ -20,13 +20,13 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 |---|---|
 | **Date** | 2026-12-13 |
 | **Mode** | Agent Zero / qwengine |
-| **Status** | In tree → bake next (no rebake); live needs override (no `a0-qwen-topk-override-output.txt` yet) |
+| **Status** | In tree → bake next (no rebake); live capture pending for actual A0 wire body |
 | **Short id** | A0TOPK1 |
-| **Problem** | Nink 9:47–9:50pm ET: after thinking-off hotfix, A0 still `litellm.exceptions.BadRequestError`; setting UI top_k=18 still errors. |
-| **400 body (diag)** | `{"code": null, "message": "top_k must be in [0,20]", "param": "top_k", "type": "invalid_request_error"}` (`a0-qwen-diag-output.txt` chat2). **Override output: none yet** — remaining 400 body TBD from live probe. |
-| **Cause** | A0 → `172.30.0.1:8080` bypasses gateway. Not only top_k: qwengine `openai_chat_request.cpp`/`translate.cpp` also 400 on `parallel_tool_calls=false`+tools, `repetition_penalty≠1`, non-int top_k (e.g. `18.0`), `n≠1`, forced `tool_choice`, `response_format`≠text, `strict` tools, message `name`, logit_bias/logprobs, … UI Advanced top_k does not rewrite A0 LiteLLM kwargs. Cannot route A0 via gateway `/api/chat` (strips tools). |
-| **Fix (in tree)** | A0 kwargs/preset: `top_k` int≤20, `n:1`, `parallel_tool_calls:true`, `tool_choice:auto`, `drop_params` + drop list; gateway `sanitize_qwengine_openai_body` mirrors the same. Live: `D:\stickllm-build\a0-qwen-topk-override.ps1` (probes top_k=18 + each suspect field). |
-| **Tests** | `tests/test_iss353_a0_topk_qwengine.py`. **Live OVERRIDE_OK: pending Nink run.** |
+| **Problem** | Nink 9:47–9:59pm ET: A0 still BadRequest under qwengine; Direct Chat is fine/fast. Also toast: automatic chat naming failed (utility busy/unreachable) — util shares same :8080. |
+| **Override 9:56pm** | `OVERRIDE_OK`. int top_k=18 → 200. 400s: float top_k `must be an integer`; top_k=40 `must be in [0,20]`; n=2 `n_not_supported`; repetition_penalty=1.1 `repetition_penalty_not_supported`; response_format json; logit_bias; logprobs; message name; tools+parallel_tool_calls=false; tool_choice=required; tools strict; litellm_full → repetition_penalty first. prove_clean → pong. |
+| **Cause** | A0 → bridge `172.30.0.1:8080` (not gateway). Kwargs alone cannot stop LiteLLM per-call injects. Direct Chat OK ⇒ engine fine. |
+| **Fix (in tree)** | Kwargs/preset + gateway sanitize; **A0 llama relay** logs raw request to `/run/stickllm/a0-last-openai-request.json` then sanitizes. Live: `D:\stickllm-build\a0-qwen-a0-capture.ps1`. |
+| **Tests** | `test_iss353_a0_topk_qwengine.py`, `test_iss353_a0_relay_sanitize.py`. **Live OVERRIDE_OK; A0 wire body → capture.** |
 
 ### ISS-352 — qwengine Reload leaves footer stuck at “loading 1%” (QWLOAD1)
 

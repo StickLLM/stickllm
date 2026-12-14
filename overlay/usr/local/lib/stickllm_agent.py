@@ -4105,15 +4105,28 @@ def run_tcp_relay(listen_host: str, listen_port: int, target_host: str, target_p
     def handle(client: socket.socket) -> None:
         with _RELAY_LOCK:
             _RELAY_LIVE.add(client)
+        # Always buffer one HTTP request so qwengine can sanitize A0/LiteLLM
+        # bodies (ISS-353). Raw byte-pump left LiteLLM injects (message name,
+        # parallel_tool_calls=false, float top_k, …) through untouched.
+        try:
+            req = _read_request(client)
+        except OSError:
+            req = b""
+        if not req:
+            try:
+                client.close()
+            except OSError:
+                pass
+            with _RELAY_LOCK:
+                _RELAY_LIVE.discard(client)
+            return
         try:
             upstream = socket.create_connection((target_host, target_port), timeout=10)
         except OSError:
             # llama-server is not listening: no model loaded (or still
             # starting). Answer in plain words instead of dropping the call.
             try:
-                req = _read_request(client)
-                if req:
-                    client.sendall(no_model_reply(req))
+                client.sendall(no_model_reply(req))
             except OSError:
                 pass
             try:
@@ -4126,11 +4139,50 @@ def run_tcp_relay(listen_host: str, listen_port: int, target_host: str, target_p
         with _RELAY_LOCK:
             _RELAY_LIVE.add(upstream)
         upstream.settimeout(None)
-        left = threading.Thread(target=pump, args=(client, upstream), daemon=True)
-        right = threading.Thread(target=pump, args=(upstream, client), daemon=True)
-        left.start()
+        try:
+            req = maybe_sanitize_a0_openai_request(req)
+            upstream.sendall(req)
+        except OSError:
+            for s in (client, upstream):
+                try:
+                    s.close()
+                except OSError:
+                    pass
+                with _RELAY_LOCK:
+                    _RELAY_LIVE.discard(s)
+            return
+        # Request fully sent; only pump the upstream response (supports SSE).
+        # Also stash a 400 OpenAI error body for lab capture.
+        def pump_and_note(src: socket.socket, dst: socket.socket) -> None:
+            buf = b""
+            try:
+                while True:
+                    data = src.recv(65536)
+                    if not data:
+                        break
+                    if len(buf) < 65536:
+                        buf += data
+                    dst.sendall(data)
+            except OSError:
+                pass
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            # Best-effort: record qwengine/OpenAI 400 bodies for A0 chat+util.
+            try:
+                if b"HTTP/1.1 400" in buf[:80] or b"HTTP/1.0 400" in buf[:80]:
+                    _h, _s, body = buf.partition(b"\r\n\r\n")
+                    if body:
+                        A0_LAST_OPENAI_ERROR.parent.mkdir(parents=True, exist_ok=True)
+                        A0_LAST_OPENAI_ERROR.write_text(
+                            body[:4000].decode("utf-8", "replace"), encoding="utf-8"
+                        )
+            except OSError:
+                pass
+
+        right = threading.Thread(target=pump_and_note, args=(upstream, client), daemon=True)
         right.start()
-        left.join()
         right.join()
         for s in (client, upstream):
             try:
@@ -6273,6 +6325,276 @@ QWENGINE_LITELLM_DROP = (
     "service_tier",
     "user",
 )
+# Same drop set the gateway uses for OpenAI-shaped bodies (minus sampling clamps).
+QWENGINE_DROP_KEYS = (
+    "logit_bias",
+    "logprobs",
+    "top_logprobs",
+    "user",
+    "service_tier",
+    "functions",
+    "function_call",
+    "grammar",
+    "structured_outputs",
+    "guided_json",
+    "guided_regex",
+    "guided_choice",
+    "guided_grammar",
+    "web_search_options",
+    "moderation",
+    "mm_processor_kwargs",
+    "store",
+    "verbosity",
+    "modalities",
+)
+A0_QWENGINE_RELAY_LOG = Path("/run/stickllm/a0-qwengine-relay.jsonl")
+A0_LAST_OPENAI_ERROR = Path("/run/stickllm/a0-last-openai-error.json")
+A0_LAST_OPENAI_REQUEST = Path("/run/stickllm/a0-last-openai-request.json")
+
+
+def sanitize_qwengine_openai_body(req: dict, engine: str = "") -> dict:
+    """Clamp/drop OpenAI-chat fields so qwengine does not 400 (ISS-353 / A0TOPK1).
+
+    Live lab 9:56pm: int top_k=18 OK; LiteLLM still 400s on float top_k,
+    parallel_tool_calls=false+tools, repetition_penalty≠1, message name,
+    tool_choice=required, strict tools, response_format≠text, n≠1, …
+    Applied in the A0 bridge relay (kwargs alone cannot strip per-call injects).
+    """
+    if not isinstance(req, dict):
+        return {}
+    eng = (engine or _active_engine_id() or "").strip().lower()
+    out = dict(req)
+    if eng != "qwengine":
+        return out
+
+    def _fix_one(body: dict) -> dict:
+        body = dict(body)
+        if body.get("top_k") is not None:
+            try:
+                k = int(float(body.get("top_k")))
+            except (TypeError, ValueError):
+                k = QWENGINE_TOP_K_MAX
+            body["top_k"] = max(0, min(QWENGINE_TOP_K_MAX, k))
+        if body.get("min_p") is not None:
+            try:
+                body["min_p"] = max(0.0, min(1.0, float(body.get("min_p"))))
+            except (TypeError, ValueError):
+                body.pop("min_p", None)
+        for pen in ("presence_penalty", "frequency_penalty"):
+            if body.get(pen) is not None:
+                try:
+                    body[pen] = max(-2.0, min(2.0, float(body.get(pen))))
+                except (TypeError, ValueError):
+                    body.pop(pen, None)
+        if body.get("temperature") is not None:
+            try:
+                body["temperature"] = max(0.0, min(2.0, float(body.get("temperature"))))
+            except (TypeError, ValueError):
+                body.pop("temperature", None)
+        if body.get("top_p") is not None:
+            try:
+                body["top_p"] = max(0.0, min(1.0, float(body.get("top_p"))))
+            except (TypeError, ValueError):
+                body.pop("top_p", None)
+        for key in QWENGINE_DROP_KEYS:
+            body.pop(key, None)
+        for key in ("repetition_penalty", "repeat_penalty"):
+            if body.get(key) is None:
+                continue
+            try:
+                if float(body.get(key)) != 1.0:
+                    body.pop(key, None)
+                elif key == "repeat_penalty":
+                    body.pop(key, None)
+                else:
+                    body[key] = 1.0
+            except (TypeError, ValueError):
+                body.pop(key, None)
+        try:
+            body["n"] = 1 if int(body.get("n") or 1) != 1 else int(body.get("n") or 1)
+        except (TypeError, ValueError):
+            body["n"] = 1
+        tools = body.get("tools")
+        has_tools = isinstance(tools, list) and len(tools) > 0
+        if body.get("parallel_tool_calls") is False and has_tools:
+            body["parallel_tool_calls"] = True
+        tc = body.get("tool_choice")
+        if tc == "required" or (
+            isinstance(tc, dict) and tc.get("type") in ("function", "custom", "allowed_tools")
+        ):
+            body["tool_choice"] = "auto"
+        rf = body.get("response_format")
+        if isinstance(rf, dict) and str(rf.get("type") or "") != "text":
+            body.pop("response_format", None)
+        elif rf is not None and not isinstance(rf, dict):
+            body.pop("response_format", None)
+        if has_tools:
+            fixed_tools = []
+            for t in tools:
+                if not isinstance(t, dict):
+                    fixed_tools.append(t)
+                    continue
+                t2 = dict(t)
+                fn = t2.get("function")
+                if isinstance(fn, dict) and fn.get("strict") is True:
+                    fn = dict(fn)
+                    fn["strict"] = False
+                    t2["function"] = fn
+                fixed_tools.append(t2)
+            body["tools"] = fixed_tools
+        msgs = body.get("messages")
+        if isinstance(msgs, list):
+            cleaned = []
+            for m in msgs:
+                if not isinstance(m, dict):
+                    cleaned.append(m)
+                    continue
+                m2 = dict(m)
+                role = str(m2.get("role") or "")
+                if role != "tool" and m2.get("name"):
+                    m2.pop("name", None)
+                cleaned.append(m2)
+            body["messages"] = cleaned
+        return body
+
+    out = _fix_one(out)
+    extra = out.get("extra_body")
+    if isinstance(extra, dict):
+        out["extra_body"] = _fix_one(extra)
+    return out
+
+
+def _rewrite_http_json_body(request: bytes, new_doc: dict) -> bytes:
+    """Replace the JSON body of an HTTP request; refresh Content-Length."""
+    head, sep, _body = request.partition(b"\r\n\r\n")
+    if not sep:
+        return request
+    payload = json.dumps(new_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    lines = head.split(b"\r\n")
+    out_lines = [lines[0]]
+    saw_len = False
+    for raw in lines[1:]:
+        name, _, _value = raw.partition(b":")
+        if name.strip().lower() == b"content-length":
+            out_lines.append(b"Content-Length: " + str(len(payload)).encode("ascii"))
+            saw_len = True
+        elif name.strip().lower() == b"transfer-encoding":
+            continue
+        else:
+            out_lines.append(raw)
+    if not saw_len:
+        out_lines.append(b"Content-Length: " + str(len(payload)).encode("ascii"))
+    return b"\r\n".join(out_lines) + b"\r\n\r\n" + payload
+
+
+def maybe_sanitize_a0_openai_request(request: bytes) -> bytes:
+    """Sanitize A0→qwengine chat/completions bodies on the bridge relay.
+
+    Kwargs/presets cannot stop LiteLLM from injecting per-call fields
+    (message name, parallel_tool_calls=false, float top_k, …). Lab OVERRIDE_OK
+    9:56pm proved clean probes work; live A0 still 400'd until the relay
+    rewrites the wire body. Chat + utility share this path (single qwengine).
+    """
+    if _active_engine_id() != "qwengine":
+        return request
+    head, sep, body = request.partition(b"\r\n\r\n")
+    if not sep:
+        return request
+    line = head.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+    parts = line.split()
+    if len(parts) < 2:
+        return request
+    method = parts[0].upper()
+    path = parts[1].split("?", 1)[0].rstrip("/")
+    if method != "POST" or not path.endswith("/chat/completions"):
+        return request
+    try:
+        doc = json.loads(body.decode("utf-8", "replace") or "{}")
+    except ValueError:
+        return request
+    if not isinstance(doc, dict):
+        return request
+    # Capture A0/LiteLLM wire shape BEFORE sanitize (Nink 9:59: Direct Chat OK;
+    # only A0 fails — need the actual request keys, not guesses).
+    try:
+        A0_LAST_OPENAI_REQUEST.parent.mkdir(parents=True, exist_ok=True)
+        msgs = doc.get("messages") if isinstance(doc.get("messages"), list) else []
+        msg_roles = []
+        msg_names = []
+        for m in msgs[:40]:
+            if not isinstance(m, dict):
+                continue
+            msg_roles.append(str(m.get("role") or ""))
+            if m.get("name"):
+                msg_names.append(
+                    {"role": str(m.get("role") or ""), "name": str(m.get("name"))[:64]}
+                )
+        snap = {
+            "ts": int(time.time()),
+            "model": str(doc.get("model") or "")[:160],
+            "keys": sorted(str(k) for k in doc.keys()),
+            "top_k": doc.get("top_k"),
+            "top_k_type": type(doc.get("top_k")).__name__,
+            "n": doc.get("n"),
+            "temperature": doc.get("temperature"),
+            "top_p": doc.get("top_p"),
+            "max_tokens": doc.get("max_tokens"),
+            "max_completion_tokens": doc.get("max_completion_tokens"),
+            "stream": doc.get("stream"),
+            "stream_options": doc.get("stream_options"),
+            "parallel_tool_calls": doc.get("parallel_tool_calls"),
+            "tool_choice": doc.get("tool_choice"),
+            "response_format": doc.get("response_format"),
+            "repetition_penalty": doc.get("repetition_penalty"),
+            "repeat_penalty": doc.get("repeat_penalty"),
+            "presence_penalty": doc.get("presence_penalty"),
+            "frequency_penalty": doc.get("frequency_penalty"),
+            "min_p": doc.get("min_p"),
+            "seed": doc.get("seed"),
+            "logit_bias": doc.get("logit_bias") is not None,
+            "logprobs": doc.get("logprobs"),
+            "stop": doc.get("stop"),
+            "enable_thinking": doc.get("enable_thinking"),
+            "reasoning_effort": doc.get("reasoning_effort"),
+            "tools_count": len(doc.get("tools") or [])
+            if isinstance(doc.get("tools"), list)
+            else 0,
+            "tools_strict": any(
+                isinstance(t, dict)
+                and isinstance(t.get("function"), dict)
+                and t["function"].get("strict") is True
+                for t in (doc.get("tools") or [])
+                if isinstance(t, dict)
+            ),
+            "message_count": len(msgs),
+            "message_roles": msg_roles,
+            "message_names": msg_names,
+            "extra_body_keys": sorted(str(k) for k in (doc.get("extra_body") or {}).keys())
+            if isinstance(doc.get("extra_body"), dict)
+            else [],
+        }
+        A0_LAST_OPENAI_REQUEST.write_text(
+            json.dumps(snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        with A0_QWENGINE_RELAY_LOG.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": snap["ts"], "capture": "request", **{
+                k: snap[k]
+                for k in (
+                    "top_k",
+                    "top_k_type",
+                    "n",
+                    "parallel_tool_calls",
+                    "tool_choice",
+                    "repetition_penalty",
+                    "tools_count",
+                    "message_names",
+                    "keys",
+                )
+            }}, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+    cleaned = sanitize_qwengine_openai_body(doc, "qwengine")
+    return _rewrite_http_json_body(request, cleaned)
 
 
 def _thinking_off_kwargs() -> dict[str, object]:
