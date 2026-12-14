@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-344 — A0 restart loop exits without saving container logs (A0EXIT1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero start / lab diagnose |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | A0EXIT1 |
+| **Problem** | Lab 17:51: after A0BIN1+A0ML1+free space OK, container starts (`plugins: stickllm_apps`) then `container exited; restarting in place` ×4 and stops. Post-mortem `docker logs` fails (`Cannot connect to the Docker daemon`) because dockerd/sock die with the unit — **no exit reason captured**. |
+| **Cause** | Restart loop in `stickllm-agent` only printed host restart lines; did not dump `docker logs`/`inspect` to the journal before giving up. Lab repair/start scripts also sampled logs only *after* the wait loop. |
+| **Fix (in tree)** | On loop stop (and corrupt-graph break): dump inspect + last **200** log lines to stderr/journal (`a0_dump_container_exit`). Lab `a0-start-only.ps1`: mid-wait `docker ps -a` / inspect / logs / dockerd journal / dmesg OOM / RAM+engine procs; keep dockerd for final capture. |
+| **Lab** | Nink runs `D:\stickllm-build\a0-start-only.ps1` → `a0-start-output.txt` with the real traceback. |
+
 ### ISS-343 — A0 free-space refuse while qwengine download fills DATA (A0SPACE1)
 
 | | |

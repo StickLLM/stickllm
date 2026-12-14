@@ -28,6 +28,7 @@
 | A0ML1 | A0 starts then exits: MiniLM absent on A/B IMG (ISS-341). Live: PC bake-cache → Data + HF seed; bake: squashfs+Data MiniLM + refuse if missing | In tree → lab hotfix; bake next (no GO) |
 | QWLOC1 | qwengine Set-default “model not downloaded” after download (ISS-342): sticky-pin models root on download; scan candidate roots on Set-default/Load (low priority; no rebake) | In tree → bake next |
 | A0SPACE1 | A0 free-space refuse while qwengine fills DATA (ISS-343): drop `.broken.*` before check; 1 GiB need whenever `seed_ready()` (A0PRE1 hardlink, not unpack); message points to host SSD for ~47 GB downloads (no rebake) | In tree → bake next |
+| A0EXIT1 | A0 restart loop gives up without journal dump of container logs (ISS-344). Dump inspect+200 log lines on loop stop; lab start-only mid-wait capture (no rebake) | In tree → bake next |
 
 ## Truth table
 
@@ -52,3 +53,4 @@
 | A0ML1 | Lab 17:26 squashfs MiniLM absent; bake-cache sha pinned; repair scp `.tar` + remote sha256 (no PS binary pipe) | After repair: A0 stays up offline; next bake refuses missing MiniLM |
 | QWLOC1 | Unit: Set-default recovers weights on other root + re-pins; download without dest pins preferred | After bake/hotfix: Set-default finds prior download without re-fetch |
 | A0SPACE1 | Unit: need=1 GiB when seed ready (even empty graph); deletes `.broken.*`; message mentions qwengine/host SSD | After bake: A0 starts with healthy seed under 8 GiB free; DATA+qwengine race called out |
+| A0EXIT1 | Source: `a0_dump_container_exit` on restart-loop stop; lab start-only mid-wait docker logs | Stick: `a0-start-output.txt` shows ExitCode + traceback before sock dies |

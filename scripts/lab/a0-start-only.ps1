@@ -1,15 +1,15 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Lab: start Agent Zero + capture mid-restart docker logs (no model deletes).
+  Lab: start Agent Zero and capture the real container exit reason (no model deletes).
 
 .DESCRIPTION
   One password. Signs a short root_shell_boxed grant, installs current
-  stickllm_agent.py / stickllm-agent (A0SPACE1), re-seeds MiniLM cache,
-  starts dockerd + stickllm-agent, and dumps docker inspect/logs every 5s
-  while waiting for :5099 (so we catch the exit reason before dockerd dies).
-  Does NOT delete models, vault, chats, or qwengine downloads.
-  Writes D:\stickllm-build\a0-start-output.txt.
+  stickllm_agent.py / stickllm-agent (A0SPACE1 + A0EXIT1 journal dump),
+  re-seeds MiniLM, starts dockerd + stickllm-agent, and while the docker
+  sock is still up captures: free/RAM, engine processes, docker ps -a,
+  inspect ExitCode/OOMKilled/Error, logs --tail 200, journalctl dockerd,
+  dmesg OOM. Writes D:\stickllm-build\a0-start-output.txt.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File D:\stickllm-build\a0-start-only.ps1
@@ -98,7 +98,7 @@ function Invoke-RemoteBashS {
     }
 }
 
-Write-Host '=== A0 start-only (lab) ==='
+Write-Host '=== A0 start + exit capture (lab) ==='
 if (-not (Test-Path -LiteralPath $Python)) { Fail "Python missing: $Python" }
 if (-not (Test-Path -LiteralPath $Signer)) { Fail "signer missing: $Signer" }
 if (-not (Test-Path -LiteralPath 'G:\')) { Fail 'USB G: missing (update-signing seed)' }
@@ -133,8 +133,8 @@ try {
         --version $Version `
         --build-kind lab `
         --action root_shell_boxed `
-        --arg ttl_seconds=180 `
-        --ttl 400 `
+        --arg ttl_seconds=300 `
+        --ttl 500 `
         --out $GrantOut
     if ($LASTEXITCODE -ne 0) { Fail "sign-break-glass.py exited $LASTEXITCODE" }
 
@@ -142,7 +142,6 @@ try {
     & scp @sshBase $GrantOut "${Stick}:/tmp/grant.json"
     if ($LASTEXITCODE -ne 0) { Fail "scp grant failed ($LASTEXITCODE)" }
 
-    # Push current A0SPACE1 overlay (lab stick may still have 8 GiB floor).
     $agentPy = Join-Path $Repo 'overlay\usr\local\lib\stickllm_agent.py'
     $agentBin = Join-Path $Repo 'overlay\usr\local\bin\stickllm-agent'
     if (-not (Test-Path -LiteralPath $agentPy)) { Fail "missing $agentPy" }
@@ -153,23 +152,30 @@ try {
     & scp @sshBase $agentBin "${Stick}:/tmp/stickllm-agent"
     if ($LASTEXITCODE -ne 0) { Fail "scp stickllm-agent failed ($LASTEXITCODE)" }
 
-    # Root start + mid-loop docker log capture — no model deletes.
     $startSh = @'
 #!/bin/bash
 set -euo pipefail
 echo "=== BEFORE ==="
-df -h /mnt/stickllm-data
+date -R
+df -h /mnt/stickllm-data /
+free -h
+echo "=== meminfo ==="
+grep -E '^(MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree|Cached):' /proc/meminfo || true
+echo "=== engine / vLLM / llama processes (guess RAM pressure) ==="
+ps -eo pid,rss,pmem,comm,args --sort=-rss 2>/dev/null | head -n 25 || true
+pgrep -af 'qwengine|vllm|llama-server|llama.cpp|stickllm-model' 2>/dev/null || echo "(no engine pgrep hits)"
+systemctl is-active stickllm-llama.service stickllm-qwengine.service 2>/dev/null || true
 avail_b=$(df -B1 --output=avail /mnt/stickllm-data | tail -1 | tr -d ' ')
 echo "data_avail_bytes=$avail_b"
-# A0SPACE1: with preinstalled seed, 1 GiB headroom is enough (hardlink, not unpack).
 need=$((1 * 1024 * 1024 * 1024))
 if [ -n "$avail_b" ] && [ "$avail_b" -lt "$need" ]; then
-  echo "ERROR: Data free below 1 GiB (have $avail_b bytes). Free space on DATA then re-run." >&2
+  echo "ERROR: Data free below 1 GiB (have $avail_b bytes)." >&2
   exit 2
 fi
 install -m 0644 /tmp/stickllm_agent.py /usr/local/lib/stickllm_agent.py
 install -m 0755 /tmp/stickllm-agent /usr/local/bin/stickllm-agent
-echo -n "agent_has_a0space1="; grep -c 'docker_root_need_bytes\|A0SPACE1\|ISS-343' /usr/local/lib/stickllm_agent.py || true
+echo -n "agent_has_a0exit1="; grep -c 'a0_dump_container_exit\|A0EXIT1\|ISS-344' /usr/local/bin/stickllm-agent || true
+echo -n "agent_has_a0space1="; grep -c 'docker_root_need_bytes\|ISS-343' /usr/local/lib/stickllm_agent.py || true
 echo -n "seed_l="; ls /mnt/stickllm-data/stickllm/a0-seed/overlay2/l 2>/dev/null | wc -l
 echo -n "docker_l="; ls /mnt/stickllm-data/stickllm-docker/overlay2/l 2>/dev/null | wc -l
 echo -n "data_minilm="; test -f /mnt/stickllm-data/stickllm/agent-zero/minilm/files/model.safetensors && echo yes || echo NO
@@ -179,7 +185,6 @@ echo "seed_embedding_rc=$?"
 python3 /usr/local/lib/stickllm_agent.py embedding-cached
 echo "embedding_cached_rc=$?"
 set -e
-# Disposable stubs only (not models/vault/chats/qwengine).
 for d in /mnt/stickllm-data/stickllm-docker.broken.*; do
   if [ -e "$d" ]; then
     echo "removing disposable $d"
@@ -190,10 +195,10 @@ done
 rm -rf /tmp/stickllm-hotfix /tmp/grant.json.old 2>/dev/null || true
 systemctl reset-failed stickllm-dockerd.service stickllm-agent.service 2>/dev/null || true
 systemctl start stickllm-dockerd.service
+sleep 2
 systemctl start stickllm-agent.service
 echo "=== AFTER start ==="
 systemctl is-active stickllm-dockerd.service stickllm-agent.service || true
-df -h /mnt/stickllm-data
 DOCKER_HOST="${DOCKER_HOST:-unix:///run/stickllm/agent-docker.sock}"
 export DOCKER_HOST
 ok=0
@@ -203,21 +208,42 @@ while [ "$i" -le 24 ]; do
   echo "a0_http_try${i}=$code"
   echo "=== mid-wait snap try${i} ==="
   systemctl is-active stickllm-agent.service stickllm-dockerd.service 2>/dev/null || true
-  docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}}' \
+  free -h | head -n 2 || true
+  docker ps -a --no-trunc 2>&1 || echo "(docker ps failed)"
+  docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' \
     stickllm-agent-zero 2>&1 || echo "(no container yet)"
-  docker logs --tail 60 stickllm-agent-zero 2>&1 || echo "(no container logs yet)"
+  echo "--- docker logs --tail 200 ---"
+  docker logs --tail 200 stickllm-agent-zero 2>&1 || echo "(no container logs yet)"
   case "$code" in 200|302|401) ok=1; break ;; esac
+  # If agent already gave up, keep dockerd up and do one more full dump then stop polling.
+  if ! systemctl is-active --quiet stickllm-agent.service 2>/dev/null; then
+    echo "=== agent inactive — keep dockerd, final capture ==="
+    systemctl start stickllm-dockerd.service 2>/dev/null || true
+    sleep 1
+    docker ps -a --no-trunc 2>&1 || true
+    docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' \
+      stickllm-agent-zero 2>&1 || true
+    docker logs --tail 200 stickllm-agent-zero 2>&1 || true
+    break
+  fi
   sleep 5
   i=$((i + 1))
 done
+echo "=== journal stickllm-dockerd (last 40) ==="
+journalctl -u stickllm-dockerd.service -n 40 --no-pager 2>/dev/null || journalctl -u stickllm-docker -n 40 --no-pager 2>/dev/null || true
+echo "=== journal stickllm-agent (last 80) ==="
+journalctl -u stickllm-agent.service -n 80 --no-pager 2>/dev/null || true
+echo "=== dmesg OOM / kill (last matching) ==="
+dmesg -T 2>/dev/null | grep -iE 'out of memory|oom-kill|Killed process|Memory cgroup' | tail -n 30 || echo "(no OOM lines in dmesg)"
+echo "=== free after ==="
+free -h
 if [ "$ok" -eq 1 ]; then
   echo "a0_http=ok"
   echo START_OK
   exit 0
 fi
 echo "a0_http=fail"
-echo "=== journal (last 50) ==="
-journalctl -u stickllm-agent -n 50 --no-pager 2>/dev/null | tail -50 || true
+echo CAPTURE_DONE
 exit 3
 '@
     $startPath = 'D:\stickllm-build\a0-start-only-remote.sh'
@@ -251,16 +277,18 @@ rm -f "$redeem_log"
 exit $rc
 '@
 
-    Write-Host 'Redeeming + starting A0...'
+    Write-Host 'Redeeming + starting A0 (mid-loop capture)...'
     $res = Invoke-RemoteBashS -SshArgs $sshBase -StickHost $Stick -ScriptText $remoteRedeem
     Write-Host $res.Output.TrimEnd()
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutFile) | Out-Null
     Set-Content -LiteralPath $OutFile -Value $res.Output -Encoding utf8
     Write-Host "Wrote $OutFile"
-    if ($res.ExitCode -ne 0 -or $res.Output -notmatch 'START_OK') {
-        Fail "A0 start failed (exit $($res.ExitCode)). See $OutFile"
+    if ($res.Output -match 'START_OK') {
+        Write-Host '=== finished — A0 :5099 up ===' -ForegroundColor Green
+        exit 0
     }
-    Write-Host '=== finished — A0 :5099 up ===' -ForegroundColor Green
+    Write-Host 'A0 not up — capture written. Paste a0-start-output.txt (mid-wait snap / logs / OOM).' -ForegroundColor Yellow
+    exit 3
 }
 finally {
     Remove-Item -LiteralPath $passFile -Force -ErrorAction SilentlyContinue

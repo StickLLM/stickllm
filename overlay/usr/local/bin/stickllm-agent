@@ -1300,6 +1300,22 @@ cmd_run_container() {
   systemctl start stickllm-agent-ready.service >/dev/null 2>&1 \
     || "$PYBIN" "$LIB" a0-readiness >/dev/null 2>&1 &
   local restarts=0
+  # ISS-344 / A0EXIT1: when the in-place restart loop gives up, dump inspect +
+  # last 200 log lines to stderr (journal) *before* this unit exits — otherwise
+  # dockerd/sock often die with the service and post-mortem `docker logs` fails.
+  a0_dump_container_exit() {
+    local why="${1:-exit}" line
+    echo "stickllm-agent: === container ${why} dump: inspect ===" >&2
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      echo "stickllm-agent: $line" >&2
+    done < <(docker_cli inspect -f \
+      'status={{.State.Status}} exit={{.State.ExitCode}} err={{.State.Error}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' \
+      "$CONTAINER" 2>&1 || echo "(inspect failed)")
+    echo "stickllm-agent: === container ${why} dump: logs (tail 200) ===" >&2
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      echo "stickllm-agent: $line" >&2
+    done < <(docker_cli logs --tail 200 "$CONTAINER" 2>&1 || echo "(logs failed)")
+  }
   while docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; do
     docker_cli wait "$CONTAINER" >/dev/null 2>&1 || true
     if ! docker_cli inspect -f '{{.Id}}' "$CONTAINER" >/dev/null 2>&1; then
@@ -1309,6 +1325,7 @@ cmd_run_container() {
     c_err="$(docker_cli inspect -f '{{.State.Error}}' "$CONTAINER" 2>/dev/null || true)"
     if printf '%s' "$c_err" | "$PYBIN" "$LIB" corrupt-graph-error; then
       echo "stickllm-agent: container error looks like corrupt graph: $c_err" >&2
+      a0_dump_container_exit "corrupt_graph"
       "$PYBIN" "$LIB" write-status --state error --image_present true \
         --message "Agent image on DATA is damaged (${c_err:0:200}). Use Retry to repair." >/dev/null || true
       break
@@ -1316,6 +1333,7 @@ cmd_run_container() {
     restarts=$((restarts + 1))
     if [[ "$restarts" -ge 5 ]]; then
       echo "stickllm-agent: container keeps exiting; stopping restart loop" >&2
+      a0_dump_container_exit "restart_loop"
       "$PYBIN" "$LIB" write-status --state error --image_present true \
         --message "Agent Zero container keeps exiting. Open Retry or check logs." >/dev/null || true
       break
