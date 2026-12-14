@@ -641,19 +641,31 @@ def _sampling_num(raw, default, lo, hi):
     return max(lo, min(hi, v))
 
 
-# qwengine OpenAI server: top_k must be in [0, 20] (UI default is 40 → 400).
+# qwengine OpenAI server (pinned c1a62a3 request_validation / translate.cpp):
+# top_k must be in [0, 20] (UI default is 40 → 400). Several other OpenAI /
+# LiteLLM fields 400 as well — see sanitize_qwengine_openai_body.
 QWENGINE_TOP_K_MAX = 20
-# Params LiteLLM / A0 sometimes send that qwengine rejects or ignores badly.
+# Always drop these (unsupported or only-neutral; safer omitted).
 QWENGINE_DROP_KEYS = (
-    "min_p",
-    "stream_options",
     "logit_bias",
     "logprobs",
     "top_logprobs",
-    "seed",
     "user",
     "service_tier",
-    "parallel_tool_calls",
+    "functions",
+    "function_call",
+    "grammar",
+    "structured_outputs",
+    "guided_json",
+    "guided_regex",
+    "guided_choice",
+    "guided_grammar",
+    "web_search_options",
+    "moderation",
+    "mm_processor_kwargs",
+    "store",
+    "verbosity",
+    "modalities",
 )
 
 
@@ -662,6 +674,8 @@ def _chat_sampling_knobs(req: dict, engine: str = "") -> dict:
 
     llama.cpp / NInfer / Strata take the historical [0, 200] top_k range.
     qwengine rejects top_k > 20 with invalid_request_error (ISS-326 / QWTOPK1).
+    Under qwengine, never forward repeat_penalty as repetition_penalty≠1
+    (qwengine only accepts repetition_penalty=1).
     """
     eng = (engine or "").strip().lower()
     top_k_hi = QWENGINE_TOP_K_MAX if eng == "qwengine" else 200
@@ -675,15 +689,24 @@ def _chat_sampling_knobs(req: dict, engine: str = "") -> dict:
             v = _sampling_num(req.get(key), None, lo, hi)
             if v is not None:
                 out[key] = int(v) if as_int else v
+    if eng == "qwengine":
+        # qwengine has no repeat_penalty sampler; strip so it never becomes
+        # repetition_penalty≠1 on a later hop.
+        out.pop("repeat_penalty", None)
     return out
 
 
 def sanitize_qwengine_openai_body(req: dict, engine: str = "") -> dict:
     """Clamp/drop OpenAI-chat fields so qwengine does not 400 (ISS-353 / A0TOPK1).
 
-    Used by Direct Chat / loopback ``/v1/chat/completions`` (gateway). Agent Zero
-    still hits ``172.30.0.1:8080`` raw — that path is covered by A0 model kwargs
-    ``top_k: 20`` at sync-model. This keeps gateway and any UI OpenAI shape safe.
+    Mirrors satellitedown/qwengine ``openai_chat_request.cpp`` + ``translate.cpp``
+    rejects that LiteLLM / A0 commonly trip: top_k range+integer, n≠1,
+    parallel_tool_calls=false with tools, repetition_penalty≠1, response_format
+    ≠text, tool_choice forced, strict tools, logit_bias/logprobs, etc.
+
+    Used by Direct Chat / loopback ``/v1``→``/api/chat``. Agent Zero still hits
+    ``172.30.0.1:8080`` raw — covered by A0 model kwargs at sync-model (gateway
+    /api/chat strips tools, so A0 must not be routed here).
     """
     if not isinstance(req, dict):
         return {}
@@ -691,34 +714,108 @@ def sanitize_qwengine_openai_body(req: dict, engine: str = "") -> dict:
     out = dict(req)
     if eng != "qwengine":
         return out
-    # top_k: LiteLLM / Advanced UI often send 40.
-    if out.get("top_k") is not None:
-        try:
-            k = int(out.get("top_k"))
-        except (TypeError, ValueError):
-            k = QWENGINE_TOP_K_MAX
-        out["top_k"] = max(0, min(QWENGINE_TOP_K_MAX, k))
-    for key in QWENGINE_DROP_KEYS:
-        out.pop(key, None)
-    # n>1 is rarely supported; collapse to 1.
-    try:
-        if int(out.get("n") or 1) != 1:
-            out["n"] = 1
-    except (TypeError, ValueError):
-        out["n"] = 1
-    # Nested extra_body (LiteLLM) — clamp the same fields.
-    extra = out.get("extra_body")
-    if isinstance(extra, dict):
-        extra = dict(extra)
-        if extra.get("top_k") is not None:
+
+    def _fix_one(body: dict) -> dict:
+        body = dict(body)
+        # top_k: must be integer in [0,20] (float 18.0 also 400s).
+        if body.get("top_k") is not None:
             try:
-                k = int(extra.get("top_k"))
+                k = int(float(body.get("top_k")))
             except (TypeError, ValueError):
                 k = QWENGINE_TOP_K_MAX
-            extra["top_k"] = max(0, min(QWENGINE_TOP_K_MAX, k))
+            body["top_k"] = max(0, min(QWENGINE_TOP_K_MAX, k))
+        # min_p / penalties — clamp to engine ranges when present.
+        if body.get("min_p") is not None:
+            try:
+                body["min_p"] = max(0.0, min(1.0, float(body.get("min_p"))))
+            except (TypeError, ValueError):
+                body.pop("min_p", None)
+        for pen in ("presence_penalty", "frequency_penalty"):
+            if body.get(pen) is not None:
+                try:
+                    body[pen] = max(-2.0, min(2.0, float(body.get(pen))))
+                except (TypeError, ValueError):
+                    body.pop(pen, None)
+        if body.get("temperature") is not None:
+            try:
+                body["temperature"] = max(0.0, min(2.0, float(body.get("temperature"))))
+            except (TypeError, ValueError):
+                body.pop("temperature", None)
+        if body.get("top_p") is not None:
+            try:
+                body["top_p"] = max(0.0, min(1.0, float(body.get("top_p"))))
+            except (TypeError, ValueError):
+                body.pop("top_p", None)
         for key in QWENGINE_DROP_KEYS:
-            extra.pop(key, None)
-        out["extra_body"] = extra
+            body.pop(key, None)
+        # repetition_penalty: only neutral 1.0 accepted; drop otherwise.
+        for key in ("repetition_penalty", "repeat_penalty"):
+            if body.get(key) is None:
+                continue
+            try:
+                if float(body.get(key)) != 1.0:
+                    body.pop(key, None)
+                elif key == "repeat_penalty":
+                    body.pop(key, None)  # qwengine ignores llama name; omit
+                else:
+                    body[key] = 1.0
+            except (TypeError, ValueError):
+                body.pop(key, None)
+        # n>1 rejected.
+        try:
+            body["n"] = 1 if int(body.get("n") or 1) != 1 else int(body.get("n") or 1)
+        except (TypeError, ValueError):
+            body["n"] = 1
+        # parallel_tool_calls=false + tools → 400; force true or drop.
+        tools = body.get("tools")
+        has_tools = isinstance(tools, list) and len(tools) > 0
+        if body.get("parallel_tool_calls") is False and has_tools:
+            body["parallel_tool_calls"] = True
+        # tool_choice=required / named function → cannot guarantee; coerce auto.
+        tc = body.get("tool_choice")
+        if tc == "required" or (isinstance(tc, dict) and tc.get("type") in ("function", "custom", "allowed_tools")):
+            body["tool_choice"] = "auto"
+        # response_format only {"type":"text"}.
+        rf = body.get("response_format")
+        if isinstance(rf, dict) and str(rf.get("type") or "") != "text":
+            body.pop("response_format", None)
+        elif rf is not None and not isinstance(rf, dict):
+            body.pop("response_format", None)
+        # tools[].function.strict=true → 400.
+        if has_tools:
+            fixed_tools = []
+            for t in tools:
+                if not isinstance(t, dict):
+                    fixed_tools.append(t)
+                    continue
+                t2 = dict(t)
+                fn = t2.get("function")
+                if isinstance(fn, dict) and fn.get("strict") is True:
+                    fn = dict(fn)
+                    fn["strict"] = False
+                    t2["function"] = fn
+                fixed_tools.append(t2)
+            body["tools"] = fixed_tools
+        # Non-tool message "name" → 400; strip.
+        msgs = body.get("messages")
+        if isinstance(msgs, list):
+            cleaned = []
+            for m in msgs:
+                if not isinstance(m, dict):
+                    cleaned.append(m)
+                    continue
+                m2 = dict(m)
+                role = str(m2.get("role") or "")
+                if role != "tool" and m2.get("name"):
+                    m2.pop("name", None)
+                cleaned.append(m2)
+            body["messages"] = cleaned
+        return body
+
+    out = _fix_one(out)
+    extra = out.get("extra_body")
+    if isinstance(extra, dict):
+        out["extra_body"] = _fix_one(extra)
     return out
 
 

@@ -6244,7 +6244,35 @@ def _active_engine_id() -> str:
 
 # qwengine OpenAI server rejects top_k > 20 (ISS-326 / ISS-353). A0 hits
 # 172.30.0.1:8080 directly and bypasses the StickLLM gateway clamp.
+# Full reject set: satellitedown/qwengine openai_chat_request.cpp + translate.cpp
+# (pinned c1a62a3) — top_k int∈[0,20], n=1, parallel_tool_calls≠false w/ tools,
+# repetition_penalty only 1, response_format text-only, no forced tool_choice, …
 QWENGINE_TOP_K_MAX = 20
+QWENGINE_LITELLM_DROP = (
+    "min_p",
+    "logit_bias",
+    "logprobs",
+    "top_logprobs",
+    "repetition_penalty",
+    "repeat_penalty",
+    "response_format",
+    "functions",
+    "function_call",
+    "grammar",
+    "structured_outputs",
+    "guided_json",
+    "guided_regex",
+    "guided_choice",
+    "guided_grammar",
+    "web_search_options",
+    "moderation",
+    "store",
+    "verbosity",
+    "modalities",
+    "mm_processor_kwargs",
+    "service_tier",
+    "user",
+)
 
 
 def _thinking_off_kwargs() -> dict[str, object]:
@@ -6271,20 +6299,30 @@ def _qwengine_litellm_kwargs() -> dict[str, object]:
     """LiteLLM kwargs so A0→:8080 stays inside qwengine's OpenAI accept set.
 
     ISS-353 / A0TOPK1: diag 21:37 ``top_k must be in [0,20]`` when LiteLLM
-    sent top_k=40 (gateway clamps Direct Chat; A0 bypasses). Also force
-    thinking-off (ISS-348). Do not send min_p / stream_options / n>1.
+    sent top_k=40 (gateway clamps Direct Chat; A0 bypasses). Nink 9:50pm:
+    UI top_k=18 still BadRequest — other LiteLLM fields also 400 (notably
+    ``parallel_tool_calls=false`` with tools, ``repetition_penalty≠1``,
+    non-int top_k). Force safe values; drop unsupported; thinking-off (ISS-348).
+    Do not route A0 through gateway /api/chat — that path strips tools.
     """
     out = dict(_thinking_off_kwargs())
-    out["top_k"] = QWENGINE_TOP_K_MAX
-    # LiteLLM may put sampling in extra_body for some providers — pin both.
+    out["top_k"] = int(QWENGINE_TOP_K_MAX)  # must be JSON integer, not 20.0
+    out["n"] = 1
+    # LiteLLM/OpenAI clients often default parallel_tool_calls=false → 400
+    # whenever tools are enabled on qwengine.
+    out["parallel_tool_calls"] = True
+    out["tool_choice"] = "auto"
+    # Ask LiteLLM to drop provider-unknown / listed params when possible.
+    out["drop_params"] = True
+    out["additional_drop_params"] = list(QWENGINE_LITELLM_DROP)
     extra = dict(out.get("extra_body") or {})
-    extra["top_k"] = QWENGINE_TOP_K_MAX
-    # Drop shapes qwengine has rejected or that bloat the request.
-    extra.pop("min_p", None)
-    extra.pop("stream_options", None)
+    extra["top_k"] = int(QWENGINE_TOP_K_MAX)
+    extra["n"] = 1
+    extra["parallel_tool_calls"] = True
+    for key in QWENGINE_LITELLM_DROP:
+        extra.pop(key, None)
+        out.pop(key, None)
     out["extra_body"] = extra
-    out.pop("min_p", None)
-    out.pop("stream_options", None)
     return out
 
 
@@ -6479,12 +6517,18 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
     if _active_engine_id() == "qwengine":
         qw_chat_kw = (
             f"      top_k: {QWENGINE_TOP_K_MAX}\n"
+            "      n: 1\n"
+            "      parallel_tool_calls: true\n"
+            "      tool_choice: auto\n"
+            "      drop_params: true\n"
             "      enable_thinking: false\n"
             "      reasoning_effort: off\n"
             "      chat_template_kwargs:\n"
             "        enable_thinking: false\n"
             "      extra_body:\n"
             f"        top_k: {QWENGINE_TOP_K_MAX}\n"
+            "        n: 1\n"
+            "        parallel_tool_calls: true\n"
             "        enable_thinking: false\n"
             "        reasoning_effort: off\n"
             "        chat_template_kwargs:\n"
@@ -6494,10 +6538,15 @@ def preset_text(model_name: str, *, vision: bool | None = None) -> str:
     if _active_engine_id() == "qwengine":
         qw_util_extra = (
             f"      top_k: {QWENGINE_TOP_K_MAX}\n"
+            "      n: 1\n"
+            "      parallel_tool_calls: true\n"
+            "      drop_params: true\n"
             "      reasoning_effort: off\n"
         )
         qw_util_extra_body = (
             f"        top_k: {QWENGINE_TOP_K_MAX}\n"
+            "        n: 1\n"
+            "        parallel_tool_calls: true\n"
             "        reasoning_effort: off\n"
         )
     else:

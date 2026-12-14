@@ -14,19 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
-### ISS-353 — A0 under qwengine still BadRequestError top_k (A0TOPK1)
+### ISS-353 — A0 under qwengine still BadRequestError (A0TOPK1)
 
 | | |
 |---|---|
 | **Date** | 2026-12-13 |
 | **Mode** | Agent Zero / qwengine |
-| **Status** | In tree → bake next (no rebake); live needs top_k override |
+| **Status** | In tree → bake next (no rebake); live needs override (no `a0-qwen-topk-override-output.txt` yet) |
 | **Short id** | A0TOPK1 |
-| **Problem** | Nink 9:47–9:48pm ET: after `a0-qwen-hotfix.ps1` (`HOTFIX_OK` 9:44pm — thinking-off + sync only), A0 still `litellm.exceptions.BadRequestError`. |
-| **400 body (diag)** | `{"code": null, "message": "top_k must be in [0,20]", "param": "top_k", "type": "invalid_request_error"}` (`a0-qwen-diag-output.txt` chat2; journal `request … rejected: top_k must be in [0,20] (400)`). |
-| **Cause** | A0 → `172.30.0.1:8080` bypasses gateway QWTOPK1 clamp. LiteLLM/A0 sends `top_k=40`. Prior hotfix proved content with thinking-off **without** top_k. |
-| **Fix (in tree)** | A0 `_qwengine_litellm_kwargs` / preset `top_k: 20` + drop min_p/stream_options; gateway `sanitize_qwengine_openai_body` for OpenAI-shaped `/v1`→`/api/chat`. Live: `D:\stickllm-build\a0-qwen-topk-override.ps1`. |
-| **Tests** | `tests/test_iss353_a0_topk_qwengine.py` + agent kwargs assert. **Live OVERRIDE_OK: pending Nink re-run.** |
+| **Problem** | Nink 9:47–9:50pm ET: after thinking-off hotfix, A0 still `litellm.exceptions.BadRequestError`; setting UI top_k=18 still errors. |
+| **400 body (diag)** | `{"code": null, "message": "top_k must be in [0,20]", "param": "top_k", "type": "invalid_request_error"}` (`a0-qwen-diag-output.txt` chat2). **Override output: none yet** — remaining 400 body TBD from live probe. |
+| **Cause** | A0 → `172.30.0.1:8080` bypasses gateway. Not only top_k: qwengine `openai_chat_request.cpp`/`translate.cpp` also 400 on `parallel_tool_calls=false`+tools, `repetition_penalty≠1`, non-int top_k (e.g. `18.0`), `n≠1`, forced `tool_choice`, `response_format`≠text, `strict` tools, message `name`, logit_bias/logprobs, … UI Advanced top_k does not rewrite A0 LiteLLM kwargs. Cannot route A0 via gateway `/api/chat` (strips tools). |
+| **Fix (in tree)** | A0 kwargs/preset: `top_k` int≤20, `n:1`, `parallel_tool_calls:true`, `tool_choice:auto`, `drop_params` + drop list; gateway `sanitize_qwengine_openai_body` mirrors the same. Live: `D:\stickllm-build\a0-qwen-topk-override.ps1` (probes top_k=18 + each suspect field). |
+| **Tests** | `tests/test_iss353_a0_topk_qwengine.py`. **Live OVERRIDE_OK: pending Nink run.** |
 
 ### ISS-352 — qwengine Reload leaves footer stuck at “loading 1%” (QWLOAD1)
 

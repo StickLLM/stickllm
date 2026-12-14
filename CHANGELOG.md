@@ -1,6 +1,6 @@
 ## Unreleased (→ v0.8.29)
 
-- **A0 qwengine top_k≤20 (ISS-353 / A0TOPK1).** Agent Zero bypasses the gateway clamp and was sending `top_k=40` → `top_k must be in [0,20]`. sync-model/preset now pin `top_k: 20` (+ drop min_p/stream_options); gateway sanitizes OpenAI-shaped bodies. Live override: `a0-qwen-topk-override.ps1`. No rebake.
+- **A0 qwengine OpenAI accept-set (ISS-353 / A0TOPK1).** Agent Zero bypasses the gateway and was 400’ing on qwengine (`top_k` and other LiteLLM fields: `parallel_tool_calls=false`+tools, `repetition_penalty≠1`, non-int top_k, …). sync-model/preset pin `top_k` int≤20, `n:1`, `parallel_tool_calls:true`, drop unsupported; gateway sanitizes the same for Direct Chat. Live override: `a0-qwen-topk-override.ps1`. No rebake.
 - **qwengine Reload no longer sticks at loading 1% (ISS-352 / QWLOAD1).** `loadFinishedOk` now clears the footer for qwengine the same way as NInfer (catalog id ≠ pin `model_id`); qwengine counted in expMode; Config Test Load uses `loadQwengineModel`. Earlier stuck-bar class: ISS-308/WARM1. No rebake.
 - **Qwen Config/Advanced current values (ISS-350 / QWCFG1).** Config card fills empty fields from live ctx + Qwen4/qwengine defaults (`effective` / `effective_sources`); Advanced syncs when Config opens; KV labelled engine. No rebake.
 - **Monitor ctx + tok/s under qwengine (ISS-351 / MONQWTOK1).** System Monitor falls back to `model.env` for context and gateway `last-engine-timings.json` for tok/s (OpenAI timings, else usage÷elapsed). MONQW1 was name-only. No rebake.
