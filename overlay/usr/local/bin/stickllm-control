@@ -6640,6 +6640,18 @@ def experimental_qwengine_model_activate(params: dict | None = None) -> dict:
         st = sh(["systemctl", "is-active", "stickllm-exp-engine.service"], timeout=15)
         active = ((st.get("stdout") or "") if isinstance(st, dict) else "").strip()
         started = active in ("active", "activating")
+    # ISS-348 / A0QW1: same as NInfer/Strata/GGUF Load — A0 Default preset must
+    # follow the /v1/models id. Without this, Direct Chat works on :8080 while
+    # Agent Zero keeps a stale GGUF/NInfer name and fails tool/chat calls.
+    try:
+        subprocess.Popen(
+            ["/usr/local/bin/stickllm-agent", "sync-model", "600", model_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
     return {
         "ok": True,
         "engine": "qwengine",
@@ -6948,6 +6960,16 @@ def _experimental_set_default_qwengine(mod) -> dict:
     sh(["systemctl", "reset-failed", "stickllm-exp-engine.service"], timeout=30)
     r = sh(["systemctl", "restart", "stickllm-exp-engine.service"], timeout=120)
     started = bool(isinstance(r, dict) and r.get("ok"))
+    # ISS-348 / A0QW1: Agent Zero Default follows pin model_id (waits for :8080).
+    try:
+        subprocess.Popen(
+            ["/usr/local/bin/stickllm-agent", "sync-model", "600", model_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
     return {
         "ok": True,
         "engine": "qwengine",

@@ -32,6 +32,7 @@
 | A0SUP1 | A0 exit=2: supervisord `/var/run/supervisord.pid` parent missing (ISS-345). Entrypoint mkdir (+/per) + pidfile=/tmp + /usr/bin supervisord wrap (no rebake) | In tree + lab START_OK → bake next |
 | A0BOOT1 | Bake sandbox must start A0 from staged seed and require `:5099` HTTP 200 (ISS-346). `a0_bake_boot_gate.sh` + `A0_BAKE_BOOT_GATE=1` in build-ab (default off until GO; no bake now) | In tree → bake next (opt-in) |
 | QWDEST1 | Qwen weights via Models page + Change… dest (items 51+53); runtime drive inventory; A0 reserve on DATA; Experimental redirects; pin `[model.*]` `engines = qwengine` data-driven filter (ISS-347). Lab-only pin script (no rebake) | In tree → bake next |
+| A0QW1 | A0 stale model after qwengine Load while Direct Chat works (ISS-348): sync-model on qwengine Load + Set-default with weights (NInfer parity); diag `a0-qwen-diag.ps1` (no rebake) | In tree → bake next |
 
 ## Truth table
 
@@ -60,3 +61,4 @@
 | A0SUP1 | Lab 20:22 dump + 20:27 `START_OK` / `a0_http=ok` after entrypoint install | Next bake ships entrypoint in ISO |
 | A0BOOT1 | Script + opt-in wire + RCA doc in tree | Nink GO → set `A0_BAKE_BOOT_GATE=1` on next bake |
 | QWDEST1 | Unit: list targets; require dest; Experimental → Models; `engines` pin field + second-entry test; shared `applyActiveEngineCatalog` (same as Strata/NInfer) | After bake: Set default → qwengine → Models shows qwengine rows only; Change… then Download |
+| A0QW1 | Unit: activate + set-default spawn `sync-model` with pin `model_id` | Lab: `a0-qwen-diag.ps1`; after hotfix/bake A0 chat uses same id as `/v1/models` |

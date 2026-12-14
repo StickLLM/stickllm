@@ -1050,6 +1050,12 @@ def test_control_qwengine_model_activate_writes_ctx(ctl, monkeypatch, exp, qw, p
     (tmp_path / "dest").mkdir()
     calls = []
     monkeypatch.setattr(ctl, "sh", lambda cmd, timeout=0: calls.append(cmd) or {"ok": True, "stdout": "active"})
+    pops = []
+    monkeypatch.setattr(
+        ctl.subprocess,
+        "Popen",
+        lambda *a, **k: pops.append(a[0]) or types.SimpleNamespace(pid=1),
+    )
     out = ctl.experimental_qwengine_model_activate({"id": "base", "ctx_size": 49152})
     assert out["ok"] is True
     assert out["ctx_size"] == 49152
@@ -1057,6 +1063,61 @@ def test_control_qwengine_model_activate_writes_ctx(ctl, monkeypatch, exp, qw, p
     env_txt = (tmp_path / "run" / "model.env").read_text(encoding="utf-8")
     assert "STICKLLM_CTX=49152" in env_txt
     assert ["systemctl", "restart", "stickllm-exp-engine.service"] in calls
+    # ISS-348 / A0QW1: Models Load must sync A0 to pin model_id (not skip like pre-fix).
+    assert any(
+        isinstance(c, list)
+        and len(c) >= 4
+        and c[0].endswith("stickllm-agent")
+        and c[1] == "sync-model"
+        and c[3] == out["model_id"]
+        for c in pops
+    ), pops
+
+
+def test_control_qwengine_set_default_with_model_syncs_a0(ctl, monkeypatch, exp, qw, pin, tmp_path):
+    """ISS-348 / A0QW1: Set-default with weights also spawns sync-model (NInfer parity)."""
+    pin_t, data, draft = _tiny_pin(qw)
+    root = tmp_path / "models"
+    _materialize(qw, pin_t, root, "base", data, draft)
+    real_qw = qw
+    monkeypatch.setattr(real_qw, "load_pin", lambda *a, **k: pin_t)
+    monkeypatch.setattr(exp, "qwengine_mod", lambda: real_qw)
+    monkeypatch.setattr(ctl, "_experimental_mod", lambda: exp)
+    monkeypatch.setattr(ctl, "_qwengine_lib", lambda mod=None: real_qw)
+    monkeypatch.setattr(ctl, "_qwengine_gate", lambda mod=None: qw.gate(_rows(qw), pin=pin, host_ram=64 * 1024))
+    monkeypatch.setattr(
+        exp,
+        "scan_installed_engines",
+        lambda *a, **k: {"qwengine": {"dest": str(tmp_path / "dest"), "tag": "c1a62a3-sm86"}},
+    )
+    monkeypatch.setattr(exp, "ensure_engine_ready", lambda e, d: {"ok": True, "root": str(tmp_path / "root")})
+    monkeypatch.setattr(ctl, "_qwengine_models_root", lambda: root)
+    monkeypatch.setattr(ctl, "_qwengine_resolve_installed", lambda *a, **k: (root, {"variant": "base", "dir": str(root / "qwengine" / "base")}))
+    written = {}
+    monkeypatch.setattr(exp, "read_active_engine", lambda *a: {})
+    monkeypatch.setattr(exp, "write_active_engine", lambda d, *a: written.update(d) or d)
+    monkeypatch.setattr(real_qw, "clear_fallback", lambda *a: None)
+    monkeypatch.setattr(ctl, "RUN", tmp_path / "run")
+    (tmp_path / "run").mkdir()
+    (tmp_path / "dest").mkdir()
+    monkeypatch.setattr(ctl, "sh", lambda cmd, timeout=0: {"ok": True, "stdout": "active"})
+    pops = []
+    monkeypatch.setattr(
+        ctl.subprocess,
+        "Popen",
+        lambda *a, **k: pops.append(a[0]) or types.SimpleNamespace(pid=1),
+    )
+    out = ctl.experimental_engine_set_default({"engine": "qwengine", "confirmed": True})
+    assert out["ok"] is True and out.get("need_model") is False
+    mid = str((pin_t.get("engine") or {}).get("model_id") or "qwen4-35b-a3b")
+    assert any(
+        isinstance(c, list)
+        and len(c) >= 4
+        and "stickllm-agent" in str(c[0])
+        and c[1] == "sync-model"
+        and c[3] == mid
+        for c in pops
+    ), pops
 
 
 def test_control_download_refuses_when_gate_blocks(ctl, monkeypatch):

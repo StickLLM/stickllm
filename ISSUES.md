@@ -14,6 +14,19 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-348 — Agent Zero keeps stale model after qwengine Load (A0QW1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-13 |
+| **Mode** | Agent Zero / qwengine |
+| **Status** | In tree → bake next (no rebake) |
+| **Short id** | A0QW1 |
+| **Problem** | Nink 21:03 ET: qwengine loaded (Models dest + delete old weights); **Direct Chat works**, **Agent Zero does not**. |
+| **Cause** | A0 talks to `:8080` via bridge `172.30.0.1` (not StickLLM gateway). NInfer/Strata/GGUF Load spawn `stickllm-agent sync-model` so A0’s Default preset/`settings.json` follow `/v1/models` id. **qwengine Set-default + Models Load did not** — A0 kept a stale GGUF/NInfer `chat_model_name` while Direct Chat used the live engine. QWTOPK1 clamp is gateway-only (A0 bypasses it); secondary risks if logs show `top_k`/`tools` rejects. |
+| **Fix (in tree)** | Spawn `sync-model 600 <pin model_id>` after qwengine Models Load and after Set-default when weights are present (same pattern as NInfer). Lab diag: `D:\stickllm-build\a0-qwen-diag.ps1` → `a0-qwen-diag-output.txt` (Nink types password). |
+| **Tests** | `test_control_qwengine_model_activate_writes_ctx` asserts sync-model Popen; `test_control_qwengine_set_default_with_model_syncs_a0` |
+
 ### ISS-347 — Qwen weights must use Models page (not Experimental Download) (QWDEST1)
 
 | | |
