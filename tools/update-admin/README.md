@@ -32,6 +32,14 @@ When the page finds the seed file itself (the remembered path, or a scan of remo
 - The R2 token is read from the local token file at publish time only; never shown.
 - Stable publish needs the explicit confirm (same `PUBLISH-STABLE` guard as `scripts/publish-update.py`), and never overwrites a published file.
 
+## Break-glass (ISS-302 / UABG1)
+
+After the USB key is confirmed (step 1), the **Break-glass** panel mints a short-lived grant with the **same** `read_seed` path used for update signing (same process as `scripts/sign-break-glass.py`; seed never leaves the USB and is never logged). Grant metadata only is appended to `%LOCALAPPDATA%\StickLLM\break-glass-grants.log`.
+
+## Stick update channel (ISS-302 / LABURL1)
+
+**Stick update channel** runs `scripts/lab/stick-set-lab-update-url.ps1` (Show / Set lab / Set stable). Type the F10 SSH password in the panel; it is written to a temp file for that run, wiped afterward, and never logged. Auto: password sudo for sticks ≤0.8.24; break-glass grant for ≥0.8.25.
+
 ## Offline sign
 
 Steps 1–7 need no network. Publish needs the R2 token file and network.

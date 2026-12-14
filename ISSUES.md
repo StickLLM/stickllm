@@ -14,6 +14,17 @@ Lightweight product/bug log (same spirit as [FEATURES.md](FEATURES.md)). Not a G
 
 ## Open
 
+### ISS-302 — Desktop Update Admin: Break-glass + Stick update channel (UABG1 + LABURL1)
+
+| | |
+|---|---|
+| **Date** | 2026-12-14 |
+| **Mode** | Maintainer tool (Update Admin on main worktree) |
+| **Status** | In tree → no ISO bake (host tool) |
+| **Short id** | UABG1 / LABURL1 |
+| **Problem** | Desktop Admin (`stickllm-main-wt`) had no Break-glass panel and no way to flip a stick's `update-url` to lab; operators used CLI/PS1 only. |
+| **Fix** | Port UABG1 Break-glass (same `read_seed` + `stickllm_break_glass` / `sign-break-glass.py` process) and a **Stick update channel** panel that runs `scripts/lab/stick-set-lab-update-url.ps1` with UI-typed F10 password (`-PasswordFile`, wiped; never logged). ≤0.8.24 PasswordSudo; ≥0.8.25 BreakGlass grant. Tests: `tests/test_update_admin_break_glass.py`. |
+| **Launch** | Desktop → Update Admin (after merge to main). Until merge: `set STICKLLM_ADMIN_ANY_BRANCH=1` then `tools\update-admin\Update-Admin.bat` on branch `cursor/update-admin-channel-bg-c997`. |
 
 ### ISS-301 — Version tag created before the update test, on a merge commit instead of the baked commit
 
