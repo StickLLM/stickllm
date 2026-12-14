@@ -149,4 +149,6 @@ def test_ui_presets_follow_knobs():
     assert "temperature: 0.7," not in APP
     assert "base.top_p = t.top_p" in APP and "base.repeat_penalty" in APP
     assert 'id="ctxNote"' in HTML and 'id="tuneApplies"' in HTML and 'id="presetCustom"' in HTML
-    assert "greyed" not in APP
+    # QWMOD1: Advanced copy says KV is "greyed" under qwengine — that word is intentional there.
+    assert "llama.cpp-only (greyed)" in APP
+    assert APP.count("greyed") == APP.count("llama.cpp-only (greyed)")
