@@ -90,9 +90,11 @@ stickllm-updater check       # available before; nothing newer after
 
 Shipped sticks (default channel `stable`, no `update-url` override) check stable.
 
-## After the update test: tag
+## After the update test: tag + GitHub Release
 
 Tag `vX.Y.Z` only after the lab update test above passed **and** Nink approved, on the commit stamped in the image (`commit` in `opt/stickllm/ui/stickllm.json`, i.e. `BUILD_COMMIT`), after `git ls-remote --tags origin vX.Y.Z` shows it does not exist. Never move or delete a pushed tag. Full rule: [RELEASE.md](RELEASE.md#release-tag-rule-iss-301--tag1).
+
+**GitHub Release:** create it **after** that tag is pushed. The New release tag picker only shows tags already on GitHub — if `vX.Y.Z` is missing, push GO-3 first (do not invent a tag in the UI). Paste `docs/RELEASE-NOTES-X.Y.Z.md`; link R2; do not attach the `.img.xz` / ISO. Process: [RELEASE-PROCESS.md](RELEASE-PROCESS.md) §13.
 
 ## Stick helpers
 
