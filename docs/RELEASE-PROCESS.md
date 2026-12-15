@@ -187,7 +187,7 @@
   - lab is unchanged.
 - **Forbidden:** agents signing, wrappers, the lab key on stable, signing the lab twin for stable or production, `PUBLISH-STABLE` typed by anyone but Nink.
 
-### 13. GO-3: tag — Nink approves, Agent tags
+### 13. GO-3: tag + GitHub Release — Nink approves, Agent tags, then Release page
 - **Do:** follow the tag rule in [RELEASE.md](RELEASE.md#release-tag-rule-iss-301--tag1).
   - Tag only after step 11 passed and Nink approved.
   - Tag the commit **stamped in the image** (`stickllm.json` `commit`).
@@ -195,6 +195,11 @@
   - Then `git tag -a vX.Y.Z <stamp>` and `git push origin refs/tags/vX.Y.Z`.
 - **Pass:** `git ls-remote --tags origin vX.Y.Z` shows the stamp commit.
 - **Forbidden:** `--tags`, `-f`, moving or deleting a pushed tag, tagging a merge or docs commit.
+- **GitHub Release (after the tag is on `origin`):**
+  - GitHub **New release → Choose a tag** only lists tags that already exist on the remote. If `vX.Y.Z` is missing from the picker, the tag was never pushed — do **not** invent a tag in the UI on the wrong commit; push GO-3 first, then refresh.
+  - Create the Release for tag `vX.Y.Z`: title `StickLLM vX.Y.Z`; body from `docs/RELEASE-NOTES-X.Y.Z.md` (download URL + sha256 + known limits).
+  - **Do not attach** the IMG/ISO/`.img.xz` as GitHub assets (2 GB limit; public file is on R2). Link R2 only.
+  - Example (v0.8.29): Nink opened New release and saw no `0.8.29` until Agent pushed `v0.8.29` on bake `69495084` (2026-12-14 America/Toronto).
 
 ### 14. GO-4: R2 ISO upload with N-1 retention — Agent, only after GO-2 and GO-4
 - **14a. Before upload (read-only; also run it any time the R2 state is in doubt):**
@@ -259,7 +264,7 @@ Copy into `<bake out dir>\RELEASE-X.Y.Z-CHECKLIST.md`. Each line gets evidence (
 10 Flash lab twin .............. disk identity, readback hash:
 11 Lab test .................... 11a twin on screen / 11b release via lab channel (status lines):
 12 GO-2 + stable publish ....... Nink quote; read-only verify lines:
-13 GO-3 + tag .................. Nink quote; stamp commit; ls-remote:
+13 GO-3 + tag + GitHub Release . Nink quote; stamp commit; ls-remote; then New release (tag must already exist):
 14 GO-4 + R2 ................... 14a list before / 14b dry-run + upload / 14c list after, latest.json, N-1:
 15 Docs PR ..................... 
 16 Rollback notes (if any) ..... 

@@ -57,8 +57,9 @@ A version tag is created **once**, by hand, and only when all of these hold:
 3. Verify the tag does not exist, locally and on GitHub: `git rev-parse -q --verify refs/tags/vX.Y.Z` prints nothing and `git ls-remote --tags origin vX.Y.Z` prints nothing. If either prints a line, **stop**.
 4. Create and push only that tag: `git tag -a vX.Y.Z <stamp commit> -m "..."` then `git push origin refs/tags/vX.Y.Z` (never `--tags`, never `-f`).
 5. **Never move, delete or re-push a tag once pushed.** If a tag turns out wrong, leave it and record the facts in NEXT/ISSUES (example: `v0.8.25` sits on merge `c8c421b`, while the image is stamped `7ff7e50`; the only difference is `checksums/v0.8.25.sha256` + 2 docs files; kept as is, Nink 2026-12-10).
-- [ ] GitHub Release for `vX.Y.Z` (notes from `docs/RELEASE-NOTES-X.Y.Z.md` when it exists, e.g. [RELEASE-NOTES-0.8.27.md](RELEASE-NOTES-0.8.27.md), incl. its known limits; + R2 download link; GitHub 2 GB asset limit).
-- [ ] Publish via `scripts/publish-downloads.py` to `downloads/vX.Y.Z/` + `downloads/latest.json`; verify against `checksums/vX.Y.Z.sha256`.
+6. **GitHub Release only after step 4.** New release → Choose a tag lists **remote** tags only. If `vX.Y.Z` is not in the picker, push the annotated tag first and refresh — do not create a different tag from the UI. Paste notes from `docs/RELEASE-NOTES-X.Y.Z.md` when it exists (e.g. [RELEASE-NOTES-0.8.29.md](RELEASE-NOTES-0.8.29.md)); link the R2 download (`.img.xz` / ISO); **do not attach** multi‑GB binaries (GitHub asset limit). Same rule: [RELEASE-PROCESS.md](RELEASE-PROCESS.md) §13.
+- [ ] GitHub Release for `vX.Y.Z` (after tag is on `origin`; notes + R2 link; no binary attachments).
+- [ ] Publish via `scripts/publish-downloads.py` to `downloads/vX.Y.Z/` + `downloads/latest.json`; verify against `checksums/vX.Y.Z.sha256` (consumer flash is usually `StickLLM-vX.Y.Z.img.xz`).
 - [ ] Do **not** replace an existing `downloads/vN/…` object with a different digest.
 
 ## Docs / tracking after ship

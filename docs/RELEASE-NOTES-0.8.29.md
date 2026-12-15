@@ -49,4 +49,4 @@ A/B sticks on **v0.8.16+**: About → Updates on **stable** (min-from `0.8.16`).
 
 - Update key: `prod-2026-12`
 - Rolling window: **N** = v0.8.29 · **N-1** = v0.8.18
-- Tag GO-3: annotate `v0.8.29` on `69495084` only after Nink go; never move a pushed tag
+- Tag GO-3: annotated `v0.8.29` on `69495084` (pushed 2026-12-14 America/Toronto so it appears in GitHub New release → Choose a tag). Never move a pushed tag. GitHub Release: paste this file; link R2; no binary attachments.
